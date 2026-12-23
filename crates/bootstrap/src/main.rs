@@ -1620,7 +1620,7 @@ async fn join_cluster() -> Result<()> {
         if let Some(dir) = registries_path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&registries_path, k3s_registries_yaml())?;
+        std::fs::write(&registries_path, k3s_registries_yaml().await?)?;
         info!(path = %registries_path.display(), "已写 docker.io 镜像站配置");
     }
     refresh_registry_mirror(&server, Duration::ZERO).await;
@@ -2114,7 +2114,7 @@ async fn install_k3s(hw: &Hardware) -> Result<()> {
     }
     info!("安装 K3s（官方脚本）...");
     if cn_mirror() {
-        write_k3s_registries_cn()?;
+        write_k3s_registries_cn().await?;
     }
     write_k3s_qos_config(hw.mem_total_mb, hw.cpu_cores)?;
     write_k3s_kubelet_image_gc_dropin()?;
@@ -2342,9 +2342,12 @@ fn home_dir(home_env: Option<&str>) -> Option<PathBuf> {
 /// （2026-08-05 嵌套回归实测：coredns 23MB 镜像直连拉 10 分钟）。
 /// 必须在 k3s 首次启动前写入；加入的 agent 由它自己的 join 路径预置同一文件。
 /// endpoint 多列几家，containerd 按序自动回退，单站故障不阻塞装机。
-fn write_k3s_registries_cn() -> Result<()> {
+async fn write_k3s_registries_cn() -> Result<()> {
     std::fs::create_dir_all("/etc/rancher/k3s")?;
-    std::fs::write("/etc/rancher/k3s/registries.yaml", k3s_registries_yaml())?;
+    std::fs::write(
+        "/etc/rancher/k3s/registries.yaml",
+        k3s_registries_yaml().await?,
+    )?;
     info!("已预置 K3s registries.yaml（docker.io 多镜像站候选）");
     Ok(())
 }
@@ -2889,41 +2892,18 @@ fn git_mirror_word(url: &str) -> &'static str {
 // 后续下载层的重试机制仍会兜底）。探活与候选选用的实现都在 download 模块，
 // 与其它出网动作共用同一份超时纪律。
 
-/// docker.io 镜像站候选（CN 模式）。
-const DOCKER_MIRROR_CANDIDATES: &[&str] = &[
-    "docker.m.daocloud.io",
-    "docker.1ms.run",
-    "docker.1panel.live",
-    "hub.rat.dev",
-];
-
-/// registry.k8s.io 镜像站候选。只镜像 docker.io 覆盖不到它，而
-/// kube-prometheus-stack 的 kube-state-metrics 正在这个 registry 上：
-/// 受限网络里 chart 会卡在它的 ImagePullBackOff 直到 --wait 超时。
-const K8S_IO_MIRROR_CANDIDATES: &[&str] =
-    &["k8s-gcr.m.daocloud.io", "m.daocloud.io/registry.k8s.io"];
-
-/// quay.io 镜像站候选。prometheus-operator 等控制面镜像在这个 registry 上。
-/// quay.m.daocloud.io 对匿名 tag 返回 401 后按 digest 拉 manifest 返回 403，
-/// containerd 不会继续回退；把公开返回 manifest 的 quay.nju.edu.cn 放第一位。
-const QUAY_IO_MIRROR_CANDIDATES: &[&str] = &["quay.nju.edu.cn", "quay.m.daocloud.io"];
-
-static DOCKER_MIRROR: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
-
-/// 选定 docker.io 镜像站（全进程一次探测，后续复用结果）。
-async fn docker_mirror_host() -> &'static str {
-    DOCKER_MIRROR
-        .get_or_init(|| async {
-            for host in DOCKER_MIRROR_CANDIDATES {
-                if probe_alive(&format!("https://{host}/v2/"), download::PROBE).await {
-                    info!("docker.io 镜像站选定: {host}");
-                    return host.to_string();
-                }
-                warn!("docker 镜像站不可达，换下一个: {host}");
-            }
-            DOCKER_MIRROR_CANDIDATES[0].to_string()
-        })
-        .await
+/// 元启动给出的 registry 镜像端点表每行 "<registry> <endpoint>"；取某 registry
+/// 的第一个端点（去掉 scheme）。
+fn first_registry_endpoint(endpoints: &str, registry: &str) -> Option<String> {
+    endpoints.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        if parts.next() != Some(registry) {
+            return None;
+        }
+        parts
+            .next()
+            .map(|endpoint| endpoint.trim_start_matches("https://").to_string())
+    })
 }
 
 /// K3s containerd registries.yaml：endpoint 全列，containerd 自己按序回退，
@@ -2931,27 +2911,60 @@ async fn docker_mirror_host() -> &'static str {
 ///
 /// 三个 registry 都要覆盖，不是只镜像 docker.io：系统镜像与 chart 依赖分别落在
 /// registry.k8s.io 和 quay.io 上，漏掉哪个都会在受限网络里卡住 pull。
-fn k3s_registries_yaml() -> String {
+fn k3s_registries_yaml_from_endpoints(endpoints: &str) -> String {
     let mut s = String::from("mirrors:\n");
-    for (registry, candidates) in [
-        ("docker.io", DOCKER_MIRROR_CANDIDATES),
-        ("registry.k8s.io", K8S_IO_MIRROR_CANDIDATES),
-        ("quay.io", QUAY_IO_MIRROR_CANDIDATES),
-    ] {
-        s.push_str(&format!("  {registry}:\n    endpoint:\n"));
-        for h in candidates {
-            s.push_str(&format!("      - \"https://{h}\"\n"));
+    let mut current = "";
+    for line in endpoints.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(registry), Some(endpoint)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if registry != current {
+            s.push_str(&format!("  {registry}:\n    endpoint:\n"));
+            current = registry;
         }
+        s.push_str(&format!("      - \"{endpoint}\"\n"));
     }
     s
 }
 
+async fn k3s_registries_yaml() -> Result<String> {
+    Ok(k3s_registries_yaml_from_endpoints(
+        &bootstrap_sh("meta_bootstrap_registry_endpoints").await?,
+    ))
+}
+
+static DOCKER_MIRROR: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+
+/// 选定 docker.io 镜像站（全进程一次调用元启动的 pick_cn_docker_mirror）。
+async fn docker_mirror_host() -> &'static str {
+    DOCKER_MIRROR
+        .get_or_init(|| async {
+            match bootstrap_sh("pick_cn_docker_mirror").await {
+                Ok(host) if !host.is_empty() => {
+                    info!("docker.io 镜像站选定: {host}");
+                    host
+                }
+                Ok(_) => {
+                    warn!("元启动未给出 docker.io 镜像站，回退 docker.io 直连");
+                    "docker.io".to_string()
+                }
+                Err(e) => {
+                    warn!(error = %e, "调元启动 pick_cn_docker_mirror 失败，回退 docker.io 直连");
+                    "docker.io".to_string()
+                }
+            }
+        })
+        .await
+}
+
 /// 受限网络下为 buildah 配置 docker.io 镜像（Docker Hub 被墙，基础镜像拉取必挂）。
-/// 多家候选全列进 [[registry.mirror]]，buildah 按序自动回退。
+/// 镜像端点来自元启动的 registry 端点表，全列进 [[registry.mirror]] 按序回退。
 async fn ensure_buildah_mirror() -> Result<()> {
     if !cn_mirror() {
         return Ok(());
     }
+    let endpoints = bootstrap_sh("meta_bootstrap_registry_endpoints").await?;
     let dir = Path::new("/etc/containers/registries.conf.d");
     std::fs::create_dir_all(dir)?;
     let mut conf = String::from(
@@ -2960,8 +2973,15 @@ async fn ensure_buildah_mirror() -> Result<()> {
          prefix = \"docker.io\"\n\
          location = \"docker.io\"\n",
     );
-    for h in DOCKER_MIRROR_CANDIDATES {
-        conf.push_str(&format!("\n[[registry.mirror]]\nlocation = \"{h}\"\n"));
+    for line in endpoints.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() != Some("docker.io") {
+            continue;
+        }
+        if let Some(endpoint) = parts.next() {
+            let host = endpoint.trim_start_matches("https://");
+            conf.push_str(&format!("\n[[registry.mirror]]\nlocation = \"{host}\"\n"));
+        }
     }
     std::fs::write(dir.join("cn-mirror.conf"), conf)?;
     info!("已配置 buildah docker.io 镜像站候选");
@@ -3574,31 +3594,45 @@ async fn ensure_source_tree() -> Result<PathBuf> {
 }
 
 /// 环境探测与“如何下载”只在元启动实现一次：把 bootstrap.sh 嵌进二进制，
-/// 以 function-only 模式调用 meta_bootstrap_build_mirror_args 取构建参数，
-/// 不在 Rust 侧另留一份镜像候选表。
-async fn meta_bootstrap_mirror_build_args() -> Result<Vec<String>> {
+/// 以 function-only 模式调用其中的函数，不在 Rust 侧另留镜像候选表。
+async fn bootstrap_sh(function: &str) -> Result<String> {
+    bootstrap_sh_args(function, &[]).await
+}
+
+async fn bootstrap_sh_args(function: &str, args: &[&str]) -> Result<String> {
     const BOOTSTRAP_SH: &str = include_str!("../../../bootstrap.sh");
     let dir = std::env::temp_dir().join(format!("cogneva-bootstrap-sh-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let script = dir.join("bootstrap.sh");
     std::fs::write(&script, BOOTSTRAP_SH)?;
+    let mut command =
+        format!("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$1\" >/dev/null 2>&1; {function}");
+    for index in 0..args.len() {
+        command.push_str(&format!(" \"${{{}}}\"", index + 2));
+    }
     let output = tokio::process::Command::new("sh")
         .arg("-c")
-        .arg("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$1\" >/dev/null 2>&1; meta_bootstrap_build_mirror_args")
+        .arg(command)
         .arg("sh")
         .arg(&script)
+        .args(args)
         .output()
         .await
-        .context("无法执行内嵌 bootstrap.sh 的 meta_bootstrap_build_mirror_args")?;
+        .with_context(|| format!("无法执行内嵌 bootstrap.sh 的 {function}"))?;
     let _ = std::fs::remove_dir_all(&dir);
     if !output.status.success() {
         bail!(
-            "meta_bootstrap_build_mirror_args 失败（退出码 {:?}）: {}",
+            "内嵌 bootstrap.sh 的 {function} 失败（退出码 {:?}）: {}",
             output.status.code(),
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// 元启动给出的国内构建参数（每行 KEY=VALUE，开放网络为空）。
+async fn meta_bootstrap_mirror_build_args() -> Result<Vec<String>> {
+    let text = bootstrap_sh("meta_bootstrap_build_mirror_args").await?;
     let mut args = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -4100,9 +4134,9 @@ async fn live_claim_storage(name: &str, namespace: &str) -> Option<String> {
 /// 公开镜像引用加国内镜像站前缀，规则与 K3s containerd registries / apply 路径
 /// 的镜像站前缀同源：docker hub 官方镜像（无 `/`）补 `library/`，docker hub
 /// 用户镜像（首段无 `.`）直接加前缀，quay.io 走南大 quay 站（daocloud 系未收录）。
-fn cn_mirror_image(image: &str, mirror: &str) -> String {
+fn cn_mirror_image(image: &str, mirror: &str, quay_mirror: &str) -> String {
     if let Some(rest) = image.strip_prefix("quay.io/") {
-        return format!("quay.nju.edu.cn/{rest}");
+        return format!("{quay_mirror}/{rest}");
     }
     // 写出来的 `docker.io/` 与不写是同一个仓库。带着它加前缀会变成
     // `<镜像站>/docker.io/<repo>`——镜像站上并不存在这个路径，实测 daocloud 直接回
@@ -4167,7 +4201,10 @@ async fn render_manifests_for_cluster(dir: &Path) -> Result<PathBuf> {
     // 而失败点会落在几十分钟后的镜像拉取超时上，看不见这里才是真因。
     let image_map = if cn {
         let refs = rendered_image_refs(dir)?;
-        cn_image_map(&refs, docker_mirror_host().await)
+        let endpoints = bootstrap_sh("meta_bootstrap_registry_endpoints").await?;
+        let quay_mirror =
+            first_registry_endpoint(&endpoints, "quay.io").unwrap_or_else(|| "quay.io".to_string());
+        cn_image_map(&refs, docker_mirror_host().await, &quay_mirror)
     } else {
         Vec::new()
     };
@@ -4212,11 +4249,15 @@ fn rendered_image_refs(dir: &Path) -> Result<std::collections::BTreeSet<String>>
 
 /// CN 模式公开镜像替换表：按探活选定的 docker 镜像站生成前缀，
 /// 单站故障时下次安装自动换站（清单内嵌完整主机名，不走 containerd 回退）。
-fn cn_image_map(refs: &std::collections::BTreeSet<String>, mirror: &str) -> Vec<(String, String)> {
+fn cn_image_map(
+    refs: &std::collections::BTreeSet<String>,
+    mirror: &str,
+    quay_mirror: &str,
+) -> Vec<(String, String)> {
     refs.iter()
         .filter(|reference| !is_in_cluster_image(reference))
         .map(|reference| {
-            let mirrored = cn_mirror_image(reference, mirror);
+            let mirrored = cn_mirror_image(reference, mirror, quay_mirror);
             (format!("image: {reference}"), format!("image: {mirrored}"))
         })
         .collect()
@@ -5172,7 +5213,14 @@ mod profile_tests {
 
     #[test]
     fn registries_yaml_covers_every_registry_the_charts_pull_from() {
-        let y = super::k3s_registries_yaml();
+        let y = super::k3s_registries_yaml_from_endpoints(
+            "docker.io https://docker.m.daocloud.io\n\
+             docker.io https://docker.1ms.run\n\
+             registry.k8s.io https://k8s-gcr.m.daocloud.io\n\
+             registry.k8s.io https://m.daocloud.io/registry.k8s.io\n\
+             quay.io https://quay.nju.edu.cn\n\
+             quay.io https://quay.m.daocloud.io\n",
+        );
         // 只镜像 docker.io 时，kube-prometheus-stack 的 kube-state-metrics
         // （registry.k8s.io）在受限网络里会一直 ImagePullBackOff 到 --wait 超时。
         for registry in ["docker.io", "registry.k8s.io", "quay.io"] {
@@ -5224,27 +5272,27 @@ mod profile_tests {
         let m = "docker.m.daocloud.io";
         // docker hub 官方镜像补 library/
         assert_eq!(
-            super::cn_mirror_image("postgres:16-alpine", m),
+            super::cn_mirror_image("postgres:16-alpine", m, "quay.nju.edu.cn"),
             "docker.m.daocloud.io/library/postgres:16-alpine"
         );
         // docker hub 用户镜像（首段无点）直接加前缀，tag 原样保留
         assert_eq!(
-            super::cn_mirror_image("qdrant/qdrant:v1.13.4", m),
+            super::cn_mirror_image("qdrant/qdrant:v1.13.4", m, "quay.nju.edu.cn"),
             "docker.m.daocloud.io/qdrant/qdrant:v1.13.4"
         );
         // 显式写出的 docker.io 前缀不能再带进镜像站路径：2026-11-19 真机实测
         // `docker.m.daocloud.io/docker.io/unclecode/crawl4ai` 被镜像站拒绝
         assert_eq!(
-            super::cn_mirror_image("docker.io/unclecode/crawl4ai:0.7.4", m),
+            super::cn_mirror_image("docker.io/unclecode/crawl4ai:0.7.4", m, "quay.nju.edu.cn"),
             "docker.m.daocloud.io/unclecode/crawl4ai:0.7.4"
         );
         assert_eq!(
-            super::cn_mirror_image("index.docker.io/postgres:16-alpine", m),
+            super::cn_mirror_image("index.docker.io/postgres:16-alpine", m, "quay.nju.edu.cn"),
             "docker.m.daocloud.io/library/postgres:16-alpine"
         );
         // quay.io 固定走南大 quay 站（daocloud 系未收录 buildah）
         assert_eq!(
-            super::cn_mirror_image("quay.io/buildah/stable:latest", m),
+            super::cn_mirror_image("quay.io/buildah/stable:latest", m, "quay.nju.edu.cn"),
             "quay.nju.edu.cn/buildah/stable:latest"
         );
     }
@@ -5330,7 +5378,7 @@ mod cn_image_tests {
                 continue;
             }
             let refs = rendered_image_refs(&path).unwrap();
-            let map = cn_image_map(&refs, "MIRROR");
+            let map = cn_image_map(&refs, "MIRROR", "QUAY");
             let covered: Vec<String> = map.into_iter().map(|(from, _)| from).collect();
             for reference in &refs {
                 if is_in_cluster_image(reference) {

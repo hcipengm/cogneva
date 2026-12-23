@@ -69,20 +69,20 @@ BUILD_ARGS+=(--build-arg "VERSION=${VERSION}" --build-arg "GIT_REVISION=${GIT_RE
 # bare declared version, and two code states share one name again.
 BUILD_ARGS+=(--build-arg "VERSION_ID=${VERSION_ID}")
 BUILD_ARGS+=(--build-arg "CARGO_BUILD_JOBS=${JOBS:-default}")
+# 环境探测与下载选源只由元启动定义：把 bootstrap.sh 的
+# meta_bootstrap_build_mirror_args 结果转成 build-arg（开放网络无输出）。
 if [ "${CN_MIRROR:-0}" = "1" ]; then
-    # TUNA 不镜像按版本 channel，CN 模式工具链只能用 stable；
-    # crates 走 rsproxy 而非 TUNA——TUNA 稀疏索引的 dl 仍指向 static.crates.io，
-    # crate 文件直连国外会超时，rsproxy 索引与文件都自托管
-    BUILD_ARGS+=(
-        --build-arg RUST_TOOLCHAIN=stable
-        --build-arg RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup
-        --build-arg RUSTUP_UPDATE_ROOT=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup
-        --build-arg RUSTUP_INIT_URL=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup-init.sh
-        --build-arg "CARGO_REGISTRY_SPARSE=${CRATES_SPARSE:-https://rsproxy.cn/index/}"
-        --build-arg APT_MIRROR_HOST=mirrors.tuna.tsinghua.edu.cn
-        --build-arg NPM_REGISTRY=https://registry.npmmirror.com
-    )
+    export COGNEVA_CN_MIRROR=1
 fi
+mirror_lines="$(
+    set +eu
+    COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . "$REPO_ROOT/bootstrap.sh" >/dev/null 2>&1
+    meta_bootstrap_build_mirror_args
+)"
+while IFS='=' read -r key value; do
+    [ -n "$key" ] || continue
+    BUILD_ARGS+=(--build-arg "${key}=${value}")
+done <<< "$mirror_lines"
 BUILD_ARGS+=("$REPO_ROOT")
 
 echo "==> 构建 $IMAGE + $VERSIONED_IMAGE（v$VERSION，首次全量构建需 1-3 小时）"

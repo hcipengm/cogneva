@@ -272,15 +272,62 @@ pick_cn_npm_mirror() {
         "https://repo.huaweicloud.com/repository/npm|https://repo.huaweicloud.com/repository/npm/react"
 }
 
+# 按选定的 docker 镜像站推出各 registry 的镜像前缀（kubespray / 群组变量用）：
+# 每行 "<registry> <host>"。daocloud 按域代理，其余站只代理 docker.io 回落自身；
+# 这些镜像站子域是公开镜像站地址约定（fixed），只在这里定义。
+meta_bootstrap_image_proxy_hosts() {
+    docker_host="$1"
+    case "$docker_host" in
+        *.m.daocloud.io|m.daocloud.io)
+            echo "docker $docker_host"
+            echo "quay quay.m.daocloud.io"
+            echo "kube k8s-gcr.m.daocloud.io"
+            echo "gcr gcr.m.daocloud.io"
+            echo "github ghcr.m.daocloud.io" ;;
+        *)
+            for registry in docker quay kube gcr github; do
+                echo "$registry $docker_host"
+            done ;;
+    esac
+}
+
+# Alpine minirootfs 镜像基址（CN）：按顺序探活，返回第一个可达的基址。
+pick_cn_alpine_mirror() {
+    pick_first_ok \
+        "https://mirrors.tuna.tsinghua.edu.cn/alpine" \
+        "https://mirrors.ustc.edu.cn/alpine"
+}
+
+# 容器 registry 镜像端点表（CN）：每行 "<registry> <endpoint>"。docker.io /
+# registry.k8s.io / quay.io 的镜像站地址只在这里定义（公开镜像站地址约定 fixed）。
+meta_bootstrap_registry_endpoints() {
+    for h in docker.m.daocloud.io docker.1ms.run docker.1panel.live hub.rat.dev; do
+        echo "docker.io https://$h"
+    done
+    for h in k8s-gcr.m.daocloud.io m.daocloud.io/registry.k8s.io; do
+        echo "registry.k8s.io https://$h"
+    done
+    for h in quay.nju.edu.cn quay.m.daocloud.io; do
+        echo "quay.io https://$h"
+    done
+}
+
 # docker.io registry 镜像：按顺序探活，返回第一个可达的镜像主机。
 pick_cn_docker_mirror() {
-    for host in docker.m.daocloud.io docker.1ms.run docker.1panel.live hub.rat.dev; do
-        if probe_reachable "https://$host/v2/"; then
+    result=""
+    lines="$(meta_bootstrap_registry_endpoints)"
+    while IFS=' ' read -r registry endpoint; do
+        [ "$registry" = "docker.io" ] || continue
+        host="${endpoint#https://}"
+        if probe_reachable "$endpoint/v2/"; then
             echo "$host"
             return 0
         fi
-    done
-    echo "docker.m.daocloud.io"
+        [ -n "$result" ] || result="$host"
+    done <<EOF
+$lines
+EOF
+    printf '%s\n' "$result"
 }
 
 # 元启动对"这台机器的网络环境 + 如何下载"的唯一定义：探测环境分支，

@@ -15,7 +15,7 @@
 #   deploy/scripts/verify-firecracker.sh
 #   COGNEVA_MICROVM_DIR=/data/microvm deploy/scripts/verify-firecracker.sh
 #
-# 国内网络： alpine 走 TUNA 镜像（COGNEVA_CN_MIRROR=1 默认自动探测）；
+# 国内网络： alpine 镜像由元启动 bootstrap.sh 探测与选择；
 # firecracker 与内核在 GitHub/S3，不可达时按报错提示手动下载放到
 # $WORKDIR/bin/firecracker 与 $WORKDIR/vmlinux 后重跑（幂等续跑）。
 set -euo pipefail
@@ -46,14 +46,15 @@ command -v mkfs.ext4 >/dev/null || fail "缺 e2fsprogs：apt-get install -y e2fs
 command -v cargo >/dev/null || fail "缺 cargo：先跑 bootstrap.sh 或用 rustup 安装"
 echo "  /dev/kvm 可用，root 权限具备，工具链齐备（arch=$ARCH）"
 
-# CN 探测（只影响 alpine 镜像站选择）
-CN_MIRROR="${COGNEVA_CN_MIRROR:-0}"
-if [ -z "${COGNEVA_CN_MIRROR:-}" ]; then
-    if ! curl --proto '=https' --tlsv1.2 -fsSL -m 5 -o /dev/null https://dl-cdn.alpinelinux.org/ 2>/dev/null; then
-        CN_MIRROR=1
-    fi
-fi
-[ "$CN_MIRROR" = "1" ] && echo "  受限网络：alpine 走 TUNA 镜像"
+# 网络环境探测与镜像选源只由元启动定义：调 bootstrap.sh 的
+# detect_restricted_net / pick_cn_alpine_mirror，不在脚本里另写探测与镜像地址。
+CN_MIRROR="$(
+    set +eu
+    COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . "$REPO_ROOT/bootstrap.sh" >/dev/null 2>&1
+    detect_restricted_net >&2
+    echo "${CN_MIRROR:-0}"
+)"
+[ "$CN_MIRROR" = "1" ] && echo "  受限网络：alpine 走元启动选出的国内镜像"
 
 mkdir -p "$WORKDIR/bin"
 
@@ -90,7 +91,12 @@ ROOTFS="$WORKDIR/rootfs.ext4"
 if [ ! -f "$ROOTFS" ]; then
     step "构建 rootfs.ext4（alpine minirootfs + /evolution/init）"
     if [ "$CN_MIRROR" = "1" ]; then
-        alpine_base="https://mirrors.tuna.tsinghua.edu.cn/alpine/$ALPINE_BRANCH/releases/$ARCH"
+        alpine_mirror="$(
+            set +eu
+            COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . "$REPO_ROOT/bootstrap.sh" >/dev/null 2>&1
+            pick_cn_alpine_mirror
+        )"
+        alpine_base="$alpine_mirror/$ALPINE_BRANCH/releases/$ARCH"
     else
         alpine_base="https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/releases/$ARCH"
     fi
