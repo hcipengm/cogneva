@@ -242,7 +242,7 @@ mod tests {
             format!("evt-{}", guard.len() + 1)
         }
         async fn append_fact(&self, fields: EnvelopeFields) -> SFResult<AppendOutcome> {
-            let mut guard = self.facts.lock().unwrap();
+            let guard = self.facts.lock().unwrap();
             if let Some(existing) = guard
                 .iter()
                 .find(|f| f.idempotency_key == fields.idempotency_key)
@@ -320,7 +320,7 @@ mod tests {
         let ok = append_fact(
             &stream,
             admin,
-            request("task_transition", Some("ws-a"), None),
+            request("task.transitioned", Some("ws-a"), None),
         )
         .await
         .expect("admin may write a task transition");
@@ -328,7 +328,7 @@ mod tests {
         let refused = append_fact(
             &stream,
             client,
-            request("task_transition", Some("ws-a"), None),
+            request("task.transitioned", Some("ws-a"), None),
         )
         .await
         .expect_err("a client may not impersonate an agent fact");
@@ -385,7 +385,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(unknown.code, "unknown_kind");
-        let mut bad = request("task_transition", Some("ws-a"), None);
+        let mut bad = request("task.transitioned", Some("ws-a"), None);
         bad.attributes = serde_json::json!(["not", "an", "object"]);
         let refused = append_fact(&stream, admin, bad).await.unwrap_err();
         assert_eq!(refused.code, "invalid_attributes");
@@ -414,14 +414,14 @@ mod tests {
         let a = append_fact(
             &stream,
             admin,
-            request("task_transition", Some("ws-a"), None),
+            request("task.transitioned", Some("ws-a"), None),
         )
         .await
         .unwrap();
         let b = append_fact(
             &stream,
             admin,
-            request("task_transition", Some("ws-b"), None),
+            request("task.transitioned", Some("ws-b"), None),
         )
         .await
         .unwrap();
@@ -474,12 +474,12 @@ mod tests {
         let out = append_fact(
             &stream,
             admin,
-            request("task_transition", Some("ws-a"), None),
+            request("task.transitioned", Some("ws-a"), None),
         )
         .await
         .unwrap();
         let fact = &stream.read_facts(FactQuery::default()).await.unwrap()[0];
-        let kinds = vec!["task_transition".to_string()];
+        let kinds = vec!["task.transitioned".to_string()];
         let a_member = Caller {
             user_id: "u-a",
             workspaces: &all,
@@ -504,7 +504,7 @@ mod tests {
             .as_array()
             .is_some_and(|rows| !rows.is_empty()));
         let known = entries["known_kinds"].as_array().unwrap();
-        assert!(known.iter().any(|k| k == "task_transition"));
+        assert!(known.iter().any(|k| k == "task.transitioned"));
         assert!(CLIENT_WRITABLE_KINDS
             .iter()
             .all(|k| cog_core::is_known_kind(k)));
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn subscribe_parses_with_fact_fields_and_without_channels() {
         let msg: crate::websocket_protocol::ClientMessage = serde_json::from_str(
-            r#"{"type":"subscribe","kinds":["task_transition"],"since":"evt-1","limit":10}"#,
+            r#"{"type":"subscribe","kinds":["task.transitioned"],"since":"evt-1","limit":10}"#,
         )
         .expect("a facts subscription does not need channels");
         match msg {
@@ -525,7 +525,7 @@ mod tests {
                 ..
             } => {
                 assert!(channels.is_empty());
-                assert_eq!(kinds, vec!["task_transition".to_string()]);
+                assert_eq!(kinds, vec!["task.transitioned".to_string()]);
                 assert_eq!(since.as_deref(), Some("evt-1"));
                 assert_eq!(limit, Some(10));
             }
