@@ -1564,12 +1564,7 @@ async fn fold_pass(
 }
 
 fn short_stable_hash(text: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    cog_core::contract::change_ledger::stable_short_hash(text)
 }
 
 /// The observable-surface declaration deterministic structured entries derive
