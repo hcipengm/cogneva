@@ -72,6 +72,7 @@ pub mod admission;
 pub mod atomic_write;
 pub mod attempt_journal;
 pub mod audit;
+pub mod bootstrap_sh;
 pub mod bound;
 pub mod build_budget;
 pub mod build_cache;
