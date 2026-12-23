@@ -3626,77 +3626,38 @@ async fn build_image_locally(image: &str) -> Result<()> {
         format!("VERSION_ID={version_id}"),
     ];
     if cn_mirror() {
-        // 各环节多候选探活选择，单站故障自动换站
+        // 各环节走 cog-core 契约里的同一张国内镜像表（与集群内站点镜像构建共用），
+        // crates/apt 按实测下载吞吐选最快，单站故障自动换站。
         let rustup_arch = match std::env::consts::ARCH {
             "aarch64" => "aarch64",
             _ => "x86_64",
         };
-        let rustup = pick_alive(&[
-            (
-                "tuna",
-                // TUNA 不托管 rustup-init.sh（404），探二进制路径
-                &format!("https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup/dist/{rustup_arch}-unknown-linux-gnu/rustup-init"),
-            ),
-            (
-                "ustc",
-                &format!("https://mirrors.ustc.edu.cn/rust-static/rustup/dist/{rustup_arch}-unknown-linux-gnu/rustup-init"),
-            ),
-        ])
-        .await;
-        let (dist_server, update_root) = if rustup == "ustc" {
-            (
-                "https://mirrors.ustc.edu.cn/rust-static",
-                "https://mirrors.ustc.edu.cn/rust-static/rustup",
-            )
-        } else {
-            (
-                "https://mirrors.tuna.tsinghua.edu.cn/rustup",
-                "https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup",
-            )
-        };
+        let rustup_probes: Vec<String> = cog_core::contract::transport::RUSTUP_CN_MIRRORS
+            .iter()
+            .map(|candidate| candidate.probe_url.replace("{arch}", rustup_arch))
+            .collect();
+        let rustup_candidates: Vec<(&str, &str)> = cog_core::contract::transport::RUSTUP_CN_MIRRORS
+            .iter()
+            .zip(rustup_probes.iter())
+            .map(|(candidate, probe)| (candidate.value, probe.as_str()))
+            .collect();
+        let rustup = pick_alive(&rustup_candidates).await;
+        let rustup_chosen = cog_core::contract::transport::RUSTUP_CN_MIRRORS
+            .iter()
+            .find(|candidate| candidate.value == rustup)
+            .unwrap_or(&cog_core::contract::transport::RUSTUP_CN_MIRRORS[0]);
+        let dist_server = rustup_chosen.value;
+        let update_root = rustup_chosen.aux;
         // crates 候选必须索引与文件都自托管：TUNA 稀疏索引的 dl 仍指向
         // static.crates.io，crate 文件直连国外会超时
-        let crates_sparse = pick_alive(&[
-            (
-                "https://rsproxy.cn/index/",
-                "https://rsproxy.cn/index/config.json",
-            ),
-            (
-                "https://mirrors.ustc.edu.cn/crates.io-index/",
-                "https://mirrors.ustc.edu.cn/crates.io-index/config.json",
-            ),
-        ])
-        .await;
-        let apt_host = pick_alive(&[
-            (
-                "mirrors.tuna.tsinghua.edu.cn",
-                "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/dists/noble/Release",
-            ),
-            (
-                "mirrors.ustc.edu.cn",
-                "https://mirrors.ustc.edu.cn/ubuntu/dists/noble/Release",
-            ),
-            (
-                "mirrors.aliyun.com",
-                "https://mirrors.aliyun.com/ubuntu/dists/noble/Release",
-            ),
-        ])
-        .await;
-        let npm_registry = pick_alive(&[
-            (
-                "https://registry.npmmirror.com",
-                "https://registry.npmmirror.com/react",
-            ),
-            (
-                "https://mirrors.cloud.tencent.com/npm",
-                "https://mirrors.cloud.tencent.com/npm/react",
-            ),
-            (
-                "https://repo.huaweicloud.com/repository/npm",
-                "https://repo.huaweicloud.com/repository/npm/react",
-            ),
-        ])
-        .await;
+        let crates_sparse =
+            download::pick_fastest(cog_core::contract::transport::CRATES_CN_MIRRORS).await;
+        let apt_host = download::pick_fastest(cog_core::contract::transport::APT_CN_MIRRORS).await;
+        let npm_candidates: Vec<(&str, &str)> = cog_core::contract::transport::NPM_CN_MIRRORS
+            .iter()
+            .map(|candidate| (candidate.value, candidate.probe_url))
+            .collect();
+        let npm_registry = pick_alive(&npm_candidates).await;
         build_args.extend([
             // TUNA/USTC 都不镜像按版本 channel，CN 模式工具链只能用 stable
             "--build-arg".into(),
