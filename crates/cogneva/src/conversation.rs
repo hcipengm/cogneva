@@ -4276,14 +4276,15 @@ fn dispatch_handler(
                     &delivers,
                 )
                 .await;
-                if let Some(triage_id) = triage_id.as_ref() {
-                    for task in &mut tasks {
-                        task.input["intent_id"] = serde_json::json!(triage_id);
-                    }
-                }
                 tokio::spawn(async move {
-                    if let Err(e) =
-                        cog_core::submit_to_graph(submitter.as_ref(), &goal_for_submit, tasks).await
+                    if let Err(e) = cog_core::submit_triaged_tasks_prepared(
+                        submitter.as_ref(),
+                        &goal_for_submit,
+                        tasks,
+                        triage_id.as_deref(),
+                        None,
+                    )
+                    .await
                     {
                         tracing::warn!(goal = %goal_for_warn, error = %e, "这批 items 没能交给编排器");
                     }
@@ -4295,14 +4296,14 @@ fn dispatch_handler(
                     "note": "已按给定的拆法直接建任务，没有走分解。要查进展用 list_tasks；goal_id 与 task_ids 照抄"
                 }));
             }
-            let mut row = cog_core::Task::goal_row(goal_id.clone(), &goal);
+            let row = cog_core::Task::goal_row(goal_id.clone(), &goal);
             // 分解是异步的（规划要几十秒），所以这一条不在工具调用里等：把目标号交
             // 回去，分解在后台跑，进展由台账回答。判退也是 Ok——成败读目标行本身。
             let id_for_submit = goal_id.clone();
             let submitter = orchestrator.clone();
             let goal_for_submit = goal.clone();
             let delivers = row.deliverable().as_str().to_string();
-            if let Some(triage_id) = ensure_owner_triage(
+            let triage_id = ensure_owner_triage(
                 &owner_triage,
                 events.as_ref(),
                 arrival.as_deref(),
@@ -4310,13 +4311,16 @@ fn dispatch_handler(
                 &id_for_submit,
                 &delivers,
             )
-            .await
-            {
-                row.input["intent_id"] = serde_json::json!(triage_id);
-            }
+            .await;
             tokio::spawn(async move {
-                if let Err(e) =
-                    cog_core::submit_to_graph(submitter.as_ref(), &goal_for_submit, vec![row]).await
+                if let Err(e) = cog_core::submit_triaged_tasks_prepared(
+                    submitter.as_ref(),
+                    &goal_for_submit,
+                    vec![row],
+                    triage_id.as_deref(),
+                    arrival.as_deref(),
+                )
+                .await
                 {
                     tracing::warn!(goal = %id_for_submit, error = %e, "目标没能交给编排器");
                 }

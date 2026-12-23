@@ -303,7 +303,12 @@ pub const READ_SURFACES: &[ReadSurface] = &[
     ReadSurface {
         function: "read",
         path: "crates/cog-reflection/src/landing_evidence.rs",
-        delegates: "tokio::process::Command::new(\"bash\")",
+        delegates: "run_gate(",
+    },
+    ReadSurface {
+        function: "read_exact_revision",
+        path: "crates/cog-reflection/src/landing_evidence.rs",
+        delegates: "run_gate(",
     },
     ReadSurface {
         function: "load",

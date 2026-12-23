@@ -3475,7 +3475,7 @@ fn landing_evidence_script_from(
 
 fn landing_evidence_script(workspaces: &crate::workspace::WorkspaceManager) -> std::path::PathBuf {
     landing_evidence_script_from(
-        std::env::var("COGNEVA_LANDING_EVIDENCE_SCRIPT").ok(),
+        std::env::var(cog_core::env::LANDING_EVIDENCE_SCRIPT).ok(),
         &workspaces.deployer_workspace(),
     )
 }
@@ -17746,7 +17746,7 @@ exit 0
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&landing, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        std::env::set_var("COGNEVA_LANDING_EVIDENCE_SCRIPT", &landing);
+        std::env::set_var(cog_core::env::LANDING_EVIDENCE_SCRIPT, &landing);
         MainlineDeployerConfig {
             enabled: true,
             poll_interval_secs: 60,

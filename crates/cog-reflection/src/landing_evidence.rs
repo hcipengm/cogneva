@@ -132,7 +132,7 @@ async fn run_gate(
         command
             .env_remove("COGNEVA_SELFHOSTED_CELLS")
             .env_remove("COGNEVA_VERIFY_LANDING_EVIDENCE")
-            .env_remove("COGNEVA_LANDING_EVIDENCE_SCRIPT");
+            .env_remove(cog_core::env::LANDING_EVIDENCE_SCRIPT);
     }
     let run = command.status();
     // wall: 等=CI 与两格 self-hosted 脚本跑完 / 等不到=900s 后按「未判」hold，不改已存状态 / 续跑=能，下一拍用同一 rev 重问
