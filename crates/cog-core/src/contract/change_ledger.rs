@@ -1367,6 +1367,15 @@ pub trait ChangeLedgerStore: Send + Sync {
     /// by what has been read about.
     async fn apply_measurement(&self, measurement: &ChangeMeasurement) -> SFResult<()>;
 
+    /// Current state and last measurement time of every task-keyed change-ledger
+    /// row, keyed by task_id. Used to skip re-projecting unchanged tasks without
+    /// one query per task; stores without task rows return an empty map.
+    async fn task_gap_projection_states(
+        &self,
+    ) -> SFResult<std::collections::HashMap<String, (ChangeState, Option<DateTime<Utc>>)>> {
+        Ok(std::collections::HashMap::new())
+    }
+
     /// The rows that are still outstanding, most urgent band first and, within
     /// a band, stalest measurement first.
     ///

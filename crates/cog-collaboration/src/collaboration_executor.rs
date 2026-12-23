@@ -8,7 +8,7 @@ use crate::{
         global_observable, ChangeYieldOutcome, BOUNDARY_NO_HARD_RULES, BOUNDARY_PASSED,
         BOUNDARY_VIOLATED,
     },
-    profile::{derive_task_profile, PgeMode, RouteDecision, RouteStage, TaskProfile},
+    profile::{PgeMode, RouteDecision, RouteStage},
     squad::{SquadConfig, SquadExecutor, SquadResult},
 };
 
@@ -652,8 +652,6 @@ impl CollaborationExecutor {
         // 预算由决定它的那一层花：调度器按失败原因给出 max_retries，并把每一次尝试
         // 的结局写进任务行。执行器只负责把这次活跑好——能跑就让它跑。
 
-        let profile = derive_task_profile(task);
-
         let goal = task
             .input
             .get("goal")
@@ -736,8 +734,6 @@ impl CollaborationExecutor {
                     goal: goal.clone(),
                     context: Self::goal_context(task),
                     pge_mode: crate::profile::PgeMode::PlanOnly,
-                    max_retries: task.max_retries,
-                    profile: Some(profile),
                     boundary_config: self.boundary_config.clone(),
                     is_self_evolution: false,
                     deliverable: task.deliverable_declaration(),
@@ -799,12 +795,7 @@ impl CollaborationExecutor {
     }
 
     /// 所有原子任务走同一条 PGE 执行图，旧的拓扑提示不再改变路由。
-    pub async fn team_of(
-        &self,
-        task: &Task,
-        _goal: &str,
-        _profile: &TaskProfile,
-    ) -> SFResult<RouteDecision> {
+    pub async fn team_of(&self, task: &Task, _goal: &str) -> SFResult<RouteDecision> {
         let decision = RouteDecision {
             mode: PgeMode::Pipeline,
             stage: RouteStage::SingleGraph,
@@ -813,7 +804,6 @@ impl CollaborationExecutor {
                 task.id
             ),
         };
-        global_observable().record_route_decision(decision.stage.as_str(), decision.mode.as_str());
         Ok(decision)
     }
 
@@ -825,8 +815,6 @@ impl CollaborationExecutor {
         // 预算由调度器按失败原因花（见 [`Self::execute_decomposition`] 上那段说明）：
         // 执行器不再拿任务行上的平铺配额替它判死。预算耗尽时调度器本来就不会再投递
         // 这件活——真正到达这里的任务，就是该跑的那一次。
-
-        let profile = derive_task_profile(task);
 
         let goal = task
             .input
@@ -840,7 +828,7 @@ impl CollaborationExecutor {
         // The decision is counted by the selector itself; the stage is logged
         // here as well so a reader of this line can see which rule decided
         // without going to the metric plane.
-        let decision = self.team_of(task, &goal, &profile).await?;
+        let decision = self.team_of(task, &goal).await?;
         let pge_mode = decision.mode;
         let reason = &decision.reason;
 
@@ -945,8 +933,6 @@ impl CollaborationExecutor {
                     goal: goal.clone(),
                     context,
                     pge_mode,
-                    max_retries: task.max_retries,
-                    profile: Some(profile),
                     boundary_config: self.boundary_config.clone(),
                     is_self_evolution,
                     deliverable: task.deliverable_declaration(),
@@ -1598,9 +1584,9 @@ impl CollaborationExecutor {
         None
     }
 
-    /// Map the two completion passes' design-document citations into the
-    /// top-level evidence shape the storage completion gate expects. Missing
-    /// or mismatched citations leave the field absent so completion is refused.
+    /// Map the completion verdict's design-document citations into the
+    /// top-level evidence shape. Missing or mismatched citations leave the
+    /// field absent so stale evidence is never attached.
     fn design_doc_evidence(
         task: &Task,
         execution_output: &serde_json::Value,
@@ -1633,10 +1619,6 @@ impl CollaborationExecutor {
         } else {
             Vec::new()
         };
-        let verifier = details["verifier_verdicts"]
-            .as_array()
-            .map(|items| refs_in(items))
-            .unwrap_or_default();
         let covers = |cited: &[cog_core::DesignDocRef]| {
             task.design_docs.iter().all(|wanted| {
                 cited.iter().any(|c| {
@@ -1649,10 +1631,7 @@ impl CollaborationExecutor {
         if !covers(&verdict) {
             return None;
         }
-        Some(serde_json::json!({
-            "verdict": verdict,
-            "verifier": verifier,
-        }))
+        Some(serde_json::json!({ "verdict": verdict }))
     }
 
     fn extract_execution_result(squad_result: &crate::squad::SquadResult) -> serde_json::Value {
@@ -3953,15 +3932,14 @@ mod employee_dispatch_tests {
     /// 能跑完，只是按了一个没让他做的决定组队。
     #[tokio::test]
     async fn the_claimants_choice_of_team_outranks_what_the_task_measures() {
-        use crate::profile::{derive_task_profile, PgeMode, RouteStage};
+        use crate::profile::{PgeMode, RouteStage};
 
         let executor = CollaborationExecutor::new();
         let goal = "fix the wording in `docs/quickstart.md`";
         let mut task = work_item("work-1", serde_json::json!({ "goal": goal }));
-        let profile = derive_task_profile(&task);
         task.input[INPUT_TEAM] = serde_json::json!("roundtable");
         let decision = executor
-            .team_of(&task, goal, &profile)
+            .team_of(&task, goal)
             .await
             .expect("single graph has no topology choice to reject");
         assert_eq!(decision.mode, PgeMode::Pipeline);
@@ -3971,14 +3949,13 @@ mod employee_dispatch_tests {
     /// 行上写没写拓扑都走同一条图。
     #[tokio::test]
     async fn a_row_that_declares_no_team_runs_on_the_single_graph() {
-        use crate::profile::{derive_task_profile, PgeMode, RouteStage};
+        use crate::profile::{PgeMode, RouteStage};
 
         let executor = CollaborationExecutor::new();
         let goal = "fix the wording in `docs/quickstart.md`";
         let task = work_item("work-1", serde_json::json!({ "goal": goal }));
-        let profile = derive_task_profile(&task);
         let decision = executor
-            .team_of(&task, goal, &profile)
+            .team_of(&task, goal)
             .await
             .expect("没有声明不是错误");
         assert_eq!(decision.mode, PgeMode::Pipeline);
@@ -3988,15 +3965,14 @@ mod employee_dispatch_tests {
     /// 旧任务行上的拓扑名不再改变执行图。
     #[tokio::test]
     async fn a_legacy_team_name_does_not_switch_the_graph() {
-        use crate::profile::{derive_task_profile, PgeMode, RouteStage};
+        use crate::profile::{PgeMode, RouteStage};
 
         let executor = CollaborationExecutor::new();
         let goal = "fix the wording in `docs/quickstart.md`";
         let mut task = work_item("work-1", serde_json::json!({ "goal": goal }));
         task.input[INPUT_TEAM] = serde_json::json!("debate");
-        let profile = derive_task_profile(&task);
         let decision = executor
-            .team_of(&task, goal, &profile)
+            .team_of(&task, goal)
             .await
             .expect("single graph ignores the old team hint");
         assert_eq!(decision.mode, PgeMode::Pipeline);
