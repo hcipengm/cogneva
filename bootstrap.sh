@@ -283,6 +283,27 @@ pick_cn_docker_mirror() {
     echo "docker.m.daocloud.io"
 }
 
+# 元启动对"这台机器的网络环境 + 如何下载"的唯一定义：探测环境分支，
+# 国内环境按实测下载吞吐选定镜像，输出 buildah 构建参数（每行 KEY=VALUE；
+# 开放网络不输出任何行）。站点镜像构建与 Rust 引导器都调用这一个函数。
+meta_bootstrap_build_mirror_args() {
+    detect_restricted_net >&2
+    [ "$CN_MIRROR" = "1" ] || return 0
+    echo "RUST_TOOLCHAIN=stable"
+    rustup_pair="$(pick_cn_rustup_mirror)"
+    echo "RUSTUP_DIST_SERVER=${rustup_pair%% *}"
+    echo "RUSTUP_UPDATE_ROOT=${rustup_pair#* }"
+    echo "CARGO_REGISTRY_SPARSE=$(pick_cn_crates_mirror)"
+    apt_base="$(pick_cn_apt_mirror 2>/dev/null || true)"
+    case "$apt_base" in
+        https://*|http://*)
+            host="${apt_base#*://}"
+            host="${host%%/*}"
+            echo "APT_MIRROR_HOST=$host" ;;
+    esac
+    echo "NPM_REGISTRY=$(pick_cn_npm_mirror)"
+}
+
 # 部署密钥路径；不存在就说明 SSH 通道结构上不可用（判据与网关/引导器同款）。
 git_ssh_key() {
     key="${COGNEVA_GIT_SSH_KEY:-$DEFAULT_HOME/.ssh/id_ed25519}"

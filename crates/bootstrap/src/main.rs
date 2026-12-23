@@ -116,7 +116,7 @@ fn materialize_assets() -> Result<PathBuf> {
 use anyhow::{bail, Context, Result};
 use cog_core::claim_footprint::quantity_bytes;
 use cogneva_bootstrap::{admitter, cli, discovery, Distro};
-use download::{curl_to_file, curl_to_string, pick_alive, probe as probe_alive, LARGE, MANDATORY};
+use download::{curl_to_file, curl_to_string, probe as probe_alive, LARGE, MANDATORY};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tracing::{info, warn};
@@ -3573,6 +3573,44 @@ async fn ensure_source_tree() -> Result<PathBuf> {
     bail!("无法获取镜像构建源码树（本地 bare 仓库与上游克隆均失败）");
 }
 
+/// 环境探测与“如何下载”只在元启动实现一次：把 bootstrap.sh 嵌进二进制，
+/// 以 function-only 模式调用 meta_bootstrap_build_mirror_args 取构建参数，
+/// 不在 Rust 侧另留一份镜像候选表。
+async fn meta_bootstrap_mirror_build_args() -> Result<Vec<String>> {
+    const BOOTSTRAP_SH: &str = include_str!("../../../bootstrap.sh");
+    let dir = std::env::temp_dir().join(format!("cogneva-bootstrap-sh-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let script = dir.join("bootstrap.sh");
+    std::fs::write(&script, BOOTSTRAP_SH)?;
+    let output = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$1\" >/dev/null 2>&1; meta_bootstrap_build_mirror_args")
+        .arg("sh")
+        .arg(&script)
+        .output()
+        .await
+        .context("无法执行内嵌 bootstrap.sh 的 meta_bootstrap_build_mirror_args")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    if !output.status.success() {
+        bail!(
+            "meta_bootstrap_build_mirror_args 失败（退出码 {:?}）: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut args = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        args.push("--build-arg".to_string());
+        args.push(line.to_string());
+    }
+    Ok(args)
+}
+
 /// 从源码 buildah 构建镜像到本机存储（首次需 1-3 小时）。
 /// Build arg forwarded to the shared cargo-budget wrapper; kept once so the
 /// shell command and the argument list cannot drift.
@@ -3626,96 +3664,7 @@ async fn build_image_locally(image: &str) -> Result<()> {
         format!("VERSION_ID={version_id}"),
     ];
     if cn_mirror() {
-        // 各环节多候选探活选择，单站故障自动换站
-        let rustup_arch = match std::env::consts::ARCH {
-            "aarch64" => "aarch64",
-            _ => "x86_64",
-        };
-        let rustup = pick_alive(&[
-            (
-                "tuna",
-                // TUNA 不托管 rustup-init.sh（404），探二进制路径
-                &format!("https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup/dist/{rustup_arch}-unknown-linux-gnu/rustup-init"),
-            ),
-            (
-                "ustc",
-                &format!("https://mirrors.ustc.edu.cn/rust-static/rustup/dist/{rustup_arch}-unknown-linux-gnu/rustup-init"),
-            ),
-        ])
-        .await;
-        let (dist_server, update_root) = if rustup == "ustc" {
-            (
-                "https://mirrors.ustc.edu.cn/rust-static",
-                "https://mirrors.ustc.edu.cn/rust-static/rustup",
-            )
-        } else {
-            (
-                "https://mirrors.tuna.tsinghua.edu.cn/rustup",
-                "https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup",
-            )
-        };
-        // crates 候选必须索引与文件都自托管：TUNA 稀疏索引的 dl 仍指向
-        // static.crates.io，crate 文件直连国外会超时。按真实 crate 文件下载吞吐选。
-        let crates_sparse = download::pick_fastest(&[
-            (
-                "https://rsproxy.cn/index/",
-                "https://rsproxy.cn/api/v1/crates/itoa/1.0.15/download",
-            ),
-            (
-                "https://mirrors.ustc.edu.cn/crates.io-index/",
-                "https://mirrors.ustc.edu.cn/crates.io/api/v1/crates/itoa/1.0.15/download",
-            ),
-        ])
-        .await;
-        let apt_host = download::pick_fastest(&[
-            (
-                "mirrors.tuna.tsinghua.edu.cn",
-                "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/dists/noble/Release",
-            ),
-            (
-                "mirrors.ustc.edu.cn",
-                "https://mirrors.ustc.edu.cn/ubuntu/dists/noble/Release",
-            ),
-            (
-                "mirrors.aliyun.com",
-                "https://mirrors.aliyun.com/ubuntu/dists/noble/Release",
-            ),
-            (
-                "mirrors.huaweicloud.com",
-                "https://mirrors.huaweicloud.com/ubuntu/dists/noble/Release",
-            ),
-        ])
-        .await;
-        let npm_registry = pick_alive(&[
-            (
-                "https://registry.npmmirror.com",
-                "https://registry.npmmirror.com/react",
-            ),
-            (
-                "https://mirrors.cloud.tencent.com/npm",
-                "https://mirrors.cloud.tencent.com/npm/react",
-            ),
-            (
-                "https://repo.huaweicloud.com/repository/npm",
-                "https://repo.huaweicloud.com/repository/npm/react",
-            ),
-        ])
-        .await;
-        build_args.extend([
-            // TUNA/USTC 都不镜像按版本 channel，CN 模式工具链只能用 stable
-            "--build-arg".into(),
-            "RUST_TOOLCHAIN=stable".into(),
-            "--build-arg".into(),
-            format!("RUSTUP_DIST_SERVER={dist_server}"),
-            "--build-arg".into(),
-            format!("RUSTUP_UPDATE_ROOT={update_root}"),
-            "--build-arg".into(),
-            format!("CARGO_REGISTRY_SPARSE={crates_sparse}"),
-            "--build-arg".into(),
-            format!("APT_MIRROR_HOST={apt_host}"),
-            "--build-arg".into(),
-            format!("NPM_REGISTRY={npm_registry}"),
-        ]);
+        build_args.extend(meta_bootstrap_mirror_build_args().await?);
     }
     // Cargo parallelism and peak calibration are owned by the shared
     // cog-core wrapper; both bootstrap and the site build Job execute the same

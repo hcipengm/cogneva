@@ -15,7 +15,6 @@ use anyhow::{bail, Context, Result};
 use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
-use tracing::warn;
 
 /// 一组下载的判据。`stall` 是**多久没有新字节**才判下载停住，不是总时长：
 /// 一条慢但一直有字节的线路不该被杀，能被看见的停只有一种——字节不再来。
@@ -167,51 +166,6 @@ pub async fn http_ok_with_accept(
     {
         Ok(response) => response.status().is_success(),
         Err(_) => false,
-    }
-}
-
-/// 探活候选表，返回第一个可达项的值；全不可达回退第一项并告警。
-/// 表项为（选用值，探活 URL）。
-pub async fn pick_alive(candidates: &[(&str, &str)]) -> String {
-    for (value, probe_url) in candidates {
-        if probe(probe_url, PROBE).await {
-            return (*value).to_string();
-        }
-        warn!("镜像不可达，换下一个: {probe_url}");
-    }
-    candidates[0].0.to_string()
-}
-
-/// 按实测下载吞吐从 "（选用值，小文件下载 URL）" 候选中选最快；全测不到回退
-/// 第一项（国内环境默认国内镜像，不回落国外源）。
-pub async fn pick_fastest(candidates: &[(&str, &str)]) -> String {
-    let mut best: Option<(f64, &str)> = None;
-    for (value, sample_url) in candidates {
-        let Some(client) = client(PROBE, false) else {
-            break;
-        };
-        let started = std::time::Instant::now();
-        let Ok(response) = client.get(*sample_url).send().await else {
-            warn!("镜像测速失败，跳过: {sample_url}");
-            continue;
-        };
-        if !response.status().is_success() {
-            warn!("镜像测速非 2xx，跳过: {sample_url}");
-            continue;
-        }
-        let Ok(bytes) = response.bytes().await else {
-            continue;
-        };
-        let elapsed = started.elapsed().as_secs_f64().max(0.001);
-        let bps = bytes.len() as f64 / elapsed;
-        warn!("镜像 {value} 测速 {bps:.0} B/s");
-        if best.map_or(true, |(prior, _)| bps > prior) {
-            best = Some((bps, value));
-        }
-    }
-    match best {
-        Some((_, value)) => value.to_string(),
-        None => candidates[0].0.to_string(),
     }
 }
 
