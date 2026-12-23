@@ -100,8 +100,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cell_root="${root}"
 rev_tree=""
 if [ -z "${COGNEVA_SELFHOSTED_CELLS:-}" ] \
-    && git -C "${root}" rev-parse --verify --quiet "${rev}^{commit}" >/dev/null 2>&1 \
-    && [ "$(git -C "${root}" rev-parse HEAD 2>/dev/null || true)" != "${rev}" ]; then
+    && git -C "${root}" rev-parse --verify --quiet "${rev}^{commit}" >/dev/null 2>&1; then
     rev_tree="$(mktemp -d)"
     if git -C "${root}" worktree add --detach --quiet "${rev_tree}" "${rev}" >/dev/null 2>&1; then
         cell_root="${rev_tree}"
