@@ -104,6 +104,29 @@ pub fn extract_gitee_pull_request_number(
     }
 }
 
+/// From a GitHub Pull Request / review / PR comment hook, extract the PR number.
+pub fn extract_pull_request_number(
+    event: &str,
+    action: &str,
+    payload: &serde_json::Value,
+) -> Option<u64> {
+    match (event, action) {
+        ("pull_request", "opened" | "edited" | "reopened" | "synchronize") => {
+            payload["pull_request"]["number"].as_u64()
+        }
+        ("pull_request_review", "submitted" | "edited" | "dismissed") => {
+            payload["pull_request"]["number"].as_u64()
+        }
+        ("pull_request_review_comment", "created" | "edited") => {
+            payload["pull_request"]["number"].as_u64()
+        }
+        ("issue_comment", "created") if payload["issue"]["pull_request"].is_object() => {
+            payload["issue"]["number"].as_u64()
+        }
+        _ => None,
+    }
+}
+
 /// 从 workflow_run completed 事件提取 CI 失败信息（conclusion=failure）。
 pub fn extract_ci_failure(
     event: &str,
@@ -154,9 +177,18 @@ async fn dispatch_platform_event(
     };
     let action = payload["action"].as_str().unwrap_or_default().to_string();
 
-    let issue_number = match platform {
-        PlatformKind::Github => extract_issue_number(event, &action, &payload),
-        PlatformKind::Gitee => extract_gitee_issue_number(event, &action, &payload),
+    // A GitHub issue_comment on a pull request carries both keys; route it to
+    // the PR handler rather than treating the PR number as an issue number.
+    let is_github_pr_comment = matches!(platform, PlatformKind::Github)
+        && event == "issue_comment"
+        && payload["issue"]["pull_request"].is_object();
+    let issue_number = if is_github_pr_comment {
+        None
+    } else {
+        match platform {
+            PlatformKind::Github => extract_issue_number(event, &action, &payload),
+            PlatformKind::Gitee => extract_gitee_issue_number(event, &action, &payload),
+        }
     };
     if let Some(issue_number) = issue_number {
         let mut loop_ = discovery_loop.lock().await;
@@ -182,23 +214,26 @@ async fn dispatch_platform_event(
         };
     }
 
-    if matches!(platform, PlatformKind::Gitee) {
-        if let Some(pr_number) = extract_gitee_pull_request_number(event, &action, &payload) {
-            let mut loop_ = discovery_loop.lock().await;
-            if loop_.is_self_comment_event(true, event, &action, &payload) {
-                tracing::info!(pr = pr_number, "忽略机器人自发评论事件");
-                return (StatusCode::OK, "self event ignored").into_response();
-            }
-            tracing::info!(pr = pr_number, event = %event, action = %action, "Webhook 事件驱动 PR 处理");
-            return match loop_.process_pull_request_event(pr_number).await {
-                Ok(true) => (StatusCode::OK, "processed").into_response(),
-                Ok(false) => (StatusCode::OK, "pull request not found").into_response(),
-                Err(e) => {
-                    tracing::warn!(pr = pr_number, error = %e, "Webhook PR 事件处理失败");
-                    (StatusCode::INTERNAL_SERVER_ERROR, "processing failed").into_response()
-                }
-            };
+    let pull_request_number = match platform {
+        PlatformKind::Github => extract_pull_request_number(event, &action, &payload),
+        PlatformKind::Gitee => extract_gitee_pull_request_number(event, &action, &payload),
+    };
+    if let Some(pr_number) = pull_request_number {
+        let is_gitee = matches!(platform, PlatformKind::Gitee);
+        let mut loop_ = discovery_loop.lock().await;
+        if loop_.is_self_comment_event(is_gitee, event, &action, &payload) {
+            tracing::info!(pr = pr_number, "忽略机器人自发评论事件");
+            return (StatusCode::OK, "self event ignored").into_response();
         }
+        tracing::info!(pr = pr_number, event = %event, action = %action, "Webhook 事件驱动 PR 处理");
+        return match loop_.process_pull_request_event(pr_number).await {
+            Ok(true) => (StatusCode::OK, "processed").into_response(),
+            Ok(false) => (StatusCode::OK, "pull request not found").into_response(),
+            Err(e) => {
+                tracing::warn!(pr = pr_number, error = %e, "Webhook PR 事件处理失败");
+                (StatusCode::INTERNAL_SERVER_ERROR, "processing failed").into_response()
+            }
+        };
     }
 
     if matches!(platform, PlatformKind::Github) {
@@ -402,6 +437,36 @@ mod tests {
             Some(7)
         );
         assert_eq!(extract_issue_number("push", "created", &comment), None);
+    }
+
+    #[test]
+    fn github_pull_request_extraction_covers_pr_and_pr_comments() {
+        let pr = serde_json::json!({"action": "opened", "pull_request": {"number": 42}});
+        assert_eq!(
+            extract_pull_request_number("pull_request", "opened", &pr),
+            Some(42)
+        );
+        assert_eq!(
+            extract_pull_request_number("pull_request", "closed", &pr),
+            None
+        );
+        let review = serde_json::json!({"pull_request": {"number": 42}});
+        assert_eq!(
+            extract_pull_request_number("pull_request_review", "submitted", &review),
+            Some(42)
+        );
+        let note = serde_json::json!({
+            "issue": {"number": 42, "pull_request": {"url": "x"}}
+        });
+        assert_eq!(
+            extract_pull_request_number("issue_comment", "created", &note),
+            Some(42)
+        );
+        let issue_note = serde_json::json!({"issue": {"number": 7}});
+        assert_eq!(
+            extract_pull_request_number("issue_comment", "created", &issue_note),
+            None
+        );
     }
 
     #[test]

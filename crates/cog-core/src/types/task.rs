@@ -1362,6 +1362,15 @@ impl Task {
         self
     }
 
+    /// Whether criterion review refused this task's cells and kept it out of
+    /// the batch. The reason stays on the task; it is not cancelled because the
+    /// work itself is still owed.
+    pub fn is_blocked_out_of_batch(&self) -> bool {
+        self.input
+            .get("criterion_review_refused")
+            .is_some_and(|value| !value.is_null())
+    }
+
     /// 这条任务自动声明的可观察面；没有声明时是空列表。
     pub fn observable_surfaces(
         &self,

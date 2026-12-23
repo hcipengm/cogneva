@@ -113,7 +113,23 @@ pub fn is_stop_the_line(task: &Task) -> bool {
 /// submission path that accepted such a row -- and dropped the criterion its
 /// caller had stated -- is how two live rows sat here for a day.
 pub fn is_dispatchable_work(task: &Task) -> bool {
-    task.is_executable && !is_face_duty(task) && states_what_done_means(task)
+    task.is_executable
+        && !is_face_duty(task)
+        && states_what_done_means(task)
+        && !is_waiting_for_design_doc_projection(task)
+        && !task.is_blocked_out_of_batch()
+}
+
+/// Whether the row is waiting for its design-doc draft to be committed and
+/// projected into the object store.
+///
+/// The row is held out of dispatch and out of claims while the wait reason is
+/// set: the planner's draft is not a verified citation until the host-side
+/// writer commits it and the projector records the projected revision, and a
+/// task that binds unprojected bytes would cite nothing. The wait is cleared
+/// by the task door when the projection lands, not by a timer.
+pub fn is_waiting_for_design_doc_projection(task: &Task) -> bool {
+    task.input.get("wait_reason").and_then(|v| v.as_str()) == Some("awaiting_design_doc_projection")
 }
 
 /// Whether the dispatcher is leaving this row alone for want of a criterion.
@@ -166,6 +182,10 @@ pub enum ClaimRefusal {
     NoBodyToRun,
     /// 这条行没说怎么算做完。接走它只会让一件谁也关不掉的行看起来有人在干。
     NoCriterion,
+    /// 这条行在等终态设计文档回写投影完成，投影前不进入编辑。
+    WaitingForDesignDocProjection,
+    /// 这条行的三格被终态校验挡在批外，修正前不进入编辑。
+    CriterionReviewRefused,
 }
 
 impl ClaimRefusal {
@@ -178,6 +198,8 @@ impl ClaimRefusal {
             ClaimRefusal::NamesAnotherOwner(_) => "names_another_owner",
             ClaimRefusal::NoBodyToRun => "no_body_to_run",
             ClaimRefusal::NoCriterion => "no_criterion",
+            ClaimRefusal::WaitingForDesignDocProjection => "waiting_for_design_doc_projection",
+            ClaimRefusal::CriterionReviewRefused => "criterion_review_refused",
         }
     }
 }
@@ -231,6 +253,12 @@ pub fn approve_claim_for(
     }
     if !states_what_done_means(task) {
         return Err(ClaimRefusal::NoCriterion);
+    }
+    if is_waiting_for_design_doc_projection(task) {
+        return Err(ClaimRefusal::WaitingForDesignDocProjection);
+    }
+    if task.is_blocked_out_of_batch() {
+        return Err(ClaimRefusal::CriterionReviewRefused);
     }
     match task.status {
         cog_core::TaskStatus::Pending | cog_core::TaskStatus::Scheduled => {}
@@ -1353,6 +1381,46 @@ mod tests {
 
         row.add_how_it_ends("账上同一身份的账行落到 landed");
         assert!(states_what_done_means(&row));
+        assert!(is_dispatchable_work(&row));
+
+        row.input["wait_reason"] = serde_json::json!("awaiting_design_doc_projection");
+        assert!(is_waiting_for_design_doc_projection(&row));
+        assert!(
+            !is_dispatchable_work(&row),
+            "等待设计文档投影的活不进入编辑"
+        );
+        assert_eq!(
+            approve_claim(
+                &row,
+                "E0412",
+                chrono::Duration::minutes(5),
+                chrono::Utc::now()
+            ),
+            Err(ClaimRefusal::WaitingForDesignDocProjection)
+        );
+        row.input.as_object_mut().unwrap().remove("wait_reason");
+        assert!(is_dispatchable_work(&row));
+
+        row.input["criterion_review_refused"] =
+            serde_json::json!({"reason": "terminal does not hold up"});
+        assert!(row.is_blocked_out_of_batch());
+        assert!(
+            !is_dispatchable_work(&row),
+            "被终态校验挡在批外的活不进入编辑"
+        );
+        assert_eq!(
+            approve_claim(
+                &row,
+                "E0412",
+                chrono::Duration::minutes(5),
+                chrono::Utc::now()
+            ),
+            Err(ClaimRefusal::CriterionReviewRefused)
+        );
+        row.input
+            .as_object_mut()
+            .unwrap()
+            .remove("criterion_review_refused");
         assert!(is_dispatchable_work(&row));
     }
 

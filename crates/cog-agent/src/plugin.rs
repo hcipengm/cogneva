@@ -534,6 +534,7 @@ impl cog_core::SystemPlugin for AgentPlugin {
                 sandbox_backend: Some(sandbox_backend.clone()),
                 message_events: ctx.consume_service::<dyn cog_core::EventStore>(),
                 intent_events: ctx.consume_service::<dyn cog_core::EventStore>(),
+                object_backend: ctx.consume_service::<dyn cog_core::ObjectBackend>(),
             },
         );
         info!(

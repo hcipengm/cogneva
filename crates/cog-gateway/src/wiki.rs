@@ -431,6 +431,10 @@ async fn mark_task_waiting(
                 "proposed_sha256": fact.proposed_sha256,
             }),
         );
+        obj.insert(
+            "wait_started_at".into(),
+            serde_json::json!(chrono::Utc::now().to_rfc3339()),
+        );
     }
     if let Err(e) = state.orchestrator.replace_task(task).await {
         tracing::warn!(task_id, error = %e, "could not mark task awaiting design-doc projection");

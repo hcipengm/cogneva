@@ -264,6 +264,46 @@ fn completion_review_is_a_work_verdict(result: &PgePipelineResult) -> bool {
     result.terminal_reason.is_none()
 }
 
+/// The edited world after a failed completion review. The reviewer's reason is
+/// the new gap, so the `now` cell must stop repeating the pre-edit world: it
+/// names the artifacts and changed paths the attempt actually produced, and
+/// falls back to the prior reading only when there is no evidence to read.
+fn edited_world_now(result: &PgePipelineResult, fallback_now: &str) -> String {
+    let mut observed: Vec<String> = Vec::new();
+    for artifact in &result.final_generation.artifacts {
+        if artifact.content.trim().is_empty() {
+            continue;
+        }
+        if artifact.is_change() {
+            let canonical = cog_core::contract::observable_surface::normalized_diff_canonical(
+                &artifact.content,
+            );
+            let paths: Vec<&str> = canonical
+                .lines()
+                .filter(|line| {
+                    !line.starts_with('+') && !line.starts_with('-') && !line.trim().is_empty()
+                })
+                .collect();
+            if paths.is_empty() {
+                observed.push(format!("已产出变更 {}", artifact.name));
+            } else {
+                observed.push(format!("已改路径 {}", paths.join(", ")));
+            }
+        } else {
+            observed.push(format!(
+                "已产出 {} ({})",
+                artifact.name, artifact.artifact_type
+            ));
+        }
+    }
+    if observed.is_empty() {
+        return fallback_now.to_string();
+    }
+    observed.sort();
+    observed.dedup();
+    format!("编辑后的世界：{}", observed.join("；"))
+}
+
 fn task_change_measurement(
     task_id: &str,
     gap: &str,
@@ -1004,6 +1044,11 @@ impl RalphLoop {
         // 一个请求的两轮在请求内部就不一样了，上游缓存连那截从不变的部分也
         // 存不住。请求与尝试分开，两半才各自成立。
         let request = context.clone();
+        let planned_design_docs: Vec<cog_core::DesignDocRef> = request
+            .get("design_docs")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
 
         // **计划只做一次**：循环里的两拍是「生成」与「判定」。每轮重跑 planner
         // 会让终态每轮被重写，判词追着一个移动的目标——那样永远收敛不了，而且
@@ -1072,6 +1117,7 @@ impl RalphLoop {
                         plan.definition.as_deref(),
                         &surfaces,
                         &surface_registry,
+                        &planned_design_docs,
                     )
                     .await;
                 if findings.iter().any(|f| !f.ok) {
@@ -1112,6 +1158,7 @@ impl RalphLoop {
                             revised.definition.as_deref(),
                             &revised_surfaces,
                             &surface_registry,
+                            &planned_design_docs,
                         )
                         .await;
                     if findings.iter().any(|f| !f.ok) {
@@ -1610,7 +1657,7 @@ impl RalphLoop {
             } else {
                 feedback.to_string()
             };
-            (task.now.clone(), gap)
+            (edited_world_now(result, &task.now), gap)
         };
         if let Err(e) = backend
             .record_edit_completion(
@@ -1625,7 +1672,30 @@ impl RalphLoop {
             .await
         {
             tracing::warn!(task_id, error = %e, "completion review write failed");
-        } else if let Some(ledger) = self.change_ledger.as_ref() {
+            return;
+        }
+        if let Ok(Some(mut fresh)) = backend.dag_get_task(&self.workspace_id, task_id).await {
+            let had_marker = fresh
+                .input
+                .as_object()
+                .is_some_and(|object| object.contains_key("baseline_changed_paths"));
+            if had_marker {
+                if let Some(object) = fresh.input.as_object_mut() {
+                    object.remove("baseline_changed_paths");
+                }
+                if let Err(e) = backend
+                    .dag_set_task(&self.workspace_id, task_id, &fresh)
+                    .await
+                {
+                    tracing::warn!(
+                        task_id,
+                        error = %e,
+                        "completion review: could not clear the baseline move marker"
+                    );
+                }
+            }
+        }
+        if let Some(ledger) = self.change_ledger.as_ref() {
             let measurement = task_change_measurement(task_id, &gap, passed);
             if let Err(e) = ledger.apply_measurement(&measurement).await {
                 tracing::warn!(task_id, error = %e, "task change ledger projection failed");
@@ -4186,6 +4256,16 @@ mod tests {
             Ok(self.task.lock().unwrap().clone())
         }
 
+        async fn dag_set_task(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+            task: &cog_core::Task,
+        ) -> cog_core::SFResult<()> {
+            self.task.lock().unwrap().replace(task.clone());
+            Ok(())
+        }
+
         async fn record_edit_completion(
             &self,
             _workspace_id: &str,
@@ -4241,6 +4321,7 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
+                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput::none(),
             final_evaluation: EvaluationResult {
@@ -4297,6 +4378,7 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
+                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput::none(),
             final_evaluation: EvaluationResult {
@@ -4339,6 +4421,7 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
+                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: serde_json::json!("done"),
@@ -4370,6 +4453,64 @@ mod tests {
             terminal_sha256("the world holds the change")
         );
         assert_eq!(actor, "ralph:task-completion");
+    }
+
+    #[tokio::test]
+    async fn a_failed_completion_review_moves_now_to_the_edited_world() {
+        let backend = Arc::new(BoardMockBackend::new());
+        let mut task = Task::new(
+            "task-failed-review",
+            TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({"goal": "finish the work"}),
+        );
+        task.terminal = "the world holds the change".into();
+        task.now = "the world does not hold it yet".into();
+        task.gap = "the change is missing".into();
+        backend.task.lock().unwrap().replace(task);
+        let loop_ = RalphLoop::new()
+            .with_task("task-failed-review")
+            .with_history_store("task-failed-review".into(), backend.clone());
+        let result = PgePipelineResult {
+            attempts: 1,
+            passed: false,
+            final_plan: PlannerOutput {
+                summary: "plan".into(),
+                plan: serde_json::json!({}),
+                sub_tasks: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                targets: Vec::new(),
+                items: Vec::new(),
+                definition: None,
+                design_doc_draft: None,
+            },
+            final_generation: crate::squad::pge::types::GeneratorOutput {
+                content: serde_json::json!("partial"),
+                artifacts: vec![crate::squad::pge::types::Artifact {
+                    name: "changes.diff".into(),
+                    artifact_type: "change".into(),
+                    content: "diff --git a/crates/x/src/lib.rs b/crates/x/src/lib.rs\n--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n".into(),
+                }],
+            },
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: "crates/y still misses the wiring".into(),
+                score: Some(50),
+                criteria: Vec::new(),
+                details: None,
+            },
+            history: Vec::new(),
+            terminal_reason: None,
+        };
+        loop_.record_completion_review(&result, false).await;
+        let writes = backend.completions.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        let (_, now, gap, ok, _, _) = &writes[0];
+        assert!(!*ok);
+        assert!(
+            now.contains("crates/x/src/lib.rs") && !now.contains("does not hold it yet"),
+            "now must describe the edited world, got {now:?}"
+        );
+        assert_eq!(gap, "crates/y still misses the wiring");
     }
 
     fn fail_evaluator() -> MockAgent {

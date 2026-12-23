@@ -81,6 +81,7 @@ fn readings_missing(items: &[cog_core::contract::task_cells::TaskCells]) -> bool
 fn built_in_plan_contract() -> serde_json::Value {
     let mut contract = serde_json::json!({
         "definitions": cell_definitions(),
+        "design_docs_reading": "When design_docs is present, call read_design_doc for each cited doc_path and write the cells from the cited document revision.",
         "summary": "string: one-sentence summary of the plan",
         "plan": {"approach": "string: one paragraph of prose — how this will be done, in the words of this piece of work; do not list steps"},
         "sub_tasks": [{  // 可选：只有这件活必须拆给执行者时才写；这不是步骤表
@@ -110,7 +111,13 @@ fn built_in_plan_contract() -> serde_json::Value {
             "reason": "string: why this decision was made",
             "delivers": "string: plan|change|judgement|answer|work_product|unstated when decision is task",
             "task_id": "string: the task id this intent is handled by when decision is task; empty for talk"
-        }]
+        }],
+        "design_doc_draft": {
+            "doc_path": "string: optional repository-relative path under internal-docs/ or specs/ when the terminal is hard to state in one sentence",
+            "content": "string: full terminal design document draft written in this same call; the cells above are written from this draft",
+            "base_rev": "string: baseline revision the draft was written against; empty for a new document",
+            "base_sha256": "string: sha256 of the baseline bytes; empty for a new document"
+        }
     });
     contract["sub_tasks"][0]["input"]
         [cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = serde_json::json!([{
@@ -745,6 +752,7 @@ impl PlannerActor {
                     acceptance_criteria: Vec::new(),
                     targets: Vec::new(),
                     items: Vec::new(),
+                    design_doc_draft: None,
                 }
             }
         };
@@ -818,6 +826,11 @@ mod tests {
             "一段自然语言，完整、准确、无歧义地描述做完之后世界是什么样。"
         );
         assert_eq!(contract["definitions"]["gap"], "差距 = 终态 − 现在。");
+        assert!(
+            contract["design_doc_draft"]["doc_path"].is_string()
+                && contract["design_doc_draft"]["content"].is_string(),
+            "planner contract must allow a same-call design document draft"
+        );
         assert!(
             contract["sub_tasks"][0]["input"]["observable_surfaces"].is_array()
                 || contract["sub_tasks"][0]["input"]["observable_surfaces"].is_object(),

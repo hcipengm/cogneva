@@ -1354,6 +1354,7 @@ impl ConversationTurn for PlatformConversation {
             // 用 read_file / command，判者只回答「这段终态在树上立不立得住」。
             // 判据审只拿读的几只：它要读树，不该派活或改树。
             let eval_tools = tools.read_only();
+            let planner_tools = eval_tools.fork();
             let mut runtime = cog_agent::AgentRuntime::new(config, events).with_tools(tools);
             // 属主写下的约定：只在这条连接既是某个登录身份、又接上了键值存储时
             // 才挂读面。没有身份就没有「属主」，读不到任何一个人的话——不挂，
@@ -1558,7 +1559,7 @@ impl ConversationTurn for PlatformConversation {
             // 判据审：另一次调用，读这一轮的工作树，判三格立不立得住。不成立
             // 的任务当场撤回；判词随这一轮的交付物回给属主，不把「写歪了」
             // 留给执行者去撞。
-            let review_items: Vec<(
+            let mut review_items: Vec<(
                 String,
                 cog_core::contract::task_cells::TaskCells,
                 Option<String>,
@@ -1602,25 +1603,144 @@ impl ConversationTurn for PlatformConversation {
                 );
                 let evaluator = cog_collaboration::actors::EvaluatorActor::new(eval_agent);
                 let mut surfaces = Vec::new();
-                for (task_id, _, _) in &review_items {
+                let mut design_docs = Vec::new();
+                for (task_id, _, _) in &mut review_items {
                     if let Ok(Some(task)) = self.orchestrator.get_task_checked(task_id).await {
                         surfaces.extend(task.observable_surfaces());
+                        for doc in &task.design_docs {
+                            if !design_docs.contains(doc) {
+                                design_docs.push(doc.clone());
+                            }
+                        }
                     }
                 }
                 let registry =
                     cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
-                let verdicts = evaluator
+                let mut verdicts = evaluator
                     .review_criteria_with_surfaces(
-                        &turn_text, &items, definition, &surfaces, &registry,
+                        &turn_text,
+                        &items,
+                        definition,
+                        &surfaces,
+                        &registry,
+                        &design_docs,
                     )
                     .await;
+                // One planner revision for the items that did not hold up. The
+                // repaired cells replace the task's cells in place; a cell that
+                // still fails afterwards stays out of the batch rather than
+                // cancelling the work.
+                if verdicts.iter().any(|verdict| !verdict.ok) {
+                    let failed_items: Vec<cog_core::contract::task_cells::TaskCells> = review_items
+                        .iter()
+                        .zip(verdicts.iter())
+                        .filter(|(_, verdict)| !verdict.ok)
+                        .map(|((_, item, _), _)| item.clone())
+                        .collect();
+                    let feedback = verdicts
+                        .iter()
+                        .filter(|verdict| !verdict.ok)
+                        .map(|verdict| format!("{}: {}", verdict.id, verdict.reason))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let planner_config = RuntimeConfig {
+                        agent_id: format!("criterion-repair:{}", request.session_id),
+                        role: cog_core::roles::PLANNER.to_string(),
+                        ..Default::default()
+                    };
+                    let planner_agent: Arc<dyn cog_core::Agent> = Arc::new(
+                        cog_agent::Agent::new(planner_config, Arc::clone(&request.llm))
+                            .with_tools(planner_tools),
+                    );
+                    let planner = cog_collaboration::actors::PlannerActor::new(planner_agent);
+                    let repair_task = cog_core::Task::new(
+                        format!("criterion-repair:{}", request.session_id),
+                        cog_core::TaskType::Custom("criterion_repair".into()),
+                        serde_json::json!({
+                            "goal": &turn_text,
+                            "definition": definition,
+                            "items": failed_items,
+                        }),
+                    );
+                    let repaired = planner
+                        .plan(&repair_task, 1, Some(&feedback), None, None, None)
+                        .await;
+                    for ((task_id, item, _), verdict) in
+                        review_items.iter_mut().zip(verdicts.iter())
+                    {
+                        if verdict.ok {
+                            continue;
+                        }
+                        let Some(new_item) = repaired
+                            .items
+                            .iter()
+                            .find(|candidate| candidate.id == *task_id)
+                        else {
+                            continue;
+                        };
+                        *item = new_item.clone();
+                        if let Ok(Some(mut task)) =
+                            self.orchestrator.get_task_checked(task_id).await
+                        {
+                            task.terminal = new_item.terminal.clone();
+                            task.now = new_item.now.clone();
+                            task.gap = new_item.gap.clone();
+                            if let Some(revised_definition) = repaired.definition.as_deref() {
+                                if !task.input.is_object() {
+                                    task.input = serde_json::json!({});
+                                }
+                                if let Some(object) = task.input.as_object_mut() {
+                                    object.insert(
+                                        "definition".into(),
+                                        serde_json::json!(revised_definition),
+                                    );
+                                }
+                            }
+                            let _ = self.orchestrator.replace_task(task).await;
+                        }
+                    }
+                    let failed_positions: Vec<usize> = verdicts
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, verdict)| !verdict.ok)
+                        .map(|(index, _)| index)
+                        .collect();
+                    let repaired_items: Vec<cog_core::contract::task_cells::TaskCells> =
+                        failed_positions
+                            .iter()
+                            .filter_map(|index| review_items.get(*index).map(|row| row.1.clone()))
+                            .collect();
+                    let repaired_verdicts = evaluator
+                        .review_criteria_with_surfaces(
+                            &turn_text,
+                            &repaired_items,
+                            definition,
+                            &surfaces,
+                            &registry,
+                            &design_docs,
+                        )
+                        .await;
+                    for (position, verdict) in failed_positions.into_iter().zip(repaired_verdicts) {
+                        verdicts[position] = verdict;
+                    }
+                }
                 let mut attached = Vec::new();
                 for ((task_id, _, _), verdict) in review_items.iter().zip(verdicts.iter()) {
                     if !verdict.ok {
-                        let _ = self
-                            .orchestrator
-                            .cancel_task_with_reason(task_id, verdict.reason.clone())
-                            .await;
+                        if let Ok(Some(mut task)) =
+                            self.orchestrator.get_task_checked(task_id).await
+                        {
+                            if !task.input.is_object() {
+                                task.input = serde_json::json!({});
+                            }
+                            if let Some(object) = task.input.as_object_mut() {
+                                object.insert(
+                                    "criterion_review_refused".into(),
+                                    serde_json::json!({"reason": verdict.reason}),
+                                );
+                            }
+                            let _ = self.orchestrator.replace_task(task).await;
+                        }
                     }
                     attached.push(verdict.clone());
                 }

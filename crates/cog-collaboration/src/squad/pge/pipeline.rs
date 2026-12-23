@@ -217,6 +217,7 @@ pub fn declared_plan(goal: &str, scale: crate::profile::DeclaredScale) -> Planne
             gap: "把请求说的那一处改到位".to_string(),
             state: Default::default(),
         }],
+        design_doc_draft: None,
     }
 }
 
@@ -1353,6 +1354,7 @@ mod tests {
             targets: Vec::new(),
             items: Vec::new(),
             definition: None,
+            design_doc_draft: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
             content: serde_json::json!("done"),
@@ -1405,6 +1407,7 @@ mod tests {
             targets: Vec::new(),
             items: Vec::new(),
             definition: None,
+            design_doc_draft: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
             content: serde_json::json!("done"),
@@ -1474,6 +1477,7 @@ mod tests {
                 state: cog_core::contract::task_cells::LedgerState::Open,
             }],
             definition: None,
+            design_doc_draft: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
             content: serde_json::json!("done"),
@@ -1543,6 +1547,7 @@ mod tests {
                 state: cog_core::contract::task_cells::LedgerState::Open,
             }],
             definition: None,
+            design_doc_draft: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
             content: serde_json::json!("done"),
@@ -1595,6 +1600,7 @@ mod tests {
             targets: Vec::new(),
             items: Vec::new(),
             definition: None,
+            design_doc_draft: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
             content: serde_json::json!("I changed it"),
@@ -1641,6 +1647,7 @@ mod tests {
                 state: cog_core::contract::task_cells::LedgerState::Open,
             }],
             definition: None,
+            design_doc_draft: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
             content: serde_json::Value::Null,
@@ -1689,6 +1696,7 @@ mod tests {
             targets: Vec::new(),
             items: Vec::new(),
             definition: None,
+            design_doc_draft: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
             content: serde_json::json!("notes only"),
@@ -1760,6 +1768,7 @@ mod tests {
                 state: cog_core::contract::task_cells::LedgerState::Open,
             }],
             definition: None,
+            design_doc_draft: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
             content: serde_json::json!("done"),

@@ -75,6 +75,7 @@ async fn the_binary_lists_its_tools_and_reads_a_file_on_request() {
             "http_request",
             "raw_fetch",
             "raw_list",
+            "read_design_doc",
             "read_file",
             "read_task_ledger",
             "run_command",

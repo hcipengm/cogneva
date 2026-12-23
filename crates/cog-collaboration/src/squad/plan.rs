@@ -260,6 +260,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            design_doc_draft: None,
         }
     }
 

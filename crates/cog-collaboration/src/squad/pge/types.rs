@@ -91,6 +91,31 @@ pub struct PlannerOutput {
     /// 终态像不像这一类」，也约束「做完的样子」。没有它时判据只能就事论事。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<String>,
+    /// Terminal design document draft written in the same planner call as the
+    /// three cells. It is unverified until the host writeback runner commits
+    /// it and the projector records `projected`; tasks carry the draft as a
+    /// pending proposal and wait rather than binding unprojected bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_doc_draft: Option<DesignDocDraft>,
+}
+
+/// A planner-written terminal design document draft waiting for controlled
+/// writeback into the private document repository.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct DesignDocDraft {
+    /// Repository-relative document path under a registered root.
+    pub doc_path: String,
+    /// Full UTF-8 markdown body of the terminal design document.
+    pub content: String,
+    /// Baseline revision the draft was written against; empty for a new
+    /// document whose baseline is the absent file.
+    #[serde(default)]
+    pub base_rev: String,
+    /// SHA-256 of the baseline bytes; empty means the absent baseline.
+    #[serde(default)]
+    pub base_sha256: String,
 }
 
 impl PlannerOutput {
@@ -200,6 +225,7 @@ mod task_cells_tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            design_doc_draft: None,
         };
         let derived = plan.judged_items();
         assert_eq!(derived.len(), 1);
@@ -902,6 +928,7 @@ mod tests {
             acceptance_criteria: vec!["answer states the exact version".into()],
             targets: Vec::new(),
             items: Vec::new(),
+            design_doc_draft: None,
         };
         let value = serde_json::to_value(&output).unwrap();
         let back: PlannerOutput = serde_json::from_value(value).unwrap();
@@ -920,6 +947,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            design_doc_draft: None,
         };
         assert!(!output.is_terminal_env_failure());
         assert!(output.terminal_env_failure_reason().is_none());
@@ -938,6 +966,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            design_doc_draft: None,
         };
         assert!(output.is_terminal_env_failure());
         let reason = output.terminal_env_failure_reason().unwrap();
@@ -977,6 +1006,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            design_doc_draft: None,
         };
 
         // 环境自己会清掉的三档：占位关系不变（下游照样不能当交付物），但声明
