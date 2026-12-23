@@ -1,3 +1,4 @@
+// census-keep: shapes=file-destroys,discards — 删的是本次调用自建的临时目录（只含内嵌 bootstrap.sh 副本），删后可由内嵌字节重建，不丢宿主或持久数据；由内嵌副本重建兜住
 //! principle: feedback_a_rollback_needs_the_artifact_of_the_rev_before_it
 //!
 //! 主线跟踪自动部署器：让集群自治跟踪公版 main。
@@ -192,30 +193,71 @@ const OVERLAY_BUILT_ASSETS: &[&str] = &[cog_core::paths::APP_WEB_DIR];
 /// 部署器镜像不用为此多背一套工具链。
 const WEB_BUILDER_REPOSITORY: &str = "cogneva/node-builder";
 const WEB_BUILDER_TAG: &str = "22-slim";
-/// npm registry 镜像的默认值，与 Dockerfile 全量构建用的那一条同源。
-const WEB_NPM_REGISTRY: &str = "https://registry.npmmirror.com";
-/// 覆盖上面那条默认值的环境变量。
-const WEB_NPM_REGISTRY_ENV: &str = cog_core::env::ENV_NPM_REGISTRY;
 /// 前端产物在运行镜像里的落点。
 const WEB_DIST_DEST: &str = cog_core::paths::APP_WEB_DIR;
 /// 构建容器里放源码的路径。
 const WEB_BUILD_SRC: &str = "/src/web";
 
-/// 这一次 overlay 构建该用的 npm registry。
-///
-/// 常量本身是一个**声明**，不是一次测量：这条地址在这台主机通不通，只有主机的
-/// 引导器探得出来（它的 npm 候选表就在那边），部署器跑在集群里，探不到宿主的
-/// 出网情况。所以默认值照旧，但让一个测过的地址经 `ENV_NPM_REGISTRY` 进得来
-/// ——否则换一台够不着这个镜像的主机，前端就只在 overlay 这一条路上构建失败，
-/// 而全量构建那条路（构建参数 `NPM_REGISTRY`）换一个值就好了。
-///
-/// 空串按「没设」处理：`npm config set registry ""` 会把 registry 指到一条空
-/// URL，下一次 `npm ci` 报的是一个与真因无关的解析错误。
-fn web_npm_registry() -> String {
-    match std::env::var(WEB_NPM_REGISTRY_ENV) {
-        Ok(value) if !value.trim().is_empty() => value.trim().to_string(),
-        _ => WEB_NPM_REGISTRY.to_string(),
+/// 环境探测与下载选源只在元启动实现一次：把 bootstrap.sh 嵌进部署器，问它的
+/// detect_restricted_net 与 pick_cn_npm_mirror；开放网络无输出，让 npm 用官方默认。
+fn meta_bootstrap_npm_registry() -> Option<String> {
+    const BOOTSTRAP_SH: &str = include_str!("../../../bootstrap.sh");
+    let dir = std::env::temp_dir().join(format!(
+        "cogneva-deployer-bootstrap-sh-{}",
+        std::process::id()
+    ));
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(%error, "创建临时 bootstrap.sh 目录失败，不注入 npm registry");
+        return None;
     }
+    let script = dir.join("bootstrap.sh");
+    if let Err(error) = std::fs::write(&script, BOOTSTRAP_SH) {
+        tracing::warn!(%error, "写入临时 bootstrap.sh 失败，不注入 npm registry");
+        if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!(%cleanup, "清理临时 bootstrap.sh 目录失败");
+        }
+        return None;
+    }
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$1\" >/dev/null 2>&1; detect_restricted_net >&2; [ \"${CN_MIRROR:-0}\" = \"1\" ] || exit 0; pick_cn_npm_mirror")
+        .arg("sh")
+        .arg(&script)
+        .output();
+    if let Err(error) = std::fs::remove_dir_all(&dir) {
+        tracing::warn!(%error, "清理临时 bootstrap.sh 目录失败");
+    }
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => {
+            tracing::warn!(%error, "执行内嵌 bootstrap.sh 的 pick_cn_npm_mirror 失败");
+            return None;
+        }
+    };
+    if !output.status.success() {
+        tracing::warn!(
+            stderr = %String::from_utf8_lossy(&output.stderr),
+            "内嵌 bootstrap.sh 的 pick_cn_npm_mirror 失败"
+        );
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// 这一次 overlay 构建该用的 npm registry：只问元启动的选源结果；开放网络
+/// 无输出（空串）时不注入环境变量，让 npm 用官方默认。
+fn meta_bootstrap_npm_registry_value(measured: Option<&str>) -> String {
+    measured.map(str::trim).unwrap_or("").to_string()
+}
+
+fn web_npm_registry() -> String {
+    let measured = meta_bootstrap_npm_registry();
+    meta_bootstrap_npm_registry_value(measured.as_deref())
 }
 
 // ---------------------------------------------------------------------------
@@ -10804,30 +10846,24 @@ impl MainlineDeployer {
             &["copy", ctr, web_root.to_str().unwrap(), WEB_BUILD_SRC],
         )
         .await?;
-        self.buildah_step(
-            "web-build",
-            &[
-                "run",
-                "--env",
-                &format!("NPM_CONFIG_REGISTRY={}", web_npm_registry()),
-                ctr,
-                "--",
-                "sh",
-                "-c",
-                // 与全量构建那段 `webbuilder` 逐字对齐：node:22-slim 自带的 npm 有
-                // "Exit handler never called!" 的已知 bug（npm/cli），在容器里稳定复现，
-                // 先升级 npm 再 `npm ci`。少了这一句，overlay 这一趟走的是全量构建
-                // 特意绕开的那条路——而 overlay 恰恰是每次换版都要跑的那一条。
-                // Retries and backoff are for the registry being on the public network: a
-                // reset connection here costs the whole overlay build, and npm's default
-                // registry retry count is two. `--prefer-offline` lets this build host's
-                // own cache answer first.
-                // cap: fixed — npm 注册表重试的次数与退避毫秒数是 npm 自己的协议参数，不是本进程的界
-                // keep: 删掉后回到 npm 默认的两次注册表重试，公网一次连接重置就让整段 overlay 构建从头再来；由 npm 自身的重试与本地缓存兜住
-                "cd /src/web && npm install -g npm@latest --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 && npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 --prefer-offline && npm run build",
-            ],
-        )
-        .await?;
+        let registry = web_npm_registry();
+        let mut web_args: Vec<String> = vec!["run".to_string()];
+        if !registry.is_empty() {
+            web_args.push("--env".to_string());
+            web_args.push(format!("NPM_CONFIG_REGISTRY={registry}"));
+        }
+        // 与全量构建那段 `webbuilder` 逐字对齐：node:22-slim 自带的 npm 有
+        // "Exit handler never called!" 的已知 bug，先升级 npm 再 `npm ci`。
+        // 重试与退避是 npm 协议参数（cap: fixed），另加 --prefer-offline 让本机缓存先答。
+        web_args.extend([
+            ctr.to_string(),
+            "--".to_string(),
+            "sh".to_string(),
+            "-c".to_string(),
+            "cd /src/web && npm install -g npm@latest --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 && npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 --prefer-offline && npm run build".to_string(),
+        ]);
+        let web_arg_refs: Vec<&str> = web_args.iter().map(|s| s.as_str()).collect();
+        self.buildah_step("web-build", &web_arg_refs).await?;
         // 产物在构建容器自己的文件系统里；`buildah copy` 的方向是从宿主往容器，
         // 取不出来，只能 mount 之后在宿主侧读。
         let mount = self
@@ -36846,32 +36882,15 @@ exit 0
         );
     }
 
-    /// 镜像里那条默认值只在没人测过的时候用；测过一次的主机要能把测出来的地址
-    /// 递给 overlay 这一趟，否则前端只在 overlay 这条路上构建失败——全量构建那条
-    /// 路换一个 `--build-arg` 就好了。
-    ///
-    /// 空串没有当成「显式要求直连 npmjs」：`npm config set registry ""` 指到一条
-    /// 空 URL，下一次 `npm ci` 报的解析错误与真因无关。
+    /// 元启动没有给出镜像（开放网络）时不注入 registry，让 npm 用官方默认；
+    /// 给出时原样交给 NPM_CONFIG_REGISTRY。
     #[test]
-    fn the_npm_registry_follows_a_measured_value_when_there_is_one() {
-        let restore = std::env::var(WEB_NPM_REGISTRY_ENV).ok();
-        std::env::remove_var(WEB_NPM_REGISTRY_ENV);
-        assert_eq!(web_npm_registry(), WEB_NPM_REGISTRY, "没设的时候回落默认值");
-
-        std::env::set_var(WEB_NPM_REGISTRY_ENV, "  https://npm.example/proxy  ");
+    fn the_npm_registry_comes_from_the_meta_bootstrap_measurement() {
+        assert_eq!(meta_bootstrap_npm_registry_value(None), "");
         assert_eq!(
-            web_npm_registry(),
-            "https://npm.example/proxy",
-            "设了就用它，且去掉两边的空白：拼进 NPM_CONFIG_REGISTRY 时空白会进值里"
+            meta_bootstrap_npm_registry_value(Some("https://mirror.example/npm")),
+            "https://mirror.example/npm"
         );
-
-        std::env::set_var(WEB_NPM_REGISTRY_ENV, "   ");
-        assert_eq!(web_npm_registry(), WEB_NPM_REGISTRY, "空白按没设算");
-
-        match restore {
-            Some(value) => std::env::set_var(WEB_NPM_REGISTRY_ENV, value),
-            None => std::env::remove_var(WEB_NPM_REGISTRY_ENV),
-        }
     }
 
     /// 同一版的判词会被重判，所以读它必须带着它是哪一刻做出的。

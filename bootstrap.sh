@@ -70,17 +70,33 @@ probe_reachable() {
 # 单探一个 rustup 分发域是不够的：它可达而 GitHub 被墙的机器真实存在，
 # 那种机器会判成「开放」，紧接着源码 clone 就失败。
 # 可用 COGNEVA_CN_MIRROR=1/0 强制开关，跳过探测。
+# 受限网络判据的信号表（唯一一份；cog-core 契约里的同名常量由测试盯着同步）。
+meta_bootstrap_net_signal_urls() {
+    printf '%s\n' \
+        "https://registry-1.docker.io/v2/" \
+        "https://raw.githubusercontent.com/hcipengm/cogneva/main/bootstrap.sh" \
+        "https://static.rust-lang.org/rustup/release-stable.toml"
+}
+
+# 网络画像证据：每条信号输出 "<url> reachable|unreachable"，供网关等读者
+# 直接消费元启动的环境探测结果。
+meta_bootstrap_net_probe_evidence() {
+    meta_bootstrap_net_signal_urls | while IFS= read -r url; do
+        if probe_reachable "$url"; then
+            echo "$url reachable"
+        else
+            echo "$url unreachable"
+        fi
+    done
+}
+
 detect_restricted_net() {
     if [ -n "${COGNEVA_CN_MIRROR:-}" ]; then
         [ "$COGNEVA_CN_MIRROR" = "1" ] && CN_MIRROR=1 || CN_MIRROR=0
         return
     fi
     blocked=""
-    for url in \
-        "https://registry-1.docker.io/v2/" \
-        "https://raw.githubusercontent.com/hcipengm/cogneva/main/bootstrap.sh" \
-        "https://static.rust-lang.org/rustup/release-stable.toml"
-    do
+    for url in $(meta_bootstrap_net_signal_urls); do
         probe_reachable "$url" || blocked="$blocked $url"
     done
     if [ -n "$blocked" ]; then
