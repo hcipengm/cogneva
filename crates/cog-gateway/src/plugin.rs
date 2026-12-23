@@ -241,6 +241,10 @@ impl cog_core::SystemPlugin for GatewayPlugin {
         // gateway asks "what did this task spend", not "how do rows land".
         let llm_call_events: Option<Arc<dyn cog_core::EventStore>> =
             ctx.consume_service::<dyn cog_core::EventStore>();
+        // 固定 op 集里 `append`/`subscribe` 的那一侧：同一条流、同一个幂等槽。
+        // 缺席时那两个 op 显式报 not_wired，不编一份内存流。
+        let fact_stream: Option<Arc<dyn cog_core::FactStream>> =
+            ctx.consume_service::<dyn cog_core::FactStream>();
         let llm_usage: Option<Arc<dyn cog_core::LlmUsageLedger>> =
             ctx.consume_service::<dyn cog_core::LlmUsageLedger>();
 
@@ -348,6 +352,7 @@ impl cog_core::SystemPlugin for GatewayPlugin {
             &agent_messages,
             &object_backend,
             &datasets,
+            &fact_stream,
             // 拿不到就是这套部署没有发布停机信号，那它拿到的是一个永不触发的
             // 信号，语义等同于「没有人给过它停的办法」。
             &ctx.consume::<cog_core::ShutdownSignal>()

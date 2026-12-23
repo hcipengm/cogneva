@@ -52,6 +52,7 @@ pub mod eval_datasets;
 pub mod eval_reports;
 pub mod evolution;
 pub mod executor;
+pub mod fact_ops;
 pub mod files;
 pub mod git_identity;
 pub mod git_mirror;
@@ -400,6 +401,11 @@ pub struct GatewayState {
     pub employee_events: Option<Arc<dyn cog_core::EventStore>>,
     /// 消息事实的写者：投递成功之后写一条 `message_sent`。缺席时只少这一条账。
     pub message_events: Option<Arc<dyn cog_core::EventStore>>,
+    /// 那条只追加事件流的读写口：固定 op 集里 `append` 与 `subscribe` 用的就是他。
+    /// 缺席时这两个 op 显式报 not_wired，不编一份内存流。
+    pub fact_stream: Option<Arc<dyn cog_core::FactStream>>,
+    /// 本进程刚写进流的事实，订阅者据此在订阅之后继续收到新帧（历史从库里读）。
+    pub fact_tx: tokio::sync::broadcast::Sender<cog_core::EnvelopeFields>,
     /// The shared key-value face this deployment's processes publish to.
     ///
     /// The gateway that holds the upstream credentials writes the LLM pool's
@@ -2689,6 +2695,10 @@ async fn ws_handler(
     };
 
     let user_id = claims.sub;
+    // 工作区归属与管理员身份一起带进连接：固定 op 集的读写边界按令牌里的这两格判，
+    // 不按客户端自报。
+    let workspaces = claims.workspace_ids;
+    let admin = matches!(claims.user_type, cog_core::UserType::Admin);
 
     // Extract device params per spec section 1.3
     let device_id = query_params.get("device_id").cloned();
@@ -2708,6 +2718,8 @@ async fn ws_handler(
             socket,
             state,
             user_id,
+            workspaces,
+            admin,
             device_id,
             platform,
             app_version,

@@ -214,6 +214,8 @@ fn state_with(
         intent_events: None,
         employee_events: None,
         message_events: None,
+        fact_stream: None,
+        fact_tx: tokio::sync::broadcast::channel(16).0,
         key_value: key_value.map(|kv| kv as Arc<dyn cog_core::KeyValueStore>),
         external_skill_registry: None,
         tool_registry: None,

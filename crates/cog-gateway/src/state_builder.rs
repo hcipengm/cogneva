@@ -106,6 +106,7 @@ pub async fn build_gateway_state(
     agent_messages: &crate::AgentMessageHandle,
     object_backend: &Option<Arc<dyn cog_core::ObjectBackend>>,
     datasets: &Option<Arc<dyn cog_core::DatasetStore>>,
+    fact_stream: &Option<Arc<dyn cog_core::FactStream>>,
     shutdown: &cog_core::ShutdownSignal,
 ) -> Result<Arc<crate::GatewayState>, Box<dyn std::error::Error>> {
     // Cache of the supervisor's event channel, filled by the drain task below.
@@ -205,6 +206,8 @@ pub async fn build_gateway_state(
         intent_events: intent_events.clone(),
         employee_events: employee_events.clone(),
         message_events: message_events.clone(),
+        fact_stream: fact_stream.clone(),
+        fact_tx: tokio::sync::broadcast::channel(config.system.websocket_event_cache_capacity).0,
         key_value: key_value.clone(),
         external_skill_registry: external_skill_registry.clone(),
         tool_registry: tool_registry.clone(),
