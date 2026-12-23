@@ -610,16 +610,15 @@ fi
 mirror_args=""
 add_mirror_arg() { mirror_args="$mirror_args --build-arg $1=$2"; }
 configure_public_build_mirrors() {
-    if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://registry-1.docker.io/v2/ 2>/dev/null; then
-        return 0
+    if ! curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://registry-1.docker.io/v2/ 2>/dev/null; then
+        for mirror in docker.m.daocloud.io docker.1ms.run docker.1panel.live hub.rat.dev; do
+            if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://$mirror/v2/" 2>/dev/null; then
+                mkdir -p /etc/containers/registries.conf.d
+                printf 'unqualified-search-registries = ["docker.io"]\n[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n[[registry.mirror]]\nlocation = "%s"\n' "$mirror" > /etc/containers/registries.conf.d/000-cogneva-mirrors.conf
+                break
+            fi
+        done
     fi
-    for mirror in docker.m.daocloud.io docker.1ms.run docker.1panel.live hub.rat.dev; do
-        if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://$mirror/v2/" 2>/dev/null; then
-            mkdir -p /etc/containers/registries.conf.d
-            printf 'unqualified-search-registries = ["docker.io"]\n[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n[[registry.mirror]]\nlocation = "%s"\n' "$mirror" > /etc/containers/registries.conf.d/000-cogneva-mirrors.conf
-            break
-        fi
-    done
     arch="$(uname -m)"
     if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup/dist/$arch-unknown-linux-gnu/rustup-init" 2>/dev/null; then
         mirror_args="$mirror_args --build-arg RUST_TOOLCHAIN=stable"
@@ -630,16 +629,14 @@ configure_public_build_mirrors() {
         add_mirror_arg RUSTUP_DIST_SERVER https://mirrors.ustc.edu.cn/rust-static
         add_mirror_arg RUSTUP_UPDATE_ROOT https://mirrors.ustc.edu.cn/rust-static/rustup
     fi
-    # Reaching this branch already means direct registry-1.docker.io did not
-    # answer; the direct crates.io endpoint is on the same side of the
-    # network. Always hand Cargo a mirror here, preferring the one that
-    # answers the probe, instead of falling back to the unreachable origin.
+    # Probe crates mirrors on their own: reachability of the container
+    # registry says nothing about crate downloads (an endpoint the image pull
+    # answers quickly can still stall every crate transfer). Pick the first
+    # mirror that answers; when none does, leave Cargo on its default origin.
     if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://rsproxy.cn/index/config.json 2>/dev/null; then
         add_mirror_arg CARGO_REGISTRY_SPARSE https://rsproxy.cn/index/
     elif curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://mirrors.ustc.edu.cn/crates.io-index/config.json 2>/dev/null; then
         add_mirror_arg CARGO_REGISTRY_SPARSE https://mirrors.ustc.edu.cn/crates.io-index/
-    else
-        add_mirror_arg CARGO_REGISTRY_SPARSE https://rsproxy.cn/index/
     fi
     for host in mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn mirrors.aliyun.com; do
         if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://$host/ubuntu/dists/noble/Release" 2>/dev/null; then
@@ -1177,6 +1174,16 @@ mod tests {
         assert!(script.contains("containerd.sock"));
         assert!(script.contains("source=containerd"));
         assert!(script.contains("configure_public_build_mirrors"));
+        // The crates mirror probe must not sit behind an early return keyed on
+        // container-registry reachability: an image pull answering quickly says
+        // nothing about whether crate downloads from the direct origin stall.
+        let mirrors_start = script
+            .find("configure_public_build_mirrors() {")
+            .expect("mirror probe function");
+        let mirrors_fn = &script[mirrors_start..];
+        let mirrors_fn = &mirrors_fn[..mirrors_fn.find("\n}\n").expect("function end")];
+        assert!(mirrors_fn.contains("CARGO_REGISTRY_SPARSE"));
+        assert!(!mirrors_fn.contains("return 0"));
         assert!(script.contains("image_revision()"));
         assert!(!script.contains("Docker.Config.Labels \"org.opencontainers.image.revision\""));
         assert!(script.contains("CONTAINERS_CONF=/work/containers.conf"));
