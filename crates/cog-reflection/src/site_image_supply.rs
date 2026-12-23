@@ -240,6 +240,22 @@ pub fn builder_site_for(nodes: &Value, site_label: &str, writer_site: &str) -> O
         if node.pointer("/spec/unschedulable").and_then(Value::as_bool) == Some(true) {
             continue;
         }
+        // The site build Job carries no tolerations; a NoSchedule/NoExecute taint
+        // makes the node unusable for it even while the node reports Ready.
+        if node
+            .pointer("/spec/taints")
+            .and_then(Value::as_array)
+            .is_some_and(|taints| {
+                taints.iter().any(|taint| {
+                    matches!(
+                        taint.get("effect").and_then(Value::as_str),
+                        Some("NoSchedule") | Some("NoExecute")
+                    )
+                })
+            })
+        {
+            continue;
+        }
         let Some(site) = node
             .pointer("/metadata/labels")
             .and_then(|labels| labels.get(site_label))
