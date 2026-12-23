@@ -71,6 +71,7 @@ pub enum Command {
     VolumeWalker,
     HostLedger,
     ProcessCensus,
+    NodeAccess,
     ClaimStore,
     ValidateConfig,
     MainlineRollout,
@@ -110,13 +111,14 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 61] = [
+const SUBCOMMANDS: [(&str, Command); 62] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
     ("host-ledger", Command::HostLedger),
     ("process-census", Command::ProcessCensus),
     ("claim-store", Command::ClaimStore),
+    ("node-access", Command::NodeAccess),
     ("validate-config", Command::ValidateConfig),
     ("mainline-rollout", Command::MainlineRollout),
     ("mainline-undeliver", Command::MainlineUndeliver),
@@ -233,6 +235,7 @@ COMMANDS:
                            DaemonSet pod per node; reads the read-only host cgroup mount)
     claim-store            Walk every claim directory on the node's storage root and serve
                            their footprints on /metrics
+    node-access            Publish this node's kubeconfig from its projected ServiceAccount token
     validate-config        Validate configuration and dependencies, then exit non-zero on errors
     mainline-rollout       Roll the mainline revision across deployments (in-cluster Job)
     render-manifests       Print the renderer's delivery stream (pipe into kubectl apply -f -)
