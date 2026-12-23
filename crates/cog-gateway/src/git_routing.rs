@@ -1,4 +1,3 @@
-// census-keep: shapes=file-destroys,discards — 删的是本次调用自建的临时目录（只含内嵌 bootstrap.sh 副本），删后可由内嵌字节重建，不丢宿主或持久数据；由内嵌副本重建兜住
 //! git 传输选路：**实测优先、策略表兜底**。
 //!
 //! 网关对 GitHub 有两条通道——HTTPS 透传（带平台 token）与自持 SSH 镜像（带部署
@@ -331,50 +330,22 @@ impl NetworkProbeClient {
     }
 }
 
-/// 按元启动的受限网络信号表探网络画像：调内嵌 bootstrap.sh 的
-/// meta_bootstrap_net_probe_evidence，不在 Rust 侧另写一份信号探测。
+/// 按元启动的受限网络信号表探网络画像：经 cog-core 的共享入口执行
+/// `bootstrap.sh` 的 meta_bootstrap_net_probe_evidence（三条信号在 shell 内并行）。
 pub(crate) async fn probe_signals() -> Vec<NetProbe> {
-    const BOOTSTRAP_SH: &str = include_str!("../../../bootstrap.sh");
-    let joined = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let dir = std::env::temp_dir().join(format!(
-            "cogneva-gateway-bootstrap-sh-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|error| format!("创建临时目录失败: {error}"))?;
-        let script = dir.join("bootstrap.sh");
-        if let Err(error) = std::fs::write(&script, BOOTSTRAP_SH) {
-            if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
-                tracing::warn!(%cleanup, "清理临时 bootstrap.sh 目录失败");
-            }
-            return Err(format!("写入临时 bootstrap.sh 失败: {error}"));
-        }
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$1\" >/dev/null 2>&1; meta_bootstrap_net_probe_evidence")
-            .arg("sh")
-            .arg(&script)
-            .output();
-        if let Err(error) = std::fs::remove_dir_all(&dir) {
-            tracing::warn!(%error, "清理临时 bootstrap.sh 目录失败");
-        }
-        let output = output.map_err(|error| format!("执行内嵌 bootstrap.sh 失败: {error}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "内嵌 bootstrap.sh 失败: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    })
-    .await;
-    let text = match joined {
-        Ok(Ok(text)) => text,
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "网络画像探测失败，本轮无新证据");
+    let text = match cog_core::bootstrap_sh::run_function("meta_bootstrap_net_probe_evidence", &[])
+        .await
+    {
+        Ok(output) if output.success => output.stdout,
+        Ok(output) => {
+            tracing::warn!(
+                stderr = %output.stderr.trim(),
+                "内嵌 bootstrap.sh 的网络画像探测失败，本轮无新证据"
+            );
             return Vec::new();
         }
         Err(error) => {
-            tracing::warn!(%error, "网络画像探测任务失败，本轮无新证据");
+            tracing::warn!(%error, "执行内嵌 bootstrap.sh 的网络画像探测失败，本轮无新证据");
             return Vec::new();
         }
     };

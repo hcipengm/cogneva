@@ -81,13 +81,17 @@ meta_bootstrap_net_signal_urls() {
 # 网络画像证据：每条信号输出 "<url> reachable|unreachable"，供网关等读者
 # 直接消费元启动的环境探测结果。
 meta_bootstrap_net_probe_evidence() {
-    meta_bootstrap_net_signal_urls | while IFS= read -r url; do
-        if probe_reachable "$url"; then
-            echo "$url reachable"
-        else
-            echo "$url unreachable"
-        fi
+    # 三条信号并行探，总耗时是一次探测的墙而不是三次相加。
+    for url in $(meta_bootstrap_net_signal_urls); do
+        (
+            if probe_reachable "$url"; then
+                echo "$url reachable"
+            else
+                echo "$url unreachable"
+            fi
+        ) &
     done
+    wait
 }
 
 detect_restricted_net() {
@@ -350,6 +354,14 @@ pick_cn_docker_mirror() {
 $lines
 EOF
     printf '%s\n' "$result"
+}
+
+# 只给出 overlay 构建要用的 npm registry：国内环境按实测下载吞吐选最快，
+# 开放网络无输出（调用方让 npm 用官方默认）。
+meta_bootstrap_pick_npm_registry() {
+    detect_restricted_net >&2
+    [ "$CN_MIRROR" = "1" ] || return 0
+    pick_cn_npm_mirror
 }
 
 # 元启动对"这台机器的网络环境 + 如何下载"的唯一定义：探测环境分支，

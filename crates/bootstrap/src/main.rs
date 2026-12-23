@@ -3593,41 +3593,23 @@ async fn ensure_source_tree() -> Result<PathBuf> {
     bail!("无法获取镜像构建源码树（本地 bare 仓库与上游克隆均失败）");
 }
 
-/// 环境探测与“如何下载”只在元启动实现一次：把 bootstrap.sh 嵌进二进制，
-/// 以 function-only 模式调用其中的函数，不在 Rust 侧另留镜像候选表。
+/// 环境探测与“如何下载”只在元启动实现一次：经 cog-core 的共享入口执行
+/// `bootstrap.sh` 里的函数，Rust 侧不另留镜像候选表或内嵌/清理样板。
 async fn bootstrap_sh(function: &str) -> Result<String> {
     bootstrap_sh_args(function, &[]).await
 }
 
 async fn bootstrap_sh_args(function: &str, args: &[&str]) -> Result<String> {
-    const BOOTSTRAP_SH: &str = include_str!("../../../bootstrap.sh");
-    let dir = std::env::temp_dir().join(format!("cogneva-bootstrap-sh-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let script = dir.join("bootstrap.sh");
-    std::fs::write(&script, BOOTSTRAP_SH)?;
-    let mut command =
-        format!("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$1\" >/dev/null 2>&1; {function}");
-    for index in 0..args.len() {
-        command.push_str(&format!(" \"${{{}}}\"", index + 2));
-    }
-    let output = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .arg("sh")
-        .arg(&script)
-        .args(args)
-        .output()
+    let output = cog_core::bootstrap_sh::run_function(function, args)
         .await
         .with_context(|| format!("无法执行内嵌 bootstrap.sh 的 {function}"))?;
-    let _ = std::fs::remove_dir_all(&dir);
-    if !output.status.success() {
+    if !output.success {
         bail!(
-            "内嵌 bootstrap.sh 的 {function} 失败（退出码 {:?}）: {}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr)
+            "内嵌 bootstrap.sh 的 {function} 失败: {}",
+            output.stderr.trim()
         );
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(output.stdout.trim().to_string())
 }
 
 /// 元启动给出的国内构建参数（每行 KEY=VALUE，开放网络为空）。

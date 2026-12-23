@@ -1,4 +1,3 @@
-// census-keep: shapes=file-destroys,discards — 删的是本次调用自建的临时目录（只含内嵌 bootstrap.sh 副本），删后可由内嵌字节重建，不丢宿主或持久数据；由内嵌副本重建兜住
 //! principle: feedback_a_rollback_needs_the_artifact_of_the_rev_before_it
 //!
 //! 主线跟踪自动部署器：让集群自治跟踪公版 main。
@@ -198,66 +197,44 @@ const WEB_DIST_DEST: &str = cog_core::paths::APP_WEB_DIR;
 /// 构建容器里放源码的路径。
 const WEB_BUILD_SRC: &str = "/src/web";
 
-/// 环境探测与下载选源只在元启动实现一次：把 bootstrap.sh 嵌进部署器，问它的
-/// detect_restricted_net 与 pick_cn_npm_mirror；开放网络无输出，让 npm 用官方默认。
-fn meta_bootstrap_npm_registry() -> Option<String> {
-    const BOOTSTRAP_SH: &str = include_str!("../../../bootstrap.sh");
-    let dir = std::env::temp_dir().join(format!(
-        "cogneva-deployer-bootstrap-sh-{}",
-        std::process::id()
-    ));
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        tracing::warn!(%error, "创建临时 bootstrap.sh 目录失败，不注入 npm registry");
-        return None;
-    }
-    let script = dir.join("bootstrap.sh");
-    if let Err(error) = std::fs::write(&script, BOOTSTRAP_SH) {
-        tracing::warn!(%error, "写入临时 bootstrap.sh 失败，不注入 npm registry");
-        if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
-            tracing::warn!(%cleanup, "清理临时 bootstrap.sh 目录失败");
+/// 环境探测与下载选源只在元启动实现一次：经 cog-core 的共享入口执行
+/// `bootstrap.sh` 的 meta_bootstrap_pick_npm_registry（国内环境按测速选源，
+/// 开放网络无输出）。
+async fn meta_bootstrap_npm_registry() -> Option<String> {
+    match cog_core::bootstrap_sh::run_function("meta_bootstrap_pick_npm_registry", &[]).await {
+        Ok(output) if output.success => {
+            let value = npm_registry_from_output(&output.stdout);
+            if value.is_empty() {
+                None
+            } else {
+                Some(value)
+            }
         }
-        return None;
-    }
-    let output = std::process::Command::new("sh")
-        .arg("-c")
-        .arg("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$1\" >/dev/null 2>&1; detect_restricted_net >&2; [ \"${CN_MIRROR:-0}\" = \"1\" ] || exit 0; pick_cn_npm_mirror")
-        .arg("sh")
-        .arg(&script)
-        .output();
-    if let Err(error) = std::fs::remove_dir_all(&dir) {
-        tracing::warn!(%error, "清理临时 bootstrap.sh 目录失败");
-    }
-    let output = match output {
-        Ok(output) => output,
+        Ok(output) => {
+            tracing::warn!(
+                stderr = %output.stderr.trim(),
+                "内嵌 bootstrap.sh 的 meta_bootstrap_pick_npm_registry 失败"
+            );
+            None
+        }
         Err(error) => {
-            tracing::warn!(%error, "执行内嵌 bootstrap.sh 的 pick_cn_npm_mirror 失败");
-            return None;
+            tracing::warn!(%error, "执行内嵌 bootstrap.sh 的 meta_bootstrap_pick_npm_registry 失败");
+            None
         }
-    };
-    if !output.status.success() {
-        tracing::warn!(
-            stderr = %String::from_utf8_lossy(&output.stderr),
-            "内嵌 bootstrap.sh 的 pick_cn_npm_mirror 失败"
-        );
-        return None;
     }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+}
+
+fn npm_registry_from_output(stdout: &str) -> String {
+    stdout.trim().to_string()
 }
 
 /// 这一次 overlay 构建该用的 npm registry：只问元启动的选源结果；开放网络
 /// 无输出（空串）时不注入环境变量，让 npm 用官方默认。
-fn meta_bootstrap_npm_registry_value(measured: Option<&str>) -> String {
-    measured.map(str::trim).unwrap_or("").to_string()
-}
-
-fn web_npm_registry() -> String {
-    let measured = meta_bootstrap_npm_registry();
-    meta_bootstrap_npm_registry_value(measured.as_deref())
+async fn web_npm_registry() -> String {
+    match meta_bootstrap_npm_registry().await {
+        Some(value) => value,
+        None => String::new(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -10846,7 +10823,7 @@ impl MainlineDeployer {
             &["copy", ctr, web_root.to_str().unwrap(), WEB_BUILD_SRC],
         )
         .await?;
-        let registry = web_npm_registry();
+        let registry = web_npm_registry().await;
         let mut web_args: Vec<String> = vec!["run".to_string()];
         if !registry.is_empty() {
             web_args.push("--env".to_string());
@@ -36882,13 +36859,13 @@ exit 0
         );
     }
 
-    /// 元启动没有给出镜像（开放网络）时不注入 registry，让 npm 用官方默认；
-    /// 给出时原样交给 NPM_CONFIG_REGISTRY。
+    /// 元启动输出里的 npm registry 原样采用（去两边空白）；空输出表示开放网络，
+    /// 不注入 registry 环境变量，让 npm 用官方默认。
     #[test]
     fn the_npm_registry_comes_from_the_meta_bootstrap_measurement() {
-        assert_eq!(meta_bootstrap_npm_registry_value(None), "");
+        assert_eq!(npm_registry_from_output("\n  "), "");
         assert_eq!(
-            meta_bootstrap_npm_registry_value(Some("https://mirror.example/npm")),
+            npm_registry_from_output("  https://mirror.example/npm\n"),
             "https://mirror.example/npm"
         );
     }

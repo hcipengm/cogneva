@@ -642,11 +642,15 @@ set -eu
 exec buildah --root "$SITE_BUILD_ROOT" --runroot "$SITE_BUILD_RUNROOT" bud --layers --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$SITE_BUILD_REV" --build-arg "GIT_REVISION=$SITE_BUILD_REV" --build-arg "VERSION_ID=$SITE_BUILD_REV" --build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS" $SITE_BUILD_MIRROR_ARGS -t "$SITE_BUILD_PUSH_IMAGE" -f Dockerfile .
 CMD
 chmod +x /work/site-build-cmd.sh
+mirrors_configured=0
 for remote in $SOURCE_REMOTES; do
     rm -rf /work/worktree
     mkdir -p /work/worktree
     if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
-        configure_mirrors_from_bootstrap
+        if [ "$mirrors_configured" = "0" ]; then
+            configure_mirrors_from_bootstrap
+            mirrors_configured=1
+        fi
         remote_unfit=0
         while :; do
             wrapper_status=0
