@@ -1656,6 +1656,23 @@ pub async fn create_project_handler(
     let project_id = uuid::Uuid::new_v4().to_string();
     let mut root = Task::goal_row(project_id.clone(), name);
     root.workspace_id = Some(workspace.clone());
+    let delivers = root.deliverable().as_str();
+    if let Some((_arrival, triage_id)) = crate::tasks::record_task_door_arrival(
+        state.intent_events.as_ref(),
+        name,
+        claims.map(|c| c.sub.as_str()).unwrap_or(""),
+        &project_id,
+        delivers,
+    )
+    .await
+    {
+        if !root.input.is_object() {
+            root.input = serde_json::json!({});
+        }
+        if let Some(object) = root.input.as_object_mut() {
+            object.insert("intent_id".into(), serde_json::json!(triage_id));
+        }
+    }
     state.orchestrator.add_task(root).await?;
 
     if let Some(ref stream) = state.audit_stream {
