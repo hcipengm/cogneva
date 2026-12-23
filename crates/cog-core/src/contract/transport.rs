@@ -100,25 +100,6 @@ impl NetworkProfile {
     }
 }
 
-/// 受限网络判据的探测信号（探活 URL）。
-///
-/// 三条信号都是**安装链路真正依赖**的目标，不是随便找的墙外地址：docker.io 决定
-/// 系统镜像能不能拉，raw.githubusercontent.com 决定入口脚本与源码能不能取，
-/// rustup 分发域决定工具链能不能装。任何一条不可达都说明这台机器上对应环节必须
-/// 走镜像/替代通道。
-///
-/// 判据方向是**偏保守**的：任何一条不可达即判受限，全部可达才判开放。两个方向
-/// 的代价不对称——误判成"开放"会让安装在墙前挂死（拉镜像超时、取码 404），
-/// 误判成"受限"只是多走一趟镜像站，慢但能成。
-///
-/// bootstrap.sh 探测的是同一组 URL；`bootstrap_signal_table_matches_shell` 测试
-/// 守着这两份清单不漂移。
-pub const RESTRICTED_NET_SIGNALS: &[&str] = &[
-    "https://registry-1.docker.io/v2/",
-    "https://raw.githubusercontent.com/hcipengm/cogneva/main/bootstrap.sh",
-    "https://static.rust-lang.org/rustup/release-stable.toml",
-];
-
 /// 单条信号的探测结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetProbe {
@@ -340,22 +321,17 @@ mod tests {
 
     #[test]
     fn any_unreachable_signal_means_restricted() {
-        let all_up = RESTRICTED_NET_SIGNALS
-            .iter()
-            .map(|u| probe(u, true))
-            .collect();
+        let signals = ["https://signal-a.example/", "https://signal-b.example/"];
+        let all_up = signals.iter().map(|u| probe(u, true)).collect();
         assert_eq!(
             NetworkVerdict::from_probes(all_up).unwrap().profile,
             NetworkProfile::Open
         );
         // 单条不通即受限，且理由里点名是哪条
-        let one_down = vec![
-            probe(RESTRICTED_NET_SIGNALS[0], false),
-            probe(RESTRICTED_NET_SIGNALS[1], true),
-        ];
+        let one_down = vec![probe(signals[0], false), probe(signals[1], true)];
         let v = NetworkVerdict::from_probes(one_down).unwrap();
         assert_eq!(v.profile, NetworkProfile::Restricted);
-        assert!(v.rationale().contains("registry-1.docker.io"));
+        assert!(v.rationale().contains("signal-a.example"));
         // 一条证据都没有：不下结论（None），而不是猜一个
         assert!(NetworkVerdict::from_probes(Vec::new()).is_none());
     }
@@ -478,22 +454,6 @@ mod tests {
                     }
                 }
             }
-        }
-    }
-
-    /// bootstrap.sh 里的探测清单必须与本模块的信号表一致。shell 侧没法复用 Rust
-    /// 常量，只能把同一组 URL 再写一遍——这份测试就是那双盯着它的眼睛：改了
-    /// 一边忘了另一边，这里红。
-    #[test]
-    fn bootstrap_signal_table_matches_shell() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bootstrap.sh");
-        let shell =
-            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("读取 {path} 失败: {e}"));
-        for url in RESTRICTED_NET_SIGNALS {
-            assert!(
-                shell.contains(url),
-                "bootstrap.sh 未探测信号 {url}（RESTRICTED_NET_SIGNALS 与 shell 清单已漂移）"
-            );
         }
     }
 

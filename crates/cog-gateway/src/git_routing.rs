@@ -397,7 +397,6 @@ pub(crate) async fn probe_signals() -> Vec<NetProbe> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cog_core::contract::transport::RESTRICTED_NET_SIGNALS;
 
     fn ms(t: Transport, reachable: bool, latency_ms: u64) -> TransportMeasurement {
         TransportMeasurement {
@@ -503,15 +502,16 @@ mod tests {
     #[test]
     fn a_reachable_signal_does_not_recover_from_restricted() {
         let r = routing_full();
+        let signals = ["https://signal-a.example/", "https://signal-b.example/"];
         r.latch(
             &[],
             vec![
                 NetProbe {
-                    url: RESTRICTED_NET_SIGNALS[0].to_string(),
+                    url: signals[0].to_string(),
                     reachable: false,
                 },
                 NetProbe {
-                    url: RESTRICTED_NET_SIGNALS[1].to_string(),
+                    url: signals[1].to_string(),
                     reachable: true,
                 },
             ],
@@ -520,7 +520,7 @@ mod tests {
         // 只有全部信号可达才算恢复
         r.latch(
             &[],
-            RESTRICTED_NET_SIGNALS
+            signals
                 .iter()
                 .map(|u| NetProbe {
                     url: (*u).to_string(),
