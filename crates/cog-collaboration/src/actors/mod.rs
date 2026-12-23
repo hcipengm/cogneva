@@ -130,10 +130,35 @@ fn drop_repeated_goal(request: &mut serde_json::Value, context: &serde_json::Val
 /// the type. Both are the same for every round of one request, which is what
 /// makes them cacheable at all.
 fn request_half(task: &cog_core::Task) -> serde_json::Value {
-    serde_json::json!({
-        "input": &task.input,
+    let mut input = task.input.clone();
+    if let Some(fields) = input.as_object_mut() {
+        // 角色已经把适用原则渲染成 `context.principles`，原始数组不再抄第二份。
+        fields.remove(cog_core::INPUT_PRINCIPLES);
+        fields.remove(cog_core::INPUT_PLANNER_PRINCIPLES);
+    }
+    let mut request = serde_json::json!({
+        "input": input,
         "task_type": &task.task_type,
-    })
+    });
+    // The task layer is the same for every attempt at this task: the three
+    // cells and the cited design documents belong there, so a rewrite does not
+    // move them into the varying part. Document references are ordered by path
+    // so two runs of the same task render identical bytes.
+    if !task.terminal.is_empty() {
+        request["terminal"] = serde_json::json!(&task.terminal);
+    }
+    if !task.now.is_empty() {
+        request["now"] = serde_json::json!(&task.now);
+    }
+    if !task.gap.is_empty() {
+        request["gap"] = serde_json::json!(&task.gap);
+    }
+    if !task.design_docs.is_empty() {
+        let mut docs = task.design_docs.clone();
+        docs.sort_by(|a, b| a.doc_path.cmp(&b.doc_path));
+        request["design_docs"] = serde_json::json!(docs);
+    }
+    request
 }
 
 /// Attach the stable half to a document that is not one of task and context.

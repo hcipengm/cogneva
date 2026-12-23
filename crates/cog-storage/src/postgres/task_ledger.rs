@@ -506,6 +506,45 @@ pub(crate) async fn save_definition(
         return Ok(rev);
     }
 
+    // 旧定义上已有终态、这一版却把它换了字：换终态只有一条合法路——先追加
+    // 带理由的 `task.terminal_revised` 事实。就地写一版新 `task.defined` 会把
+    // 旧判据悄悄抹掉，历史里再也读不出为什么换。
+    if rev > 0 {
+        let previous_terminal: Option<String> = sqlx::query_scalar(
+            "SELECT terminal FROM task_definition_read \
+              WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
+        )
+        .bind(&task.id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+        if let Some(previous) = previous_terminal.filter(|t| !t.trim().is_empty()) {
+            if previous != task.terminal {
+                let revised: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM cogneva_event \
+                      WHERE task_id = $1 \
+                        AND kind IN ('task', 'task.terminal_revised') \
+                        AND step = 'terminal_revised' \
+                        AND attributes::jsonb->>'previous' = $2 \
+                        AND attributes::jsonb->>'terminal' = $3 \
+                        AND NULLIF(attributes::jsonb->>'reason', '') IS NOT NULL)",
+                )
+                .bind(&task.id)
+                .bind(&previous)
+                .bind(&task.terminal)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|e| SFError::Database(e.to_string()))?;
+                if !revised {
+                    return Err(SFError::Validation(format!(
+                        "task {} changed its terminal without a matching task.terminal_revised fact carrying a reason",
+                        task.id
+                    )));
+                }
+            }
+        }
+    }
+
     let at = chrono::Utc::now();
     // 定义也是流上的一条事实，同一事务里写，
     // 「这一版定义」与描述它的那条事件不会分家。

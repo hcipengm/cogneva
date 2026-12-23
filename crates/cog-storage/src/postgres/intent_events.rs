@@ -22,17 +22,19 @@ const TRIAGED: &str = "intent_triaged";
 
 /// 还没有接手的那几条，按到达次序。
 ///
-/// 「接手过没有」只有一个成立的读法：有事实的因果指向这条到达的 `event_id`。
+/// 「接手过没有」只有一个成立的读法：有一条 `intent_triaged` 的因果指向这条
+/// 到达的 `event_id`。
 ///
-/// 接手（`intent_triaged`）与派活（`task_defined`）都把 `causation_id` 指回它；
-/// 一句话没有独立身份，它的键就是这条到达事件。
+/// 任务定义不是接手事实：`task.defined` 自己也必须沿因果追到那条
+/// `intent_triaged`，再追到到达。把 `task.defined` 也算成「已接手」会让一条
+/// 跳过分诊的任务定义把到达从收件台上拿走，而这条到达永远没有 talk/task 判定。
 const UNDISPATCHED: &str = "\
 SELECT i.event_id, i.attributes, i.at, i.session AS session \
   FROM cogneva_event i \
  WHERE i.kind = 'intent_received' \
    AND NOT EXISTS (SELECT 1 FROM cogneva_event t \
                     WHERE t.causation_id = i.event_id \
-                      AND t.kind IN ('intent_triaged', 'task_defined', 'task.defined')) \
+                      AND t.kind = 'intent_triaged') \
  ORDER BY i.at ASC, i.event_id ASC \
  LIMIT $1";
 
@@ -124,7 +126,7 @@ impl IntentReader for IntentEventStore {
               WHERE i.kind = 'intent_received' \
                 AND NOT EXISTS (SELECT 1 FROM cogneva_event t \
                                  WHERE t.causation_id = i.event_id \
-                                   AND t.kind IN ('intent_triaged', 'task_defined', 'task.defined'))",
+                                   AND t.kind = 'intent_triaged')",
         )
         .fetch_one(&self.pool)
         .await
@@ -165,6 +167,23 @@ impl IntentReader for IntentEventStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 收件台只认接手事实：任务定义本身不能把到达从收件台上拿走。
+    #[test]
+    fn the_undispatched_queries_only_accept_an_intent_triaged_cause() {
+        assert!(UNDISPATCHED.contains("t.kind = 'intent_triaged'"));
+        assert!(!UNDISPATCHED.contains("task_defined"));
+        assert!(!UNDISPATCHED.contains("task.defined"));
+        let source = include_str!("intent_events.rs");
+        let count_query = source
+            .split("async fn undispatched_count")
+            .nth(1)
+            .and_then(|rest| rest.split("async fn by_event_id").next())
+            .expect("the count query is in this file");
+        assert!(count_query.contains("t.kind = 'intent_triaged'"));
+        assert!(!count_query.contains("task_defined"));
+        assert!(!count_query.contains("task.defined"));
+    }
 
     /// 两条语句各自的幂等键不是同一个：接手与到达是两件事，共用一个键会让接手把
     /// 到达那条挡住（`ON CONFLICT (writer, idempotency_key)`）。

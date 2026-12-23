@@ -257,6 +257,94 @@ pub fn normalized_diff_canonical(diff: &str) -> String {
     canonical
 }
 
+/// 终态原文的 sha256：验证结论身份 `(task_id, 终态文本哈希, 变更内容指纹)`
+/// 的第一格，随判词一起落下，终态改写（`task.terminal_revised`）时旧结论失效。
+pub fn terminal_sha256(terminal: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(terminal.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 一条缓存下来的编辑改完验证结论是不是为这次身份算出的。
+///
+/// 身份三格缺一不可：任务 id（判词属于哪一条）、终态文本哈希（判的是哪一段话）、
+/// 变更内容指纹（判的是哪一份世界读数）。旧判词没有带任务 id 时只比另外两格，
+/// 因为它本来就挂在那一行任务上；新判词带了就必须相等。
+pub fn cached_completion_review_matches(
+    verdict: &Value,
+    task_id: &str,
+    terminal: &str,
+    change_fingerprint: &str,
+) -> bool {
+    let same_terminal = verdict
+        .get("terminal_sha256")
+        .and_then(Value::as_str)
+        .is_some_and(|stated| stated == terminal_sha256(terminal));
+    let same_change = verdict
+        .get("change_fingerprint")
+        .and_then(Value::as_str)
+        .is_some_and(|stated| stated == change_fingerprint);
+    let same_task = match verdict.get("task_id").and_then(Value::as_str) {
+        Some(stated) if !stated.trim().is_empty() => stated == task_id,
+        _ => true,
+    };
+    same_terminal && same_change && same_task
+}
+
+/// 任务声明的可观察路径：范围、触点、点名文件与可观察面的 selector。
+fn task_observable_selectors(task: &crate::Task) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in ["scope", "touches", "named_files"] {
+        let Some(value) = task.input.get(key) else {
+            continue;
+        };
+        match value {
+            Value::String(text) => out.extend(
+                text.split([',', '，'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            ),
+            Value::Array(items) => out.extend(
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            ),
+            _ => {}
+        }
+    }
+    for surface in surfaces_from_input(&task.input) {
+        let selector = surface.selector.trim();
+        if !selector.is_empty() {
+            out.push(selector.to_string());
+        }
+    }
+    out
+}
+
+/// 基线前进动的路径有没有碰到这条任务的可观察面。
+///
+/// 交集按任务自己声明的 `scope` / 触点 / 点名文件 / 可观察面 selector 与基线
+/// 版本间的变更路径逐条匹配；不相交的基线前进不触发重新验证，相交的只对受影响
+/// 任务重新做语义验证。任务没有声明任何可观察路径时返回 `false`（无触点条目本来
+/// 就不得进批）。
+pub fn baseline_move_affects_task(task: &crate::Task, changed_paths: &[String]) -> bool {
+    let selectors = task_observable_selectors(task);
+    if selectors.is_empty() {
+        return false;
+    }
+    changed_paths.iter().any(|path| {
+        let path = path.trim();
+        !path.is_empty()
+            && selectors
+                .iter()
+                .any(|selector| selector_matches(selector, path))
+    })
+}
+
 /// 一段 diff 的内容指纹：只含路径与新增/删除行，不含基线 rev、index 行、
 /// hunk 头与上下文行。rebase 后内容相同则指纹相同。
 pub fn normalized_diff_fingerprint(diff: &str) -> String {
@@ -525,6 +613,88 @@ mod tests {
             .expect("registered adapter measures");
         assert!(observations[0].changed);
         let _ = StdArc::new(Noop);
+    }
+
+    #[test]
+    fn a_baseline_move_only_reverifies_the_tasks_whose_surfaces_it_touched() {
+        let task = crate::Task::new(
+            "t-scope",
+            crate::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "scope": "crates/cog-core/src",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates/cog-core/src/contract",
+                    "adapter": "git_diff"
+                }]
+            }),
+        );
+        assert!(baseline_move_affects_task(
+            &task,
+            &["crates/cog-core/src/contract/task_cells.rs".to_string()]
+        ));
+        assert!(baseline_move_affects_task(
+            &task,
+            &["crates/cog-core/src/types/task.rs".to_string()]
+        ));
+        assert!(!baseline_move_affects_task(
+            &task,
+            &["crates/cog-gateway/src/tasks.rs".to_string()]
+        ));
+        let unscoped = crate::Task::new(
+            "t-unscoped",
+            crate::TaskType::Custom("test".into()),
+            serde_json::json!({"goal": "no surfaces declared"}),
+        );
+        assert!(!baseline_move_affects_task(
+            &unscoped,
+            &["crates/cog-core/src/lib.rs".to_string()]
+        ));
+    }
+
+    #[test]
+    fn a_cached_verdict_binds_task_terminal_and_change_fingerprint() {
+        let verdict = serde_json::json!({
+            "task_id": "t-1",
+            "terminal_sha256": terminal_sha256("到终态"),
+            "change_fingerprint": "fp-1",
+            "ok": true
+        });
+        assert!(cached_completion_review_matches(
+            &verdict,
+            "t-1",
+            "到终态",
+            "fp-1"
+        ));
+        assert!(!cached_completion_review_matches(
+            &verdict,
+            "t-2",
+            "到终态",
+            "fp-1"
+        ));
+        assert!(!cached_completion_review_matches(
+            &verdict,
+            "t-1",
+            "改了终态",
+            "fp-1"
+        ));
+        assert!(!cached_completion_review_matches(
+            &verdict,
+            "t-1",
+            "到终态",
+            "fp-2"
+        ));
+        // A legacy verdict without task_id still binds the other two cells.
+        let legacy = serde_json::json!({
+            "terminal_sha256": terminal_sha256("到终态"),
+            "change_fingerprint": "fp-1"
+        });
+        assert!(cached_completion_review_matches(
+            &legacy,
+            "t-1",
+            "到终态",
+            "fp-1"
+        ));
     }
 
     #[test]

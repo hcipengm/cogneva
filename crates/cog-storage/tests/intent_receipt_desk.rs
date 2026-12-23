@@ -3,9 +3,8 @@
 //! - **写进去的读得回来**：一句从对话进来的意图落成一行 `intent_received`，原文与
 //!   身份逐字相同；
 //! - **重投不写第二条**：同一句话再进来一次，流里仍是一行——「收到过没有」由库回答；
-//! - **接过手就不在收件台上**：两种成立的读法都要认——任务行带着 `input.intent_id`
-//!   （planner 派生出待办时写下的），或者一条 `intent_triaged` 事件（分诊那条路写下的）。
-//!   只认其中一种时，另一条路上已经做掉的活会在收件台上永远压着。
+//! - **接过手就不在收件台上**：只有一条因果指向这条到达的 `intent_triaged` 事实
+//!   才算接手；任务定义本身不能跳过接手事实把到达从收件台上拿走。
 //!
 //! 第三条是这整条路存在的理由：没有它，planner 的每一次调用都会把同一条意图再分解
 //! 一遍，而分解出来的待办会越积越多。两处读的是同一个键（`INTENT_ID_KEY`），所以
@@ -23,7 +22,7 @@ const WORKSPACE: &str = "probe-intent-desk";
 
 #[tokio::test]
 #[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
-async fn an_intent_stops_being_undispatched_once_a_task_carries_its_identity() {
+async fn an_intent_stops_being_undispatched_only_when_a_triage_fact_points_at_it() {
     let url = cog_test_support::database_url();
     let schema = cog_test_support::own_schema(&url, "intent_receipt_desk").await;
     let pool = cog_test_support::schema_pool(&url, &schema).await;

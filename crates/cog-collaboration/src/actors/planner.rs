@@ -703,8 +703,9 @@ impl PlannerActor {
         // 都逐字带着同一段话：缺了它「现在」与「差距」各人各写一版。
         contract["definitions"] = cell_definitions();
 
+        // 适用原则按任务而定，属于 L1 任务层而不是跨任务不变的 L0 契约。
         if let Some(block) = principles_block(&task.input) {
-            contract["principles"] = block;
+            ctx["principles"] = block;
         }
 
         let input = crate::actors::actor_input(task, contract, ctx);

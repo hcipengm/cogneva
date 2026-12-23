@@ -1489,21 +1489,57 @@ impl RalphLoop {
                 serde_json::Value::String(feedback_for_verdict.clone()),
             );
             object.insert(
+                "task_id".into(),
+                serde_json::Value::String(task_id.to_string()),
+            );
+            object.insert(
                 "terminal_sha256".into(),
                 serde_json::Value::String(terminal_sha256(&task.terminal)),
             );
-            let items: Vec<serde_json::Value> = result
-                .final_plan
-                .judged_items()
-                .iter()
-                .map(|item| {
-                    serde_json::json!({
-                        "id": item.id,
-                        "ok": passed,
-                        "reason": feedback_for_verdict,
-                    })
+            // Per-item evidence: keep the judge's own verdict for each item
+            // (`details` is that list). A deterministic gate that failed before
+            // the judge has no per-item verdicts and falls back to the global
+            // outcome for every judged item.
+            let from_judge: Vec<serde_json::Value> = result
+                .final_evaluation
+                .details
+                .as_ref()
+                .and_then(|details| details.as_array())
+                .map(|verdicts| {
+                    verdicts
+                        .iter()
+                        .filter_map(|verdict| {
+                            let id = verdict.get("id")?.as_str()?;
+                            let ok = verdict.get("ok")?.as_bool()?;
+                            let reason = verdict
+                                .get("reason")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(feedback_for_verdict.as_str());
+                            Some(serde_json::json!({
+                                "id": id,
+                                "ok": ok,
+                                "reason": reason,
+                            }))
+                        })
+                        .collect()
                 })
-                .collect();
+                .unwrap_or_default();
+            let items: Vec<serde_json::Value> = if from_judge.is_empty() {
+                result
+                    .final_plan
+                    .judged_items()
+                    .iter()
+                    .map(|item| {
+                        serde_json::json!({
+                            "id": item.id,
+                            "ok": passed,
+                            "reason": feedback_for_verdict,
+                        })
+                    })
+                    .collect()
+            } else {
+                from_judge
+            };
             object.insert("items".into(), serde_json::Value::Array(items));
         }
         let mut change_input = String::new();

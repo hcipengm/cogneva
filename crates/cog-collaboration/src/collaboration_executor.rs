@@ -1292,8 +1292,29 @@ impl CollaborationExecutor {
     /// written here, where the goal is read off its original carrier.
     fn goal_context(task: &Task) -> serde_json::Value {
         let mut context = task.input.clone();
+        if !context.is_object() {
+            context = serde_json::json!({});
+        }
         context[cog_core::GoalClass::INPUT_FIELD] =
             serde_json::json!(cog_core::GoalClass::of(task).value);
+        // The planner reads the task's cited documents and existing cells from
+        // the task layer. The decomposition loop re-hosts the goal on a task
+        // of its own making; carrying them here is what keeps that synthetic
+        // task from dropping them before the prompt is assembled.
+        if !task.design_docs.is_empty() {
+            let mut docs = task.design_docs.clone();
+            docs.sort_by(|a, b| a.doc_path.cmp(&b.doc_path));
+            context["design_docs"] = serde_json::json!(docs);
+        }
+        for (key, value) in [
+            ("terminal", &task.terminal),
+            ("now", &task.now),
+            ("gap", &task.gap),
+        ] {
+            if !value.is_empty() && context.get(key).is_none() {
+                context[key] = serde_json::json!(value);
+            }
+        }
         context
     }
 

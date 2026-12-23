@@ -161,8 +161,12 @@ impl GeneratorActor {
         //
         // 进的是稳定半边：同一件任务的重试之间这一份逐字节相同，与变更格式契约
         // 一样该落在可缓存的那一半里，而不是每一轮重新付一遍。
+        // 原则属于 L1 任务层：同一件任务的重试之间逐字节相同，但不同任务之间
+        // 各不相同。放进 L0 系统契约会把每次任务的字节差异顶到最前面，跨任务
+        // 的缓存前缀也随之失效。原始数组从 task.input 里移除，只留这一份带
+        // binding 说明的渲染，模���不必读两遍。
         if let Some(block) = principles_block(&task.input) {
-            contract["principles"] = block;
+            ctx["principles"] = block;
         }
 
         // Inject reference implementations if knowledge backend is wired.

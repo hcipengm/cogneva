@@ -1746,6 +1746,10 @@ pub struct UpdateTaskRequest {
     /// 新引用必须在本刻的投影与 wiki 字节上都 verified。
     #[serde(default)]
     pub design_docs: Option<Vec<cog_core::DesignDocRef>>,
+    /// 修改终态（`acceptance`）的理由：改终态只能追加带理由的
+    /// `task.terminal_revised` 事实，空理由的修改拒绝。
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 fn double_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -1844,7 +1848,46 @@ pub async fn update_task_handler(
         task.input = input;
     }
     if let Some(acceptance) = req.acceptance.as_ref() {
-        task.terminal = acceptance.join("；");
+        let terminal = acceptance.join("；");
+        if terminal != task.terminal {
+            let reason = req
+                .reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty())
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "changing a task's terminal needs a reason: it is recorded as a \
+                         task.terminal_revised fact",
+                    )
+                    .with_code("terminal_revision_reason_required")
+                })?;
+            let Some(events) = state.intent_events.as_ref() else {
+                return Err(ApiError::service_unavailable(
+                    "the event stream is not wired in this process, so the terminal revision \
+                     cannot be recorded",
+                ));
+            };
+            let actor = claims
+                .map(|c| c.sub.clone())
+                .filter(|sub| !sub.trim().is_empty())
+                .unwrap_or_else(|| "system".to_string());
+            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::TerminalRevised(
+                cog_core::types::task::TerminalRevisedFact {
+                    item_id: task.id.clone(),
+                    previous: task.terminal.clone(),
+                    terminal: terminal.clone(),
+                    reason: reason.to_string(),
+                    actor,
+                },
+            ));
+            event.event_id = Some(events.next_event_id());
+            events
+                .append(event)
+                .await
+                .map_err(|e| ApiError::internal(format!("terminal revision did not land: {e}")))?;
+        }
+        task.terminal = terminal;
     }
     if let Some(design_docs) = req.design_docs.as_ref() {
         for doc in design_docs {
@@ -1854,6 +1897,32 @@ pub async fn update_task_handler(
                     task.id
                 ))
                 .with_code("design_doc_malformed"));
+            }
+        }
+        if !design_docs.is_empty() {
+            let Some(reader) = state.design_doc_status.as_ref() else {
+                return Err(ApiError::service_unavailable(
+                    "design-document status is not wired in this process, so a reference \
+                     cannot be verified before it is bound",
+                ));
+            };
+            let views = reader
+                .design_doc_statuses(design_docs)
+                .await
+                .map_err(|e| ApiError::internal(format!("design-doc status unreadable: {e}")))?;
+            for (doc, view) in design_docs.iter().zip(views.iter()) {
+                if !view.is_verified() {
+                    return Err(ApiError::bad_request(format!(
+                        "task {} cannot bind {}@{}: {} ({}): {}",
+                        task.id,
+                        doc.doc_path,
+                        doc.source_rev,
+                        view.state,
+                        view.problem.as_deref().unwrap_or("not verified"),
+                        doc.sha256
+                    ))
+                    .with_code("design_doc_unverified"));
+                }
             }
         }
         task.design_docs = design_docs.clone();

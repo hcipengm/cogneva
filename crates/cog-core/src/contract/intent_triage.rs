@@ -17,6 +17,11 @@ pub async fn record_arrival(
     events: Option<&Arc<dyn EventStore>>,
     mut row: IntentRow,
 ) -> Option<String> {
+    // 空白原话不是一次到达：写进去只会是一条没人读得懂、也会被批处理反复
+    // 捡起的空意图。
+    if row.text.trim().is_empty() {
+        return None;
+    }
     let events = events?;
     if let Some(key) = row.idempotency_key.as_deref() {
         if let Ok(Some(existing)) = events.event_id_for_idempotency(key).await {
@@ -188,6 +193,15 @@ mod tests {
             self.rows.lock().unwrap().push(event);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn a_blank_arrival_is_not_recorded() {
+        let rec = Arc::new(Recorder::default());
+        let sink: Arc<dyn EventStore> = rec.clone();
+        let row = crate::IntentRow::new("chat", "owner", "", "   ", None);
+        assert!(record_arrival(Some(&sink), row).await.is_none());
+        assert!(rec.rows.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

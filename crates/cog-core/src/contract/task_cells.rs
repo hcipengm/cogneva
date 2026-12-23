@@ -113,13 +113,13 @@ impl TaskCells {
         EMPTY_GAP.contains(&self.gap.trim())
     }
 
-    /// 这一条该不该进这一批。
+    /// 这一条该不该进这一批：只收差距非空、未豁免的条目。
+    ///
+    /// 差距为空表示终态已经成立，不再有要做的活；豁免是属主明确划出本账的
+    /// 条目。两种都不进批，与状态词无关——`Open` 只是默认状态，不是「有差距」的
+    /// 同义词，差距那一格由世界读数与判词负责写。
     pub fn is_in_batch(&self) -> bool {
-        match self.state {
-            LedgerState::Open => true,
-            LedgerState::Reached => !self.gap_is_empty(),
-            LedgerState::Exempt => false,
-        }
+        self.state != LedgerState::Exempt && !self.gap_is_empty()
     }
 }
 
@@ -232,6 +232,13 @@ mod tests {
         );
         assert!(it.is_in_batch(), "散文终态的一条被读成了不在批次里");
         assert!(!it.gap_is_empty());
+    }
+
+    #[test]
+    fn an_open_item_with_an_empty_gap_is_not_offered_to_a_batch() {
+        assert!(!item("到", "已到", "", LedgerState::Open).is_in_batch());
+        assert!(!item("到", "已到", "—", LedgerState::Open).is_in_batch());
+        assert!(item("到", "还没到", "缺一处", LedgerState::Open).is_in_batch());
     }
 
     #[test]

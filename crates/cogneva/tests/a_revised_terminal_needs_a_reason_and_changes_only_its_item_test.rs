@@ -124,3 +124,48 @@ fn the_writer_checks_the_reason_and_the_loop_reads_revisions_every_round() {
         "修订的读口不在 STREAM_READERS 里：普查看不见这个读面"
     );
 }
+
+/// 任务更新口里改验收标准也走同一条带理由的修订路，并在绑定设计文档前校验引用。
+#[test]
+fn updating_acceptance_records_a_reasoned_terminal_revision() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+    let source =
+        std::fs::read_to_string(root.join("crates/cog-gateway/src/tasks.rs")).expect("tasks.rs");
+    for needle in [
+        "pub reason: Option<String>",
+        "terminal_revision_reason_required",
+        "EventPayload::TerminalRevised",
+        "previous: task.terminal.clone()",
+        "terminal: terminal.clone()",
+        "design_doc_unverified",
+    ] {
+        assert!(
+            source.contains(needle),
+            "terminal update path no longer carries {needle:?}"
+        );
+    }
+    let handler = source
+        .split("pub async fn update_task_handler")
+        .nth(1)
+        .expect("update_task_handler exists");
+    let assignment = handler
+        .find("task.terminal = terminal;")
+        .expect("the validated terminal is assigned after the revision fact lands");
+    let revision = handler
+        .find("EventPayload::TerminalRevised")
+        .expect("a terminal revision fact is written");
+    assert!(
+        revision < assignment,
+        "the revision fact must land before the task definition carries the new terminal"
+    );
+    let ledger =
+        std::fs::read_to_string(root.join("crates/cog-storage/src/postgres/task_ledger.rs"))
+            .expect("task_ledger.rs");
+    assert!(
+        ledger.contains("changed its terminal without a matching task.terminal_revised fact"),
+        "the definition writer must refuse an in-place terminal rewrite with no revision fact"
+    );
+}
