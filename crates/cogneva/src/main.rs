@@ -250,6 +250,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 没挂上的卷（数据库/缓存/队列/对象存储/监控自身的盘）也纳入账
         // （渲染器产出的 claim-store DaemonSet 启动命令）。
         Command::ClaimStore => cogneva::claim_store::run_from_env().await,
+        // 节点集群访问：每节点一个，把 pod 的投影 ServiceAccount 凭据发布成宿主
+        // 可读的 kubeconfig，使宿主脚本与新节点都不再依赖 ssh 到 server 节点。
+        Command::NodeAccess => cogneva::node_access::run_from_env().await,
         // 启动前配置与依赖校验（审计 Phase 2 任务 2.5）。
         Command::ValidateConfig => cogneva::validate_config::run().await,
         // 主线跟踪自动部署的滚动端：独立 Job Pod 内执行，四部署门禁滚动，
@@ -377,6 +380,7 @@ const STANDALONE_LOG_SERVICES: &[(Command, &str)] = &[
     (Command::HostLedger, "cogneva-host-ledger"),
     (Command::ProcessCensus, "cogneva-process-census"),
     (Command::ClaimStore, "cogneva-claim-store"),
+    (Command::NodeAccess, cogneva::render::node_access::WORKLOAD),
     (Command::MainlineRollout, "cogneva-mainline-rollout"),
     (Command::MainlineUndeliver, "cogneva-mainline-undeliver"),
     (Command::RenderManifests, "cogneva-render-manifests"),

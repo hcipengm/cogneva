@@ -75,6 +75,7 @@ pub mod ingress;
 pub mod limitrange;
 pub mod meilisearch;
 pub mod network_policies;
+pub mod node_access;
 pub mod patroni;
 pub mod profile_shapes;
 pub mod pvcs;
@@ -863,6 +864,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(ingress::render(inputs));
     out.extend(agents::render(inputs));
     out.extend(agents::services(inputs));
+    out.extend(node_access::render(inputs));
     out.extend(crawl4ai::render(inputs));
     out.extend(seaweedfs::render(inputs));
     out.extend(webhook::render(inputs));

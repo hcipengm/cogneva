@@ -70,6 +70,12 @@ const KNOWN: &[(&str, usize, &str)] = &[
          promise about what the process can be asked to do",
     ),
     (
+        "crates/cogneva/src/render/node_access.rs",
+        1,
+        "the node-access pod's securityContext: drop ALL. A Linux capability set, \
+         not a promise about what the process can be asked to do",
+    ),
+    (
         "crates/cogneva/src/render/web_search.rs",
         1,
         "the search pod's securityContext: drop ALL. The same kernel vocabulary as \

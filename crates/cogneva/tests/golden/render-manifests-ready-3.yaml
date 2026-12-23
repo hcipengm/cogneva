@@ -2111,6 +2111,223 @@ spec:
     app.kubernetes.io/name: cogneva
   type: ClusterIP
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: node-access
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-node-access
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/component: node-access
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-node-access
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  - services
+  - endpoints
+  - namespaces
+  - events
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - statefulsets
+  - daemonsets
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  - cronjobs
+  verbs:
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: node-access
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-node-access
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cogneva-node-access
+subjects:
+- kind: ServiceAccount
+  name: cogneva-node-access
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: node-access
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-node-access
+  namespace: cogneva
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - pods/exec
+  - pods/log
+  verbs:
+  - create
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: node-access
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-node-access
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cogneva-node-access
+subjects:
+- kind: ServiceAccount
+  name: cogneva-node-access
+  namespace: cogneva
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    app.kubernetes.io/component: node-access
+    app.kubernetes.io/name: cogneva
+  name: cogneva-node-access
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: node-access
+      app.kubernetes.io/name: cogneva
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: node-access
+        app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
+        cogneva.io/logs: self
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - node-access
+        command:
+        - /opt/cogneva/cogneva
+        env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_LOKI_ENABLED
+          value: 'true'
+        - name: COGNEVA_LOKI_ENDPOINT
+          value: http://loki.monitoring.svc.cluster.local:3100
+        - name: COGNEVA_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        name: node-access
+        resources:
+          limits:
+            cpu: 100m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /etc/cogneva/node-access
+          name: node-access-root
+        - mountPath: /etc/rancher/k3s
+          name: rancher-k3s
+        - mountPath: /root
+          name: root-home
+      securityContext:
+        runAsGroup: 0
+        runAsNonRoot: false
+        runAsUser: 0
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: cogneva-node-access
+      tolerations:
+      - operator: Exists
+      volumes:
+      - hostPath:
+          path: /etc/cogneva/node-access
+          type: DirectoryOrCreate
+        name: node-access-root
+      - hostPath:
+          path: /etc/rancher/k3s
+          type: DirectoryOrCreate
+        name: rancher-k3s
+      - hostPath:
+          path: /root
+          type: DirectoryOrCreate
+        name: root-home
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -6539,9 +6756,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '72'
-    limits.memory: 138Gi
-    pods: '62'
+    limits.cpu: '73'
+    limits.memory: 139Gi
+    pods: '68'
     requests.cpu: '18'
     requests.memory: 31Gi
     requests.storage: 2308Gi
