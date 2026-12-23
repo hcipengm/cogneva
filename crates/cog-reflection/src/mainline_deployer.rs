@@ -9852,11 +9852,44 @@ impl MainlineDeployer {
                 .find_map(|image| image.rsplit_once(':').map(|(_, tag)| tag.to_string()))
                 .filter(|tag| tag.starts_with("main-"))
         });
-        let builder_site = crate::site_image_supply::builder_site_for(
+        let builder_site_reading = crate::site_image_supply::builder_site_for(
             &nodes,
             &settings.site_label,
             &settings.writer_site,
         );
+        let limit_ranges = self
+            .kubectl(&["get", "limitrange", "-n", &settings.namespace, "-o", "json"])
+            .await
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let quotas = self
+            .kubectl(&[
+                "get",
+                "resourcequota",
+                "-n",
+                &settings.namespace,
+                "-o",
+                "json",
+            ])
+            .await
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let builder_resources = builder_site_reading.as_ref().and_then(|builder| {
+            crate::site_image_supply::site_build_resources(builder, &limit_ranges, &quotas)
+        });
+        if let Some(resources) = builder_resources {
+            info!(
+                builder_site = builder_site_reading
+                    .as_ref()
+                    .map(|builder| builder.site.as_str())
+                    .unwrap_or(""),
+                cpu_millicores = resources.cpu_millicores,
+                memory_bytes = resources.memory_bytes,
+                "site image supply: derived source-build resource bound from live node and namespace readings"
+            );
+        }
         for site in sites {
             if site == settings.writer_site {
                 info!(site = %site, rev = %rev12(rev), "site image supply: writer site uses the local build");
@@ -9919,7 +9952,10 @@ impl MainlineDeployer {
                         &site,
                         settings.port,
                     );
-                    let builder = builder_site.clone().unwrap_or_else(|| site.clone());
+                    let builder = builder_site_reading
+                        .as_ref()
+                        .map(|builder| builder.site.clone())
+                        .unwrap_or_else(|| site.clone());
                     let builder_host = if builder == site {
                         host.clone()
                     } else {
@@ -9944,6 +9980,7 @@ impl MainlineDeployer {
                         builder_image: &site_builder,
                         source_remotes: &remotes,
                         local_registry: &self.cfg.local_registry,
+                        resources: builder_resources,
                     };
                     let manifest = crate::site_image_supply::site_build_job(&spec, settings.port);
                     std::fs::create_dir_all(&self.cfg.state_dir).map_err(|e| {
