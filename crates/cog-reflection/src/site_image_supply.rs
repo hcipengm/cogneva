@@ -618,38 +618,10 @@ configure_mirrors_from_bootstrap() {
     mirror_args="$(
         set -eu
         COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . /work/worktree/bootstrap.sh >/dev/null 2>&1
-        detect_restricted_net >&2
-        echo "site-image-supply network profile: meta-bootstrap CN_MIRROR=$CN_MIRROR" >&2
-        [ "$CN_MIRROR" = "1" ] || exit 0
-        add() { printf ' --build-arg %s=%s' "$1" "$2"; }
-        if command -v pick_cn_rustup_mirror >/dev/null 2>&1; then
-            rustup_pair="$(pick_cn_rustup_mirror)"
-            dist_server="${rustup_pair%% *}"
-            update_root="${rustup_pair#* }"
-            add RUST_TOOLCHAIN stable
-            add RUSTUP_DIST_SERVER "$dist_server"
-            add RUSTUP_UPDATE_ROOT "$update_root"
-        fi
-        tmp_home="$(mktemp -d)"
-        HOME="$tmp_home" ensure_cargo_mirror >/dev/null 2>&1 || true
-        if [ -r "$tmp_home/.cargo/config.toml" ]; then
-            sparse="$(sed -n 's/^registry = "sparse+\([^"]*\)"$/\1/p' "$tmp_home/.cargo/config.toml" | head -n1)"
-            [ -n "$sparse" ] && add CARGO_REGISTRY_SPARSE "$sparse"
-        fi
-        rm -rf "$tmp_home"
-        if command -v pick_cn_apt_mirror >/dev/null 2>&1; then
-            base="$(pick_cn_apt_mirror 2>/dev/null || true)"
-            case "$base" in
-                https://*|http://*)
-                    host="${base#*://}"
-                    host="${host%%/*}"
-                    add APT_MIRROR_HOST "$host" ;;
-            esac
-        fi
-        if command -v pick_cn_npm_mirror >/dev/null 2>&1; then
-            npm_registry="$(pick_cn_npm_mirror 2>/dev/null || true)"
-            [ -n "$npm_registry" ] && add NPM_REGISTRY "$npm_registry"
-        fi
+        meta_bootstrap_build_mirror_args | while IFS='=' read -r key value; do
+            [ -n "$key" ] || continue
+            printf ' --build-arg %s=%s' "$key" "$value"
+        done
         if command -v pick_cn_docker_mirror >/dev/null 2>&1; then
             docker_mirror="$(pick_cn_docker_mirror 2>/dev/null || true)"
             if [ -n "$docker_mirror" ]; then
@@ -1189,10 +1161,8 @@ mod tests {
         // keeps no mirror hostname table of its own.
         assert!(script.contains("configure_mirrors_from_bootstrap"));
         assert!(script.contains("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . /work/worktree/bootstrap.sh"));
-        assert!(script.contains("detect_restricted_net"));
-        assert!(script.contains("ensure_cargo_mirror"));
-        assert!(script.contains("pick_cn_apt_mirror"));
-        assert!(script.contains("pick_cn_rustup_mirror"));
+        assert!(script.contains("meta_bootstrap_build_mirror_args"));
+        assert!(script.contains("pick_cn_docker_mirror"));
         for host in [
             "rsproxy.cn",
             "mirrors.ustc.edu.cn",
