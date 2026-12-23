@@ -2284,7 +2284,25 @@ spec:
               fieldPath: spec.nodeName
         image: registry.example.invalid/cogneva:render-golden
         imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: health
+          periodSeconds: 20
+          timeoutSeconds: 10
         name: node-access
+        ports:
+        - containerPort: 9101
+          name: health
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: health
+          periodSeconds: 10
+          timeoutSeconds: 10
         resources:
           limits:
             cpu: 100m
@@ -2298,6 +2316,13 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /health/live
+            port: health
+          periodSeconds: 5
+          timeoutSeconds: 5
         volumeMounts:
         - mountPath: /etc/cogneva/node-access
           name: node-access-root
