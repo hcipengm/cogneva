@@ -148,6 +148,8 @@ RUN ok=0; for i in $(seq 1 10); do cargo fetch --locked && { ok=1; break; }; \
 
 # Copy actual source code
 COPY crates/ ./crates/
+# 元启动 bootstrap.sh 在编译期内嵌进 cog-core（共享入口），构建上下文必须带上它。
+COPY bootstrap.sh ./bootstrap.sh
 
 # 编译期被 include_str! 嵌入的固定输入：配置正文、prompt 源、init-secrets 脚本。
 # 少了这些行，从构建上下文出发的编译会直接失败；哪些文件必须在这里，由
