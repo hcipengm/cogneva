@@ -31,6 +31,9 @@ pub enum LandingEvidence {
     Unjudged,
 }
 
+/// Path of the combined delivery gate inside a revision tree.
+pub const DELIVERY_GATE_REL: &str = "deploy/scripts/check-a45-delivery.sh";
+
 /// Run the landing-evidence script for `rev`.
 ///
 /// The timeout is the script's own budget plus a margin: it asks GitHub and runs
@@ -40,13 +43,96 @@ pub async fn read(script: &Path, rev: &str) -> LandingEvidence {
     if !script.is_file() {
         return LandingEvidence::Unjudged;
     }
-    let run = tokio::process::Command::new("bash")
+    run_gate(script, rev, None, false).await
+}
+
+/// Run the delivery gate that belongs to `rev` itself, checked out from the
+/// bare repository into a detached worktree. The mutable deployer workspace
+/// can lag or lead the candidate revision, and a host wrapper's `cd` would
+/// judge the wrong tree; this path always judges the exact revision and lets
+/// the in-tree self-hosted cells run from that tree.
+pub async fn read_exact_revision(bare_repo: &Path, rev: &str) -> LandingEvidence {
+    let holder = match tempfile::Builder::new()
+        .prefix("cogneva-landing-")
+        .tempdir()
+    {
+        Ok(holder) => holder,
+        Err(_) => return LandingEvidence::Unjudged,
+    };
+    let tree = holder.path().join("tree");
+    let added = tokio::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(bare_repo)
+        .arg("worktree")
+        .arg("add")
+        .arg("--detach")
+        .arg("--quiet")
+        .arg(&tree)
+        .arg(rev)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    if !matches!(added, Ok(status) if status.success()) {
+        return LandingEvidence::Unjudged;
+    }
+    let script = tree.join(DELIVERY_GATE_REL);
+    let verdict = if script.is_file() {
+        run_gate(&script, rev, Some(&tree), true).await
+    } else {
+        LandingEvidence::Unjudged
+    };
+    let _ = tokio::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(bare_repo)
+        .arg("worktree")
+        .arg("remove")
+        .arg("--force")
+        .arg(&tree)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    let _ = tokio::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(bare_repo)
+        .arg("worktree")
+        .arg("prune")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    verdict
+}
+
+async fn run_gate(
+    script: &Path,
+    rev: &str,
+    cwd: Option<&Path>,
+    isolate_revision_tree: bool,
+) -> LandingEvidence {
+    let mut command = tokio::process::Command::new("bash");
+    command
         .arg(script)
         .args(["--rev", rev, "--evidence-only"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    if isolate_revision_tree {
+        // The deployer may inherit wrappers installed for an older workspace;
+        // judging the exact revision means its own in-tree gate and cells.
+        command
+            .env_remove("COGNEVA_SELFHOSTED_CELLS")
+            .env_remove("COGNEVA_VERIFY_LANDING_EVIDENCE")
+            .env_remove("COGNEVA_LANDING_EVIDENCE_SCRIPT");
+    }
+    let run = command.status();
     // wall: 等=CI 与两格 self-hosted 脚本跑完 / 等不到=900s 后按「未判」hold，不改已存状态 / 续跑=能，下一拍用同一 rev 重问
     match tokio::time::timeout(Duration::from_secs(LANDING_EVIDENCE_BUDGET_SECS), run).await {
         Ok(Ok(status)) => match status.code() {
@@ -114,5 +200,57 @@ mod tests {
             LandingEvidence::Unjudged,
             "an absent script is unjudged, not green"
         );
+    }
+
+    #[tokio::test]
+    async fn the_gate_is_read_from_the_exact_revision_worktree() {
+        use std::process::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let bare = dir.path().join("bare.git");
+        let work = dir.path().join("work");
+        let git = |cwd: &Path, args: &[&str]| -> String {
+            let out = Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(dir.path(), &["init", "-q", "--bare", "bare.git"]);
+        std::fs::create_dir_all(work.join("deploy/scripts")).unwrap();
+        git(&work, &["init", "-q"]);
+        git(&work, &["config", "user.email", "test@example.com"]);
+        git(&work, &["config", "user.name", "test"]);
+        let gate = work.join(DELIVERY_GATE_REL);
+        std::fs::write(
+            &gate,
+            "#!/usr/bin/env bash\nset -eu\n[ \"$(cat rev.txt)\" = \"one\" ]\n",
+        )
+        .unwrap();
+        std::fs::write(work.join("rev.txt"), "one\n").unwrap();
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", "one"]);
+        let one = git(&work, &["rev-parse", "HEAD"]);
+        git(&work, &["push", "-q", "../bare.git", "HEAD:main"]);
+        std::fs::write(work.join("rev.txt"), "two\n").unwrap();
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", "two"]);
+        git(&work, &["push", "-q", "../bare.git", "HEAD:main"]);
+
+        assert_eq!(
+            read_exact_revision(&bare, &one).await,
+            LandingEvidence::Green,
+            "the script runs in the revision's own worktree"
+        );
+        let tree_count = git(&bare, &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count();
+        assert_eq!(tree_count, 1, "the temporary worktree is removed");
     }
 }

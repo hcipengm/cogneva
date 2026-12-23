@@ -4095,8 +4095,18 @@ impl MainlineDeployer {
                 // 往回找两腿都绿的版本。`ci.yml` 按 lane 跳过 self-hosted，所以只问
                 // check-runs 的判词里这一格永远是空的。
                 Some(true) => {
-                    let evidence =
-                        crate::landing_evidence::read(&self.landing_evidence_script, rev).await;
+                    let default_script = self
+                        .workdir()
+                        .join(crate::landing_evidence::DELIVERY_GATE_REL);
+                    let evidence = if self.landing_evidence_script == default_script {
+                        crate::landing_evidence::read_exact_revision(
+                            Path::new(&self.cfg.bare_repo),
+                            rev,
+                        )
+                        .await
+                    } else {
+                        crate::landing_evidence::read(&self.landing_evidence_script, rev).await
+                    };
                     match evidence {
                         crate::landing_evidence::LandingEvidence::Green => {
                             return Some(CiPick {
