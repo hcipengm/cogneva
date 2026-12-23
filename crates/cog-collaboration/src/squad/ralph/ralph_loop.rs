@@ -1166,6 +1166,7 @@ impl RalphLoop {
                             &planned_design_docs,
                         )
                         .await;
+                    self.sync_criterion_review_refusals(&findings).await;
                     if findings.iter().any(|f| !f.ok) {
                         let refused: Vec<String> = findings
                             .iter()
@@ -1195,6 +1196,7 @@ impl RalphLoop {
                     }
                     Some(revised)
                 } else {
+                    self.sync_criterion_review_refusals(&findings).await;
                     Some(plan)
                 }
             }
@@ -1508,6 +1510,57 @@ impl RalphLoop {
 
     /// 编辑改完验证的收口：把这一轮判词写回任务行，通过且差距为空才收口。
     /// 缺任务行或任务不在这个工作区时不写，但每一种跳过都留下具名原因。
+    /// Keep the task-fact marker `criterion_review_refused` in step with the
+    /// criterion review: a refused item stays out of batches (and unclaimable)
+    /// until a later review passes it, at which point the marker is removed.
+    async fn sync_criterion_review_refusals(
+        &self,
+        verdicts: &[crate::squad::pge::types::CriterionVerdict],
+    ) {
+        let Some(backend) = self.state_backend.as_ref() else {
+            return;
+        };
+        for verdict in verdicts {
+            let task = match backend.dag_get_task(&self.workspace_id, &verdict.id).await {
+                Ok(Some(task)) => task,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!(task_id = %verdict.id, error = %e, "criterion review: task row unavailable; marker not synced");
+                    continue;
+                }
+            };
+            let had_marker = task
+                .input
+                .get("criterion_review_refused")
+                .is_some_and(|value| !value.is_null());
+            if verdict.ok && !had_marker {
+                continue;
+            }
+            let mut updated = task;
+            if verdict.ok {
+                if let Some(object) = updated.input.as_object_mut() {
+                    object.remove("criterion_review_refused");
+                }
+            } else {
+                if !updated.input.is_object() {
+                    updated.input = serde_json::json!({});
+                }
+                if let Some(object) = updated.input.as_object_mut() {
+                    object.insert(
+                        "criterion_review_refused".into(),
+                        serde_json::json!({"reason": verdict.reason}),
+                    );
+                }
+            }
+            if let Err(e) = backend
+                .dag_set_task(&self.workspace_id, &verdict.id, &updated)
+                .await
+            {
+                tracing::warn!(task_id = %verdict.id, error = %e, "criterion review: refused marker did not land");
+            }
+        }
+    }
+
     async fn record_completion_review(&self, result: &PgePipelineResult, passed: bool) {
         let (Some(task_id), Some(backend)) = (self.task_id.as_deref(), self.state_backend.as_ref())
         else {
@@ -4358,6 +4411,52 @@ mod tests {
         let failed = task_change_measurement("task-7", "the change is missing", false);
         assert_eq!(failed.state, ChangeState::Pending);
         assert_eq!(failed.observation.as_deref(), Some("the change is missing"));
+    }
+
+    #[tokio::test]
+    async fn criterion_review_refusals_mark_tasks_and_clear_when_a_later_review_passes() {
+        use crate::squad::pge::types::CriterionVerdict;
+        let backend = Arc::new(BoardMockBackend::new());
+        let task = Task::new(
+            "item-1",
+            TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({"goal": "finish the work"}),
+        );
+        backend.task.lock().unwrap().replace(task);
+        let loop_ = RalphLoop::new()
+            .with_workspace_id("ws")
+            .with_history_store("root".into(), backend.clone());
+        let refused = |ok: bool| CriterionVerdict {
+            id: "item-1".into(),
+            ok,
+            reason: if ok {
+                String::new()
+            } else {
+                "the terminal names an activity, not a finished state".into()
+            },
+            design_docs_read: Vec::new(),
+        };
+
+        loop_
+            .sync_criterion_review_refusals(&[refused(false)])
+            .await;
+        {
+            let locked = backend.task.lock().unwrap();
+            let task = locked.as_ref().unwrap();
+            assert_eq!(
+                task.input["criterion_review_refused"]["reason"],
+                "the terminal names an activity, not a finished state"
+            );
+            assert!(task.is_blocked_out_of_batch());
+        }
+
+        loop_.sync_criterion_review_refusals(&[refused(true)]).await;
+        let locked = backend.task.lock().unwrap();
+        let task = locked.as_ref().unwrap();
+        assert!(
+            !task.is_blocked_out_of_batch(),
+            "a later passing review must release the task from the batch block"
+        );
     }
 
     #[tokio::test]

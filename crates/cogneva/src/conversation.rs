@@ -1726,10 +1726,12 @@ impl ConversationTurn for PlatformConversation {
                 }
                 let mut attached = Vec::new();
                 for ((task_id, _, _), verdict) in review_items.iter().zip(verdicts.iter()) {
-                    if !verdict.ok {
-                        if let Ok(Some(mut task)) =
-                            self.orchestrator.get_task_checked(task_id).await
-                        {
+                    if let Ok(Some(mut task)) = self.orchestrator.get_task_checked(task_id).await {
+                        let had_marker = task
+                            .input
+                            .get("criterion_review_refused")
+                            .is_some_and(|value| !value.is_null());
+                        if !verdict.ok {
                             if !task.input.is_object() {
                                 task.input = serde_json::json!({});
                             }
@@ -1738,6 +1740,11 @@ impl ConversationTurn for PlatformConversation {
                                     "criterion_review_refused".into(),
                                     serde_json::json!({"reason": verdict.reason}),
                                 );
+                            }
+                            let _ = self.orchestrator.replace_task(task).await;
+                        } else if had_marker {
+                            if let Some(object) = task.input.as_object_mut() {
+                                object.remove("criterion_review_refused");
                             }
                             let _ = self.orchestrator.replace_task(task).await;
                         }

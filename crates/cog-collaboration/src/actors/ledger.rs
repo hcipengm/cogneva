@@ -64,6 +64,8 @@ pub struct LedgerView {
     pub reached: HashSet<String>,
     /// 属主豁免的那些（已豁免）：不做、也不再追。
     pub exempt: HashSet<String>,
+    /// 被终态校验挡在批外的条目：仍开着、不丢，但这一轮不选它；带着判词给读的人。
+    pub refused: HashMap<String, String>,
     /// 每条的触点（差距格尾部的 `｜ touches: …`）。
     pub touches: HashMap<String, Vec<String>>,
 }
@@ -77,13 +79,24 @@ impl LedgerView {
             items: Vec::new(),
             reached: HashSet::new(),
             exempt: HashSet::new(),
+            refused: HashMap::new(),
             touches: HashMap::new(),
         };
         for task in tasks {
             if task.input.get("wait_reason").and_then(|v| v.as_str())
                 == Some("awaiting_design_doc_projection")
-                || task.is_blocked_out_of_batch()
             {
+                continue;
+            }
+            if task.is_blocked_out_of_batch() {
+                let reason = task
+                    .input
+                    .get("criterion_review_refused")
+                    .and_then(|v| v.get("reason"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("终态校验不成立")
+                    .to_string();
+                view.refused.insert(task.id.clone(), reason);
                 continue;
             }
             let Some(mut item) = task.cells() else {
@@ -182,13 +195,16 @@ pub async fn status(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
     println!(
         "ledger: {}（{} 条未完成 / {} 条读到）",
         view.origin,
-        open.len(),
-        view.items.len()
+        open.len() + view.refused.len(),
+        view.items.len() + view.refused.len()
     );
     for item in &open {
         println!("  未完成 {}  {}", item.id, item.gap);
     }
-    if open.is_empty() {
+    for (id, reason) in &view.refused {
+        println!("  挡在批外（终态校验不成立，改终态后自动复审） {id}  {reason}");
+    }
+    if open.is_empty() && view.refused.is_empty() {
         0
     } else {
         1
@@ -602,6 +618,11 @@ mod tests {
             ids,
             vec!["N01", "N03", "N05"],
             "豁免的那条仍在「读到」里；已落且差距为空、`touches: unknown` 与未标触点的不进"
+        );
+        assert_eq!(
+            view.refused.get("N08").map(String::as_str),
+            Some("terminal does not hold up"),
+            "被终态校验挡在批外的条目仍要留在读面，带着判词，不能静默消失"
         );
         assert!(!view
             .items
