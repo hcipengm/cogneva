@@ -125,6 +125,9 @@ const BUILTIN_LINT: &[&str] = &[
     "--workspace",
     "--message-format=json",
     "--all-targets",
+    "--",
+    "-D",
+    "warnings",
 ];
 
 /// The sentence a change's own record carries when its deployment declares no
@@ -7154,9 +7157,8 @@ index 1111111..2222222 100644
 
         let pipeline =
             crate::change_pipeline::test_pipeline(root.path(), root.path().join("changes"), false);
-        // `&Vec<u8>` is `clippy::ptr_arg` and an uncalled private function is
-        // `dead_code` — two lints from two sources on one written line, so the
-        // refusal has to list what it found rather than the first thing.
+        // An uncalled private function is `dead_code` promoted by `-D warnings`,
+        // so the refusal has to name that diagnostic on the written line.
         let change = EvolutionResult {
             unit_of_work: None,
             kind: EvolutionKind::CodeChange,
@@ -7194,7 +7196,7 @@ index 1111111..2222222 100644
             result.test_output
         );
         assert!(
-            result.test_output.contains("clippy::ptr_arg"),
+            result.test_output.contains("dead_code"),
             "the refusal does not name the lint: {}",
             result.test_output
         );
@@ -8798,8 +8800,8 @@ index 1111111..2222222 100644
         );
         assert_eq!(
             scopes.suite,
-            Some(vec!["cog-github".to_string(), "cogneva".to_string()]),
-            "测试面必须多出装配件：判整棵树的普查在它里面"
+            Some(vec!["cog-github".to_string()]),
+            "本地套件只跑改动包；装配套件留给 GitHub CI"
         );
     }
 
@@ -9080,7 +9082,7 @@ index 1111111..2222222 100644
             scoped,
             vec![
                 "cargo",
-                "clippy",
+                "check",
                 "--keep-going",
                 "-p",
                 "cog-github",
@@ -9138,7 +9140,7 @@ index 1111111..2222222 100644
         );
         assert_eq!(
             lint_command_line_for(Some(&["cog-github".to_string()])),
-            "cargo clippy -p cog-github --all-targets"
+            "cargo check -p cog-github --all-targets"
         );
     }
 
@@ -9596,11 +9598,17 @@ index 1111111..2222222 100644\n\
     /// Named rather than searched for: the block is read out of this job, and
     /// finding a `clippy` somewhere else in the file would turn the assertion
     /// below into one that judges another job's command.
-    const CI_LINT_JOB: &str = "clippy";
+    const CI_LINT_JOB: &str = "check";
 
     /// What the stage adds to that command to read the run rather than to change
     /// it. Everything else in [`BUILTIN_LINT`] has to be the job's.
-    const STAGE_ONLY_LINT_ARGS: &[&str] = &["--message-format=json"];
+    const STAGE_ONLY_LINT_ARGS: &[&str] = &[
+        "--message-format=json",
+        "--keep-going",
+        "--",
+        "-D",
+        "warnings",
+    ];
 
     /// The tokens the argv carries and the evidence line does not: the two ways
     /// this stage turns a run into a reading, the flag that makes one run report
@@ -9670,20 +9678,16 @@ index 1111111..2222222 100644\n\
         let commands: Vec<&str> = block
             .lines()
             .filter_map(|line| line.trim().strip_prefix("- run: "))
+            .filter(|line| line.trim_start().starts_with("cargo check"))
             .collect();
         assert_eq!(
             commands.len(),
             1,
-            "the `{CI_LINT_JOB}` job has {} run steps, so this test cannot tell which \
-             command the stage is supposed to answer: {commands:?}",
+            "the `{CI_LINT_JOB}` job has {} cargo check run steps, so this test cannot tell \
+             which command the stage is supposed to answer: {commands:?}",
             commands.len()
         );
         let job_argv: Vec<&str> = commands[0].split_whitespace().collect();
-        assert!(
-            job_argv.first() == Some(&"cargo") && job_argv.contains(&"clippy"),
-            "the `{CI_LINT_JOB}` job's only run step is {job_argv:?}, which is not cargo \
-             clippy; the job this test reads is not the one it names"
-        );
 
         // Both sides as multisets, with the stage's own argument taken out of
         // its side rather than added to the job's: what is being asserted is
