@@ -97,17 +97,60 @@ function Ensure-Ubuntu {
     throw 'Ubuntu 初始化超时。请手动运行一次 "wsl -d Ubuntu" 完成初始化后重跑本脚本。'
 }
 
-function Set-UbuntuCnApt {
-    Write-Step '国内模式：Ubuntu 内换国内 apt 源（多候选探活）...'
-    # apt 候选：TUNA → USTC → 阿里云。探测在 Windows 侧做（WSL 裸机无 curl，
-    # 而 CN 下默认 archive.ubuntu.com 不可达装不了 curl——先有鸡先有蛋问题）
-    $aptHost = 'mirrors.tuna.tsinghua.edu.cn'
-    foreach ($h in @('mirrors.tuna.tsinghua.edu.cn', 'mirrors.ustc.edu.cn', 'mirrors.aliyun.com')) {
+function Get-BootstrapAptMirrorCandidates {
+    # apt 镜像候选表由元启动 bootstrap.sh 给出（单一真源）；WSL 裸机还没有 curl，
+    # 只从它那里取候选表，探测由 PowerShell 做。
+    $urls = @(
+        'https://gitee.com/api/v5/repos/hcipengm/cogneva/contents/bootstrap.sh?ref=main',
+        'https://raw.githubusercontent.com/hcipengm/cogneva/main/bootstrap.sh'
+    )
+    $content = $null
+    foreach ($u in $urls) {
         try {
-            Invoke-WebRequest -Uri "https://$h/ubuntu/dists/noble/Release" -TimeoutSec 5 -UseBasicParsing -OutFile $null
-            $aptHost = $h; break
+            $resp = Invoke-WebRequest -Uri $u -TimeoutSec 15 -UseBasicParsing
+            if ($u -like '*gitee.com*') {
+                $json = $resp.Content | ConvertFrom-Json
+                if ($json.content) {
+                    $clean = $json.content -replace '\s', ''
+                    $content = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($clean))
+                }
+            } elseif ($resp.Content) {
+                $content = $resp.Content
+            }
+            if ($content) { break }
+        } catch {
+            Write-Host "[bootstrap] bootstrap.sh 源不可达，换下一个: $u"
+        }
+    }
+    if (-not $content) { throw '取不到 bootstrap.sh 的 apt 镜像候选表' }
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($content))
+    $out = $b64 | wsl.exe -d Ubuntu -u root -- sh -c 'base64 -d > /tmp/cogneva-bootstrap.sh && (COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . /tmp/cogneva-bootstrap.sh >/dev/null 2>&1; meta_bootstrap_apt_mirror_candidates)'
+    if ($LASTEXITCODE -ne 0) { throw '在 WSL 内调用元启动的 apt 镜像候选表失败' }
+    $hosts = @()
+    foreach ($line in ($out -split "`r?`n")) {
+        $h = $line.Trim()
+        if ($h -ne '') { $hosts += ($h -replace '^https?://', '') }
+    }
+    if ($hosts.Count -eq 0) { throw '元启动没有给出 apt 镜像候选' }
+    return $hosts
+}
+
+function Set-UbuntuCnApt {
+    Write-Step '国内模式：Ubuntu 内换国内 apt 源（候选由元启动给出，按下载速度选最快）...'
+    $hosts = Get-BootstrapAptMirrorCandidates
+    $aptHost = $null
+    $bestMs = [double]::MaxValue
+    foreach ($h in $hosts) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            Invoke-WebRequest -Uri "https://$h/ubuntu/dists/noble/Release" -TimeoutSec 5 -UseBasicParsing -OutFile $null | Out-Null
+            $sw.Stop()
+            $ms = $sw.Elapsed.TotalMilliseconds
+            Write-Host "[bootstrap] apt 镜像测速 ${h}: $($ms)ms"
+            if ($ms -lt $bestMs) { $bestMs = $ms; $aptHost = $h }
         } catch { Write-Host "[bootstrap] apt 镜像不可达，换下一个: $h" }
     }
+    if (-not $aptHost) { throw '没有任何 apt 镜像候选可达' }
     Write-Host "[bootstrap] apt 镜像: $aptHost"
     $sed = "sed -i 's|http://archive.ubuntu.com/ubuntu|https://$aptHost/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://$aptHost/ubuntu|g' /etc/apt/sources.list; if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then sed -i 's|http://archive.ubuntu.com/ubuntu|https://$aptHost/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://$aptHost/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources; fi"
     wsl.exe -d Ubuntu -u root -- sh -c "$sed; apt-get update -qq; apt-get install -y curl ca-certificates"
