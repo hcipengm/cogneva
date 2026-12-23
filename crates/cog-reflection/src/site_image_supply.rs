@@ -614,10 +614,16 @@ configure_public_build_mirrors() {
         add_mirror_arg RUSTUP_DIST_SERVER https://mirrors.ustc.edu.cn/rust-static
         add_mirror_arg RUSTUP_UPDATE_ROOT https://mirrors.ustc.edu.cn/rust-static/rustup
     fi
+    # Reaching this branch already means direct registry-1.docker.io did not
+    # answer; the direct crates.io endpoint is on the same side of the
+    # network. Always hand Cargo a mirror here, preferring the one that
+    # answers the probe, instead of falling back to the unreachable origin.
     if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://rsproxy.cn/index/config.json 2>/dev/null; then
         add_mirror_arg CARGO_REGISTRY_SPARSE https://rsproxy.cn/index/
     elif curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://mirrors.ustc.edu.cn/crates.io-index/config.json 2>/dev/null; then
         add_mirror_arg CARGO_REGISTRY_SPARSE https://mirrors.ustc.edu.cn/crates.io-index/
+    else
+        add_mirror_arg CARGO_REGISTRY_SPARSE https://rsproxy.cn/index/
     fi
     for host in mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn mirrors.aliyun.com; do
         if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://$host/ubuntu/dists/noble/Release" 2>/dev/null; then
