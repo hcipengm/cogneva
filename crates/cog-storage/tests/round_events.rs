@@ -128,19 +128,26 @@ async fn replaying_an_open_writes_one_event() {
     scratch.done().await;
 }
 
-/// 旧的一轮关掉不影响新的一轮：配对按这一轮的身份，不按时间远近猜。
+/// 同时只能有一条开着的一轮：旧的一轮不关，新的一轮开不出来；关掉之后才能开。
 #[tokio::test]
 #[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
-async fn closing_one_round_does_not_touch_another() {
+async fn only_one_round_is_open_at_a_time() {
     let scratch = Scratch::new("pair").await;
     let store = scratch.store().await;
 
     store.open(&round("r1", &["S1"])).await.expect("open r1");
+    let refused = store.open(&round("r2", &["S2", "S3"])).await;
+    assert!(
+        refused.is_err(),
+        "r1 is still open, so r2 must not be accepted: {refused:?}"
+    );
+    // Replaying the same open is idempotent, not a second open.
+    store.open(&round("r1", &["S1"])).await.expect("replay r1");
+    store.close("r1", "probe").await.expect("close r1");
     store
         .open(&round("r2", &["S2", "S3"]))
         .await
-        .expect("open r2");
-    store.close("r1", "probe").await.expect("close r1");
+        .expect("open r2 after close");
 
     let current = store.current().await.expect("read").expect("r2 is open");
     assert_eq!(current.round, "r2", "关掉 r1 之后当前那一轮该是 r2");

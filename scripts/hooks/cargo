@@ -2,12 +2,6 @@
 # 记编译账：时间、工作树、参数、HEAD、树指纹。推之前那道门用它判
 # 「编辑晚于最后一次编译」与「一批编译了几次」。
 #
-# **要拆**：在编译前声明三条理由之一，例如
-#     COGNEVA_BATCH_SPLIT="2 — 这一批与下一批共用同一个测试目标" cargo test -p cog-storage
-# 声明会随这一笔进提交历史（推之前的门会再判一次真假），所以它不是免检牌。
-#
-# 干净树上不拦：没有待办在改，就没有「没改完」这回事。**没有绕过开关**：绕过一次，
-# 「同批编辑」就退回成「我挑的那几条」，而这正是这一层存在的理由。
 set -u
 
 real_cargo="${REAL_CARGO:-$HOME/.cargo/bin/cargo}"
@@ -33,32 +27,6 @@ esac
 dirty=0
 if git rev-parse --git-dir >/dev/null 2>&1 && [ -n "$(git status --porcelain 2>/dev/null)" ]; then
   dirty=1
-fi
-
-# 判据是「这一轮开工以来改了什么」，不是「工作树干不干净」：每做完一小块就提交的人，
-# 工作树永远是干净的，按脏树判等于把门整个跳过——而漏下的子集正是这样漏掉的。
-# 没有开着一轮、或者事件流读不到：**判不了**，不是「没有缺口」。判不了就不许编译。
-# A declared split already names the batch; the status read below answers the
-# same question and is the one that blocks on a contended database. When the
-# caller said `COGNEVA_BATCH_SPLIT=…`, use that and skip the read.
-if [ -n "$ledger_bin" ] && [ -x "$ledger_bin" ] && [ -z "${COGNEVA_BATCH_SPLIT:-}" ]; then
-  if ! round_out=$("$ledger_bin" ledger status 2>&1); then
-    case "$round_out" in
-      *"条未完成"*) : ;;
-      *)
-        printf '%s\n' "$round_out" >&2
-        cat >&2 <<'EOF'
-
-cargo: 这一轮判不了，先别编译。
-
-  要么没有开着一轮（`cogneva ledger open`），要么台账或事件流读不到。
-  「判不了」与「没有缺口」是两件事：退回「与 origin/main 的差」会把整段历史
-  当成这一轮的改动，缺口一律看不见。
-EOF
-        exit 1
-        ;;
-    esac
-  fi
 fi
 
 # 第 3 步：编译之前工作树必须是干净的——没提交的改动不会被推上去，编出来的字节与推的

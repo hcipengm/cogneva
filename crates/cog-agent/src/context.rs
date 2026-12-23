@@ -129,6 +129,153 @@ pub struct CompactionSummary {
 }
 
 impl CompactionSummary {
+    /// Read the four structured facts out of a run of messages.
+    ///
+    /// The fold is deterministic: no extra model call is spent to summarise
+    /// what the run already wrote down. What is extracted is what the messages
+    /// carry as structured evidence — user turns as open questions, assistant
+    /// decision lines, file writes/edits (with the assistant sentence that
+    /// asked for them), and failed tool results or failure lines.
+    pub fn from_messages(messages: &[Message]) -> Self {
+        fn push_unique(out: &mut Vec<String>, value: String) {
+            let value = value.trim().to_string();
+            if !value.is_empty() && !out.iter().any(|known| known == &value) {
+                out.push(value);
+            }
+        }
+        fn first_line(text: &str) -> String {
+            text.lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("")
+                .to_string()
+        }
+        fn path_values(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, item) in map {
+                        match item {
+                            serde_json::Value::String(text)
+                                if matches!(
+                                    key.as_str(),
+                                    "path" | "file_path" | "file" | "filename" | "target"
+                                ) =>
+                            {
+                                if !text.trim().is_empty() {
+                                    out.push(text.trim().to_string());
+                                }
+                            }
+                            serde_json::Value::Array(rows)
+                                if matches!(
+                                    key.as_str(),
+                                    "files" | "paths" | "affected_files" | "targets"
+                                ) =>
+                            {
+                                for row in rows {
+                                    if let Some(text) = row.as_str() {
+                                        if !text.trim().is_empty() {
+                                            out.push(text.trim().to_string());
+                                        }
+                                    }
+                                }
+                            }
+                            other => path_values(other, out),
+                        }
+                    }
+                }
+                serde_json::Value::Array(rows) => {
+                    for row in rows {
+                        path_values(row, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut summary = Self::default();
+        let mut last_assistant_line = String::new();
+        for message in messages {
+            match message {
+                Message::User { .. } => {
+                    let line = first_line(&message.content());
+                    if !line.is_empty() {
+                        push_unique(&mut summary.open, line);
+                    }
+                }
+                Message::Assistant { .. } => {
+                    let text = message.content();
+                    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+                        let lower = line.to_ascii_lowercase();
+                        if line.starts_with("决定")
+                            || line.starts_with("结论")
+                            || line.starts_with("决策")
+                            || lower.starts_with("decision:")
+                            || lower.starts_with("decided:")
+                        {
+                            push_unique(&mut summary.decisions, line.to_string());
+                        }
+                        if line.starts_with("失败")
+                            || line.starts_with("错误")
+                            || lower.starts_with("failure:")
+                            || lower.starts_with("failed:")
+                        {
+                            push_unique(&mut summary.failures, line.to_string());
+                        }
+                    }
+                    let first = first_line(&text);
+                    if !first.is_empty() {
+                        last_assistant_line = first;
+                    }
+                    for call in message.tool_calls() {
+                        let mut paths = Vec::new();
+                        path_values(&call.arguments, &mut paths);
+                        if let Some(text) = call.arguments.get("patch").and_then(|v| v.as_str()) {
+                            paths.extend(
+                                cog_core::parse_diff_targets(text)
+                                    .into_iter()
+                                    .map(|target| target.path),
+                            );
+                        }
+                        if let Some(text) = call.arguments.get("diff").and_then(|v| v.as_str()) {
+                            paths.extend(
+                                cog_core::parse_diff_targets(text)
+                                    .into_iter()
+                                    .map(|target| target.path),
+                            );
+                        }
+                        let writes = matches!(
+                            call.name.as_str(),
+                            "write_file" | "edit_file" | "apply_patch" | "create_file"
+                        ) || !paths.is_empty();
+                        if writes {
+                            let reason = if last_assistant_line.is_empty() {
+                                call.name.clone()
+                            } else {
+                                format!("{}（{}）", last_assistant_line, call.name)
+                            };
+                            for path in paths {
+                                push_unique(&mut summary.files, format!("{path}：{reason}"));
+                            }
+                        }
+                    }
+                }
+                Message::ToolResult {
+                    tool_name,
+                    is_error,
+                    content,
+                    ..
+                } => {
+                    let text: String = content.iter().filter_map(|b| b.as_text()).collect();
+                    if *is_error {
+                        let line = first_line(&text);
+                        push_unique(&mut summary.failures, format!("{tool_name}: {line}"));
+                    }
+                }
+                Message::System { .. } => {}
+            }
+        }
+        summary
+    }
+
     /// 一条都不许空着写：空摘要不是「这一段没什么可记」，是「没人从这一段里读出东西」。
     pub fn is_empty(&self) -> bool {
         self.decisions.is_empty()
@@ -642,14 +789,7 @@ impl ContextWindow {
         self.current_tokens = self.current_tokens.saturating_sub(freed);
         // 折出来的那一条必须是**用户**消息：它描述的是「这一段里发生过什么」，
         // 不是谁说的一句话；写成 assistant 会让下一轮看起来像模型自己刚说过。
-        let summary = CompactionSummary {
-            open: dropped
-                .iter()
-                .filter(|m| matches!(m, Message::User { .. }))
-                .map(headline)
-                .collect(),
-            ..Default::default()
-        };
+        let summary = CompactionSummary::from_messages(&dropped);
         let folded_tokens = estimate_tokens(&summary.render());
         if !summary.is_empty() {
             self.messages.insert(head, Message::user(summary.render()));
@@ -2026,6 +2166,46 @@ mod compaction_summary_tests {
     fn all_four_empty_reads_as_empty() {
         assert!(CompactionSummary::default().is_empty());
         assert!(CompactionSummary::default().render().is_empty());
+    }
+
+    #[test]
+    fn the_fold_summary_is_extracted_from_structured_message_evidence() {
+        use cog_core::{ContentBlock, Message};
+        let messages = vec![
+            Message::user("请把缓存指纹改成由观察适配器算出"),
+            Message::assistant(vec![
+                ContentBlock::text("决定：验证结论按终态哈希与内容指纹复用"),
+                ContentBlock::tool_call(
+                    "call-1",
+                    "write_file",
+                    serde_json::json!({"path": "crates/cog-core/src/contract/observable_surface.rs"}),
+                ),
+            ]),
+            Message::tool_result_text("call-1", "write_file", "written"),
+            Message::assistant(vec![
+                ContentBlock::text("失败：按目录触点判批次被删"),
+                ContentBlock::tool_call(
+                    "call-2",
+                    "run_command",
+                    serde_json::json!({"command": "cargo test"}),
+                ),
+            ]),
+            Message::tool_result_text("call-2", "run_command", "error: test failed"),
+        ];
+        let summary = super::CompactionSummary::from_messages(&messages);
+        assert!(summary
+            .decisions
+            .iter()
+            .any(|item| item.contains("验证结论按终态哈希与内容指纹复用")));
+        assert!(summary.open.iter().any(|item| item.contains("缓存指纹")));
+        assert!(summary
+            .files
+            .iter()
+            .any(|item| item.contains("observable_surface.rs")));
+        assert!(summary
+            .failures
+            .iter()
+            .any(|item| item.contains("按目录触点判批次")));
     }
 }
 

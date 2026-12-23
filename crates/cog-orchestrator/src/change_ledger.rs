@@ -1727,11 +1727,12 @@ fn debt_row_task(path: &str, external: &str, row: &str, text: &str) -> cog_core:
         by: Some("debt-loop".to_string()),
         via: cog_core::StatementVia::Delivers,
     });
-    task.with_cells(
+    task = task.with_cells(
         format!("欠账登记表 {path} 里这一行已还清并从登记表消失：{row}"),
         format!("环读到新的欠账行 {external}：{row}"),
         format!("缺一次偿还这条欠账的变更：{row}"),
-    )
+    );
+    task
 }
 
 /// Scan the debt registries (`crates/cogneva/debt/*.tsv`) once per pass; every
@@ -2090,7 +2091,7 @@ fn principle_violation_task(row: &PrincipleRow) -> cog_core::Task {
         by: Some("principle-ledger".to_string()),
         via: cog_core::StatementVia::Delivers,
     });
-    task.with_cells(
+    task = task.with_cells(
         format!(
             "这棵树不再违反原则 `{}`：它的门不再拒绝任何一次提交",
             row.slug
@@ -2104,7 +2105,8 @@ fn principle_violation_task(row: &PrincipleRow) -> cog_core::Task {
                 .unwrap_or_default(),
         ),
         format!("缺一次按原则 `{}` 改正当前违反处的变更", row.slug),
-    )
+    );
+    task
 }
 
 /// Record one arrival and deterministic triage per refused principle. The
@@ -9763,6 +9765,22 @@ diff --git a/x.rs b/x.rs
         file_declaration_intents(Some(&events), Some(&graph), std::slice::from_ref(&reading)).await;
         assert_eq!(recorder.rows.lock().unwrap().len(), before);
         assert_eq!(graph_impl.handed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_debt_row_task_keeps_the_cells_its_builder_stated() {
+        let debt = debt_row_task(
+            "crates/cogneva/debt/dependency-edges.tsv",
+            "crates/cogneva/debt/dependency-edges.tsv:3",
+            "crates/cog-a/src/lib.rs\tsomething\telse",
+            "欠账行 crates/cogneva/debt/dependency-edges.tsv:3：...",
+        );
+        assert!(
+            !debt.terminal.is_empty(),
+            "the debt task dropped its terminal cell"
+        );
+        assert!(!debt.now.is_empty(), "the debt task dropped its now cell");
+        assert!(!debt.gap.is_empty(), "the debt task dropped its gap cell");
     }
 
     #[test]

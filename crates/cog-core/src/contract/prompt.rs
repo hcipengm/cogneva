@@ -91,6 +91,29 @@ pub trait PromptManager: PromptProvider {
 /// with whoever holds the conversation.
 pub const REQUEST_KEYS: [&str; 1] = ["task"];
 
+/// Context fields that change from one attempt at the same task to the next.
+///
+/// These are the L2 attempt layer. They render after the task's stable fields
+/// inside `context`, so a retry appends at the point where the prefix cache can
+/// still keep everything the task stated once (goal, plan, definition, items,
+/// principles, scope). Putting `attempt` or `previous_feedback` ahead of those
+/// fields would move the first differing byte to the top of the user message.
+pub const ATTEMPT_CONTEXT_KEYS: &[&str] = &[
+    "attempt",
+    "previous_feedback",
+    "previous_score",
+    "previous_generation",
+    "previous_evaluation",
+    "repair_feedback",
+    "generation",
+    "history",
+    "ralph_iteration",
+    "ralph_feedback",
+    "ralph_strategy",
+    "reset_strategy",
+    "ralph_escalation",
+];
+
 /// Take the stable half out of the document and return `(stable half, the rest)`.
 ///
 /// A string is used verbatim (a caller that wants prose writes prose); anything
@@ -123,7 +146,7 @@ pub fn split_contract(mut input: serde_json::Value) -> (Option<String>, serde_js
 /// The version of the actor L0 stable contract. Change it whenever the code
 /// that builds an actor's stable half changes its wording or shape, so a prompt
 /// read can always name which contract produced it.
-pub const L0_CONTRACT_VERSION: &str = "2026-12-23.1";
+pub const L0_CONTRACT_VERSION: &str = "2026-12-23.2";
 
 /// The content is [`split_contract`]'s payload, byte for byte — this decides
 /// the order, not the contents, and the result parses back to the same value.
@@ -150,7 +173,36 @@ pub fn render_varying_half(payload: &serde_json::Value) -> String {
         if REQUEST_KEYS.contains(&key.as_str()) {
             continue;
         }
+        let rendered = if key == "context" {
+            render_context_stable_first(value)
+        } else {
+            value.to_string()
+        };
+        members.push(format!("{}:{}", key_text(key), rendered));
+    }
+    format!("{{{}}}", members.join(","))
+}
+
+/// Render `context` with its stable task fields before the attempt layer.
+///
+/// Both halves still parse back to the same JSON value; only their order is
+/// decided so the bytes shared by two attempts cover the stable fields first.
+fn render_context_stable_first(value: &serde_json::Value) -> String {
+    let Some(fields) = value.as_object() else {
+        return value.to_string();
+    };
+    let key_text = |key: &str| serde_json::Value::String(key.to_string()).to_string();
+    let mut members: Vec<String> = Vec::with_capacity(fields.len());
+    for (key, value) in fields {
+        if ATTEMPT_CONTEXT_KEYS.contains(&key.as_str()) {
+            continue;
+        }
         members.push(format!("{}:{}", key_text(key), value));
+    }
+    for key in ATTEMPT_CONTEXT_KEYS {
+        if let Some(value) = fields.get(*key) {
+            members.push(format!("{}:{}", key_text(key), value));
+        }
     }
     format!("{{{}}}", members.join(","))
 }
@@ -256,6 +308,45 @@ mod tests {
 
         // Same value, ordered: reordering decides where the cache starts, never
         // what the model reads.
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&first).unwrap(),
+            split_contract(doc(1)).1
+        );
+    }
+
+    /// The L2 attempt fields inside `context` must render after the task's
+    /// stable context (plan, definition, items, principles), so a retry shares
+    /// the longer prefix instead of breaking at `attempt`.
+    #[test]
+    fn attempt_context_fields_render_after_the_stable_task_fields() {
+        let doc = |attempt: u32| {
+            serde_json::json!({
+                PROMPT_CONTRACT_KEY: {"instructions": "You are the Generator"},
+                "task": {"input": {"goal": "g"}},
+                "context": {
+                    "attempt": attempt,
+                    "goal": "g",
+                    "plan": {"definition": "done means X", "items": [{"id": "t1"}]},
+                    "previous_feedback": format!("retry {attempt}"),
+                },
+            })
+        };
+        let (_, first) = split_contract(doc(1));
+        let (_, second) = split_contract(doc(2));
+        let first = render_varying_half(&first);
+        let second = render_varying_half(&second);
+        let shared = first
+            .bytes()
+            .zip(second.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let stable_prefix = "\"plan\":{\"definition\":\"done means X\",\"items\":";
+        assert!(
+            shared
+                >= first.find(stable_prefix).expect("stable plan is rendered")
+                    + stable_prefix.len(),
+            "the shared prefix stopped before the stable plan: {shared} bytes shared"
+        );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&first).unwrap(),
             split_contract(doc(1)).1

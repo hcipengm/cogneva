@@ -1206,6 +1206,10 @@ impl ConversationTurn for PlatformConversation {
             // 这一轮的判词槽：模型调 record_decision 时写进来，轮末落成 intent_triaged。
             let turn_verdict: Arc<std::sync::Mutex<Option<TurnVerdict>>> =
                 Arc::new(std::sync::Mutex::new(None));
+            // 这一轮属主的到达被 start_task 工具写成 task 接手的 triage 事实 id。
+            // 轮末收口看见它就不再写第二条：每条到达恰好一条 intent_triaged。
+            let owner_triage: Arc<std::sync::Mutex<Option<String>>> =
+                Arc::new(std::sync::Mutex::new(None));
             let mut tools = match self.tools.as_ref() {
                 Some(shared) => shared.fork(),
                 None => cog_agent::ToolRegistry::new(),
@@ -1238,6 +1242,7 @@ impl ConversationTurn for PlatformConversation {
                 request.owner.clone(),
                 employee.id.clone(),
                 turn_verdict.clone(),
+                owner_triage.clone(),
                 self.intent_events.clone(),
                 intent_identity.clone(),
             ) {
@@ -1498,19 +1503,30 @@ impl ConversationTurn for PlatformConversation {
                     {
                         askers.push(stream.clone());
                     }
-                    if let Some((said_by, text)) = inbox_intent(&msg) {
-                        let row = cog_core::IntentRow::new(
-                            "internal",
-                            said_by,
-                            employee.id.clone(),
-                            text,
-                            None,
-                        );
-                        if let Some(arrival) =
-                            cog_gateway::intent::record(self.intent_events.as_ref(), row, None)
-                                .await
-                        {
-                            inbox_intents.push(arrival);
+                    if let Some((said_by, text, sender_arrival)) = inbox_intent(&msg) {
+                        // The sender already recorded this message as an arrival
+                        // (`source=agent`) and carried its id on the message.
+                        // Reuse it so the receiver's turn writes the triage
+                        // fact for that same arrival instead of creating a
+                        // second arrival for one message.
+                        if let Some(arrival) = sender_arrival {
+                            if !arrival.trim().is_empty() {
+                                inbox_intents.push(arrival);
+                            }
+                        } else {
+                            let row = cog_core::IntentRow::new(
+                                "internal",
+                                said_by,
+                                employee.id.clone(),
+                                text,
+                                None,
+                            );
+                            if let Some(arrival) =
+                                cog_gateway::intent::record(self.intent_events.as_ref(), row, None)
+                                    .await
+                            {
+                                inbox_intents.push(arrival);
+                            }
                         }
                     }
                     if let Some(text) = inbox_as_message(&msg) {
@@ -1709,9 +1725,20 @@ impl ConversationTurn for PlatformConversation {
                     }
                     let reason = reason.as_str();
                     let decision = decision.as_str();
+                    let owner_triaged_by_tool = owner_identity.is_some()
+                        && owner_triage
+                            .lock()
+                            .ok()
+                            .and_then(|guard| guard.clone())
+                            .is_some();
                     for identity in handled {
                         if primary_triage_written
                             && primary_identity.as_deref() == Some(identity.as_str())
+                        {
+                            continue;
+                        }
+                        if owner_triaged_by_tool
+                            && owner_identity.as_deref() == Some(identity.as_str())
                         {
                             continue;
                         }
@@ -2228,16 +2255,20 @@ fn inbox_as_message(msg: &cog_core::InboxMessage) -> Option<String> {
 ///
 /// 原文不借用 [`inbox_as_message`] 的转述：那一份是给模型读的回合文本，加了
 /// 「谁发来的」这类前缀；意图行存的是那个人说的原话，一个字节都不改写。
-fn inbox_intent(msg: &cog_core::InboxMessage) -> Option<(String, String)> {
+fn inbox_intent(msg: &cog_core::InboxMessage) -> Option<(String, String, Option<String>)> {
     use cog_core::InboxMessage;
-    let (said_by, text) = match msg {
+    let (said_by, text, arrival) = match msg {
         InboxMessage::Prompt {
-            goal, from_agent, ..
+            goal,
+            from_agent,
+            intent,
+            ..
         } => (
             from_agent.clone().unwrap_or_default(),
             goal.as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| goal.to_string()),
+            intent.clone(),
         ),
         InboxMessage::Continue {
             instruction,
@@ -2246,10 +2277,14 @@ fn inbox_intent(msg: &cog_core::InboxMessage) -> Option<(String, String)> {
         | InboxMessage::Steering {
             instruction,
             from_agent,
-        } => (from_agent.clone().unwrap_or_default(), instruction.clone()),
+        } => (
+            from_agent.clone().unwrap_or_default(),
+            instruction.clone(),
+            None,
+        ),
         InboxMessage::Abort | InboxMessage::Reset => return None,
     };
-    (!text.trim().is_empty()).then_some((said_by, text))
+    (!text.trim().is_empty()).then_some((said_by, text, arrival))
 }
 
 /// 工具路径（`send_to_agent`）发出去的一条，写成界面上那一行要的全部事实：
@@ -2507,6 +2542,7 @@ impl ControlPlaneOp {
         owner: String,
         actor: String,
         door: Option<Door>,
+        owner_triage: Arc<std::sync::Mutex<Option<String>>>,
         events: Option<Arc<dyn cog_core::EventStore>>,
         arrival: Option<String>,
     ) -> Tool {
@@ -2518,6 +2554,7 @@ impl ControlPlaneOp {
                 owner,
                 actor,
                 door,
+                owner_triage,
                 events,
                 arrival,
             ),
@@ -2623,6 +2660,7 @@ fn control_plane_tools(
     owner: String,
     actor: String,
     verdict: Arc<std::sync::Mutex<Option<TurnVerdict>>>,
+    owner_triage: Arc<std::sync::Mutex<Option<String>>>,
     events: Option<Arc<dyn cog_core::EventStore>>,
     arrival: Option<String>,
 ) -> Vec<Tool> {
@@ -2637,6 +2675,7 @@ fn control_plane_tools(
                 owner.clone(),
                 actor.clone(),
                 door.clone(),
+                owner_triage.clone(),
                 events.clone(),
                 arrival.clone(),
             )
@@ -4021,6 +4060,40 @@ async fn record_refusal(
         .await;
 }
 
+/// Record the one `task` triage fact for this turn's owner arrival, once.
+///
+/// The turn's `start_task` tool call is already the semantic triage; the fact is
+/// written here so the task definition can cite its id as causation, and the
+/// turn-end writer sees the slot and does not write a second triage fact for
+/// the same arrival.
+async fn ensure_owner_triage(
+    slot: &Arc<std::sync::Mutex<Option<String>>>,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    arrival: Option<&str>,
+    actor: &str,
+    task_id: &str,
+    delivers: &str,
+) -> Option<String> {
+    let arrival = arrival?;
+    if let Some(existing) = slot.lock().ok().and_then(|guard| guard.clone()) {
+        return Some(existing);
+    }
+    let events = events?;
+    let (triage_id, event) = cog_core::prepare_triage_with_delivers(
+        Some(events),
+        Some(arrival),
+        task_id,
+        actor,
+        "conversation dispatched a task",
+        delivers,
+    )?;
+    cog_core::commit_prepared_triage(Some(events), Some(event)).await;
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(triage_id.clone());
+    }
+    Some(triage_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_handler(
     orchestrator: Arc<dyn OrchestratorControl>,
@@ -4029,6 +4102,7 @@ fn dispatch_handler(
     owner: String,
     actor: String,
     door: Option<Door>,
+    owner_triage: Arc<std::sync::Mutex<Option<String>>>,
     events: Option<Arc<dyn cog_core::EventStore>>,
     arrival: Option<String>,
 ) -> ToolHandler {
@@ -4039,6 +4113,7 @@ fn dispatch_handler(
         let owner = owner.clone();
         let actor = actor.clone();
         let door = door.clone();
+        let owner_triage = owner_triage.clone();
         let events = events.clone();
         let arrival = arrival.clone();
         async move {
@@ -4188,21 +4263,27 @@ fn dispatch_handler(
                 let goal_for_submit = goal.clone();
                 let goal_for_warn = goal_id.clone();
                 let triage_task_id = ids.first().cloned().unwrap_or_else(|| goal_id.clone());
-                let events_submit = events.clone();
-                let arrival_submit = arrival.clone();
-                let actor_submit = actor.clone();
+                let delivers = tasks
+                    .first()
+                    .map(|task| task.deliverable().as_str().to_string())
+                    .unwrap_or_else(|| "unstated".to_string());
+                let triage_id = ensure_owner_triage(
+                    &owner_triage,
+                    events.as_ref(),
+                    arrival.as_deref(),
+                    &actor,
+                    &triage_task_id,
+                    &delivers,
+                )
+                .await;
+                if let Some(triage_id) = triage_id.as_ref() {
+                    for task in &mut tasks {
+                        task.input["intent_id"] = serde_json::json!(triage_id);
+                    }
+                }
                 tokio::spawn(async move {
-                    if let Err(e) = cog_core::submit_triaged_tasks(
-                        events_submit.as_ref(),
-                        submitter.as_ref(),
-                        arrival_submit.as_deref(),
-                        &goal_for_submit,
-                        tasks,
-                        &triage_task_id,
-                        &actor_submit,
-                        "conversation dispatched items",
-                    )
-                    .await
+                    if let Err(e) =
+                        cog_core::submit_to_graph(submitter.as_ref(), &goal_for_submit, tasks).await
                     {
                         tracing::warn!(goal = %goal_for_warn, error = %e, "这批 items 没能交给编排器");
                     }
@@ -4214,25 +4295,28 @@ fn dispatch_handler(
                     "note": "已按给定的拆法直接建任务，没有走分解。要查进展用 list_tasks；goal_id 与 task_ids 照抄"
                 }));
             }
-            let row = cog_core::Task::goal_row(goal_id.clone(), &goal);
+            let mut row = cog_core::Task::goal_row(goal_id.clone(), &goal);
             // 分解是异步的（规划要几十秒），所以这一条不在工具调用里等：把目标号交
             // 回去，分解在后台跑，进展由台账回答。判退也是 Ok——成败读目标行本身。
             let id_for_submit = goal_id.clone();
             let submitter = orchestrator.clone();
-            let events_submit = events.clone();
-            let arrival_submit = arrival.clone();
-            let actor_submit = actor.clone();
+            let goal_for_submit = goal.clone();
+            let delivers = row.deliverable().as_str().to_string();
+            if let Some(triage_id) = ensure_owner_triage(
+                &owner_triage,
+                events.as_ref(),
+                arrival.as_deref(),
+                &actor,
+                &id_for_submit,
+                &delivers,
+            )
+            .await
+            {
+                row.input["intent_id"] = serde_json::json!(triage_id);
+            }
             tokio::spawn(async move {
-                if let Err(e) = cog_core::submit_triaged_task(
-                    events_submit.as_ref(),
-                    submitter.as_ref(),
-                    arrival_submit.as_deref(),
-                    &goal,
-                    row,
-                    &actor_submit,
-                    "conversation dispatched a goal",
-                )
-                .await
+                if let Err(e) =
+                    cog_core::submit_to_graph(submitter.as_ref(), &goal_for_submit, vec![row]).await
                 {
                     tracing::warn!(goal = %id_for_submit, error = %e, "目标没能交给编排器");
                 }
@@ -4431,6 +4515,7 @@ mod tests {
             "owner".into(),
             "actor".into(),
             None,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             None,
             None,
         );
@@ -4533,6 +4618,7 @@ mod tests {
             "owner".into(),
             "actor".into(),
             Some((capture.clone(), "http://door.example/".into())),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             None,
             None,
         );
@@ -6562,6 +6648,68 @@ fn chat_intent_row(
 mod record_decision_tests {
     use super::*;
 
+    #[derive(Default)]
+    struct RecordingEvents {
+        rows: std::sync::Mutex<Vec<cog_core::FactEvent>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::EventStore for RecordingEvents {
+        fn writer(&self) -> &str {
+            "conversation-test"
+        }
+        fn next_event_id(&self) -> String {
+            format!("01CONV{:021}", self.rows.lock().unwrap().len() + 1)
+        }
+        async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+            self.rows.lock().unwrap().push(event);
+            Ok(())
+        }
+    }
+
+    /// `start_task` 的两次调用共用同一条接手事实；轮末收口因此写不出第二条。
+    #[tokio::test]
+    async fn the_turn_triage_fact_is_written_once_for_the_arrival() {
+        let recorder = Arc::new(RecordingEvents::default());
+        let events: Arc<dyn cog_core::EventStore> = recorder.clone();
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let first = ensure_owner_triage(
+            &slot,
+            Some(&events),
+            Some("01ARRIVAL"),
+            "conversation",
+            "goal-1",
+            "change",
+        )
+        .await
+        .expect("the first call records the triage fact");
+        let second = ensure_owner_triage(
+            &slot,
+            Some(&events),
+            Some("01ARRIVAL"),
+            "conversation",
+            "goal-2",
+            "change",
+        )
+        .await
+        .expect("the second call reuses the recorded fact");
+        assert_eq!(first, second);
+        let rows = recorder.rows.lock().unwrap();
+        let triaged = rows
+            .iter()
+            .filter(|event| matches!(event.payload, cog_core::EventPayload::IntentTriaged(_)))
+            .count();
+        assert_eq!(triaged, 1, "the arrival got {} triage facts", triaged);
+        match &rows[0].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                assert_eq!(fact.task_id, "goal-1");
+                assert_eq!(fact.causation.as_deref(), Some("01ARRIVAL"));
+                assert_eq!(fact.decision, "task");
+            }
+            other => panic!("{}", other.kind()),
+        }
+    }
+
     /// 判词工具收下模型的判定；空理由与非 task／talk 的词当场拒。
     #[tokio::test]
     async fn the_verdict_tool_stores_the_decision_and_refuses_an_empty_reason() {
@@ -6681,7 +6829,22 @@ mod inbox_intent_tests {
         };
         assert_eq!(
             inbox_intent(&prompt),
-            Some(("E0412".to_string(), "把那一处改掉".to_string()))
+            Some(("E0412".to_string(), "把那一处改掉".to_string(), None))
+        );
+        let carried = InboxMessage::Prompt {
+            goal: serde_json::json!("把那一处改掉"),
+            reply_stream: None,
+            from_agent: Some("E0412".into()),
+            intent: Some("01ARRIVAL".into()),
+        };
+        assert_eq!(
+            inbox_intent(&carried),
+            Some((
+                "E0412".to_string(),
+                "把那一处改掉".to_string(),
+                Some("01ARRIVAL".to_string())
+            )),
+            "sender arrival travels with the message so the receiver triages that arrival"
         );
         let unnamed = InboxMessage::Steering {
             instruction: "先别动那一处".into(),
@@ -6689,7 +6852,7 @@ mod inbox_intent_tests {
         };
         assert_eq!(
             inbox_intent(&unnamed),
-            Some((String::new(), "先别动那一处".to_string())),
+            Some((String::new(), "先别动那一处".to_string(), None)),
             "没留名不是编一个名字，也不是把这句话丢掉"
         );
         assert_eq!(inbox_intent(&InboxMessage::Abort), None);

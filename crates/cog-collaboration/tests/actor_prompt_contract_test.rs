@@ -665,7 +665,7 @@ async fn two_rounds_of_one_loop_share_the_request_byte_for_byte() {
 /// 块在这里是同一个意思（这一次没有原则被递进来），但一个空数组摆在模型眼前
 /// 会被读成「这次不受任何约束」——那是一条它自己编出来的豁免。
 #[tokio::test]
-async fn principles_a_task_carries_reach_the_generators_stable_half() {
+async fn principles_a_task_carries_reach_the_generators_task_layer() {
     let plan = serde_json::json!({"summary": "s", "sub_tasks": []});
     let reply = serde_json::json!({"content": "c", "artifacts": []});
 
@@ -678,25 +678,35 @@ async fn principles_a_task_carries_reach_the_generators_stable_half() {
         .generate(&carrying, &plan, 1, PreviousAttempt::default(), None)
         .await;
 
-    let shown = stable_half(with_agent.inputs()[0].clone());
+    let input = with_agent.inputs()[0].clone();
+    let (contract, payload) = cog_core::contract::prompt::split_contract(input);
+    let contract = contract.expect("stable L0 contract");
+    let rendered = payload.to_string();
     assert!(
-        shown.contains("先给结论：动手前先说这件事现在是什么样"),
-        "原则没有走到提示词里：生成端仍然看不见任何一条项目原则。稳定半边是 {shown}"
+        rendered.contains("先给结论：动手前先说这件事现在是什么样"),
+        "原则没有走到任务层提示词里：生成端仍然看不见任何一条项目原则。任务层是 {rendered}"
     );
     assert!(
-        shown.contains("binding"),
+        rendered.contains("binding"),
         "原则到了，但没有任何一句说它们是必须遵守的：模型读到的只是一份参考资料"
+    );
+    assert!(
+        !contract.contains("先给结论") && !contract.contains("principles"),
+        "原则属于 L1 任务层，不该进入跨任务不变的 L0 契约：{contract}"
     );
 
     let without_agent = Recorder::new(reply);
     GeneratorActor::new(without_agent.clone())
         .generate(&gate_task(), &plan, 1, PreviousAttempt::default(), None)
         .await;
-    let shown = stable_half(without_agent.inputs()[0].clone());
+    let input = without_agent.inputs()[0].clone();
+    let (contract, payload) = cog_core::contract::prompt::split_contract(input);
+    let contract = contract.unwrap_or_default();
+    let shown = payload.to_string();
     assert!(
-        !shown.contains("\"principles\""),
-        "任务没带原则，契约里却出现了这一块——空的块会被读成「这次不受任何约束」。\
-         稳定半边是 {shown}"
+        !shown.contains("\"principles\"") && !contract.contains("\"principles\""),
+        "任务没带原则，提示词里却出现了这一块——空的块会被读成「这次不受任何约束」。\
+         任务层是 {shown}，契约是 {contract}"
     );
 
     let evaluator_agent = Recorder::new(

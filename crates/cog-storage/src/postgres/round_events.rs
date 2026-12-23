@@ -57,6 +57,18 @@ impl RoundEvents for RoundEventStore {
     }
 
     async fn open(&self, round: &RoundOpened) -> SFResult<()> {
+        // 同时只允许一条开着的一轮：已有另一轮未关闭时拒绝新的开工，重放同一轮
+        // 则照常交给写口的幂等键处理。先关掉当前一轮才能开下一批，否则「当前
+        // 这一轮是哪一批」会有两个同时在册的答案。
+        if let Some(current) = self.current().await? {
+            if current.round != round.round {
+                return Err(SFError::Validation(format!(
+                    "round {} is still open; close it before opening {}",
+                    current.round, round.round
+                )));
+            }
+            return Ok(());
+        }
         // 这一族的 id 由轮次身份派生：重放同一轮拿到同一个主键。
         let mut event = FactEvent::new(EventPayload::RoundOpened(round.clone()));
         event.event_id = Some(event_id_for(&round.round));

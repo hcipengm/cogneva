@@ -4,7 +4,8 @@
 树上的 `the_generation_trigger_book_only_shrinks_test.rs` 只能看见**构造点**；
 一条旁路可以沿用旧的构造点、换一条触发链。这一门问库：每个
 生成任务（`input.evolution_mode = generate_change`，按它第一次被定义的那条
-`task_defined`）沿 `causation_id` 向上走，链里必须有一条 `intent_received`。没有意图祖先的生成任务逐条点名。
+`task_defined`）沿 `causation_id` 向上走，链里必须依次经过 `intent_triaged` 与
+`intent_received`——任务定义不能跳过接手事实直接扎到到达上。缺任一环的生成任务逐条点名。
 
 判据的起点由数据自己给：**第一条带 `input.intent_id` 的 task_defined** 就是接线
 生效的那一刻（存储把这一格写成那条定义事件的 `causation_id`）。它之前的任务没有
@@ -71,7 +72,7 @@ SELECT %(columns)s
   LEFT JOIN walk w ON w.origin = g.event_id
   LEFT JOIN lineage_edges le ON le.event_id = w.here
  GROUP BY 1, 2, 3
-HAVING NOT bool_or(le.kind = 'intent_received')
+HAVING NOT (bool_or(le.kind = 'intent_triaged') AND bool_or(le.kind = 'intent_received'))
  ORDER BY 1
  LIMIT %(limit)d
 """
@@ -206,9 +207,12 @@ def main(argv: list[str] | None = None) -> int:
             "   WHERE le.causation_id IS NOT NULL AND w.depth < 16\n"
             ")\n"
             "SELECT (SELECT count(*) FROM gen),\n"
-            "       (SELECT count(DISTINCT origin) FROM walk w\n"
-            "          JOIN lineage_edges le ON le.event_id = w.here\n"
-            "         WHERE le.kind = 'intent_received')"
+            "       (SELECT count(*) FROM (\n"
+            "          SELECT w.origin FROM walk w\n"
+            "            JOIN lineage_edges le ON le.event_id = w.here\n"
+            "           GROUP BY w.origin\n"
+            "          HAVING bool_or(le.kind = 'intent_triaged')\n"
+            "             AND bool_or(le.kind = 'intent_received')))"
         )
         rows = [row for row in psql_rows(totals_sql) if len(row) == 2]
         if not rows:
@@ -224,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
 
     for row in bypass[: args.sample]:
         event, task, kind = (row + ["", "", ""])[:3]
-        print(f"{event}\tgeneration-bypass\ttask={task} kind={kind} 因果链里没有 intent_received")
+        print(f"{event}\tgeneration-bypass\ttask={task} kind={kind} 因果链里没有 intent_triaged → intent_received")
 
     print(
         f"generation-lineage\tsince={since}\tgenerated={generated}"
@@ -236,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check and without:
         print(
-            "生成任务必须落在意图上：没有 intent_received 祖先的那几条，是另一条触发链。"
+            "生成任务必须落在意图上：没有 intent_triaged → intent_received 祖先的那几条，是另一条触发链。"
             "要么把它们接到意图上，要么删掉那条路。",
             file=sys.stderr,
         )

@@ -570,6 +570,18 @@ impl PgePipeline {
             .artifacts
             .iter()
             .any(|artifact| artifact.is_change() && !artifact.content.trim().is_empty());
+        let content_non_empty = match &generation.content {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(text) => !text.trim().is_empty(),
+            serde_json::Value::Array(items) => !items.is_empty(),
+            serde_json::Value::Object(map) => !map.is_empty(),
+            _ => true,
+        };
+        let any_artifact_non_empty = generation
+            .artifacts
+            .iter()
+            .any(|artifact| !artifact.content.trim().is_empty());
+        let non_empty_deliverable = content_non_empty || any_artifact_non_empty;
         if task.deliverable() == cog_core::Deliverable::Change
             && !change_artifact_present
             && !changed_any
@@ -582,11 +594,16 @@ impl PgePipeline {
                 details: None,
             };
         }
-        if task.deliverable() == cog_core::Deliverable::Change
-            && !observations.is_empty()
-            && !changed_any
-            && change_artifact_present
-        {
+        if !non_empty_deliverable && !changed_any {
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: "empty_output: the run handed back no non-empty deliverable and no observable change".into(),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
+        }
+        if !observations.is_empty() && !changed_any && non_empty_deliverable {
             return EvaluationResult {
                 verdict: Verdict::Fail,
                 feedback: "unchanged_from_baseline: the delivered change did not move any declared observable surface".into(),
@@ -630,15 +647,30 @@ impl PgePipeline {
             None
         };
         if let Some(fingerprint) = change_fingerprint {
-            let terminal_sha = context
-                .get("_completion_terminal_sha")
-                .and_then(|value| value.as_str());
+            let baseline_changed_paths: Vec<String> = context
+                .get("baseline_changed_paths")
+                .and_then(|value| value.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             if let Some(cached) = context.get("cached_completion_review") {
-                let same_terminal = terminal_sha.is_some()
-                    && cached.get("terminal_sha256").and_then(|v| v.as_str()) == terminal_sha;
-                let same_change =
-                    cached.get("change_fingerprint").and_then(|v| v.as_str()) == Some(&fingerprint);
-                if same_terminal && same_change && !plan.judged_items().is_empty() {
+                let same_identity =
+                    cog_core::contract::observable_surface::cached_completion_review_matches(
+                        cached,
+                        &task.id,
+                        &task.terminal,
+                        &fingerprint,
+                    );
+                let baseline_untouched =
+                    !cog_core::contract::observable_surface::baseline_move_affects_task(
+                        task,
+                        &baseline_changed_paths,
+                    );
+                if same_identity && baseline_untouched && !plan.judged_items().is_empty() {
                     if let Ok(reused) = serde_json::from_value::<
                         crate::squad::pge::types::EvaluationResult,
                     >(cached.clone())
@@ -1413,15 +1445,18 @@ mod tests {
                 "goal": "change crates",
                 "delivers": "change",
             }),
-        );
+        )
+        .with_cells("the world holds the change", "old world", "missing");
+        let terminal_sha = cog_core::contract::observable_surface::terminal_sha256(&task.terminal);
         let context = serde_json::json!({
-            "_completion_terminal_sha": "terminal-hash",
+            "_completion_terminal_sha": terminal_sha,
             "cached_completion_review": {
+                "task_id": "cached-task",
                 "verdict": "pass",
                 "feedback": "cached judgment",
                 "score": 100,
                 "criteria": [],
-                "terminal_sha256": "terminal-hash",
+                "terminal_sha256": terminal_sha,
                 "change_fingerprint": fingerprint
             }
         });
@@ -1479,15 +1514,18 @@ mod tests {
                 "goal": "change crates",
                 "delivers": "change",
             }),
-        );
+        )
+        .with_cells("the world holds the change", "old world", "missing");
+        let terminal_sha = cog_core::contract::observable_surface::terminal_sha256(&task.terminal);
         let context = serde_json::json!({
-            "_completion_terminal_sha": "terminal-hash",
+            "_completion_terminal_sha": terminal_sha,
             "cached_completion_review": {
+                "task_id": "cached-task",
                 "verdict": "pass",
                 "feedback": "old judgment",
                 "score": 100,
                 "criteria": [],
-                "terminal_sha256": "terminal-hash",
+                "terminal_sha256": terminal_sha,
                 "change_fingerprint": "different-fingerprint"
             }
         });
@@ -1574,6 +1612,177 @@ mod tests {
         assert_eq!(verdict.verdict, Verdict::Fail);
         assert!(
             verdict.feedback.starts_with("no_edit:"),
+            "{}",
+            verdict.feedback
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_with_no_deliverable_and_no_change_fails_as_empty_output() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!(PANIC_ON_PROMPT),
+        }));
+        let task = cog_core::Task::new(
+            "empty-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({"goal": "answer the question", "delivers": "answer"}),
+        );
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: vec![cog_core::contract::task_cells::TaskCells {
+                id: "t1".into(),
+                terminal: "the answer is present".into(),
+                now: "nothing".into(),
+                gap: "the answer".into(),
+                state: cog_core::contract::task_cells::LedgerState::Open,
+            }],
+            definition: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::Value::Null,
+            artifacts: Vec::new(),
+        };
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "answer the question",
+            &plan,
+            &task,
+            &generation,
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict.feedback.starts_with("empty_output:"),
+            "{}",
+            verdict.feedback
+        );
+    }
+
+    #[tokio::test]
+    async fn a_declared_surface_that_did_not_move_fails_as_unchanged_from_baseline() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!(PANIC_ON_PROMPT),
+        }));
+        let task = cog_core::Task::new(
+            "unchanged-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "goal": "change crates",
+                "delivers": "work_product",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates",
+                    "adapter": "git_diff"
+                }]
+            }),
+        );
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("notes only"),
+            artifacts: Vec::new(),
+        };
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change crates",
+            &plan,
+            &task,
+            &generation,
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict.feedback.starts_with("unchanged_from_baseline:"),
+            "{}",
+            verdict.feedback
+        );
+    }
+
+    #[tokio::test]
+    async fn a_baseline_move_through_the_tasks_surface_invalidates_the_cached_verdict() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!({
+                "verdict": "fail",
+                "score": 40,
+                "feedback": "rejudged after the baseline moved",
+                "criteria": []
+            }),
+        }));
+        let diff = "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        let fingerprint = cog_core::contract::observable_surface::normalized_diff_fingerprint(diff);
+        let task = cog_core::Task::new(
+            "cached-baseline-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "goal": "change crates",
+                "delivers": "change",
+                "scope": "crates/x",
+            }),
+        )
+        .with_cells("the world holds the change", "old world", "missing");
+        let terminal_sha = cog_core::contract::observable_surface::terminal_sha256(&task.terminal);
+        let context = serde_json::json!({
+            "baseline_changed_paths": ["crates/x/src/lib.rs"],
+            "cached_completion_review": {
+                "task_id": "cached-baseline-task",
+                "verdict": "pass",
+                "feedback": "stale cached judgment",
+                "score": 100,
+                "criteria": [],
+                "terminal_sha256": terminal_sha,
+                "change_fingerprint": fingerprint
+            }
+        });
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: vec![cog_core::contract::task_cells::TaskCells {
+                id: "t1".into(),
+                terminal: "the world holds the change".into(),
+                now: "old world".into(),
+                gap: "missing".into(),
+                state: cog_core::contract::task_cells::LedgerState::Open,
+            }],
+            definition: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("done"),
+            artifacts: vec![crate::squad::pge::types::Artifact {
+                name: "change.diff".into(),
+                content: diff.into(),
+                artifact_type: "change".into(),
+            }],
+        };
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change crates",
+            &plan,
+            &task,
+            &generation,
+            &context,
+        )
+        .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict
+                .feedback
+                .contains("rejudged after the baseline moved"),
             "{}",
             verdict.feedback
         );
