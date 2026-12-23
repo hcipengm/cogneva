@@ -781,10 +781,10 @@ mod tests {
                 {"metadata": {"labels": {"cogneva.io/site": "server"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
                             "allocatable": {"memory": "64Gi"}}},
-                {"metadata": {"labels": {"cogneva.io/site": "uata1"}},
+                {"metadata": {"labels": {"cogneva.io/site": "site-a"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
                             "allocatable": {"memory": "4Gi"}}},
-                {"metadata": {"labels": {"cogneva.io/site": "uata2"}},
+                {"metadata": {"labels": {"cogneva.io/site": "site-b"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
                             "allocatable": {"memory": "8Gi"}}},
                 {"metadata": {"labels": {"cogneva.io/site": "down"}},
@@ -794,21 +794,21 @@ mod tests {
         });
         assert_eq!(
             builder_site_for(&nodes, "cogneva.io/site", "server").as_deref(),
-            Some("uata2")
+            Some("site-b")
         );
         let swapped = json!({
             "items": [
-                {"metadata": {"labels": {"cogneva.io/site": "uata1"}},
+                {"metadata": {"labels": {"cogneva.io/site": "site-a"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
                             "allocatable": {"memory": "16Gi"}}},
-                {"metadata": {"labels": {"cogneva.io/site": "uata2"}},
+                {"metadata": {"labels": {"cogneva.io/site": "site-b"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
                             "allocatable": {"memory": "8Gi"}}}
             ]
         });
         assert_eq!(
             builder_site_for(&swapped, "cogneva.io/site", "server").as_deref(),
-            Some("uata1")
+            Some("site-a")
         );
     }
 
@@ -816,7 +816,7 @@ mod tests {
     fn a_build_job_can_run_on_another_site_and_still_name_its_target() {
         let spec = SiteBuildJobSpec {
             namespace: "cogneva",
-            site: "uata1",
+            site: "site-a",
             builder_site: "worker",
             site_label: "cogneva.io/site",
             rev: "0123456789abcdef",
@@ -831,12 +831,12 @@ mod tests {
         );
         assert_eq!(
             job.pointer("/metadata/labels/cogneva.io~1site-image-site"),
-            Some(&json!("uata1"))
+            Some(&json!("site-a"))
         );
         assert_eq!(
             job.pointer("/spec/template/spec/containers/0/env/3/value"),
             Some(&json!(
-                "cogneva-registry-uata1.cogneva.svc.cluster.local:5000"
+                "cogneva-registry-site-a.cogneva.svc.cluster.local:5000"
             ))
         );
     }
