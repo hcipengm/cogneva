@@ -3506,6 +3506,10 @@ fn principle_summary(row: &cog_core::PrincipleRow) -> serde_json::Value {
     serde_json::json!({
         "slug": row.slug,
         "lead": row.lead,
+        "body": row.body,
+        "themes": row.themes,
+        "applies_to_paths": row.applies_to_paths,
+        "cross_cutting": row.cross_cutting,
         "carrier_path": row.carrier_path,
         "host_gate": row.host_gate,
         "where_red": row.where_red,

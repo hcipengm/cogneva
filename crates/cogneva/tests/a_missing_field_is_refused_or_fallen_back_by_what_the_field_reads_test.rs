@@ -151,7 +151,13 @@ const DEFAULTED_FIELDS: &[(&str, &str, &str)] = &[
     ("ChangeSource", "priority", "ChangePriority"),
     ("ChangeSource", "block", "ChangeBlock"),
     ("PrincipleReading", "themes", "Vec<String>"),
+    ("PrincipleReading", "applies_to_paths", "Vec<String>"),
+    ("PrincipleReading", "cross_cutting", "bool"),
+    ("PrincipleReading", "body", "Option<String>"),
     ("PrincipleRow", "themes", "Vec<String>"),
+    ("PrincipleRow", "applies_to_paths", "Vec<String>"),
+    ("PrincipleRow", "cross_cutting", "bool"),
+    ("PrincipleRow", "body", "Option<String>"),
     ("PrincipleReading", "priority", "Option<ChangePriority>"),
 ];
 
@@ -662,7 +668,7 @@ fn a_refusing_column_is_not_given_a_serde_default() {
         let Some(choice) = choice_of(inner) else {
             // A plain value or list is not a verdict: its default is the empty
             // value, declared in DEFAULTED_FIELDS above.
-            if matches!(inner, "String" | "Vec<String>") {
+            if matches!(inner, "String" | "Vec<String>" | "bool") {
                 continue;
             }
             panic!(

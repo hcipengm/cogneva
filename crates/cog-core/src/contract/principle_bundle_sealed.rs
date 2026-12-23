@@ -130,6 +130,8 @@ mod tests {
                 check_kind: None,
                 priority: None,
                 themes: Vec::new(),
+                applies_to_paths: Vec::new(),
+                cross_cutting: false,
                 body,
             }],
         };

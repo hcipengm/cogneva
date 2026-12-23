@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use cog_core::{EventStore, IntentRow, OrchestratorControl, SFResult, Task};
 
-pub const DOC_DECLARATION_SOURCE: &str = "doc-declaration";
-pub const DEBT_SOURCE: &str = "debt";
+pub const DOC_DECLARATION_SOURCE: &str = cog_core::SOURCE_DOC_DECLARATION;
+pub const DEBT_SOURCE: &str = cog_core::SOURCE_DEBT;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructuredOutcome {

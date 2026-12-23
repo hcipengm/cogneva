@@ -72,8 +72,11 @@ fn reading(slug: &str) -> PrincipleReading {
     PrincipleReading {
         slug: slug.to_string(),
         themes: Vec::new(),
+        applies_to_paths: Vec::new(),
+        cross_cutting: false,
         source: "build-principles-bundle.py".to_string(),
         lead: Some("a rule the probe names".into()),
+        body: None,
         carrier_path: Some("memory/probe-intake.md".into()),
         carrier_sha256: None,
         host_gate: None,

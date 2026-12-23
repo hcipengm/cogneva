@@ -527,6 +527,7 @@ impl EvaluatorActor {
         let mut task_without_principles = task.clone();
         if let Some(fields) = task_without_principles.input.as_object_mut() {
             fields.remove(cog_core::INPUT_PRINCIPLES);
+            fields.remove(cog_core::INPUT_PLANNER_PRINCIPLES);
         }
         let input = crate::actors::actor_input(&task_without_principles, contract, ctx);
 

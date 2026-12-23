@@ -32,6 +32,7 @@ async fn apply_ledger_migrations(pool: &sqlx::PgPool) {
         "048_principle_where_red.up.sql",
         "073_principle_priority.up.sql",
         "171_principles_themes.up.sql",
+        "173_principles_scope_fields.up.sql",
     ] {
         let path = dir.join(file);
         let sql =
@@ -55,6 +56,8 @@ fn principle(slug: &str) -> BundledPrinciple {
         check_kind: Some("tree".to_string()),
         priority: None,
         themes: vec![],
+        applies_to_paths: Vec::new(),
+        cross_cutting: false,
         body: "b".to_string(),
     }
 }

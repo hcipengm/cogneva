@@ -903,11 +903,23 @@ impl CollaborationExecutor {
         if is_self_evolution {
             context = Self::build_self_evolution_context(context, &goal);
         }
-        // 原则随上下文进流水线：同一次 plan/generate/verify 的 task 行都从这份
-        // 上下文克隆出 input。分诊+planner 与 generator 都要看到适用原则；终端
-        // 校验/改完验证不把原则当额外判据。没有命中时由 principles_governing
-        // 留日志，不编泛泛提醒。
-        if let Some(principles) = self.principles_governing(task).await {
+        // 原则随上下文进流水线：planner 与 generator 按各自的结构化声明分别取材，
+        // 分别放进自己的稳定上下文键；终态校验/改完验证不把原则当额外判据。
+        // 没有命中时由 principles_governing 留日志（明确记无适用原则），不编提醒。
+        if let Some(fields) = context.as_object_mut() {
+            fields.remove(cog_core::INPUT_PRINCIPLES);
+            fields.remove(cog_core::INPUT_PLANNER_PRINCIPLES);
+        }
+        if let Some(principles) = self
+            .principles_governing(task, PrincipleAudience::Planner)
+            .await
+        {
+            context[cog_core::INPUT_PLANNER_PRINCIPLES] = principles;
+        }
+        if let Some(principles) = self
+            .principles_governing(task, PrincipleAudience::Generator)
+            .await
+        {
             context[cog_core::INPUT_PRINCIPLES] = principles;
         }
 
@@ -1289,24 +1301,37 @@ impl CollaborationExecutor {
         mode.as_str().to_string()
     }
 
-    /// 这条活点名的路径上站着门的原则，交给生成端事前看。
-    ///
-    /// 问的是原则账里「哪几条原则的门写在这些路径上」——一条原则的门就是它会
-    /// 在哪里变红，而那正是生成端最需要先知道的事：改这个文件会让哪一条判据
-    /// 不满意。
-    ///
-    /// 任务没点名路径时返回 `None`，而不是把与路径无关的原则全摆进去。账里
-    /// 三千多条原则绝大多数没有记录门在哪里，无法回答「管不管这条路」；把它们
-    /// 一次全递给模型，等于把一份四千行的清单当作原则指引，而真正管着这条路的
-    /// 那几条会淹没在里面。没有路径就没有这一次的答案，这不等于没有原则。
-    async fn principles_governing(&self, task: &Task) -> Option<serde_json::Value> {
-        let task_paths = named_paths(&task.input);
-        if task_paths.is_empty() {
-            tracing::info!(
-                task_id = %task.id,
-                "scope/theme missing; only cross_cutting principles are considered"
-            );
-        }
+    /// 按角色的结构化声明取材：planner 看任务范围/设计文档路径/声明主题与跨面
+    /// 流程原则；generator 看触点与变更路径命中 `applies_to_paths`、主题或门路径。
+    /// 没有匹配时明确留「无适用原则」日志，不编泛泛提醒。
+    async fn principles_governing(
+        &self,
+        task: &Task,
+        audience: PrincipleAudience,
+    ) -> Option<serde_json::Value> {
+        let (paths, themes, include_cross_cutting) = match audience {
+            PrincipleAudience::Planner => {
+                let (paths, themes) = planner_principle_queries(task);
+                if paths.is_empty() && themes.is_empty() {
+                    tracing::info!(
+                        task_id = %task.id,
+                        "scope/theme missing; only cross_cutting principles are considered"
+                    );
+                }
+                (paths, themes, true)
+            }
+            PrincipleAudience::Generator => {
+                let (paths, themes) = generator_principle_queries(task);
+                if paths.is_empty() && themes.is_empty() {
+                    tracing::info!(
+                        task_id = %task.id,
+                        "no applicable principles: the task names no touch/scope paths"
+                    );
+                    return None;
+                }
+                (paths, themes, false)
+            }
+        };
         let Some(ledger) = self.principle_ledger.as_ref() else {
             tracing::info!(
                 task_id = %task.id,
@@ -1314,37 +1339,34 @@ impl CollaborationExecutor {
             );
             return None;
         };
-        let paths = principle_scope_queries(&task_paths);
-        if paths.is_empty() {
-            tracing::info!(
-                task_id = %task.id,
-                "no applicable principles: the task names no scope/theme paths"
-            );
-            return None;
-        }
-        // No fixed per-task cap: the ledger returns every principle whose gate
-        // names one of these paths, ordered by hit count then slug (stable
-        // prefix).  A cap was a chosen number, not a measured capacity; when
-        // the set is too large for the window the batch must be split, never
-        // silently truncated.
+        // No fixed per-task cap: the ledger returns every principle whose
+        // declared fields match. A cap was a chosen number, not a measured
+        // capacity; when the set is too large for the window the batch must be
+        // split, never silently truncated.
         let unbounded = i64::MAX as usize;
-        match ledger.gating_paths(&paths, unbounded).await {
+        match ledger
+            .select_principles(&paths, &themes, include_cross_cutting, unbounded)
+            .await
+        {
             Ok(rows) if rows.is_empty() => {
-                // 有路径、账也读到了、一条都没匹配上：这是一次真实的「这些文件
-                // 上没有记录门」，不是读不到。留痕，免得与「没接上账」混为一谈。
                 tracing::info!(
                     task_id = %task.id,
                     paths = ?paths,
-                    "no principle records a gate on the paths this task names"
+                    themes = ?themes,
+                    audience = audience.label(),
+                    "no applicable principles: no declared field matches this task"
                 );
                 None
             }
-            Ok(rows) => {
+            Ok(mut rows) => {
+                rows.sort_by(|a, b| a.slug.cmp(&b.slug));
                 tracing::info!(
                     task_id = %task.id,
                     principles = rows.len(),
                     paths = ?paths,
-                    "matched every principle whose gate names these paths; no truncation cap"
+                    themes = ?themes,
+                    audience = audience.label(),
+                    "matched every principle whose declared fields match; no truncation cap"
                 );
                 match serde_json::to_value(&rows) {
                     Ok(value) => Some(value),
@@ -1881,13 +1903,88 @@ impl CollaborationExecutor {
 /// 只认带扩展名、带一个以上目录分隔符的片段：`main` 这样的词是散文中到处都
 /// 有的，认成路径会让每一次任务都匹配到同一批原则。去重并按字典序排，两轮同一
 /// 件任务问出同一个顺序——提示词的缓存前缀就靠这一点才留得住。
-/// 任务没有声明任何范围/主题路径时，只向跨切面原则发问，并明确记录。
-fn principle_scope_queries(paths: &[String]) -> Vec<String> {
-    if paths.is_empty() {
-        vec!["cross_cutting".to_string()]
-    } else {
-        paths.to_vec()
+/// 原则取材的两个角色：选择范围不同，却读同一本原则正本与原则账。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrincipleAudience {
+    Planner,
+    Generator,
+}
+
+impl PrincipleAudience {
+    fn label(self) -> &'static str {
+        match self {
+            PrincipleAudience::Planner => cog_core::roles::PLANNER,
+            PrincipleAudience::Generator => cog_core::roles::GENERATOR,
+        }
     }
+}
+
+fn declared_strings(input: &serde_json::Value, key: &str) -> Vec<String> {
+    let Some(value) = input.get(key) else {
+        return Vec::new();
+    };
+    match value {
+        serde_json::Value::String(text) => text
+            .split([',', '，'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// planner 问法：任务 `scope`、设计文档路径，以及声明的 `themes`。
+/// 范围/主题都没有时只问跨面流程原则，并明确记录。
+fn planner_principle_queries(task: &Task) -> (Vec<String>, Vec<String>) {
+    let mut paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for key in ["scope", "named_files"] {
+        for raw in declared_strings(&task.input, key) {
+            if let Some(path) = path_token(&raw).or_else(|| scope_path(&raw)) {
+                paths.insert(path.to_string());
+            } else {
+                paths.insert(raw);
+            }
+        }
+    }
+    for doc in &task.design_docs {
+        paths.insert(doc.doc_path.clone());
+    }
+    for crate_root in paths
+        .iter()
+        .filter_map(|path| path.strip_prefix("crates/")?.split('/').next())
+        .map(|name| format!("crates/{name}"))
+        .collect::<Vec<_>>()
+    {
+        paths.insert(crate_root);
+    }
+    let themes: std::collections::BTreeSet<String> = declared_strings(&task.input, "themes")
+        .into_iter()
+        .collect();
+    (paths.into_iter().collect(), themes.into_iter().collect())
+}
+
+/// generator 问法：触点、变更路径与声明的可观察面 selector。
+fn generator_principle_queries(task: &Task) -> (Vec<String>, Vec<String>) {
+    let mut paths: std::collections::BTreeSet<String> =
+        named_paths(&task.input).into_iter().collect();
+    for surface in task.observable_surfaces() {
+        let selector = surface.selector.trim();
+        if !selector.is_empty() {
+            paths.insert(selector.to_string());
+        }
+    }
+    let themes: std::collections::BTreeSet<String> = declared_strings(&task.input, "themes")
+        .into_iter()
+        .collect();
+    (paths.into_iter().collect(), themes.into_iter().collect())
 }
 
 fn named_paths(input: &serde_json::Value) -> Vec<String> {
@@ -1900,7 +1997,7 @@ fn named_paths(input: &serde_json::Value) -> Vec<String> {
             }
         }
     }
-    for key in ["scope", "themes", "applies_to_paths"] {
+    for key in ["scope", "themes", "applies_to_paths", "touches"] {
         let Some(value) = input.get(key) else {
             continue;
         };
@@ -3204,7 +3301,7 @@ mod tests {
 
 #[cfg(test)]
 mod named_paths_tests {
-    use super::{named_paths, principle_scope_queries};
+    use super::{generator_principle_queries, named_paths, planner_principle_queries};
 
     /// 显式声明过的路径一个不少地读出来——这条是整件事的主路：任务说了要动
     /// 哪些文件，原则就按那些文件去问。
@@ -3296,13 +3393,45 @@ mod named_paths_tests {
     }
 
     #[test]
-    fn an_empty_scope_only_asks_cross_cutting_principles() {
-        assert_eq!(
-            principle_scope_queries(&[]),
-            vec!["cross_cutting".to_string()]
+    fn planner_and_generator_select_by_different_structured_declarations() {
+        let mut task = cog_core::Task::new(
+            "t-1".to_string(),
+            cog_core::TaskType::Custom("change".into()),
+            serde_json::json!({
+                "scope": "crates/cog-collaboration/src/actors",
+                "themes": "context",
+                "touches": ["crates/cog-collaboration/src/actors/planner.rs"],
+            }),
         );
-        let paths = vec!["crates/cog-core".to_string()];
-        assert_eq!(principle_scope_queries(&paths), paths);
+        task.design_docs.push(cog_core::DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "rev".into(),
+            sha256: "a".repeat(64),
+        });
+        let (planner_paths, planner_themes) = planner_principle_queries(&task);
+        assert!(planner_paths.contains(&"internal-docs/design.md".to_string()));
+        assert!(planner_paths.contains(&"crates/cog-collaboration/src/actors".to_string()));
+        assert_eq!(planner_themes, vec!["context".to_string()]);
+
+        let (generator_paths, _) = generator_principle_queries(&task);
+        assert!(
+            generator_paths.contains(&"crates/cog-collaboration/src/actors/planner.rs".to_string())
+        );
+        assert!(!generator_paths.contains(&"internal-docs/design.md".to_string()));
+        assert!(generator_paths.contains(&"crates/cog-collaboration".to_string()));
+    }
+
+    #[test]
+    fn an_empty_task_lets_planner_ask_cross_cutting_and_generator_ask_nothing() {
+        let task = cog_core::Task::new(
+            "t-empty".to_string(),
+            cog_core::TaskType::Custom("change".into()),
+            serde_json::json!({"goal": "只问一句话"}),
+        );
+        let (paths, themes) = planner_principle_queries(&task);
+        assert!(paths.is_empty() && themes.is_empty());
+        let (paths, themes) = generator_principle_queries(&task);
+        assert!(paths.is_empty() && themes.is_empty());
     }
 }
 

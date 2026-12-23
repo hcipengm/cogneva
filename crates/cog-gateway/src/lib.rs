@@ -2514,6 +2514,17 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
         body.push_str(&prometheus_render::render_raw_metrics(&intent_readings));
     }
 
+    // 设计文档写回被拒绝的提案，按原因分开计数。
+    let writeback_rejections = cog_core::contract::event_doc_sync::rejection_readings();
+    if !writeback_rejections.is_empty() {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(&prometheus_render::render_raw_metrics(
+            &writeback_rejections,
+        ));
+    }
+
     // Self-observation: registry 按静态 TypeId 登记服务，某个 observable 若
     // 以具体类型注册就对这里不可见，指标静默消失。暴露注册数量让告警面
     // 能发现"指标缺席"本身，而不是等人工察觉。

@@ -62,8 +62,11 @@ pub fn readings_from_bundle(bundle: &PrincipleBundle) -> Vec<cog_core::Principle
         .map(|p| cog_core::PrincipleReading {
             slug: p.slug.clone(),
             themes: p.themes.clone(),
+            applies_to_paths: p.applies_to_paths.clone(),
+            cross_cutting: p.cross_cutting,
             source: p.source.clone(),
             lead: Some(p.lead.clone()),
+            body: Some(p.body.clone()),
             carrier_path: Some(p.carrier_path.clone()),
             carrier_sha256: Some(p.carrier_sha256.clone()),
             host_gate: p.host_gate.clone(),
@@ -246,6 +249,8 @@ mod tests {
             check_kind: None,
             priority: None,
             themes: themes.iter().map(|t| t.to_string()).collect(),
+            applies_to_paths: Vec::new(),
+            cross_cutting: false,
             body: "b".into(),
         }
     }
@@ -275,6 +280,7 @@ mod tests {
         assert_eq!(r.check_kind, Some(cog_core::PrincipleCheckKind::Tree));
         assert_eq!(r.priority, Some(cog_core::ChangePriority::P1));
         assert_eq!(r.themes, vec!["t".to_string()]);
+        assert_eq!(r.body.as_deref(), Some("b"));
     }
 
     /// 包里点名而账上没有的那几条要能被点出来；一条不少时是空的。
@@ -336,7 +342,7 @@ mod tests {
             .into_iter()
             .map(|item| item.slug.as_str())
             .collect();
-        assert_eq!(picked, vec!["by-theme", "by-gate"]);
+        assert_eq!(picked, vec!["by-gate", "by-theme"]);
         assert!(select_for_paths(&bundle, &[]).is_empty());
     }
     /// 验过包的那把钥要能对回 key id；对不上的明说没有这一行。

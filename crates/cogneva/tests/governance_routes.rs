@@ -744,7 +744,10 @@ fn refused_row(slug: &str, refusals: i64) -> cog_core::PrincipleRow {
     cog_core::PrincipleRow {
         slug: slug.into(),
         themes: Vec::new(),
+        applies_to_paths: Vec::new(),
+        cross_cutting: false,
         lead: Some(format!("{slug} 的那句话")),
+        body: None,
         carrier_path: None,
         carrier_sha256: None,
         host_gate: None,

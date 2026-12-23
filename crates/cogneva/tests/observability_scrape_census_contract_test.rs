@@ -499,6 +499,10 @@ const UNREGISTERED: &[(&str, Unread)] = &[
         Unread::Gap("arrivals whose source is outside the registered intent-source table; the reader owed is a rule on the increase, so an unregistered entry channel is told apart from ordinary traffic"),
     ),
     (
+        "cogneva_doc_writeback_rejected_total",
+        Unread::Gap("design-document writeback proposals refused by identity, permission, blank content, path or sealed-bundle checks; the per-reason cells are a reading someone watches for a spike, and no rule draws it yet"),
+    ),
+    (
         "cogneva_easytier_key_age_seconds",
         Unread::Gap("the age itself, published beside the overdue flag the key-age rule pages on; no rule reads the raw age, because a threshold on it would be a second copy of the ceiling the flag already carries"),
     ),
@@ -648,7 +652,7 @@ const UNREGISTERED: &[(&str, Unread)] = &[
 /// is worthless while nobody reads it. The reader owed for the two that matter
 /// is a rule on the increase over the alert window; the third is their
 /// denominator.
-const GAPS_AT_SCRAPE_CENSUS: usize = 12;
+const GAPS_AT_SCRAPE_CENSUS: usize = 13;
 
 /// How many scrape-only series are carried by a produced table and by nothing
 /// that reads them.

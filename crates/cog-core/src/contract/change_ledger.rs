@@ -1307,6 +1307,15 @@ pub trait ChangeLedgerStore: Send + Sync {
     /// have caught up with what has been declared.
     async fn pending_declarations(&self) -> SFResult<u64>;
 
+    /// The unfolded declarations themselves, in the order the fold will take
+    /// them, so the entry adapter can record one arrival per declaration before
+    /// the fold carries them into the account. Adapters that do not keep a
+    /// readable queue return an empty list.
+    async fn pending_declaration_rows(&self, limit: usize) -> SFResult<Vec<ChangeReading>> {
+        let _ = limit;
+        Ok(Vec::new())
+    }
+
     /// How many retirements are queued and not yet folded.
     ///
     /// The same reading the declaration backlog gives, for the retirement intake:

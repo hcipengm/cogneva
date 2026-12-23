@@ -191,12 +191,21 @@ pub struct PrincipleReading {
     /// 主题/路径标签，原样来自签名包。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<String>,
+    /// 声明的适用路径/glob，原样来自签名包。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applies_to_paths: Vec<String>,
+    /// 是否跨面流程原则，原样来自签名包。
+    #[serde(default)]
+    pub cross_cutting: bool,
     /// Which reading named it, so a re-push is idempotent and a principle named
     /// by two readings keeps both citations.
     pub source: String,
     /// The rule's own sentence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// 原则正文原文，逐字来自验过的签名包（注入时原样给模型看）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     /// The memory that carries the principle.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub carrier_path: Option<String>,
@@ -301,9 +310,18 @@ pub struct PrincipleRow {
     /// 主题/路径标签：命中任务范围或主题时用它决定是否注入。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<String>,
+    /// 声明的适用路径/glob（签名包/账行声明的结构化字段）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applies_to_paths: Vec<String>,
+    /// 是否跨面流程原则。
+    #[serde(default)]
+    pub cross_cutting: bool,
     /// The rule's own sentence, as the reading named it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// 原则正文原文，逐字来自验过的签名包。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub carrier_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -783,6 +801,27 @@ pub trait PrincipleLedgerStore: Send + Sync {
     /// count is a property of the question, not of the clock.
     async fn gating_paths(&self, paths: &[String], limit: usize) -> SFResult<Vec<PrincipleRow>>;
 
+    /// 按原则自己的结构化声明选择要注入的原则。
+    ///
+    /// `paths` 是任务范围/设计文档路径/变更触点，`themes` 是任务声明的主题，
+    /// `include_cross_cutting` 为真时把声明为跨面流程原则的行一并选出。默认实现
+    /// 把三组词并成一次 `gating_paths` 问法，供只实现旧接口的存储适配器继续工作；
+    /// 支持独立列的存储覆盖它，按结构化字段匹配而不看正文散文。
+    async fn select_principles(
+        &self,
+        paths: &[String],
+        themes: &[String],
+        include_cross_cutting: bool,
+        limit: usize,
+    ) -> SFResult<Vec<PrincipleRow>> {
+        let mut tokens = paths.to_vec();
+        tokens.extend(themes.iter().cloned());
+        if include_cross_cutting {
+            tokens.push("cross_cutting".to_string());
+        }
+        self.gating_paths(&tokens, limit).await
+    }
+
     /// Every slug the account holds.
     ///
     /// Read as a set rather than as rows because that is how the reverse
@@ -1022,8 +1061,11 @@ mod one_front_line_has_two_ledger_faces {
         let reading = PrincipleReading {
             slug: "feedback_x".to_string(),
             themes: Vec::new(),
+            applies_to_paths: Vec::new(),
+            cross_cutting: false,
             source: "list-principles.sh".to_string(),
             lead: None,
+            body: None,
             carrier_path: None,
             carrier_sha256: None,
             host_gate: Some(HOST_GATE.to_string()),

@@ -41,6 +41,12 @@ pub struct BundledPrinciple {
     /// 主题词：命中要改的路径时用它决定取不取这一条；空表示没有主题。
     #[serde(default)]
     pub themes: Vec<String>,
+    /// 声明的适用路径/glob；只有声明过它的原则才按路径命中。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applies_to_paths: Vec<String>,
+    /// 是否跨面流程原则：planner 在任务没有更窄范围时也会读到这一条。
+    #[serde(default)]
+    pub cross_cutting: bool,
     /// 正文原文，逐字。
     pub body: String,
 }
@@ -76,15 +82,60 @@ pub fn paths_in(text: &str) -> Vec<String> {
     out
 }
 
-/// 这一段正文里命中的原则：主题词出现在某个路径里，或门的目录与某个路径同前缀。
+/// Match one declared path glob against a path. `*` matches any run of
+/// characters, `?` matches one; everything else is literal. A pattern with no
+/// wildcard matches a path that contains it, so a declared directory prefix
+/// reaches the files below it.
+pub fn path_matches(pattern: &str, path: &str) -> bool {
+    let pattern = pattern.trim();
+    let path = path.trim();
+    if pattern.is_empty() || path.is_empty() {
+        return false;
+    }
+    if !pattern.contains(['*', '?']) {
+        return path == pattern || path.contains(pattern);
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = path.chars().collect();
+    let (mut i, mut j) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while j < t.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == t[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if let Some(s) = star {
+            i = s + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    while i < p.len() && p[i] == '*' {
+        i += 1;
+    }
+    i == p.len()
+}
+
+/// 这一批要改的路径命中的原则：声明过的适用路径/glob、主题词出现在某个
+/// 路径里，或门的目录与某个路径同前缀。`cross_cutting` 原则由 planner 的
+/// 选择器单独处理，不在这里按路径硬塞给生成端。
 pub fn select_for_paths<'a>(
     bundle: &'a PrincipleBundle,
     touched: &[String],
 ) -> Vec<&'a BundledPrinciple> {
-    bundle
+    let mut picked: Vec<&'a BundledPrinciple> = bundle
         .principles
         .iter()
         .filter(|item| {
+            let by_applies = item
+                .applies_to_paths
+                .iter()
+                .any(|pattern| touched.iter().any(|path| path_matches(pattern, path)));
             let by_theme = !item.themes.is_empty()
                 && touched.iter().any(|path| {
                     item.themes
@@ -106,9 +157,40 @@ pub fn select_for_paths<'a>(
                         .any(|path| !gate_crate.is_empty() && crate_of(path) == gate_crate)
                 })
                 .unwrap_or(false);
-            by_theme || by_gate
+            by_applies || by_theme || by_gate
         })
-        .collect()
+        .collect();
+    picked.sort_by(|a, b| a.slug.cmp(&b.slug));
+    picked
+}
+
+/// planner 的取材规则：任务范围/设计文档路径命中 `applies_to_paths`，
+/// 声明主题命中 `themes`，或该原则声明自己是 `cross_cutting`。
+/// 范围与主题都为空时只取 `cross_cutting` 原则，不靠猜。
+pub fn select_for_planner<'a>(
+    bundle: &'a PrincipleBundle,
+    scopes: &[String],
+    themes: &[String],
+) -> Vec<&'a BundledPrinciple> {
+    let mut picked: Vec<&'a BundledPrinciple> = bundle
+        .principles
+        .iter()
+        .filter(|item| {
+            item.cross_cutting
+                || (!scopes.is_empty()
+                    && item
+                        .applies_to_paths
+                        .iter()
+                        .any(|pattern| scopes.iter().any(|scope| path_matches(pattern, scope))))
+                || (!themes.is_empty()
+                    && item
+                        .themes
+                        .iter()
+                        .any(|theme| themes.iter().any(|wanted| theme == wanted)))
+        })
+        .collect();
+    picked.sort_by(|a, b| a.slug.cmp(&b.slug));
+    picked
 }
 
 impl PrincipleBundle {
@@ -179,6 +261,8 @@ mod tests {
                 check_kind: Some("tree".into()),
                 priority: Some("p1".into()),
                 themes: vec!["context".into()],
+                applies_to_paths: vec!["crates/cog-agent/**".into()],
+                cross_cutting: false,
                 body,
             }],
         }
@@ -225,6 +309,47 @@ mod tests {
         let (bytes, sha) = bytes_of(&bundle);
         let err = parse_bundle(&bytes, &sha).unwrap_err();
         assert!(err.contains("sha256"), "正文与哈希不符要单独报出来：{err}");
+    }
+
+    #[test]
+    fn declared_applies_to_paths_select_generator_principles_and_cross_cutting_select_planner() {
+        let mut bundle = bundle();
+        bundle.principles.push(BundledPrinciple {
+            slug: "flow-rule".into(),
+            source: "list-principles.sh".into(),
+            lead: "跨面流程原则".into(),
+            carrier_path: "memory/flow-rule.md".into(),
+            carrier_sha256: format!("{:x}", {
+                use sha2::{Digest, Sha256};
+                Sha256::digest(b"flow body".as_slice())
+            }),
+            host_gate: None,
+            where_red: None,
+            check_kind: Some("tree".into()),
+            priority: None,
+            themes: vec![],
+            applies_to_paths: vec![],
+            cross_cutting: true,
+            body: "flow body".into(),
+        });
+        let touched = vec!["crates/cog-agent/src/lib.rs".to_string()];
+        let picked: Vec<&str> = select_for_paths(&bundle, &touched)
+            .into_iter()
+            .map(|item| item.slug.as_str())
+            .collect();
+        assert_eq!(picked, vec!["no-hardcoded-knobs"]);
+        let none = select_for_paths(&bundle, &["crates/cog-eval/src/x.rs".to_string()]);
+        assert!(
+            none.is_empty(),
+            "cross_cutting is a planner rule, not path-only"
+        );
+
+        let planner = select_for_planner(&bundle, &[], &[]);
+        let slugs: Vec<&str> = planner.iter().map(|item| item.slug.as_str()).collect();
+        assert_eq!(slugs, vec!["flow-rule"]);
+        let planner = select_for_planner(&bundle, &touched, &[]);
+        let slugs: Vec<&str> = planner.iter().map(|item| item.slug.as_str()).collect();
+        assert_eq!(slugs, vec!["flow-rule", "no-hardcoded-knobs"]);
     }
 
     #[test]

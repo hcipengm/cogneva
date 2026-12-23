@@ -14,6 +14,10 @@ use cog_core::contract::event_doc_sync::{DocSyncFact, DocSyncService};
 use cog_core::contract::event_fact::{EventPayload, EventStore, FactEvent};
 use cog_core::{SFError, SFResult};
 
+pub use cog_core::contract::event_doc_sync::{
+    record_rejection, rejection_readings, DOC_WRITEBACK_REJECTED_TOTAL, REJECTION_REASONS,
+};
+
 pub struct PendingDocSyncService {
     events: Arc<dyn EventStore>,
     principle_verify_key_b64: Option<String>,
@@ -101,12 +105,28 @@ impl DocSyncService for PendingDocSyncService {
         task_id: Option<&str>,
     ) -> SFResult<Vec<DocSyncFact>> {
         if doc_path.starts_with("principles/") {
+            record_rejection("path");
             return Err(SFError::Validation(format!(
                 "principle document {doc_path} must go through the sealed-bundle writeback path"
             )));
         }
-        Self::require_doc_root(doc_path)?;
-        let agent_id = Self::require_agent_id(agent_id)?;
+        if let Err(error) = Self::require_doc_root(doc_path) {
+            record_rejection("path");
+            return Err(error);
+        }
+        let agent_id = match Self::require_agent_id(agent_id) {
+            Ok(agent_id) => agent_id,
+            Err(error) => {
+                record_rejection("identity");
+                return Err(error);
+            }
+        };
+        if content.trim().is_empty() {
+            record_rejection("blank");
+            return Err(SFError::Validation(
+                "a design writeback proposal needs non-blank content".into(),
+            ));
+        }
         let proposal = crate::doc_sync::propose_writeback(
             doc_path,
             content,
@@ -130,27 +150,51 @@ impl DocSyncService for PendingDocSyncService {
         task_id: Option<&str>,
     ) -> SFResult<Vec<DocSyncFact>> {
         if !doc_path.starts_with("principles/") {
+            record_rejection("path");
             return Err(SFError::Validation(format!(
                 "sealed-bundle writeback only applies to principles/, got {doc_path}"
             )));
         }
-        Self::require_doc_root(doc_path)?;
-        let agent_id = Self::require_agent_id(agent_id)?;
+        if let Err(error) = Self::require_doc_root(doc_path) {
+            record_rejection("path");
+            return Err(error);
+        }
+        let agent_id = match Self::require_agent_id(agent_id) {
+            Ok(agent_id) => agent_id,
+            Err(error) => {
+                record_rejection("identity");
+                return Err(error);
+            }
+        };
         let key = self.principle_verify_key_b64.as_deref().unwrap_or_default();
         if let Some(expected) = self.principle_key_id.as_deref() {
-            let sealed: cog_core::SealedBundle = serde_json::from_slice(sealed_envelope)
-                .map_err(|e| SFError::Validation(format!("sealed bundle is not JSON: {e}")))?;
+            let sealed: cog_core::SealedBundle =
+                serde_json::from_slice(sealed_envelope).map_err(|e| {
+                    record_rejection("sealed");
+                    SFError::Validation(format!("sealed bundle is not JSON: {e}"))
+                })?;
             if sealed.key_id != expected {
+                record_rejection("sealed");
                 return Err(SFError::Validation(format!(
                     "sealed bundle key_id {:?} does not match expected {expected:?}",
                     sealed.key_id
                 )));
             }
         }
-        let payload = cog_core::open_sealed(sealed_envelope, key)
-            .map_err(|e| SFError::Validation(format!("sealed principle writeback refused: {e}")))?;
-        let content = String::from_utf8(payload)
-            .map_err(|e| SFError::Validation(format!("sealed bundle payload is not UTF-8: {e}")))?;
+        let payload = cog_core::open_sealed(sealed_envelope, key).map_err(|e| {
+            record_rejection("sealed");
+            SFError::Validation(format!("sealed principle writeback refused: {e}"))
+        })?;
+        let content = String::from_utf8(payload).map_err(|e| {
+            record_rejection("sealed");
+            SFError::Validation(format!("sealed bundle payload is not UTF-8: {e}"))
+        })?;
+        if content.trim().is_empty() {
+            record_rejection("blank");
+            return Err(SFError::Validation(
+                "a principle writeback proposal needs non-blank content".into(),
+            ));
+        }
         let proposal = crate::doc_sync::propose_writeback(
             doc_path,
             &content,
@@ -324,5 +368,39 @@ mod tests {
         assert_eq!(chain.len(), 1);
         assert_eq!(chain[0].action, "writeback_proposed");
         assert_eq!(chain[0].proposed_sha256, Some(sha256_hex(b"new principle")));
+    }
+
+    #[tokio::test]
+    async fn a_blank_design_writeback_is_refused_and_counted() {
+        let events = Arc::new(RecordingEvents {
+            events: Mutex::new(Vec::new()),
+        });
+        let service = PendingDocSyncService::new(events.clone());
+        let before = super::rejection_readings()
+            .iter()
+            .find(|m| m.labels.get("reason").map(String::as_str) == Some("blank"))
+            .map(|m| m.value)
+            .unwrap_or(0.0);
+        let error = service
+            .submit_design_writeback(
+                "internal-docs/design.md",
+                "   ",
+                "rev1",
+                &sha256_hex(b"old body"),
+                "doc-sync/proposal",
+                Some("editor"),
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("non-blank"), "{error}");
+        assert!(events.events.lock().unwrap().is_empty());
+        let after = super::rejection_readings()
+            .iter()
+            .find(|m| m.labels.get("reason").map(String::as_str) == Some("blank"))
+            .map(|m| m.value)
+            .unwrap_or(0.0);
+        assert!(after > before, "the refusal has to be counted");
     }
 }

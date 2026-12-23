@@ -8,6 +8,42 @@
 //! document.
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// 写回提案被拒绝时的读数名与原因闭集。
+pub const DOC_WRITEBACK_REJECTED_TOTAL: &str = "cogneva_doc_writeback_rejected_total";
+pub const LABEL_REASON: &str = "reason";
+pub const REJECTION_REASONS: [&str; 5] = ["identity", "permission", "blank", "path", "sealed"];
+
+static REJECTIONS: [AtomicU64; 5] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
+/// 记一次被拒绝的写回提案：原因取闭集里的一个词。
+pub fn record_rejection(reason: &str) {
+    if let Some(index) = REJECTION_REASONS.iter().position(|word| *word == reason) {
+        REJECTIONS[index].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// 写回拒绝读数：每条原因都发，零也发。
+pub fn rejection_readings() -> Vec<crate::observability::RawMetric> {
+    REJECTION_REASONS
+        .iter()
+        .enumerate()
+        .map(|(index, reason)| {
+            crate::observability::RawMetric::new(
+                DOC_WRITEBACK_REJECTED_TOTAL,
+                REJECTIONS[index].load(Ordering::Relaxed) as f64,
+            )
+            .with_label(LABEL_REASON, *reason)
+        })
+        .collect()
+}
 
 /// Closed set of `DocSyncFact::action` values.
 pub const DOC_SYNC_ACTIONS: [&str; 4] = [

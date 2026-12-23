@@ -16,6 +16,10 @@ use chrono::{DateTime, Utc};
 
 use crate::SFResult;
 
+/// The source names for the ledger's own structured producers.
+pub const SOURCE_DOC_DECLARATION: &str = "doc-declaration";
+pub const SOURCE_DEBT: &str = "debt";
+
 /// The registered entry adapters: every source name an adapter may write into
 /// `intent_received`. A producer outside this table is counted under
 /// `unattributed` rather than silently kept as a new series.
@@ -62,6 +66,7 @@ pub const REGISTERED_INTENT_SOURCES: &[&str] = &[
     "baseline_rework",
     "change_rework",
     "self_evolution",
+    "principle",
 ];
 
 /// Whether this adapter source is registered. Qualified sources such as

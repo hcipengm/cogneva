@@ -999,6 +999,12 @@ pub const INPUT_TASK_KIND: &str = "task_kind";
 /// against a constant are two spellings that drift apart silently.
 pub const INPUT_PRINCIPLES: &str = "principles";
 
+/// The `task.input` key that carries the principles selected for the planner
+/// turn (scope/design-doc paths, declared themes, cross-cutting flow rules).
+/// Generator principles stay under [`INPUT_PRINCIPLES`]; the two selections
+/// follow different structured declarations and must not overwrite each other.
+pub const INPUT_PLANNER_PRINCIPLES: &str = "planner_principles";
+
 /// The `task.input` key that names the ready-queue lane this task must travel in.
 ///
 /// The queue is a first-in-first-out stream with one consumer: a message
