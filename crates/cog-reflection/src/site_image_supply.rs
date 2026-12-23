@@ -433,124 +433,6 @@ pub fn site_registry_host(namespace: &str, site: &str, port: u16) -> String {
 /// order and prints the path that answered. `buildah` and `python3` come from
 /// the runtime image; the site's buildah host store is shared through the
 /// hostPath mount so a rebuild reuses layers on this node.
-/// Shell snippet that decides the network profile the same way the meta-bootstrap
-/// does (same restricted-net signals, same `COGNEVA_CN_MIRROR` override) and, in
-/// a restricted network, defaults to the domestic mirrors from cog-core's shared
-/// tables — measuring real download throughput to pick the crates mirror instead
-/// of risking the foreign origin.
-fn mirror_selection_script() -> String {
-    use cog_core::contract::transport::{
-        MirrorCandidate, APT_CN_MIRRORS, CN_MIRROR_ENV, CRATES_CN_MIRRORS, DOCKER_IO_CN_MIRRORS,
-        NPM_CN_MIRRORS, RESTRICTED_NET_SIGNALS, RUSTUP_CN_MIRRORS,
-    };
-    fn specs(table: &[MirrorCandidate]) -> String {
-        table
-            .iter()
-            .map(|c| format!("'{}|{}|{}'", c.value, c.aux, c.probe_url))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-    fn samples(table: &[MirrorCandidate]) -> String {
-        table
-            .iter()
-            .map(|c| format!("'{}|{}'", c.value, c.sample_url))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-    let signals = RESTRICTED_NET_SIGNALS.join(" ");
-    format!(
-        r#"# Network profile and mirrors are shared with the meta-bootstrap: same
-# restricted-net signals, same {cn_env} override; a restricted network defaults
-# to domestic mirrors and picks the crates mirror by measured download speed.
-cn_mirror=""
-cn_reason=""
-case "${{{cn_env}:-}}" in
-    1) cn_mirror=1; cn_reason="{cn_env}=1" ;;
-    0) cn_mirror=0; cn_reason="{cn_env}=0" ;;
-esac
-reachable() {{
-    code="$(curl -sS -o /dev/null --connect-timeout 3 --max-time 5 -w '%{{http_code}}' "$1" 2>/dev/null || true)"
-    [ -n "$code" ] && [ "$code" != "000" ]
-}}
-if [ -z "$cn_mirror" ]; then
-    blocked=""
-    for url in {signals}; do
-        reachable "$url" || blocked="$blocked $url"
-    done
-    if [ -n "$blocked" ]; then
-        cn_mirror=1
-        cn_reason="restricted (unreachable:$blocked)"
-    else
-        cn_mirror=0
-        cn_reason="open (all signals reachable)"
-    fi
-fi
-echo "site-image-supply network profile: cn_mirror=$cn_mirror ($cn_reason)" >&2
-mirror_args=""
-add_mirror_arg() {{ mirror_args="$mirror_args --build-arg $1=$2"; }}
-measure_bps() {{
-    curl -fsSL -o /dev/null --connect-timeout 4 --max-time 10 -w '%{{speed_download}}' "$1" 2>/dev/null || printf '0'
-}}
-pick_reachable() {{
-    first=""; chosen=""; arch="$(uname -m)"
-    for spec in "$@"; do
-        spec="$(printf '%s' "$spec" | sed "s/{{arch}}/$arch/g")"
-        value="${{spec%%|*}}"; rest="${{spec#*|}}"; aux="${{rest%%|*}}"; probe="${{rest#*|}}"
-        [ -n "$first" ] || first="$value|$aux"
-        if reachable "$probe"; then chosen="$value|$aux"; break; fi
-    done
-    [ -n "$chosen" ] || chosen="$first"
-    printf '%s' "$chosen"
-}}
-pick_fastest() {{
-    best=""; best_bps=0; fallback=""
-    for spec in "$@"; do
-        value="${{spec%%|*}}"; sample="${{spec#*|}}"
-        [ -n "$fallback" ] || fallback="$value"
-        bps="$(measure_bps "$sample")"
-        case "$bps" in ''|*[!0-9.]*) bps=0 ;; esac
-        echo "site-image-supply mirror speed: $value=${{bps}}B/s" >&2
-        if awk -v a="$bps" -v b="$best_bps" 'BEGIN {{ exit !(a > b) }}'; then
-            best="$value"; best_bps="$bps"
-        fi
-    done
-    if [ -n "$best" ]; then printf '%s' "$best"; else printf '%s' "$fallback"; fi
-}}
-configure_public_build_mirrors() {{
-    if [ "$cn_mirror" != "1" ]; then
-        echo "site-image-supply mirrors: open network, keeping default origins" >&2
-        return 0
-    fi
-    rustup_spec="$(pick_reachable {rustup})"
-    rustup_dist="${{rustup_spec%%|*}}"
-    rustup_update="${{rustup_spec#*|}}"
-    add_mirror_arg RUST_TOOLCHAIN stable
-    add_mirror_arg RUSTUP_DIST_SERVER "$rustup_dist"
-    add_mirror_arg RUSTUP_UPDATE_ROOT "$rustup_update"
-    crates_mirror="$(pick_fastest {crates})"
-    add_mirror_arg CARGO_REGISTRY_SPARSE "$crates_mirror"
-    apt_host="$(pick_fastest {apt})"
-    add_mirror_arg APT_MIRROR_HOST "$apt_host"
-    npm_spec="$(pick_reachable {npm})"
-    npm_registry="${{npm_spec%%|*}}"
-    add_mirror_arg NPM_REGISTRY "$npm_registry"
-    docker_spec="$(pick_reachable {docker})"
-    docker_mirror="${{docker_spec%%|*}}"
-    mkdir -p /etc/containers/registries.conf.d
-    printf 'unqualified-search-registries = ["docker.io"]\n[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n[[registry.mirror]]\nlocation = "%s"\n' "$docker_mirror" > /etc/containers/registries.conf.d/000-cogneva-mirrors.conf
-    echo "site-image-supply mirrors: rustup=$rustup_dist crates=$crates_mirror apt=$apt_host npm=$npm_registry docker=$docker_mirror" >&2
-}}
-configure_public_build_mirrors"#,
-        cn_env = CN_MIRROR_ENV,
-        signals = signals,
-        rustup = specs(RUSTUP_CN_MIRRORS),
-        crates = samples(CRATES_CN_MIRRORS),
-        apt = samples(APT_CN_MIRRORS),
-        npm = specs(NPM_CN_MIRRORS),
-        docker = specs(DOCKER_IO_CN_MIRRORS),
-    )
-}
-
 fn build_script() -> String {
     r#"set -eu
 export HOME=/root
@@ -723,8 +605,64 @@ if curl -fsS -H "Accept: $manifest_accept" "$SITE_REGISTRY_URL/v2/cogneva/manife
 fi
 
 # 3. public source rebuild: local git mirror first, then the public remotes.
-__MIRROR_SELECTION__
-export SITE_BUILD_ROOT="$root" SITE_BUILD_RUNROOT="$runroot" SITE_BUILD_PUSH_IMAGE="$push_image" SITE_BUILD_REV="$REV" SITE_BUILD_MIRROR_ARGS="$mirror_args"
+# Meta-bootstrap owns the environment branch and the mirror pickers. Once the
+# target revision is checked out, source its bootstrap.sh in function-only mode
+# and ask it for the build args; this job keeps no mirror table of its own.
+configure_mirrors_from_bootstrap() {
+    mirror_args=""
+    if [ ! -r /work/worktree/bootstrap.sh ]; then
+        echo "site-image-supply: checked-out tree has no bootstrap.sh; no mirrors configured" >&2
+        export SITE_BUILD_MIRROR_ARGS=""
+        return 0
+    fi
+    mirror_args="$(
+        set -eu
+        COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . /work/worktree/bootstrap.sh >/dev/null 2>&1
+        detect_restricted_net >&2
+        echo "site-image-supply network profile: meta-bootstrap CN_MIRROR=$CN_MIRROR" >&2
+        [ "$CN_MIRROR" = "1" ] || exit 0
+        add() { printf ' --build-arg %s=%s' "$1" "$2"; }
+        if command -v pick_cn_rustup_mirror >/dev/null 2>&1; then
+            rustup_pair="$(pick_cn_rustup_mirror)"
+            dist_server="${rustup_pair%% *}"
+            update_root="${rustup_pair#* }"
+            add RUST_TOOLCHAIN stable
+            add RUSTUP_DIST_SERVER "$dist_server"
+            add RUSTUP_UPDATE_ROOT "$update_root"
+        fi
+        tmp_home="$(mktemp -d)"
+        HOME="$tmp_home" ensure_cargo_mirror >/dev/null 2>&1 || true
+        if [ -r "$tmp_home/.cargo/config.toml" ]; then
+            sparse="$(sed -n 's/^registry = "sparse+\([^"]*\)"$/\1/p' "$tmp_home/.cargo/config.toml" | head -n1)"
+            [ -n "$sparse" ] && add CARGO_REGISTRY_SPARSE "$sparse"
+        fi
+        rm -rf "$tmp_home"
+        if command -v pick_cn_apt_mirror >/dev/null 2>&1; then
+            base="$(pick_cn_apt_mirror 2>/dev/null || true)"
+            case "$base" in
+                https://*|http://*)
+                    host="${base#*://}"
+                    host="${host%%/*}"
+                    add APT_MIRROR_HOST "$host" ;;
+            esac
+        fi
+        if command -v pick_cn_npm_mirror >/dev/null 2>&1; then
+            npm_registry="$(pick_cn_npm_mirror 2>/dev/null || true)"
+            [ -n "$npm_registry" ] && add NPM_REGISTRY "$npm_registry"
+        fi
+        if command -v pick_cn_docker_mirror >/dev/null 2>&1; then
+            docker_mirror="$(pick_cn_docker_mirror 2>/dev/null || true)"
+            if [ -n "$docker_mirror" ]; then
+                mkdir -p /etc/containers/registries.conf.d
+                printf 'unqualified-search-registries = ["docker.io"]\n[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n[[registry.mirror]]\nlocation = "%s"\n' "$docker_mirror" > /etc/containers/registries.conf.d/000-cogneva-mirrors.conf
+                echo "site-image-supply docker mirror: $docker_mirror" >&2
+            fi
+        fi
+    )" || mirror_args=""
+    export SITE_BUILD_MIRROR_ARGS="$mirror_args"
+    echo "site-image-supply mirror args:${SITE_BUILD_MIRROR_ARGS}" >&2
+}
+export SITE_BUILD_ROOT="$root" SITE_BUILD_RUNROOT="$runroot" SITE_BUILD_PUSH_IMAGE="$push_image" SITE_BUILD_REV="$REV"
 cat > /work/site-build-cmd.sh <<'CMD'
 #!/bin/sh
 set -eu
@@ -736,6 +674,7 @@ for remote in $SOURCE_REMOTES; do
     rm -rf /work/worktree
     mkdir -p /work/worktree
     if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
+        configure_mirrors_from_bootstrap
         remote_unfit=0
         while :; do
             wrapper_status=0
@@ -785,7 +724,6 @@ fi
 record_result hold 0 0 0 0 "all supply paths failed"
 exit 1
 "#
-    .replace("__MIRROR_SELECTION__", &mirror_selection_script())
     .replace("__OCI_REVISION_LABEL__", OCI_REVISION_LABEL)
     .replace(
         "__SITE_BUDGET_WRAPPER__",
@@ -1246,28 +1184,26 @@ mod tests {
         assert!(local < lan && lan < source && source < tunnel);
         assert!(script.contains("containerd.sock"));
         assert!(script.contains("source=containerd"));
-        assert!(script.contains("configure_public_build_mirrors"));
-        // Environment detection and mirror tables come from the same contract as
-        // the meta-bootstrap: all restricted-net signals, the CN override, a
-        // speed measurement for the crates mirror, and no dependency on container
-        // registry reachability as the switch for mirrors.
-        for signal in cog_core::contract::transport::RESTRICTED_NET_SIGNALS {
-            assert!(script.contains(signal), "script misses net signal {signal}");
+        // The job asks the checked-out revision's own meta-bootstrap (bootstrap.sh
+        // in function-only mode) for the environment branch and mirror picks; it
+        // keeps no mirror hostname table of its own.
+        assert!(script.contains("configure_mirrors_from_bootstrap"));
+        assert!(script.contains("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . /work/worktree/bootstrap.sh"));
+        assert!(script.contains("detect_restricted_net"));
+        assert!(script.contains("ensure_cargo_mirror"));
+        assert!(script.contains("pick_cn_apt_mirror"));
+        assert!(script.contains("pick_cn_rustup_mirror"));
+        for host in [
+            "rsproxy.cn",
+            "mirrors.ustc.edu.cn",
+            "tuna.tsinghua",
+            "daocloud",
+        ] {
+            assert!(
+                !script.contains(host),
+                "site build script must not carry its own mirror table entry: {host}"
+            );
         }
-        assert!(script.contains(cog_core::contract::transport::CN_MIRROR_ENV));
-        assert!(script.contains("speed_download"));
-        for candidate in cog_core::contract::transport::CRATES_CN_MIRRORS {
-            assert!(script.contains(candidate.value));
-            assert!(script.contains(candidate.sample_url));
-        }
-        assert!(!script.contains("registry-1.docker.io/v2/ 2>/dev/null; then"));
-        let mirrors_start = script
-            .find("configure_public_build_mirrors() {")
-            .expect("mirror probe function");
-        let mirrors_fn = &script[mirrors_start..];
-        let mirrors_fn = &mirrors_fn[..mirrors_fn.find("\n}\n").expect("function end")];
-        assert!(mirrors_fn.contains("CARGO_REGISTRY_SPARSE"));
-        assert!(mirrors_fn.contains("cn_mirror"));
         {
             use std::io::Write;
             let mut child = std::process::Command::new("sh")
@@ -1309,7 +1245,7 @@ mod tests {
         )));
         assert!(!script.contains("site-build-cargo-per-job-bytes"));
         assert!(!script.contains("/ 1536"));
-        assert!(script.contains("docker.m.daocloud.io"));
+        assert!(script.contains("pick_cn_docker_mirror"));
         for mount in ["/host-usr", "/host-run"] {
             let volumes = job
                 .pointer("/spec/template/spec/containers/0/volumeMounts")
