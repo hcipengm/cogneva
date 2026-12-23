@@ -138,7 +138,12 @@ pub struct DiscoveryReport {
     pub api_server: String,
     pub kubeconfig: String,
     pub kubeconfig_ok: bool,
+    /// Core node access is usable: kubeconfig published and cluster/PG discovery
+    /// measured and complete. Self-evolution rollout waits on this, so an old
+    /// gateway that predates the event-facts route must not block it.
     pub ready: bool,
+    /// Every component including the event-stream facts read succeeded.
+    pub complete: bool,
     pub kubernetes: KubernetesDiscovery,
     pub postgres: PostgresDiscovery,
     pub tasks: TaskFactsDiscovery,
@@ -149,6 +154,7 @@ pub struct DiscoveryReport {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HealthSnapshot {
     pub ready: bool,
+    pub complete: bool,
     pub kubeconfig_ok: bool,
     pub kubernetes_ok: bool,
     pub postgres_ok: bool,
@@ -160,6 +166,7 @@ impl From<&DiscoveryReport> for HealthSnapshot {
     fn from(report: &DiscoveryReport) -> Self {
         Self {
             ready: report.ready,
+            complete: report.complete,
             kubeconfig_ok: report.kubeconfig_ok,
             kubernetes_ok: report.kubernetes.ok,
             postgres_ok: report.postgres.ok,
@@ -503,7 +510,28 @@ fn kube_client(ca: &[u8]) -> std::result::Result<reqwest::Client, String> {
         .map_err(|e| format!("build discovery HTTP client: {e}"))
 }
 
+/// Patroni pods only: listing every pod in the namespace is megabytes of JSON
+/// that a remote-site node pulls over the WAN and times out on.
+pub fn patroni_pods_path(namespace: &str) -> String {
+    format!("/api/v1/namespaces/{namespace}/pods?labelSelector=application%3Dpatroni")
+}
+
 async fn fetch_json(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+) -> std::result::Result<Value, String> {
+    let mut last = None;
+    for _ in 0..2 {
+        match fetch_json_once(client, url, token).await {
+            Ok(value) => return Ok(value),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| format!("GET {url}: no attempt ran")))
+}
+
+async fn fetch_json_once(
     client: &reqwest::Client,
     url: &str,
     token: Option<&str>,
@@ -595,7 +623,7 @@ pub async fn discover_once(
                 let endpoints_url = format!("{base}/api/v1/namespaces/{ns}/endpoints");
                 let slices_url =
                     format!("{base}/apis/discovery.k8s.io/v1/namespaces/{ns}/endpointslices");
-                let pods_url = format!("{base}/api/v1/namespaces/{ns}/pods");
+                let pods_url = format!("{base}{}", patroni_pods_path(ns));
                 let (services, endpoints, slices, pods) = tokio::join!(
                     fetch_json(&client, &services_url, Some(&token)),
                     fetch_json(&client, &endpoints_url, Some(&token)),
@@ -663,7 +691,8 @@ pub async fn discover_once(
                 if let Some(error) = &tasks.error {
                     errors.push(format!("tasks: {error}"));
                 }
-                let ready = kubeconfig_ok && kubernetes.ok && postgres.ok && tasks.ok;
+                let ready = kubeconfig_ok && kubernetes.ok && postgres.ok;
+                let complete = ready && tasks.ok;
                 return DiscoveryReport {
                     observed_at,
                     node: node.to_string(),
@@ -672,6 +701,7 @@ pub async fn discover_once(
                     kubeconfig: format!("{}/{}", host_dir(), crate::node_access::KUBECONFIG_FILE),
                     kubeconfig_ok,
                     ready,
+                    complete,
                     kubernetes,
                     postgres,
                     tasks,
@@ -708,6 +738,7 @@ pub async fn discover_once(
         kubeconfig: format!("{}/{}", host_dir(), crate::node_access::KUBECONFIG_FILE),
         kubeconfig_ok,
         ready: false,
+        complete: false,
         kubernetes,
         postgres,
         tasks,
@@ -750,6 +781,7 @@ pub fn write_status(target_dir: &Path, report: &DiscoveryReport) -> Result<()> {
 
 /// Series names for the local self-check.
 pub const NODE_ACCESS_READY_METRIC: &str = "node_access_ready";
+pub const NODE_ACCESS_COMPLETE_METRIC: &str = "node_access_complete";
 pub const NODE_ACCESS_COMPONENT_OK_METRIC: &str = "node_access_component_ok";
 pub const NODE_ACCESS_ERRORS_METRIC: &str = "node_access_errors";
 
@@ -757,9 +789,12 @@ pub const NODE_ACCESS_ERRORS_METRIC: &str = "node_access_errors";
 pub fn metrics_text(snapshot: &HealthSnapshot) -> String {
     let flag = |value: bool| if value { 1 } else { 0 };
     format!(
-        "# HELP {ready} Whether kubeconfig, cluster discovery and task facts are all readable.\n\
+        "# HELP {ready} Whether kubeconfig, cluster and PostgreSQL discovery are usable.\n\
          # TYPE {ready} gauge\n\
          {ready} {}\n\
+         # HELP {complete} Whether the event-stream task facts read also succeeded.\n\
+         # TYPE {complete} gauge\n\
+         {complete} {}\n\
          # HELP {ok} Per-component discovery verdict.\n\
          # TYPE {ok} gauge\n\
          {ok}{{component=\"kubeconfig\"}} {}\n\
@@ -770,12 +805,14 @@ pub fn metrics_text(snapshot: &HealthSnapshot) -> String {
          # TYPE {errors} gauge\n\
          {errors} {}\n",
         flag(snapshot.ready),
+        flag(snapshot.complete),
         flag(snapshot.kubeconfig_ok),
         flag(snapshot.kubernetes_ok),
         flag(snapshot.postgres_ok),
         flag(snapshot.tasks_ok),
         snapshot.errors.len(),
         ready = NODE_ACCESS_READY_METRIC,
+        complete = NODE_ACCESS_COMPLETE_METRIC,
         ok = NODE_ACCESS_COMPONENT_OK_METRIC,
         errors = NODE_ACCESS_ERRORS_METRIC,
     )
@@ -956,6 +993,7 @@ mod tests {
             kubeconfig: "/etc/cogneva/node-access/kubeconfig".into(),
             kubeconfig_ok: true,
             ready: false,
+            complete: false,
             kubernetes: KubernetesDiscovery {
                 measured: true,
                 ok: true,
@@ -999,6 +1037,7 @@ mod tests {
     fn a_ready_report_flags_every_component_in_metrics() {
         let snapshot = HealthSnapshot {
             ready: true,
+            complete: true,
             kubeconfig_ok: true,
             kubernetes_ok: true,
             postgres_ok: true,
@@ -1012,6 +1051,15 @@ mod tests {
                 "node_access_component_ok{{component=\"{component}\"}} 1"
             )));
         }
+    }
+
+    #[test]
+    fn the_pods_read_asks_only_for_patroni_pods() {
+        let path = patroni_pods_path("delivery-ns");
+        assert_eq!(
+            path,
+            "/api/v1/namespaces/delivery-ns/pods?labelSelector=application%3Dpatroni"
+        );
     }
 
     #[test]
