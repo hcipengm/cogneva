@@ -86,7 +86,7 @@ impl TopicName {
         format!("orchestrator:task:{task_id}:events")
     }
 
-    /// Per-Squad shared "context board" (Roundtable shared state).
+    /// Per-Squad shared "context board" (task-scoped shared state).
     pub fn squad_board(squad_id: &str) -> String {
         format!("orchestrator:squad:{squad_id}:board")
     }

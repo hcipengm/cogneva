@@ -111,13 +111,13 @@ const TOOLCHAIN_RUNS_PER_CHANGE: u64 = 1;
 /// `--message-format=json` is what makes its findings comparable against the
 /// lines a change wrote, and it changes what the run says, not what it finds.
 ///
-/// Every other argument is the CI job's, `--all-targets` included, and that one
-/// is not a detail: without it the run lints the library and binary targets and
-/// leaves the test targets out of the compile, so a change whose only offence is
-/// in a test target passes the stage and dies in the job -- which is the whole
-/// of what this stage exists to prevent. The two commands are held equal by
-/// [`tests::the_stages_linter_is_the_ci_jobs_linter`] rather than by this
-/// comment: a comment cannot go red.
+/// Every other argument is the CI check job's, `--all-targets` included, and
+/// that one is not a detail: without it the run checks only the library and
+/// binary targets and leaves the test targets out of the compile, so a change
+/// whose only offence is in a test target passes the stage and dies in the job
+/// -- which is the whole of what this stage exists to prevent. The two commands
+/// are held equal by [`tests::the_stages_linter_is_the_ci_jobs_linter`] rather
+/// than by this comment: a comment cannot go red.
 const BUILTIN_LINT: &[&str] = &[
     "cargo",
     "check",
@@ -125,10 +125,13 @@ const BUILTIN_LINT: &[&str] = &[
     "--workspace",
     "--message-format=json",
     "--all-targets",
-    "--",
-    "-D",
-    "warnings",
 ];
+
+/// The compiler-level warning policy of the built-in check, passed through
+/// `RUSTFLAGS` because `cargo check` does not take rustc flags after `--`.
+/// Warnings promoted here are the compiler's own (dead code, unused paths);
+/// clippy-only lints stay on the remote CI job.
+const BUILTIN_LINT_RUSTFLAGS: &str = "-D warnings";
 
 /// The sentence a change's own record carries when its deployment declares no
 /// linter.
@@ -142,12 +145,12 @@ const NO_LINTER_NOTE: &str =
 
 /// The built-in linter as it is named in a change's evidence: the command a
 /// reader recognises, not the full argv that carries `--message-format=json`
-/// and the warning promotion.
+/// and `--keep-going`.
 ///
 /// The scope stays in: a reader of the evidence is being told which files were
 /// judged, and "test targets too" is part of that answer. What is dropped is
 /// only what this stage adds to the *report* -- the machine-readable format and
-/// the promotion that turns a finding into a refusal.
+/// the keep-going flag.
 const BUILTIN_LINT_LINE: &str = "cargo check --workspace --all-targets";
 
 /// [`ChangePipeline::run_cargo_fmt`] 里最多几趟命令：探针、判、改写、复判。
@@ -763,24 +766,6 @@ fn tail_of(text: &str) -> String {
     lines[start..].join("\n")
 }
 
-/// The two scopes a change runs under, from what it edits and what the
-/// workspace is.
-///
-/// The dependents are added before the cap is applied, so a change to a crate
-/// most of the workspace depends on widens past [`MAX_SCOPED_PACKAGES`] and
-/// falls back to the whole workspace — which is the right answer for it, and
-/// the one the cap exists to reach cheaply.
-#[allow(dead_code)]
-fn suite_scope(packages: &Option<Vec<String>>, assembly: Option<&str>) -> Option<Vec<String>> {
-    let mut out = packages.clone()?;
-    if let Some(assembly) = assembly {
-        if !out.iter().any(|name| name == assembly) {
-            out.push(assembly.to_string());
-        }
-    }
-    Some(out)
-}
-
 fn scopes_for(affected: &[String], _layout: &WorkspaceLayout) -> VerificationScopes {
     let _ = _layout.assembly.as_deref();
     let Some(mut lint) = verification_packages(affected, &_layout.members) else {
@@ -834,7 +819,7 @@ fn builds_the_deployed_binary(package: &serde_json::Value) -> bool {
 /// package.
 ///
 /// Only the word that names the scope is swapped. Every other argument —
-/// `--no-fail-fast`, `--all-targets`, `-D warnings`, the message format — says
+/// `--no-fail-fast`, `--all-targets`, the message format — says
 /// *how* the run judges, not *what* it judges, and dropping one of them to save
 /// a flag would be exactly the kind of silent weakening this gate exists to
 /// prevent. A command whose program is not `cargo`, or that carries no
@@ -1019,7 +1004,7 @@ enum LintVerdict {
     Unattributable(String),
     /// The linter exited non-zero and said nothing this stage can read: not one
     /// diagnostic in the compiler's interchange, on a linter that always speaks
-    /// it. A run that exits non-zero under `-D warnings` always emits at least
+    /// it. A run that exits non-zero under `RUSTFLAGS=-D warnings` always emits at least
     /// one diagnostic, so the absence of diagnostics is the absence of a
     /// judgement -- the command was not found, the toolchain would not start,
     /// or the run died before the tree was read. Kept apart from
@@ -3892,6 +3877,20 @@ impl ChangePipeline {
         workdir: &Path,
         argv: &[String],
     ) -> SFResult<(bool, String)> {
+        self.run_verification_command_with_env(workdir, argv, &[])
+            .await
+    }
+
+    /// Same as [`Self::run_verification_command`], with environment overrides
+    /// applied after the allowlisted verification environment. The built-in
+    /// check needs this for `RUSTFLAGS`, which `cargo check` cannot take on its
+    /// command line after `--`.
+    async fn run_verification_command_with_env(
+        &self,
+        workdir: &Path,
+        argv: &[String],
+        extra_env: &[(&str, String)],
+    ) -> SFResult<(bool, String)> {
         let Some(program) = argv.first() else {
             return Err(SFError::Config(
                 "a verification command with no program judges nothing".into(),
@@ -3901,6 +3900,9 @@ impl ChangePipeline {
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(&argv[1..]).current_dir(workdir).kill_on_drop(true);
         self.apply_verification_env(&mut cmd);
+        for (key, value) in extra_env {
+            cmd.env(key, value);
+        }
 
         let id = format!("verification:{}", line);
         let cog_core::progress::ChildOutcome::Exited(output) =
@@ -4393,7 +4395,14 @@ impl ChangePipeline {
             argv = scoped_argv(&argv, packages);
         }
         info!(command = %argv.join(" "), "Running the built-in linter");
-        self.run_verification_command(workdir, &argv).await
+        let inherited = std::env::var("RUSTFLAGS").unwrap_or_default();
+        let rustflags = if inherited.trim().is_empty() {
+            BUILTIN_LINT_RUSTFLAGS.to_string()
+        } else {
+            format!("{} {BUILTIN_LINT_RUSTFLAGS}", inherited.trim_end())
+        };
+        self.run_verification_command_with_env(workdir, &argv, &[("RUSTFLAGS", rustflags)])
+            .await
     }
 
     /// What this deployment's linter reads for this tree, as the sentence the
@@ -4489,7 +4498,7 @@ impl ChangePipeline {
         }
         if declared.is_none() {
             // The built-in linter always speaks the interchange, and under
-            // `-D warnings` a non-zero exit always carries at least one
+            // `RUSTFLAGS=-D warnings` a non-zero exit always carries at least one
             // diagnostic. So a non-zero exit with nothing in it is a command
             // that did not run -- a missing `clippy`, a toolchain that would
             // not start, a run killed before it read the tree. Reporting that
@@ -8795,26 +8804,6 @@ index 1111111..2222222 100644
         );
     }
 
-    /// 装配件只加一次，且只在收窄过的口径上加。
-    #[test]
-    fn the_assembly_is_added_once_and_only_to_a_narrowed_scope() {
-        assert_eq!(
-            suite_scope(&Some(vec!["cogneva".to_string()]), Some("cogneva")),
-            Some(vec!["cogneva".to_string()]),
-            "装配件本来就在改动集合里时不重复加"
-        );
-        assert_eq!(
-            suite_scope(&None, Some("cogneva")),
-            None,
-            "整棵的口径上再加一个包不是收窄，是假收窄"
-        );
-        assert_eq!(
-            suite_scope(&Some(vec!["cog-github".to_string()]), None),
-            Some(vec!["cog-github".to_string()]),
-            "没有装配件的项目，测试面与 lint 面相同"
-        );
-    }
-
     /// 装配件按「编出部署跑的那个二进制」认，不按 crate 名认。
     #[test]
     fn the_assembly_is_the_package_that_builds_the_deployed_binary() {
@@ -9059,7 +9048,7 @@ index 1111111..2222222 100644
     ///
     /// `--all-targets` 是这里最要紧的一个：丢了它，只写在测试目标里的违规会
     /// 过闸、再红在 CI 上——这条管线存在的意义正是拦这一类。`--no-fail-fast`
-    /// 和 `-D warnings` 同理说的是「怎么判」。
+    /// 同理说的是「怎么判」。
     #[test]
     fn scoping_replaces_the_scope_word_and_nothing_else() {
         let lint: Vec<String> = BUILTIN_LINT.iter().map(|arg| (*arg).to_string()).collect();
@@ -9078,9 +9067,6 @@ index 1111111..2222222 100644
                 "cog-github",
                 "--message-format=json",
                 "--all-targets",
-                "--",
-                "-D",
-                "warnings",
             ],
             "除了作用域，别的参数一个都不许动"
         );
@@ -9592,28 +9578,14 @@ index 1111111..2222222 100644\n\
 
     /// What the stage adds to that command to read the run rather than to change
     /// it. Everything else in [`BUILTIN_LINT`] has to be the job's.
-    const STAGE_ONLY_LINT_ARGS: &[&str] = &[
-        "--message-format=json",
-        "--keep-going",
-        "--",
-        "-D",
-        "warnings",
-    ];
+    const STAGE_ONLY_LINT_ARGS: &[&str] = &["--message-format=json", "--keep-going"];
 
     /// The tokens the argv carries and the evidence line does not: the two ways
-    /// this stage turns a run into a reading, the flag that makes one run report
-    /// every crate that failed instead of stopping at the first, and the
-    /// promotion that turns a finding into a refusal. A reader of the evidence is
-    /// being told which command read the tree; `--` and `-D warnings` are the
-    /// policy, not the command, and `--keep-going` is how much of the tree the
-    /// one run reports, not what it says about any line.
-    const NOT_IN_THE_EVIDENCE_LINE: &[&str] = &[
-        "--message-format=json",
-        "--keep-going",
-        "--",
-        "-D",
-        "warnings",
-    ];
+    /// this stage turns a run into a reading. A reader of the evidence is being
+    /// told which command read the tree; `--message-format=json` is how the run
+    /// is read, and `--keep-going` is how much of the tree the one run reports,
+    /// not what it says about any line.
+    const NOT_IN_THE_EVIDENCE_LINE: &[&str] = &["--message-format=json", "--keep-going"];
 
     /// The `clippy` job's body, read out of the workflow.
     ///

@@ -464,6 +464,14 @@ async fn run_declared_recording(
     checkout: Checkout,
     task: Task,
 ) -> (bool, Arc<CallLog>, Arc<Mutex<Vec<Seat>>>) {
+    run_declared_recording_with_self_review(checkout, task, None).await
+}
+
+async fn run_declared_recording_with_self_review(
+    checkout: Checkout,
+    task: Task,
+    self_review: Option<SelfReviewConfig>,
+) -> (bool, Arc<CallLog>, Arc<Mutex<Vec<Seat>>>) {
     let goal = task
         .input
         .get("goal")
@@ -473,13 +481,16 @@ async fn run_declared_recording(
     let mode = PgeMode::Pipeline;
     let log = Arc::new(CallLog::default());
     let seats: Arc<Mutex<Vec<Seat>>> = Arc::new(Mutex::new(Vec::new()));
-    let executor = SquadExecutor::new()
+    let mut executor = SquadExecutor::new()
         .with_llm_provider(Arc::new(StubLlm))
         .with_agent_manager(Arc::new(StubAgentManager {
             log: Arc::clone(&log),
             checkout,
             seats: Arc::clone(&seats),
         }));
+    if let Some(config) = self_review {
+        executor = executor.with_self_review(config);
+    }
 
     let result = executor
         .execute_squad(task.id.clone(), squad_config(&goal, &task, mode))
@@ -743,11 +754,20 @@ async fn a_text_only_change_runs_the_same_single_pge_graph_as_a_module_level_one
 /// model answers in prose, which is exactly the answer this path rules out.
 #[tokio::test]
 async fn a_self_evolution_plan_is_not_self_reviewed() {
-    let (passed, log) = run_declared(self_evolution_task(
-        "rework the parser across crates/cog-parser/src/lib.rs, \
-         crates/cog-parser/src/lexer.rs, crates/cog-parser/src/ast.rs, \
-         crates/cog-parser/src/error.rs",
-    ))
+    let (passed, log, _) = run_declared_recording_with_self_review(
+        Checkout::Changed(WORKSPACE_DIFF.to_string()),
+        self_evolution_task(
+            "rework the parser across crates/cog-parser/src/lib.rs, \
+             crates/cog-parser/src/lexer.rs, crates/cog-parser/src/ast.rs, \
+             crates/cog-parser/src/error.rs",
+        ),
+        Some(SelfReviewConfig {
+            quality_threshold: 0.8,
+            revise: true,
+            spec: None,
+            best_practices: Vec::new(),
+        }),
+    )
     .await;
 
     assert!(passed, "the change still has to land");
@@ -762,4 +782,44 @@ async fn a_self_evolution_plan_is_not_self_reviewed() {
         "a parsed plan is not reviewed: the review rewrites prose only, and the \
          document it would rewrite is the largest one on the path"
     );
+}
+
+/// 自检开关是消融实验的对照：同一份任务，不开时一个评审调用都不买，
+/// 打开后 planner／generator／evaluator 三处都走同一处 SelfReviewLoop。
+#[tokio::test]
+async fn the_self_review_switch_decides_whether_reviews_are_bought() {
+    let (off_passed, off_log) =
+        run_declared(plain_task("fix the wording in `docs/quickstart.md`")).await;
+    assert!(off_passed, "关闭自检时任务照常完成");
+    assert_eq!(
+        off_log.role("planner:review")
+            + off_log.role("generator:review")
+            + off_log.role("evaluator:review"),
+        0,
+        "开关关闭时不得买任何自检调用: {:?}",
+        off_log.by_role.lock().unwrap()
+    );
+
+    let (on_passed, on_log, _) = run_declared_recording_with_self_review(
+        Checkout::Changed(WORKSPACE_DIFF.to_string()),
+        plain_task("fix the wording in `docs/quickstart.md`"),
+        Some(SelfReviewConfig {
+            quality_threshold: 0.8,
+            revise: false,
+            spec: None,
+            best_practices: Vec::new(),
+        }),
+    )
+    .await;
+    assert!(on_passed, "打开自检时任务照常完成");
+    // Planner's plan is settled by the program gate in this path (counted as
+    // `program_judged`, no model call); the generator and evaluator outputs go
+    // through the one self-review funnel.
+    for role in ["generator", "evaluator"] {
+        assert!(
+            on_log.role(&format!("{role}:review")) > 0,
+            "{role} 的输出应当经统一自检漏斗审查: {:?}",
+            on_log.by_role.lock().unwrap()
+        );
+    }
 }

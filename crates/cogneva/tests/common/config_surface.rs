@@ -213,6 +213,13 @@ pub fn readers() -> Vec<Reader> {
                 "load_section(\"/boundary\")",
             )),
         ),
+        Reader::of::<cog_collaboration::config::SelfReviewSettings>(
+            "self_review",
+            Some((
+                "crates/cog-collaboration/src/config.rs",
+                "load_section(\"/self_review\")",
+            )),
+        ),
         Reader::of::<cog_collaboration::config::PgeSettings>(
             "pge",
             Some((

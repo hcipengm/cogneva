@@ -81,12 +81,17 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             let principle_ledger = ctx.consume_service::<dyn cog_core::PrincipleLedgerStore>();
             let change_ledger = ctx.consume_service::<dyn cog_core::ChangeLedgerStore>();
 
-            // pge / boundary 是 cog-collaboration 自有配置段，
+            // self_review / pge / boundary 是 cog-collaboration 自有配置段，
             // 自读 cogneva.json（core config.rs 不聚合单 crate 配置）。
-            // 唯一执行图没有额外的自审评审环，故不再装载 self_review 段。
             let mut collab = crate::CollaborationExecutor::new()
                 .with_llm_provider(llm.clone())
                 .with_boundary_config(crate::BoundaryConfig::load()?);
+
+            // The self-review switch is the ablation knob: disabled by default,
+            // enabled only when the deployment turns it on.
+            if let Some(self_review) = crate::SelfReviewSettings::load()?.to_config() {
+                collab = collab.with_self_review(self_review);
+            }
 
             let pge = crate::PgeSettings::load()?;
             if !pge.schemas.is_empty() {

@@ -27,6 +27,7 @@ pub struct PreviousAttempt<'a> {
 pub struct GeneratorActor {
     agent: Arc<dyn Agent>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
+    self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
     context_builder: Option<Arc<dyn cog_core::TaskContextBuilder>>,
@@ -54,6 +55,7 @@ impl GeneratorActor {
         Self {
             agent,
             knowledge: None,
+            self_review: None,
             output_schema: None,
             prompt_skill: None,
             context_builder: None,
@@ -62,6 +64,12 @@ impl GeneratorActor {
 
     pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeBackend>) -> Self {
         self.knowledge = Some(knowledge);
+        self
+    }
+
+    /// Enable the unified self-review gate for this actor.
+    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
+        self.self_review = Some(config);
         self
     }
 
@@ -226,6 +234,30 @@ impl GeneratorActor {
                 }
             }
         };
+        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
+        let review_basis = crate::actors::review_basis(
+            task,
+            crate::actors::ReviewFacts {
+                upstream_failed: output.is_terminal_env_failure(),
+                self_evolution: is_self_evolution,
+                ..Default::default()
+            },
+            &[],
+        );
+        if let Some(revised) = crate::actors::maybe_self_review(
+            self.agent.as_ref(),
+            &self.self_review,
+            &output_str,
+            cog_core::roles::GENERATOR,
+            review_basis,
+            &task.id,
+        )
+        .await
+        {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
+                output = crate::squad::pge::parse_generator_output(&value);
+            }
+        }
         // Last: whatever artifact the round ends up with is the one the tree is asked about.
         if is_self_evolution {
             let (out, source, checkout_read) =

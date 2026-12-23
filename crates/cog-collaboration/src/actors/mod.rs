@@ -211,6 +211,246 @@ pub(crate) fn with_contract(
     document
 }
 
+/// The specification a review of this task's output is held to.
+///
+/// The standard has to come from outside the review — a review compared against
+/// nothing returns a score the review itself wrote, which no input can
+/// contradict. What the actor was asked to satisfy is in hand at every call
+/// site, so it is read from the task rather than left empty. `declared` is the
+/// criteria the caller handed the actor, when it handed any: for an evaluation
+/// those criteria are the standard the judgement must apply.
+pub(crate) fn review_spec(task: &cog_core::Task, declared: &[&str]) -> String {
+    let goal = task
+        .input
+        .get("goal")
+        .and_then(|g| g.as_str())
+        .unwrap_or("")
+        .trim();
+    // 任务自己的 `acceptance` 就是它对「怎样算完」的全部声明，必须进规格。
+    // 评审表每一行都要引一句规格里的话（`spec_quote`），所以**没写进规格的
+    // 要求，评审列不出来**：只交 goal 时，整张表只能从那一句话里拆出来，判词
+    // 看着机械不是因为它太死板，是因为它手里确实只有那一句。调用方另外给的
+    // criteria 排在后面，是补充而不是替代。
+    let mut criteria: Vec<&str> = Vec::new();
+    for criterion in task
+        .terminal
+        .split('\n')
+        .map(str::trim)
+        .chain(declared.iter().map(|c| c.trim()))
+    {
+        if !criterion.is_empty() && !criteria.contains(&criterion) {
+            criteria.push(criterion);
+        }
+    }
+    let criteria = criteria.join("; ");
+    match (goal.is_empty(), criteria.is_empty()) {
+        (false, false) => format!("{goal}\n\nAcceptance criteria: {criteria}"),
+        (false, true) => goal.to_string(),
+        (true, false) => format!("Acceptance criteria: {criteria}"),
+        (true, true) => String::new(),
+    }
+}
+
+/// What the caller knows about this output that bears on whether a review of it
+/// is worth buying.
+///
+/// The first stage of a self-review is not the model: it is this program. A
+/// stage whose upstream never answered, a change the evolution loop judges by
+/// its own deterministic validation, and a plan the caller is about to judge
+/// with a structural gate are all cases where a review would be a second answer
+/// to a question that already has one. Those are decided here, once, for every
+/// actor — five call sites each spelling the ladder out for themselves is five
+/// places for the rules to drift apart, and they already had.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ReviewFacts {
+    /// The actor never reached its upstream, so the output is a placeholder.
+    pub upstream_failed: bool,
+    /// The work is a self-evolution change, judged by the validation, not read.
+    pub self_evolution: bool,
+    /// The caller holds a program verdict on this output already.
+    pub program_judged: bool,
+}
+
+/// Whether this output is reviewed, and what a review of it would be held to.
+///
+/// The whole of stage two of a self-review: every actor reaches it with the same
+/// three facts and gets the same answer, so "which stages are reviewed" is one
+/// table a reader can check rather than a ladder per actor. Only when none of
+/// the facts holds does this return [`ReviewBasis::HeldTo`], and only that arm
+/// costs a model call.
+pub(crate) fn review_basis(
+    task: &cog_core::Task,
+    facts: ReviewFacts,
+    declared: &[&str],
+) -> ReviewBasis {
+    if facts.upstream_failed {
+        ReviewBasis::Passed(crate::observable::SELF_REVIEW_DECIDED_BY_UPSTREAM_UNAVAILABLE)
+    } else if facts.self_evolution {
+        ReviewBasis::Passed(crate::observable::SELF_REVIEW_DECIDED_BY_SELF_EVOLUTION)
+    } else if facts.program_judged {
+        ReviewBasis::Passed(crate::observable::SELF_REVIEW_DECIDED_BY_PROGRAM_JUDGED)
+    } else {
+        ReviewBasis::HeldTo(review_spec(task, declared))
+    }
+}
+
+/// Record a verdict settled without a call, for call sites that stop before the
+/// funnel.
+///
+/// An actor that returns early — a self-evolution evaluation whose verdict is
+/// already deterministic, for instance — never reaches [`maybe_self_review`],
+/// and the calls it saved would otherwise be indistinguishable from a stage
+/// that stopped being reached at all.
+pub(crate) async fn note_self_review_settled_without_a_call(
+    stage: &str,
+    reason: &'static str,
+    task_id: Option<&str>,
+) {
+    crate::observable::global_observable()
+        .record_self_review_settled_without_a_call(stage, reason, task_id)
+        .await;
+}
+
+/// What a review of an actor's output would be held to, or who settled it
+/// without one.
+///
+/// Both arms are outcomes of the same gate, not "reviewed" and "not reviewed":
+/// the second is the pass the fixed program reached before any call was made,
+/// and the word it carries is published as `decided_by`.
+pub(crate) enum ReviewBasis {
+    /// The actor's own output, held to what it was asked to satisfy (see
+    /// [`review_spec`]).
+    HeldTo(String),
+    /// No call: this program settled the artifact, for the stated reason from
+    /// [`crate::observable`]'s decided-by vocabulary.
+    ///
+    /// The two common reasons are an actor that never reached its upstream —
+    /// what the funnel was handed is a placeholder, and reviewing it would buy
+    /// two calls for the same unavailable upstream while a revision of a
+    /// placeholder replaces a real cause with a plausible-looking answer — and
+    /// a stage whose output is deliberately outside the review's remit. Both
+    /// are settled here, so both are counted where the review would have been.
+    Passed(&'static str),
+}
+
+/// Optional self-review helper shared by all actors.
+/// Returns the revised output text when the review loop produced a revision;
+/// callers are responsible for re-parsing it into their structured output.
+///
+/// A configuration with `revise` off never yields a revision: the judgement
+/// still runs and is still counted, the text comes back as it went in, and the
+/// caller keeps its own output — the gaps travel in the verdict, not in a
+/// rewritten text.
+///
+/// The basis is taken only when the configuration declares no specification of
+/// its own. Either way a verdict is counted on the metric plane — the model's
+/// when a review ran, this program's pass and the word that settled it when one
+/// did not — so a stage reviewing with nothing but its own output to compare
+/// against, and a stage the program already settled, are readings rather than
+/// assumptions.
+pub(crate) async fn maybe_self_review(
+    agent: &dyn cog_core::Agent,
+    config: &Option<cog_core::SelfReviewConfig>,
+    output: &str,
+    agent_kind: &str,
+    basis: ReviewBasis,
+    task_id: &str,
+) -> Option<String> {
+    let observable = crate::observable::global_observable();
+    let Some(config) = config.as_ref() else {
+        observable
+            .record_self_review_settled_without_a_call(
+                agent_kind,
+                crate::observable::SELF_REVIEW_DECIDED_BY_DISABLED,
+                Some(task_id),
+            )
+            .await;
+        return None;
+    };
+    let spec = match basis {
+        ReviewBasis::HeldTo(spec) => spec,
+        ReviewBasis::Passed(reason) => {
+            observable
+                .record_self_review_settled_without_a_call(agent_kind, reason, Some(task_id))
+                .await;
+            return None;
+        }
+    };
+    let cfg = config.clone().with_declared_spec(&spec);
+    match agent
+        .review_and_revise_for_task(output, &cfg, task_id)
+        .await
+    {
+        Ok((revised, cog_core::SelfReviewResult::Pass { score, summary })) => {
+            observable.record_self_review_verdict(
+                agent_kind,
+                &cfg,
+                crate::observable::SELF_REVIEW_VERDICT_PASS,
+            );
+            tracing::info!(
+                agent_kind = %agent_kind,
+                score = %score,
+                summary = %summary,
+                "Self-review passed"
+            );
+            (revised != output).then_some(revised)
+        }
+        Ok((
+            revised,
+            cog_core::SelfReviewResult::NeedRevision {
+                critique,
+                suggestions,
+                score,
+            },
+        )) => {
+            observable.record_self_review_verdict(
+                agent_kind,
+                &cfg,
+                crate::observable::SELF_REVIEW_VERDICT_NEED_REVISION,
+            );
+            // How the revision step ended. A revision that handed back the
+            // text it was given leaves the loop nothing to ask, so the review
+            // ends there rather than buying another critique and comparison
+            // over the identical text; this cell is those rounds, plus the
+            // reviews that reached their last iteration with nothing rewritten.
+            // The other cell is recorded too — a loop that never reached a
+            // revision and one whose every revision rewrote the text must not
+            // read the same.
+            observable.record_self_review_revision(
+                agent_kind,
+                if !cfg.revise {
+                    crate::observable::SELF_REVIEW_REVISION_JUDGED_ONLY
+                } else if revised == output {
+                    crate::observable::SELF_REVIEW_REVISION_UNCHANGED
+                } else {
+                    crate::observable::SELF_REVIEW_REVISION_CHANGED
+                },
+            );
+            tracing::warn!(
+                agent_kind = %agent_kind,
+                score = %score,
+                critique = %critique,
+                suggestions = ?suggestions,
+                "Self-review flagged for revision"
+            );
+            (revised != output).then_some(revised)
+        }
+        Err(e) => {
+            observable.record_self_review_verdict(
+                agent_kind,
+                &cfg,
+                crate::observable::SELF_REVIEW_VERDICT_FAILED,
+            );
+            tracing::warn!(
+                agent_kind = %agent_kind,
+                "Self-review failed: {}",
+                e
+            );
+            None
+        }
+    }
+}
+
 /// Validate raw actor output against a configured JSON Schema.
 ///
 /// Returns `true` when the output parses as JSON and satisfies the schema.
@@ -412,18 +652,6 @@ mod tests {
         );
     }
 
-    /// A stage name this one test owns, for reading a counter the production
-    /// paths also write.
-    ///
-    /// The self-review counters live on the process-global observable, and every
-    /// test in this binary runs in that one process, so a difference read of a
-    /// cell a production path also writes is a read of a counter other tests may
-    /// be moving at the same moment: reading `{stage="moderator",
-    /// reason="disabled"}` against its own earlier value once landed five ahead
-    /// of what the call under test had left there. The role and the case both go
-    /// into the name, so no two tests write the same cell; a name no production
-    /// path passes also proves the stage that was recorded came from the
-    /// argument rather than from a constant somewhere.
     fn planner_schema() -> serde_json::Value {
         serde_json::json!({
             "type": "object",

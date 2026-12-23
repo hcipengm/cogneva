@@ -294,6 +294,7 @@ pub(crate) fn intent_decisions(
 pub struct PlannerActor {
     agent: Arc<dyn Agent>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
+    self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
     context_builder: Option<Arc<dyn cog_core::TaskContextBuilder>>,
@@ -309,6 +310,7 @@ impl PlannerActor {
         Self {
             agent,
             knowledge: None,
+            self_review: None,
             output_schema: None,
             prompt_skill: None,
             context_builder: None,
@@ -372,6 +374,12 @@ impl PlannerActor {
 
     pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeBackend>) -> Self {
         self.knowledge = Some(knowledge);
+        self
+    }
+
+    /// Enable the unified self-review gate for this actor.
+    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
+        self.self_review = Some(config);
         self
     }
 
@@ -529,7 +537,7 @@ impl PlannerActor {
         task: &Task,
         attempt: u32,
         previous: PreviousAttempt<'_>,
-        _program_judged: bool,
+        program_judged: bool,
     ) -> PlannerOutput {
         let goal = task
             .input
@@ -717,7 +725,7 @@ impl PlannerActor {
 
         let input = crate::actors::actor_input(task, contract, ctx);
 
-        let output = match self.agent.prompt_for_task(&task.id, input).await {
+        let mut output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(mut result) => {
                 self.record_intent_decisions(&mut result, task).await;
                 // 校验 schema：算子显式配置优先，否则用 skill 声明的 schema（均仅告警）。
@@ -756,6 +764,30 @@ impl PlannerActor {
                 }
             }
         };
+        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
+        let review_basis = crate::actors::review_basis(
+            task,
+            crate::actors::ReviewFacts {
+                upstream_failed: output.is_terminal_env_failure(),
+                self_evolution: is_self_evolution,
+                program_judged,
+            },
+            &[],
+        );
+        if let Some(revised) = crate::actors::maybe_self_review(
+            self.agent.as_ref(),
+            &self.self_review,
+            &output_str,
+            cog_core::roles::PLANNER,
+            review_basis,
+            &task.id,
+        )
+        .await
+        {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
+                output = crate::squad::pge::parse_planner_output(&value, goal);
+            }
+        }
         output
     }
 }

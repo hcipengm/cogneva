@@ -1,8 +1,7 @@
 //! Stage 3 — SquadExecutor: 直接执行任务到 Squad。
 //! - Task 直接映射到 Squad，Squad 是原子任务的执行单元。
 //! - Squad 的执行循环：Ralph Loop → PGE。
-//! - Ralph Loop 判定"不可修复"时，触发 Squad 级自动重试（默认 3 次）。
-//! - 重试耗尽后原子任务终止。
+//! - 失败不另起第二拓扑：结果交回反思与任务层。
 
 use std::sync::Arc;
 
@@ -124,6 +123,7 @@ pub struct SquadExecutor {
     squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
     hierarchy: Option<Arc<HierarchicalCommunication>>,
     knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
+    self_review: Option<cog_core::SelfReviewConfig>,
     pge_schemas: Option<std::collections::HashMap<String, serde_json::Value>>,
     /// Skill registry — 解析 SquadConfig 中 *_skill_id 指定的 prompt skill。
     skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
@@ -161,6 +161,7 @@ pub(crate) struct SquadDeps {
     pub llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     pub squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
     pub knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
+    pub self_review: Option<cog_core::SelfReviewConfig>,
     pub pge_schemas: Option<std::collections::HashMap<String, serde_json::Value>>,
     pub skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
     pub state_backend: Option<Arc<dyn cog_core::StateBackend>>,
@@ -242,7 +243,12 @@ impl SquadExecutor {
         self
     }
 
-    /// Enable the self-review quality gate for all PGE actors in this squad.
+    /// Enable the unified self-review gate for all PGE actors in this squad.
+    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
+        self.self_review = Some(config);
+        self
+    }
+
     /// Attach operator-configured JSON Schemas for PGE actor outputs,
     /// keyed by actor name ("planner", "generator", "evaluator",
     /// "moderator", "merger").
@@ -377,6 +383,7 @@ impl SquadExecutor {
             llm_provider: self.llm_provider.clone(),
             squad_reflection: self.squad_reflection.clone(),
             knowledge_backend: self.knowledge_backend.clone(),
+            self_review: self.self_review.clone(),
             pge_schemas: self.pge_schemas.clone(),
             skill_registry: self.skill_registry.clone(),
             state_backend: self.state_backend.clone(),
@@ -418,7 +425,7 @@ impl SquadExecutor {
         result
     }
 
-    /// 执行一次 Ralph Loop（Pipeline 或 Roundtable），通过 AgentManager 创建 Agent。
+    /// 执行一次 Ralph Loop（单条 PGE 执行图），通过 AgentManager 创建 Agent。
     async fn run_squad_once(
         squad: &Squad,
         ralph: &mut RalphLoop,
@@ -427,6 +434,7 @@ impl SquadExecutor {
         let agent_manager = &deps.agent_manager;
         let llm_provider = &deps.llm_provider;
         let knowledge_backend = &deps.knowledge_backend;
+        let self_review = &deps.self_review;
         let pge_schemas = &deps.pge_schemas;
         let skill_registry = &deps.skill_registry;
         // 键是**席位**不是人名：调用点传的全是 `roles::*` 常量，同一个座位换个人坐
@@ -493,6 +501,9 @@ impl SquadExecutor {
             }
             if let Some(ref kb) = knowledge_backend {
                 planner_actor = planner_actor.with_knowledge(kb.clone());
+            }
+            if let Some(ref cfg) = self_review {
+                planner_actor = planner_actor.with_self_review(cfg.clone());
             }
             if let Some(s) = schema_for(cog_core::roles::PLANNER) {
                 planner_actor = planner_actor.with_output_schema(s);
@@ -591,6 +602,11 @@ impl SquadExecutor {
                             generator_actor = generator_actor.with_knowledge(kb.clone());
                             evaluator_actor = evaluator_actor.with_knowledge(kb.clone());
                         }
+                        if let Some(ref cfg) = self_review {
+                            planner_actor = planner_actor.with_self_review(cfg.clone());
+                            generator_actor = generator_actor.with_self_review(cfg.clone());
+                            evaluator_actor = evaluator_actor.with_self_review(cfg.clone());
+                        }
                         if let Some(s) = schema_for(cog_core::roles::PLANNER) {
                             planner_actor = planner_actor.with_output_schema(s);
                         }
@@ -683,7 +699,6 @@ impl SquadExecutor {
     /// 运行单个 Squad。
     /// Ralph Loop 由配置面的迭代预算与停滞窗口止损（默认 50 轮/5 轮停滞窗），
     /// Squad 层不再做无意义重试。
-    /// 只做一次策略升级：Pipeline 失败后自动切换到 Roundtable，再试一次。
     async fn run_squad_with_retries(mut squad: Squad, deps: SquadDeps) -> SquadResult {
         let hook_engine = &deps.hook_engine;
         let object_backend = &deps.object_backend;
@@ -720,13 +735,11 @@ impl SquadExecutor {
             }
         }
 
-        // === 尝试 1：初始 PGE 模式 ===
         squad.status = SquadStatus::Running;
         let verdict = Self::run_squad_once(&squad, &mut ralph, &deps).await;
 
-        // 闸落在这一层，不落到升级策略上：池停供时升到 Roundtable 只是换一个
-        // 同样要调模型的拓扑，再撞一次同一堵墙。暂停不是失败，所以这里不发
-        // `OnRalphUnrecoverable`、不写失败条目——那是给"这份活做不成"用的。
+        // 暂停不是失败，所以这里不发 `OnRalphUnrecoverable`、不写失败条目——
+        // 那是给"这份活做不成"用的。
         if let RalphVerdict::Paused {
             ref reason, cause, ..
         } = verdict
@@ -775,7 +788,7 @@ impl SquadExecutor {
             };
         }
 
-        // === 尝试 1 失败：运行 Reflection，决定是否升级策略 ===
+        // 运行 Reflection，把结果交回任务层。
         let reflection = run_squad_reflection(squad_reflection, &verdict, &squad).await;
 
         // 一条执行图只有终态与问属主两个出口；失败不另起第二拓扑。
@@ -1053,45 +1066,15 @@ async fn run_squad_reflection(
     }
 }
 
-/// Whether a verdict carries a cause a strategy upgrade cannot clear.
+/// Whether a run that did not succeed says anything about the work itself
+/// rather than about the environment that refused to serve it.
 ///
-/// Both declared classes say retrying is not the answer — one because the
-/// transport or the protocol failed before the work could start, the other
-/// because the work already spent its budget without producing anything — so
-/// escalating Pipeline to Roundtable only buys the same failure from a more
-/// expensive topology. The reasons travel wrapped by the layer that added
-/// context, which is why the decision is asked of the shared predicate rather
-/// than of the reason's first bytes.
-/// 换一套策略也修不好的失败。
-///
-/// 除了"同一份输入再试多少次都一样"的那一类，还要算上额度成墙：升到 Roundtable
-/// 只是换一种花钱的方式，而这一格买不起任何一次花钱。把它漏在可升级一侧，每次
-/// 被配速拒绝都会再买一次同样被拒的尝试，把一次墙变成两次开销、零产出。
-#[cfg(test)]
-fn declared_unfixable(verdict: &RalphVerdict) -> bool {
-    matches!(
-        verdict,
-        RalphVerdict::Unrecoverable { reason, .. }
-            if cog_core::contract::outcome::is_deterministic_failure(reason)
-                || classify(reason) == PACED_CLASS
-    )
-}
-
-/// Whether a run that did not succeed says anything about the topology that ran
-/// it.
-///
-/// The three environment classes are the same answer for every mode: the call
-/// was never served, or the transport died before the work could start, so
-/// neither topology was given a chance. Recorded as a failed trial, a week-long
-/// outage becomes a week of evidence that the mode under it is the thing that
-/// fails, and the longer it lasts the more sure the selector is -- the sample
-/// it learns from is a batch of trials that never happened. That is the same
-/// pollution the decomposition path above is kept out of, and it is decided by
-/// the classifier the retry ladder already reads rather than a second list of
-/// prefixes that would drift from it.
-///
-/// A degenerate loop stays a trial: spending the budget without producing
-/// anything is exactly what the topology did, and the selector should learn it.
+/// The three environment classes all mean the call was never served, or the
+/// transport died before the work could start. Recording those as work
+/// outcomes fills cross-session learning with one identical entry per refused
+/// call and buries the real failures under an outage's text. A degenerate loop
+/// stays a work outcome: spending the budget without producing anything is
+/// exactly what the work did.
 fn reason_speaks_of_the_mode(reason: Option<&str>) -> bool {
     match reason {
         None => true,
@@ -1131,72 +1114,12 @@ mod tests {
         })
     }
 
-    /// The upgrade guard reads a wrapped declaration, not the reason's first
-    /// bytes. A miss here is not a log line: it hands the failure to a whole
-    /// Roundtable run, the most expensive topology there is, for a cause that
-    /// was already known to be beyond retrying.
-    #[test]
-    fn the_upgrade_guard_reads_a_wrapped_declaration() {
-        use cog_core::contract::outcome::{DEGENERATE_LOOP_PREFIX, TERMINAL_ENV_FAILURE_PREFIX};
-
-        let verdict = |reason: String| RalphVerdict::Unrecoverable {
-            reason,
-            iterations: 1,
-            history: vec![],
-        };
-
-        for declared in [
-            format!("{TERMINAL_ENV_FAILURE_PREFIX}: upstream 503"),
-            // The two shapes the wire produces when a wrapper gets there first.
-            format!("Agent execution error: {TERMINAL_ENV_FAILURE_PREFIX}: upstream 503"),
-            format!("{DEGENERATE_LOOP_PREFIX}: 3 iterations bought no progress"),
-            format!("missing deliverable; original feedback: {DEGENERATE_LOOP_PREFIX}: flat"),
-        ] {
-            assert!(
-                declared_unfixable(&verdict(declared.clone())),
-                "an upgrade must not be bought for a declared cause: {declared:?}"
-            );
-        }
-
-        // 额度成墙：`is_deterministic_failure` 故意不把它算进来（任务层还要等
-        // 窗口重试），但"升级策略能不能修好"的答案是明确的不能——升级是再花
-        // 一次钱，而这一格买不起任何一次。
-        let paced = format!(
-            "{}: environment_error: LLM upstream refused (rate_limited): HTTP 429",
-            cog_core::contract::outcome::UPSTREAM_UNAVAILABLE_PREFIX
-        );
-        assert!(
-            declared_unfixable(&verdict(paced.clone())),
-            "a quota wall must not buy a strategy upgrade: {paced:?}"
-        );
-        // 同前缀下的上游故障仍保留升级：换一条路可能真的能走通。
-        assert!(
-            !declared_unfixable(&verdict(format!(
-                "{}: environment_error: LLM upstream refused (server_error): HTTP 503",
-                cog_core::contract::outcome::UPSTREAM_UNAVAILABLE_PREFIX
-            ))),
-            "an upstream outage keeps its upgrade"
-        );
-
-        // A failure that declares nothing is the one an upgrade can still help:
-        // the guard must not become "every failure is terminal".
-        for undeclared in [
-            "evaluator: criteria unmet",
-            "the plan contradicts the deliverable",
-        ] {
-            assert!(
-                !declared_unfixable(&verdict(undeclared.to_string())),
-                "an undeclared failure must keep its upgrade: {undeclared:?}"
-            );
-        }
-    }
-
     /// 上游拒绝不是对模式的判决。
     ///
     /// 实测的形状：两个 LLM 面同时熔断的那段时间里，进化循环每一轮都以
-    /// `upstream_unavailable: environment_error: ...` 结束，于是一轮一条
-    /// `mode: roundtable, success: false` 写进 meta_learning。停得越久，
-    /// 选择器越确信失败的是 roundtable，而真正被拒绝的是每一次调用。
+    /// `upstream_unavailable: environment_error: ...` 结束，于是一轮一条同类
+    /// 学习写进 meta_learning。停得越久，学习库越确信失败的是这份工作本身，
+    /// 而真正被拒绝的是每一次调用。
     #[test]
     fn an_environment_refusal_is_not_a_trial_of_the_mode() {
         use cog_core::contract::outcome::{
