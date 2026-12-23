@@ -21,7 +21,7 @@ use std::time::Duration;
 
 /// Probe target. Kept off the business-request metric surface as an
 /// infrastructure route — see the assertion in the tests below.
-const PROBE_PATH: &str = "/health/ready";
+pub(crate) const PROBE_PATH: &str = "/health/ready";
 // cap: fixed — read/write timeout on a loopback readiness probe; waiting longer only delays the verdict
 // keep: 删掉后环回探测等更久只是推迟判词；由「waiting longer only delays the verdict」兜住
 // wall: 等=本机回环上的就绪探针的答复 / 等不到=这次探活读作「未就绪」；读不到不等于「进程死了」，判词只覆盖这一次探测 / 续跑=能，下一次探活重新问

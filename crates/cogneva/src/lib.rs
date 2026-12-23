@@ -58,6 +58,7 @@ pub mod mcp_serve;
 pub mod mcp_tools;
 pub mod metric_projection_rebuild;
 pub mod node_access;
+pub mod node_access_discovery;
 pub mod object_replicator;
 pub mod object_store;
 pub mod outbox;

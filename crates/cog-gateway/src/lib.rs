@@ -50,6 +50,7 @@ pub mod error;
 pub mod eval_case_exec;
 pub mod eval_datasets;
 pub mod eval_reports;
+pub mod event_facts;
 pub mod evolution;
 pub mod executor;
 pub mod files;
@@ -711,6 +712,12 @@ pub fn create_internal_router(state: Arc<GatewayState>) -> Router {
         .route(
             "/api/v1/tasks/ledger",
             get(task_ledger::task_ledger_handler),
+        )
+        // 事件流正本的收缩读数：节点代理用这一条确认自己读到的是 `cogneva_event`，
+        // 不是任务图投影；窗口与条数固定，读的是按 at 索引的最近一段。
+        .route(
+            event_facts::EVENTS_FACTS_PATH,
+            get(event_facts::event_facts_handler),
         )
         .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY_BYTES))
         .layer(CatchPanicLayer::new())

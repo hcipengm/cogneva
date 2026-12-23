@@ -14,6 +14,8 @@
 //! 读面（名册、任务、会话、台账）是投影：按载荷的字段查索引重建，不另存副本。
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::contract::STORAGE_PRESSURE_KIND;
 #[cfg(test)]
@@ -796,6 +798,36 @@ pub trait LandingFactReader: Send + Sync {
     async fn latest_landing_attributes(&self) -> crate::SFResult<Vec<String>>;
 }
 
+/// 从事件流本身读出的一行事实（不经过任务图投影）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventStreamFactRow {
+    pub event_id: String,
+    pub kind: String,
+    pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+/// 事件流最近一段窗口的事实摘要：节点代理用它确认自己读到的是
+/// `cogneva_event` 正本，而不是任务图投影。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventStreamFacts {
+    pub generated_at: DateTime<Utc>,
+    pub window_seconds: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_event_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_task_event_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub recent_by_kind: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub recent_task_by_kind: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub latest: Vec<EventStreamFactRow>,
+    #[serde(default)]
+    pub latest_task_events: Vec<EventStreamFactRow>,
+}
+
 /// 唯一的写口：一条流、一个方法。
 #[async_trait::async_trait]
 pub trait EventStore: Send + Sync {
@@ -808,6 +840,18 @@ pub trait EventStore: Send + Sync {
     /// caller appends normally.
     async fn event_id_for_idempotency(&self, _key: &str) -> crate::SFResult<Option<String>> {
         Ok(None)
+    }
+
+    /// 最近 `window_seconds` 内的事件流事实摘要。默认不回答：只有持有
+    /// `cogneva_event` 的存储实现能读它，别的写口不能凭空编一份。
+    async fn recent_facts(
+        &self,
+        _window_seconds: i64,
+        _limit: usize,
+    ) -> crate::SFResult<EventStreamFacts> {
+        Err(crate::SFError::NotImplemented(
+            "this EventStore does not read the event stream".into(),
+        ))
     }
 }
 

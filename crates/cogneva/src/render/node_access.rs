@@ -17,6 +17,7 @@ use cog_core::topology::{
 use serde_json::{json, Value};
 
 use crate::node_access::{host_dir, RANCHER_K3S_DIR, ROOT_HOME_DIR};
+use crate::node_access_discovery::{HEALTH_LIVE_PATH, HEALTH_PORT, HEALTH_READY_PATH};
 
 /// Workload, ServiceAccount, Role and log-stream name for node access.
 pub const WORKLOAD: &str = "cogneva-node-access";
@@ -178,6 +179,19 @@ fn container(inputs: &Inputs) -> Value {
             {"name": cog_observability::config::LOKI_ENDPOINT_ENV, "value": loki_endpoint()},
             {"name": NODE_NAME, "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}}
         ],
+        "ports": [{"name": "health", "containerPort": HEALTH_PORT, "protocol": "TCP"}],
+        "startupProbe": {
+            "httpGet": {"path": HEALTH_LIVE_PATH, "port": "health"},
+            "failureThreshold": 30, "periodSeconds": 5, "timeoutSeconds": 5
+        },
+        "livenessProbe": {
+            "httpGet": {"path": HEALTH_LIVE_PATH, "port": "health"},
+            "failureThreshold": 6, "periodSeconds": 20, "timeoutSeconds": 10
+        },
+        "readinessProbe": {
+            "httpGet": {"path": HEALTH_READY_PATH, "port": "health"},
+            "failureThreshold": 6, "periodSeconds": 10, "timeoutSeconds": 10
+        },
         "resources": {
             "requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": super::AUX_MEMORY_REQUEST_SEED},
             "limits": {"cpu": super::AUX_CPU_LIMIT_SEED, "memory": super::AUX_MEMORY_LIMIT_SEED}
@@ -213,6 +227,7 @@ mod tests {
     use crate::node_access::{
         root_kube_dir, CA_FILE, K3S_LINK_NAME, KUBECONFIG_FILE, ROOT_LINK_NAME,
     };
+    use crate::node_access_discovery::STATUS_FILE;
     use crate::render::Profile;
 
     use crate::render::fixture_inputs_delivery as inputs;
@@ -245,6 +260,18 @@ mod tests {
             .unwrap()
             .iter()
             .any(|env| env["name"] == NODE_NAME));
+        assert_eq!(container["ports"][0]["name"], "health");
+        assert_eq!(container["ports"][0]["containerPort"], HEALTH_PORT);
+        assert_eq!(
+            container["readinessProbe"]["httpGet"]["path"],
+            HEALTH_READY_PATH
+        );
+        assert_eq!(container["readinessProbe"]["httpGet"]["port"], "health");
+        assert_eq!(
+            container["livenessProbe"]["httpGet"]["path"],
+            HEALTH_LIVE_PATH
+        );
+        assert_eq!(STATUS_FILE, "status.json");
     }
 
     #[test]
