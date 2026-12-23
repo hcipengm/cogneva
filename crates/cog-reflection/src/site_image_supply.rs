@@ -829,6 +829,30 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
     })
 }
 
+/// True when a site build Job's Pod is waiting on the scheduler because no
+/// node can take its resource request. That is a measurement about the chosen
+/// builder node, not a slow build: the site must fall back to the tunnel path.
+pub fn pod_is_unschedulable(pods: &Value) -> bool {
+    pods.get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|pod| {
+            pod.pointer("/status/phase").and_then(Value::as_str) == Some("Pending")
+                && pod
+                    .pointer("/status/conditions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|condition| {
+                            condition.get("type").and_then(Value::as_str) == Some("PodScheduled")
+                                && condition.get("status").and_then(Value::as_str) == Some("False")
+                                && condition.get("reason").and_then(Value::as_str)
+                                    == Some("Unschedulable")
+                        })
+                    })
+        })
+}
+
 /// What the site build Job observed and which path it actually took. The
 /// deployer parses this back and checks it against `select_path`; a Job that
 /// claims a later path while an earlier one was observed is rejected.
