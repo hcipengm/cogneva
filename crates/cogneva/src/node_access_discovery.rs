@@ -513,7 +513,7 @@ fn kube_client(ca: &[u8]) -> std::result::Result<reqwest::Client, String> {
 /// Patroni pods only: listing every pod in the namespace is megabytes of JSON
 /// that a remote-site node pulls over the WAN and times out on.
 pub fn patroni_pods_path(namespace: &str) -> String {
-    format!("/api/v1/namespaces/{namespace}/pods?labelSelector=application%3Dpatroni")
+    format!("namespaces/{namespace}/pods?labelSelector=application%3Dpatroni")
 }
 
 async fn fetch_json(
@@ -623,7 +623,7 @@ pub async fn discover_once(
                 let endpoints_url = format!("{base}/api/v1/namespaces/{ns}/endpoints");
                 let slices_url =
                     format!("{base}/apis/discovery.k8s.io/v1/namespaces/{ns}/endpointslices");
-                let pods_url = format!("{base}{}", patroni_pods_path(ns));
+                let pods_url = format!("{base}/api/v1/{}", patroni_pods_path(ns));
                 let (services, endpoints, slices, pods) = tokio::join!(
                     fetch_json(&client, &services_url, Some(&token)),
                     fetch_json(&client, &endpoints_url, Some(&token)),
@@ -1058,7 +1058,7 @@ mod tests {
         let path = patroni_pods_path("delivery-ns");
         assert_eq!(
             path,
-            "/api/v1/namespaces/delivery-ns/pods?labelSelector=application%3Dpatroni"
+            "namespaces/delivery-ns/pods?labelSelector=application%3Dpatroni"
         );
     }
 
