@@ -70,6 +70,7 @@ pub mod knowledge;
 pub mod llm_admin;
 pub mod mcp_calls;
 pub mod memory;
+pub mod navigation;
 pub mod notifications;
 pub mod observability;
 pub mod observable;
@@ -1608,6 +1609,7 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/auth/logout", post(auth::logout_handler))
         .route("/api/v1/auth/session", get(auth::validate_session_handler))
         .route("/api/v1/auth/me", get(auth::get_me_handler))
+        .route("/api/v1/navigation", get(navigation::navigation_handler))
         .route(
             "/api/v1/auth/me",
             axum::routing::put(auth::update_me_handler),
