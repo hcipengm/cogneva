@@ -57,7 +57,6 @@ const EXEMPT: &[(&str, &str)] = &[(
 const COUNTED: &[(&str, usize)] = &[
     // 发现/入群跑在全新节点上，`http_client` 段那时还不存在：两个请求各自带时间窗。
     ("crates/bootstrap/src/discovery.rs", 2),
-    ("crates/bootstrap/src/apt.rs", 1),
     // `discovery.rs` 的一处是引导期的 rendezvous、admission 与 placement 上报共用的
     // 构造点：三个请求各带一个**每次请求**的截止期（`RENDEZVOUS_TIMEOUT` /
     // `PROBE_TIMEOUT` / `PLACEMENT_REPLY_TIMEOUT`），而引导器在读到任何部署配置之前
