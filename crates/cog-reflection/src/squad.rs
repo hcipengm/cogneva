@@ -23,8 +23,6 @@ pub struct DefaultSquadReflection {
     recorder: Arc<dyn LearningRecorder>,
     matcher: Arc<dyn LearningMatcher>,
     _promoter: Arc<dyn LearningPromoter>,
-    #[allow(dead_code)]
-    embedder: Option<Arc<dyn cog_core::EmbeddingProvider>>,
 }
 
 impl DefaultSquadReflection {
@@ -32,20 +30,12 @@ impl DefaultSquadReflection {
         recorder: Arc<dyn LearningRecorder>,
         matcher: Arc<dyn LearningMatcher>,
         promoter: Arc<dyn LearningPromoter>,
-        embedder: Option<Arc<dyn cog_core::EmbeddingProvider>>,
     ) -> Self {
         Self {
             recorder,
             matcher,
             _promoter: promoter,
-            embedder,
         }
-    }
-
-    /// Attach an [`cog_core::EmbeddingProvider`] for BGE-M3 semantic similarity.
-    pub fn with_embedder(mut self, embedder: Arc<dyn cog_core::EmbeddingProvider>) -> Self {
-        self.embedder = Some(embedder);
-        self
     }
 }
 

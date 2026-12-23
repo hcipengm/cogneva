@@ -3930,6 +3930,16 @@
       "_comment_interval_secs": "数据量扫描周期。扫描要遍历整个数据目录，代价随数据量涨，所以取分钟级；读侧取它和下限 `MIN_SCAN_INTERVAL_SECS`（30 秒，与抓取间隔对齐）中较大的那个。"
     }
   },
+  "self_review": {
+    "_comment": "统一自检（SelfReviewLoop）的消融开关：enabled=false（默认）时不买任何自检调用；置 true 后 planner／generator／evaluator 的输出都经同一处 SelfReviewLoop 审查。",
+    "_comment_revise": "revise=true 是完整循环：判完再让模型把整篇改写一次，再判改写。false 是只判不写：一次调用把要求逐条判成 met／unmet／undetermined。不写这一键的旧配置仍是 true。",
+    "_comment_quality_threshold": "quality_threshold 只在 revise=true 的循环里起作用；revise=false 的一次调用表判不看这个数。",
+    "enabled": false,
+    "quality_threshold": 0.8,
+    "revise": false,
+    "spec": null,
+    "best_practices": []
+  },
   "pge": {
     "_comment": "PGE actor 输出契约。schemas 按 actor 名（planner/generator/evaluator/moderator/merger）配置 JSON Schema；配置后 schema 会注入 prompt 上下文并对 LLM 原始输出做校验，校验失败仅告警并回退宽松解析，不会中断流水线。默认为空 = 使用内置契约。",
     "_comment_local_repair_max": "局部修复预算：Evaluator 判失败后保持当前 Plan 不变、把 feedback 回传给 Generator 再生成的次数，耗尽才做全局重置（重跑 Planner）。0 = 关闭这条路径，于是每次失败都从新 Plan 重来。写在这里是因为 schemas 一旦配置就很难注意到这条键缺了，而缺了的读法是 0。",

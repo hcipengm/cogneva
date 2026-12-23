@@ -644,7 +644,6 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 engine.recorder.clone(),
                 engine.matcher.clone(),
                 engine.promoter.clone(),
-                None,
             ));
         ctx.publish_service(squad_reflection);
 

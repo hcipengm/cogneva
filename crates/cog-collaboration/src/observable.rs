@@ -129,98 +129,6 @@ pub const INDEPENDENT_REVIEW_OUTCOMES: [&str; 6] = [
     INDEPENDENT_REVIEW_NOT_ASKED_SUPERSEDED,
 ];
 
-/// What the roundtable's moderator was asked, and what it decided.
-///
-/// The moderator is consulted at the end of every round that did not reach
-/// consensus, and it is the one role handed the whole debate: one full
-/// iteration per round, so the document it reads grows with the run. Four of
-/// these cells are its decisions. `not_asked_disabled` counts the rounds where
-/// no moderator was configured at all, and `unreadable` counts the rounds where
-/// one was asked and no decision came back — the call failed, or it answered
-/// in words the parser does not recognise as one of the four. Both are the
-/// reason the decision cells are readable: a deployment without a moderator and
-/// a moderator that answered nothing write no decision cell, which is
-/// indistinguishable from a round the moderator chose to continue unless the
-/// two skips have cells of their own.
-///
-/// `unreadable` is not `continue`. A round that carried on because nobody could
-/// read the answer is not a round the moderator approved; filing it under
-/// `continue` would report a decision nobody made, and would hide a moderator
-/// that is failing or ignoring its contract behind the cell that means "keep
-/// going".
-///
-/// Summed over a debate, the cells also count rounds: every round the moderator
-/// was consulted for lands in exactly one of them. A round that stopped before
-/// reaching it — a deterministic failure, a stalled loop, or a second
-/// consecutive `Pass` — leaves none of these cells, and must not look like one:
-/// each of those endings is already carried by its own reading, and folding
-/// them in here would put four different causes in one cell.
-pub const MODERATOR_CONTINUE: &str = "continue";
-pub const MODERATOR_CHANGE_STRATEGY: &str = "change_strategy";
-pub const MODERATOR_ACCEPT_PARTIAL: &str = "accept_partial";
-pub const MODERATOR_ESCALATE: &str = "escalate";
-pub const MODERATOR_NOT_ASKED_DISABLED: &str = "not_asked_disabled";
-pub const MODERATOR_UNREADABLE: &str = "unreadable";
-
-/// Every cell of the moderator consultation, published at zero as well. See
-/// [`MODERATOR_CONTINUE`].
-pub const MODERATOR_OUTCOMES: [&str; 6] = [
-    MODERATOR_CONTINUE,
-    MODERATOR_CHANGE_STRATEGY,
-    MODERATOR_ACCEPT_PARTIAL,
-    MODERATOR_ESCALATE,
-    MODERATOR_NOT_ASKED_DISABLED,
-    MODERATOR_UNREADABLE,
-];
-
-/// What one round's judgement contributed to consensus: the configured
-/// threshold applied to it as a deterministic floor.
-///
-/// Consensus is two consecutive rounds whose judgement is a `Pass` clearing
-/// `consensus_threshold` (a fraction of 100). Three of these cells are the
-/// floor's answers about a `Pass`: the score clears it, the score is below it,
-/// or the evaluator passed without reporting a score at all — which cannot be
-/// shown to clear anything, so it does not, and it is kept apart from the other
-/// two because a reading that is missing and a reading that is low are not the
-/// same fact. The fourth is a judgement that was not a `Pass`, and the fifth is
-/// a round that reached no judgement: both leave consensus unconfirmed, but
-/// only one of them had a judgement at all.
-///
-/// Every round that gets as far as the consensus check lands in exactly one
-/// cell, which is what makes an all-zero family readable as "no round ever got
-/// that far" instead of as a debate whose rounds all passed.
-pub const CONSENSUS_FLOOR_MET: &str = "met";
-pub const CONSENSUS_FLOOR_NOT_MET: &str = "not_met";
-pub const CONSENSUS_FLOOR_SCORE_ABSENT: &str = "score_absent";
-pub const CONSENSUS_FLOOR_NOT_A_PASS: &str = "not_a_pass";
-pub const CONSENSUS_FLOOR_NOT_JUDGED: &str = "not_judged";
-
-/// Every cell of the consensus floor, published at zero as well. See
-/// [`CONSENSUS_FLOOR_MET`].
-pub const CONSENSUS_FLOOR_OUTCOMES: [&str; 5] = [
-    CONSENSUS_FLOOR_MET,
-    CONSENSUS_FLOOR_NOT_MET,
-    CONSENSUS_FLOOR_SCORE_ABSENT,
-    CONSENSUS_FLOOR_NOT_A_PASS,
-    CONSENSUS_FLOOR_NOT_JUDGED,
-];
-
-/// The two ends of the board mirror a role is shown, summed in bytes.
-///
-/// `dropped` is what the de-duplication removed: a round the role already reads
-/// through a field of its own — the evaluator's history, the planner's previous
-/// generation, the moderator's debate — which the board was carrying a second
-/// time. `kept` is the other case: the board's copy was *not* that round (a
-/// board shared with another writer holds someone else's), so it is the only
-/// copy and stays. Reading both is what keeps "nothing was ever a duplicate"
-/// apart from "the guard never recognised one".
-pub const BOARD_MIRROR_DROPPED: &str = "dropped";
-pub const BOARD_MIRROR_KEPT: &str = "kept";
-
-/// Both ends of the board mirror, published even at zero. See
-/// [`BOARD_MIRROR_DROPPED`].
-pub const BOARD_MIRROR_PARTS: [&str; 2] = [BOARD_MIRROR_DROPPED, BOARD_MIRROR_KEPT];
-
 /// The two ends of the history a failure analysis is shown, summed in bytes of
 /// the serialized prompt section. `dropped` is what the bound removed: a
 /// zero there means the bound never bound (not that it is broken), while a
@@ -232,40 +140,6 @@ pub const RALPH_HISTORY_DROPPED: &str = "dropped";
 /// Both ends of the failure-analysis history, published even at zero. See
 /// [`RALPH_HISTORY_FED`].
 pub const RALPH_HISTORY_PARTS: [&str; 2] = [RALPH_HISTORY_FED, RALPH_HISTORY_DROPPED];
-
-/// The two ends of the section an evaluator is shown, summed in bytes of the
-/// serialized history it is handed.
-///
-/// Every round rebuilds that section from the whole run so far, resending each
-/// earlier round's full product; `history` sums the section actually sent and
-/// `latest` sums the newest entry alone — one round's own product. The gap
-/// between the two is what resending the earlier rounds costs, which a single
-/// total cannot show: even on the first round, where there is no earlier round,
-/// the sent section is the empty list, so `history` runs a couple of bytes
-/// ahead of `latest` there. Both cells publish at zero, so "no evaluation has
-/// run yet" reads differently from a ruler that was never wired.
-pub const PGE_EVAL_DOC_HISTORY: &str = "history";
-pub const PGE_EVAL_DOC_LATEST: &str = "latest";
-
-/// Both ends of the evaluator document, published even at zero. See
-/// [`PGE_EVAL_DOC_HISTORY`].
-pub const PGE_EVAL_DOC_PARTS: [&str; 2] = [PGE_EVAL_DOC_HISTORY, PGE_EVAL_DOC_LATEST];
-
-/// The byte ends of an evaluator's history section: the serialized size of
-/// every entry, and of the newest entry alone.
-///
-/// A pure function so the sequential and the parallel evaluator paths, and the
-/// tests, all take the same measurement of the same list — the ruler is the
-/// arithmetic, not the call site.
-pub fn eval_doc_byte_ends(history: &[serde_json::Value]) -> (usize, usize) {
-    let total = serde_json::to_string(history).map(|s| s.len()).unwrap_or(0);
-    let latest = history
-        .last()
-        .and_then(|v| serde_json::to_string(v).ok())
-        .map(|s| s.len())
-        .unwrap_or(0);
-    (total, latest)
-}
 
 /// How a decomposition left the boundary gate.
 ///
@@ -627,23 +501,6 @@ pub struct CollaborationObservable {
     /// keeps it from growing with the run is indistinguishable from the bound
     /// never being reached, and both look like a classifier that works.
     ralph_history_bytes: Arc<std::sync::Mutex<HashMap<&'static str, u64>>>,
-    /// Bytes of the board mirror removed or kept for the roles that already read
-    /// that round through a field of their own, keyed by [`BOARD_MIRROR_PARTS`].
-    ///
-    /// The saving and its guard are one reading: `dropped` is what one round's
-    /// copy cost, and a `kept` that is not zero is the case the de-duplication
-    /// deliberately left alone, which is why the two cannot share a cell.
-    board_mirror_bytes: Arc<std::sync::Mutex<HashMap<&'static str, u64>>>,
-    /// Bytes of the history section handed to an evaluator, keyed by
-    /// [`PGE_EVAL_DOC_PARTS`].
-    ///
-    /// The evaluator is the one stage that is shown the whole run so far; that
-    /// section is the part of its document that grows with the round count, and
-    /// it is bounded only by `max_iterations`. Without this face the growth is
-    /// invisible until someone measures one round by hand, which cannot say
-    /// whether a bound would help — the accumulated size and one round's size
-    /// have to be readable side by side.
-    pge_eval_doc_bytes: Arc<std::sync::Mutex<HashMap<&'static str, u64>>>,
     /// Resume outcomes, over the closed set in [`crate::resume::RESUME_OUTCOMES`].
     /// The chain whose absence this measures is silent by construction: a task
     /// whose progress was never resumed simply starts again, which is what a
@@ -675,25 +532,6 @@ pub struct CollaborationObservable {
     /// only these cells and their zeros do. Keyed by a `&'static str` so the
     /// cells are the constants above and a typo cannot open a fifth.
     independent_reviews: Arc<std::sync::Mutex<HashMap<&'static str, u64>>>,
-    /// What the roundtable's moderator decided, over [`MODERATOR_OUTCOMES`].
-    ///
-    /// The moderator is the only role in a debate that is asked the whole
-    /// debate, so it is the one call whose document grows with the run, and it
-    /// is consulted on rounds — one iteration each — that no other reading
-    /// covers. Without these cells "the moderator had nothing to say", "no
-    /// moderator is configured" and "the round never got that far" are the same
-    /// absence. Keyed by a `&'static str` so a typo cannot open a sixth cell.
-    moderators: Arc<std::sync::Mutex<HashMap<&'static str, u64>>>,
-    /// How the debate's own threshold fell on each round's judgement, over
-    /// [`CONSENSUS_FLOOR_OUTCOMES`].
-    ///
-    /// The threshold decides when a debate stops early, and until this face
-    /// existed it was only ever a line in the moderator's prompt — a number no
-    /// code read. The reading that has to survive is which of the two the
-    /// debates were actually decided by, so a round whose `Pass` does not clear
-    /// the floor is counted, not quietly ignored. Keyed by a `&'static str` so
-    /// the cells are the constants above and a typo cannot open a sixth.
-    consensus_floors: Arc<std::sync::Mutex<HashMap<&'static str, u64>>>,
     /// How each failure analysis reached its answer, over [`FAILURE_ROUTES`].
     ///
     /// The classifier is the retry path's only paid call and its answer is
@@ -968,45 +806,6 @@ impl CollaborationObservable {
         *map.entry(outcome).or_insert(0) += 1;
     }
 
-    /// Record how one round of debate ended for the moderator: what it decided,
-    /// or that there was no moderator to ask.
-    ///
-    /// Synchronous because the cells are the only witness that the moderator ran
-    /// at all: a dropped count would read as rounds the moderator never saw.
-    pub fn record_moderator_consulted(&self, outcome: &'static str) {
-        let mut map = self
-            .moderators
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *map.entry(outcome).or_insert(0) += 1;
-    }
-
-    /// Record what one round's judgement contributed to consensus, over
-    /// [`CONSENSUS_FLOOR_OUTCOMES`].
-    ///
-    /// Synchronous for the same reason as the moderator's cells: a dropped
-    /// count would read as a round the floor never saw, which is the one thing
-    /// an all-zero family is supposed to mean.
-    pub fn record_consensus_floor(&self, outcome: &'static str) {
-        let mut map = self
-            .consensus_floors
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *map.entry(outcome).or_insert(0) += 1;
-    }
-
-    /// Record one board prepared for a role that also reads the debate history:
-    /// the bytes of the mirrored round removed as a duplicate, and the bytes a
-    /// board that held a *different* round kept.
-    pub fn record_board_mirror_bytes(&self, dropped: usize, kept: usize) {
-        let mut map = self
-            .board_mirror_bytes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *map.entry(BOARD_MIRROR_DROPPED).or_insert(0) += dropped as u64;
-        *map.entry(BOARD_MIRROR_KEPT).or_insert(0) += kept as u64;
-    }
-
     /// Record the size of the history a failure analysis was shown: the bytes
     /// fed, and the bytes the bound kept out.
     pub fn record_failure_history_bytes(&self, fed: usize, dropped: usize) {
@@ -1016,18 +815,6 @@ impl CollaborationObservable {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *map.entry(RALPH_HISTORY_FED).or_insert(0) += fed as u64;
         *map.entry(RALPH_HISTORY_DROPPED).or_insert(0) += dropped as u64;
-    }
-
-    /// Record the size of the history section one evaluator was shown: the
-    /// accumulated bytes across every round so far, and the newest entry's bytes
-    /// on their own.
-    pub fn record_eval_doc_bytes(&self, history: usize, latest: usize) {
-        let mut map = self
-            .pge_eval_doc_bytes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *map.entry(PGE_EVAL_DOC_HISTORY).or_insert(0) += history as u64;
-        *map.entry(PGE_EVAL_DOC_LATEST).or_insert(0) += latest as u64;
     }
 
     /// Record how one decomposition left the boundary gate. Takes one of
@@ -1304,40 +1091,6 @@ impl Observable for CollaborationObservable {
                 );
             }
 
-            // The moderator's face, every cell published. Without them the
-            // decision leaves no trace at all: whether the moderator continued,
-            // was never configured, or was never reached are the same absence.
-            let moderators = self
-                .moderators
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            for outcome in MODERATOR_OUTCOMES {
-                let count = moderators.get(outcome).copied().unwrap_or(0);
-                metrics.push(
-                    RawMetric::new("pge_moderator_consulted_total", count as f64)
-                        .with_label(crate::LABEL_OUTCOME, outcome),
-                );
-            }
-
-            // The consensus floor, every cell published. The threshold decides
-            // whether a debate stops early, and the rounds it refused are the
-            // ones a reader has to see: without the cells, a floor that denies
-            // every consensus and a floor nothing ever consulted are the same
-            // absence.
-            let consensus_floors = self
-                .consensus_floors
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            for outcome in CONSENSUS_FLOOR_OUTCOMES {
-                let count = consensus_floors.get(outcome).copied().unwrap_or(0);
-                metrics.push(
-                    RawMetric::new("pge_consensus_floor_total", count as f64)
-                        .with_label(crate::LABEL_OUTCOME, outcome),
-                );
-            }
-
             // The failure-analysis prompt's own size, both ends published.
             let history_bytes = self
                 .ralph_history_bytes
@@ -1348,38 +1101,6 @@ impl Observable for CollaborationObservable {
                 let count = history_bytes.get(part).copied().unwrap_or(0);
                 metrics.push(
                     RawMetric::new("ralph_failure_prompt_bytes_total", count as f64)
-                        .with_label(crate::LABEL_PART, part),
-                );
-            }
-
-            // The board mirror, both ends published. A saving nobody could
-            // distinguish from "this board never had a mirror" is not a saving
-            // anyone can check.
-            let mirror_bytes = self
-                .board_mirror_bytes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            for part in BOARD_MIRROR_PARTS {
-                let count = mirror_bytes.get(part).copied().unwrap_or(0);
-                metrics.push(
-                    RawMetric::new("pge_board_mirror_bytes_total", count as f64)
-                        .with_label(crate::LABEL_PART, part),
-                );
-            }
-
-            // The evaluator's history section, both ends published. Two zeros
-            // say no evaluation has run since this process started, which has to
-            // read differently from a ruler that was never wired.
-            let eval_doc_bytes = self
-                .pge_eval_doc_bytes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            for part in PGE_EVAL_DOC_PARTS {
-                let count = eval_doc_bytes.get(part).copied().unwrap_or(0);
-                metrics.push(
-                    RawMetric::new("pge_eval_doc_bytes_total", count as f64)
                         .with_label(crate::LABEL_PART, part),
                 );
             }
@@ -1761,104 +1482,6 @@ mod tests {
 
     /// 字节算术独立可断言：累计段与单轮段的算法脱离进程级计数器也能验，
     /// 第一轮的空列表是「历史为空」而不是「没有这格」。
-    #[test]
-    fn eval_doc_byte_ends_separate_the_section_from_one_round() {
-        let empty: Vec<serde_json::Value> = Vec::new();
-        assert_eq!(eval_doc_byte_ends(&empty), (2, 0));
-
-        let one = vec![serde_json::json!({"iteration": 1, "plan": "p"})];
-        assert_eq!(
-            eval_doc_byte_ends(&one).0,
-            serde_json::to_string(&one).unwrap().len()
-        );
-        assert_eq!(
-            eval_doc_byte_ends(&one).1,
-            serde_json::to_string(&one[0]).unwrap().len()
-        );
-
-        let two = vec![
-            serde_json::json!({"iteration": 1, "plan": "p"}),
-            serde_json::json!({"iteration": 2, "plan": "pp"}),
-        ];
-        let (total_two, latest_two) = eval_doc_byte_ends(&two);
-        let (total_one, latest_one) = eval_doc_byte_ends(&one);
-        // The section grows with the round count, and it always exceeds its own
-        // newest entry (the brackets and separators alone).
-        assert!(total_two > total_one);
-        assert!(total_two > latest_two);
-        // The second entry is the longer one, so `latest` follows the newest
-        // entry rather than staying at the first.
-        assert!(latest_two > latest_one);
-    }
-
-    /// 评测器文档的两端按字节发布：累计的那段与单轮那段分开，才分得出
-    /// 「随轮次增长」与「只有一轮可看」。
-    #[tokio::test]
-    async fn both_ends_of_the_evaluator_document_are_published() {
-        let obs = CollaborationObservable::new();
-        obs.record_eval_doc_bytes(14240, 4301);
-
-        let metrics = obs.collect_metrics("D8").await.unwrap();
-        let bytes = |part: &str| {
-            metrics
-                .iter()
-                .find(|m| {
-                    m.name == "pge_eval_doc_bytes_total"
-                        && m.labels.get("part").map(String::as_str) == Some(part)
-                })
-                .map(|m| m.value)
-                .unwrap_or_else(|| panic!("{part} 这一格没跑过时也要在"))
-        };
-        assert_eq!(bytes(PGE_EVAL_DOC_HISTORY), 14240.0);
-        assert_eq!(bytes(PGE_EVAL_DOC_LATEST), 4301.0);
-    }
-
-    /// 没记录过时两格都按零摆出——「还没有评测跑过」不能被读成「尺子没接线」。
-    #[tokio::test]
-    async fn the_evaluator_document_ruler_publishes_zero_before_any_run() {
-        let obs = CollaborationObservable::new();
-        let metrics = obs.collect_metrics("D8").await.unwrap();
-        let cells: Vec<f64> = metrics
-            .iter()
-            .filter(|m| m.name == "pge_eval_doc_bytes_total")
-            .map(|m| m.value)
-            .collect();
-        assert_eq!(cells.len(), PGE_EVAL_DOC_PARTS.len());
-        assert!(cells.iter().all(|v| *v == 0.0));
-    }
-
-    /// board 镜像的两端各成一格，零也发布。两头分开正是因为它们不是同一件事：
-    /// `dropped` 是省下来的那份重复，`kept` 是守卫故意没动的那种（board 里那份
-    /// 与历史不同，是唯一一份）。并成一格就再也分不出「没有重复」与「守卫没认出来」。
-    #[tokio::test]
-    async fn both_ends_of_the_board_mirror_are_published() {
-        let obs = CollaborationObservable::new();
-
-        async fn bytes(obs: &CollaborationObservable, part: &str) -> f64 {
-            obs.collect_metrics("D8")
-                .await
-                .unwrap()
-                .iter()
-                .find(|m| {
-                    m.name == "pge_board_mirror_bytes_total"
-                        && m.labels.get("part").map(String::as_str) == Some(part)
-                })
-                .map(|m| m.value)
-                .unwrap_or_else(|| panic!("{part} 这一格在没省过时也要在"))
-        }
-
-        assert_eq!(bytes(&obs, BOARD_MIRROR_DROPPED).await, 0.0);
-        assert_eq!(bytes(&obs, BOARD_MIRROR_KEPT).await, 0.0);
-
-        obs.record_board_mirror_bytes(4301, 0);
-        assert_eq!(bytes(&obs, BOARD_MIRROR_DROPPED).await, 4301.0);
-        assert_eq!(bytes(&obs, BOARD_MIRROR_KEPT).await, 0.0);
-
-        obs.record_board_mirror_bytes(0, 512);
-        assert_eq!(bytes(&obs, BOARD_MIRROR_DROPPED).await, 4301.0);
-        assert_eq!(bytes(&obs, BOARD_MIRROR_KEPT).await, 512.0);
-    }
-
     /// 改写这一步的两种结局各自成格：改写买到了新文本、改写什么都没改。
     /// 「循环从没走到改写」与「每次改写都重写了文本」不能读成同一件事。
     #[tokio::test]
@@ -2397,101 +2020,6 @@ mod tests {
             0.0,
             "a saving for one reason must not be counted as a saving for another"
         );
-    }
-
-    /// Every cell of the moderator's face is published, and each counts its own
-    /// outcome. The `not_asked_disabled` cell is the reason the others are
-    /// readable: without it, "the moderator was never configured" and "the
-    /// moderator decided Continue every round" are the same absence.
-    #[tokio::test]
-    async fn every_moderator_cell_is_published_and_counted_apart() {
-        let obs = CollaborationObservable::new();
-        let cell = |metrics: &[RawMetric], outcome: &str| {
-            metrics
-                .iter()
-                .find(|m| {
-                    m.name == "pge_moderator_consulted_total"
-                        && m.labels.get(crate::LABEL_OUTCOME).map(String::as_str) == Some(outcome)
-                })
-                .map(|m| m.value)
-                .unwrap_or_else(|| {
-                    panic!("pge_moderator_consulted_total{{outcome=\"{outcome}\"}} must be published, at 0 when nothing was recorded")
-                })
-        };
-
-        let metrics = obs.collect_metrics("D8").await.unwrap();
-        for outcome in MODERATOR_OUTCOMES {
-            assert_eq!(
-                cell(&metrics, outcome),
-                0.0,
-                "{outcome} must be published even with nothing recorded into it"
-            );
-        }
-
-        obs.record_moderator_consulted(MODERATOR_CONTINUE);
-        obs.record_moderator_consulted(MODERATOR_CONTINUE);
-        obs.record_moderator_consulted(MODERATOR_ACCEPT_PARTIAL);
-
-        let metrics = obs.collect_metrics("D8").await.unwrap();
-        assert_eq!(cell(&metrics, MODERATOR_CONTINUE), 2.0);
-        assert_eq!(cell(&metrics, MODERATOR_ACCEPT_PARTIAL), 1.0);
-        assert_eq!(
-            cell(&metrics, MODERATOR_NOT_ASKED_DISABLED),
-            0.0,
-            "a round that was moderated must not be counted as one that had no moderator"
-        );
-        assert_eq!(cell(&metrics, MODERATOR_CHANGE_STRATEGY), 0.0);
-        assert_eq!(cell(&metrics, MODERATOR_ESCALATE), 0.0);
-    }
-
-    /// Every cell of the consensus floor is published, and the three that are
-    /// not "met" stay apart: a floor that refuses a low score, a floor that had
-    /// no score to read, and a round that never reached a judgement are three
-    /// different facts about the debate, and folding them into one cell would
-    /// let a broken threshold look like a debate that ended early.
-    #[tokio::test]
-    async fn every_consensus_floor_cell_is_published_and_counted_apart() {
-        let obs = CollaborationObservable::new();
-        let cell = |metrics: &[RawMetric], outcome: &str| {
-            metrics
-                .iter()
-                .find(|m| {
-                    m.name == "pge_consensus_floor_total"
-                        && m.labels.get(crate::LABEL_OUTCOME).map(String::as_str) == Some(outcome)
-                })
-                .map(|m| m.value)
-                .unwrap_or_else(|| {
-                    panic!("pge_consensus_floor_total{{outcome=\"{outcome}\"}} must be published, at 0 when nothing was recorded")
-                })
-        };
-
-        let metrics = obs.collect_metrics("D8").await.unwrap();
-        for outcome in CONSENSUS_FLOOR_OUTCOMES {
-            assert_eq!(
-                cell(&metrics, outcome),
-                0.0,
-                "{outcome} must be published even with nothing recorded into it"
-            );
-        }
-
-        obs.record_consensus_floor(CONSENSUS_FLOOR_MET);
-        obs.record_consensus_floor(CONSENSUS_FLOOR_MET);
-        obs.record_consensus_floor(CONSENSUS_FLOOR_SCORE_ABSENT);
-
-        let metrics = obs.collect_metrics("D8").await.unwrap();
-        assert_eq!(cell(&metrics, CONSENSUS_FLOOR_MET), 2.0);
-        assert_eq!(
-            cell(&metrics, CONSENSUS_FLOOR_SCORE_ABSENT),
-            1.0,
-            "a Pass with no score is not a Pass below the floor"
-        );
-        assert_eq!(
-            cell(&metrics, CONSENSUS_FLOOR_NOT_MET),
-            0.0,
-            "nothing was recorded below the floor, so that cell must stay flat"
-        );
-        assert_eq!(cell(&metrics, CONSENSUS_FLOOR_NOT_A_PASS), 0.0);
-        assert_eq!(cell(&metrics, CONSENSUS_FLOOR_NOT_JUDGED), 0.0);
     }
 
     /// Every `tier="x"` and `tier=~"x|y"` value in a promql expression.

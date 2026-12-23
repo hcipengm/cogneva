@@ -25,6 +25,7 @@ pub enum CompletionAnswer {
 pub struct EvaluatorActor {
     agent: Arc<dyn Agent>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
+    self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
     context_builder: Option<Arc<dyn cog_core::TaskContextBuilder>>,
@@ -35,6 +36,7 @@ impl EvaluatorActor {
         Self {
             agent,
             knowledge: None,
+            self_review: None,
             output_schema: None,
             prompt_skill: None,
             context_builder: None,
@@ -43,6 +45,12 @@ impl EvaluatorActor {
 
     pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeBackend>) -> Self {
         self.knowledge = Some(knowledge);
+        self
+    }
+
+    /// Enable the unified self-review gate for this actor.
+    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
+        self.self_review = Some(config);
         self
     }
 
@@ -65,6 +73,42 @@ impl EvaluatorActor {
     pub fn with_context_builder(mut self, builder: Arc<dyn cog_core::TaskContextBuilder>) -> Self {
         self.context_builder = Some(builder);
         self
+    }
+
+    /// Run this actor's structured answer through the one unified self-review
+    /// funnel when the ablation switch enabled it. Returns the revised answer
+    /// when a review exists and parses; otherwise the original answer.
+    async fn reviewed_answer(
+        &self,
+        task: &Task,
+        answer: serde_json::Value,
+        declared: &[&str],
+    ) -> serde_json::Value {
+        let output_str = serde_json::to_string_pretty(&answer).unwrap_or_default();
+        let basis = crate::actors::review_basis(
+            task,
+            crate::actors::ReviewFacts {
+                upstream_failed: crate::squad::pge::types::answer_names_its_own_cause(&answer)
+                    .is_some(),
+                ..Default::default()
+            },
+            declared,
+        );
+        if let Some(revised) = crate::actors::maybe_self_review(
+            self.agent.as_ref(),
+            &self.self_review,
+            &output_str,
+            cog_core::roles::EVALUATOR,
+            basis,
+            &task.id,
+        )
+        .await
+        {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
+                return value;
+            }
+        }
+        answer
     }
 
     /// Run the Evaluator phase: assess plan and generation quality.
@@ -199,6 +243,7 @@ impl EvaluatorActor {
                     .collect();
             }
         };
+        let answer = self.reviewed_answer(&task, answer, &[]).await;
         let given: Vec<CriterionVerdict> = answer
             .get("verdicts")
             .and_then(|v| v.as_array())
@@ -307,8 +352,15 @@ impl EvaluatorActor {
         // 判者自己报的失败（预算花光、上游不可达）不是对作品的判词：原样交回去，
         // 让上层按终止性原因收口，而不是照常买修复与重试。
         if let Some(cause) = crate::squad::pge::types::answer_names_its_own_cause(&answer) {
+            crate::actors::note_self_review_settled_without_a_call(
+                cog_core::roles::EVALUATOR,
+                crate::observable::SELF_REVIEW_DECIDED_BY_UPSTREAM_UNAVAILABLE,
+                Some(task.id.as_str()),
+            )
+            .await;
             return Some(CompletionAnswer::Unanswered(cause));
         }
+        let answer = self.reviewed_answer(&task, answer, &[]).await;
         let given: Vec<CriterionVerdict> = answer
             .get("verdicts")
             .and_then(|v| v.as_array())
@@ -490,6 +542,12 @@ impl EvaluatorActor {
             crate::observable::global_observable().record_self_evolution_verdict(cause);
             crate::observable::global_observable()
                 .record_self_evolution_verdict_score(cause, output.score);
+            crate::actors::note_self_review_settled_without_a_call(
+                cog_core::roles::EVALUATOR,
+                crate::observable::SELF_REVIEW_DECIDED_BY_SELF_EVOLUTION,
+                Some(task.id.as_str()),
+            )
+            .await;
             return output;
         }
 
@@ -548,7 +606,7 @@ impl EvaluatorActor {
         }
         let input = crate::actors::actor_input(&task_without_principles, contract, ctx);
 
-        let output = match self.agent.prompt_for_task(&task.id, input).await {
+        let mut output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
                 let effective_schema = self.output_schema.as_ref().or_else(|| {
                     self.prompt_skill
@@ -582,6 +640,29 @@ impl EvaluatorActor {
                 }
             }
         };
+        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
+        let review_basis = crate::actors::review_basis(
+            task,
+            crate::actors::ReviewFacts {
+                upstream_failed: output.is_terminal_env_failure(),
+                ..Default::default()
+            },
+            criteria,
+        );
+        if let Some(revised) = crate::actors::maybe_self_review(
+            self.agent.as_ref(),
+            &self.self_review,
+            &output_str,
+            cog_core::roles::EVALUATOR,
+            review_basis,
+            &task.id,
+        )
+        .await
+        {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
+                output = crate::squad::pge::parse_evaluation_result(&value);
+            }
+        }
         output
     }
 

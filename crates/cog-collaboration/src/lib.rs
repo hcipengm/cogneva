@@ -82,7 +82,9 @@ pub const LABEL_AGENT_ID: &str = "agent_id";
 pub const LABEL_DIMENSION: &str = "dimension";
 
 pub use collaboration_executor::{declared_team, CollaborationExecutor, INPUT_TEAM};
-pub use config::{BoundaryConfig, PgeSettings, RalphSettings, DEFAULT_LOCAL_REPAIR_MAX};
+pub use config::{
+    BoundaryConfig, PgeSettings, RalphSettings, SelfReviewSettings, DEFAULT_LOCAL_REPAIR_MAX,
+};
 pub use hierarchy::{
     AgentIdent, BroadcastRouter, HierarchicalCommunication, HierarchicalMessage, RoutingStrategy,
     SquadId, TopicName,
@@ -91,10 +93,9 @@ pub use ipc::{FileSystemIpc, IpcChannel, IpcMessage};
 pub use observable::{ChangeYieldOutcome, CollaborationObservable};
 pub use profile::{PgeMode, RouteDecision, RouteStage};
 pub use squad::pge::{
-    parse_evaluation_result, parse_generator_output, parse_planner_output, Artifact, ContextBoard,
-    Criterion, EvaluationResult, GeneratorOutput, InMemoryContextBoard, KeyValueContextBoard,
-    PgePipeline, PgePipelineAttempt, PgePipelineConfig, PgePipelineResult, PlannerOutput, TaskSpec,
-    Verdict,
+    parse_evaluation_result, parse_generator_output, parse_planner_output, Artifact, Criterion,
+    EvaluationResult, GeneratorOutput, PgePipeline, PgePipelineAttempt, PgePipelineConfig,
+    PgePipelineResult, PlannerOutput, TaskSpec, Verdict,
 };
 pub use squad::ralph::{
     FailureAnalysis, RalphIteration, RalphLoop, RalphLoopConfig, RalphVerdict, ResetStrategy,

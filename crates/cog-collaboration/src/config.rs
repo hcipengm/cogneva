@@ -32,6 +32,67 @@ fn load_section_from<T: serde::de::DeserializeOwned + Default>(
     }
 }
 
+/// Self-review quality gate configuration for PGE actors.
+///
+/// The switch is the ablation knob: `enabled=false` (the default) skips every
+/// self-review call so a deployment can compare outcomes with it on and off.
+/// When enabled, planner, generator and evaluator outputs go through the one
+/// [`cog_core::SelfReviewConfig`] loop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelfReviewSettings {
+    /// Ablation switch. Default off: existing deployments keep their behaviour
+    /// until the experiment turns it on.
+    pub enabled: bool,
+    pub quality_threshold: f32,
+    /// Whether a verdict below the threshold buys a rewrite of the output.
+    /// `false` keeps the critique and the comparison and drops the rewrite:
+    /// the gap list goes back with the actor's own output, and the actor's
+    /// normal retry path is what produces the next attempt.
+    pub revise: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec: Option<String>,
+    pub best_practices: Vec<String>,
+}
+
+impl Default for SelfReviewSettings {
+    fn default() -> Self {
+        // 这两条判据在 `cog_core::types::self_review::SelfReviewConfig` 里有唯一
+        // 一份声明（生产装配从交付配置读的就是那一份）。
+        let core = cog_core::types::self_review::SelfReviewConfig::default();
+        Self {
+            enabled: false,
+            quality_threshold: core.quality_threshold,
+            revise: true,
+            spec: None,
+            best_practices: Vec::new(),
+        }
+    }
+}
+
+impl SelfReviewSettings {
+    pub fn load() -> SFResult<Self> {
+        load_section("/self_review")
+    }
+
+    pub fn load_from(path: &Path) -> SFResult<Self> {
+        load_section_from(path, "/self_review")
+    }
+
+    /// Convert to the runtime [`cog_core::SelfReviewConfig`] when enabled.
+    pub fn to_config(&self) -> Option<cog_core::SelfReviewConfig> {
+        if !self.enabled {
+            return None;
+        }
+        Some(cog_core::SelfReviewConfig {
+            quality_threshold: self.quality_threshold,
+            revise: self.revise,
+            spec: self.spec.clone(),
+            best_practices: self.best_practices.clone(),
+        })
+    }
+}
+
 /// PGE pipeline configuration: optional JSON Schemas constraining actor
 /// outputs, plus the local-repair budget.
 ///
@@ -272,6 +333,7 @@ mod tests {
             Section::of::<BoundaryConfig>("/boundary"),
             Section::of::<PgeSettings>("/pge"),
             Section::of::<RalphSettings>("/ralph"),
+            Section::of::<SelfReviewSettings>("/self_review"),
         ]
     }
 
@@ -524,6 +586,55 @@ mod tests {
         assert_eq!(r.stagnation_window, crate::stagnation::window_rounds());
         // 预算已经不存在：配置文件里再写 `ralph.max_iterations` 也不该有字段接它，
         // 那一条由「每个配置键都被一份交付文档点名」那一族门负责。
+    }
+
+    /// 自检的消融开关：缺省关闭，只有配置把它打开时才产出 SelfReviewConfig；
+    /// revise 这类旋钮要原样传进 SelfReviewLoop 读的那份配置。
+    #[test]
+    fn the_self_review_switch_defaults_off_and_carries_the_loop_config_when_on() {
+        let missing = Path::new("/nonexistent/cogneva.json");
+        let default = SelfReviewSettings::load_from(missing).unwrap();
+        assert!(!default.enabled, "消融开关默认必须是关的");
+        assert!(default.to_config().is_none(), "关闭时不得买任何自检调用");
+
+        let dir =
+            std::env::temp_dir().join(format!("cog-collab-self-review-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cogneva.json");
+        std::fs::write(
+            &path,
+            r#"{"self_review": {"enabled": true, "revise": false}}"#,
+        )
+        .unwrap();
+        let on = SelfReviewSettings::load_from(&path).unwrap();
+        assert!(on.enabled);
+        let cfg = on.to_config().expect("打开时应当产出循环配置");
+        assert!(!cfg.revise, "只判不写的旋钮要传进统一自检循环");
+
+        std::fs::write(&path, r#"{"self_review": {"enabled": false}}"#).unwrap();
+        assert!(
+            SelfReviewSettings::load_from(&path)
+                .unwrap()
+                .to_config()
+                .is_none(),
+            "默认关闭的部署即使整段都在也不得调用自检"
+        );
+        cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
+    }
+
+    /// 交付的配置文件里这个消融开关必须是关的：开关随时能打开做实验，
+    /// 但默认部署不能悄悄开始买自检调用。
+    #[test]
+    fn the_shipped_config_ships_the_self_review_switch_off() {
+        let path = repo_root().join("config/cogneva.json");
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let doc: serde_json::Value = serde_json::from_str(&text).expect("valid config json");
+        assert_eq!(
+            doc.get("self_review").and_then(|v| v.get("enabled")),
+            Some(&serde_json::json!(false)),
+            "交付配置里的 self_review.enabled 必须存在且为 false"
+        );
     }
 
     #[test]

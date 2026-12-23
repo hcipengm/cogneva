@@ -1,6 +1,6 @@
 //! Single execution graph labels and routing decision vocabulary.
 
-/// Mode the PGE selector dispatches to
+/// Mode the single PGE graph runs as
 ///
 /// One name per mode, in [`Self::as_str`]. The serde impls below go through it
 /// rather than through the variant names, which spelled something else again

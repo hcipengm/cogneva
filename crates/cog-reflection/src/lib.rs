@@ -1,12 +1,12 @@
 //! `cog-reflection` — Cross-session learning and self-improvement for Cogneva.
 //! This crate provides the **asynchronous, cumulative, knowledge-oriented**
 //! reflection layer that complements the existing *synchronous, single-run,
-//! output-quality* reflection in `cog-agent` (`SelfReviewLoop`).
+
 //! ## Architecture
 //! ```text
 //! detector ──→ recorder ──→ matcher ──→ promoter
 //!    ↑                                     │
-//!    │  (SelfReview / AgentEvent / conversation)
+//!    │  (AgentEvent / conversation / outcome)
 //!    └─────────────────────────────────────┘
 //!                          (feedback loop to SkillRegistry / AgentConfig)
 //! ```
@@ -60,7 +60,6 @@ pub mod command_absences;
 pub mod config_reachability;
 pub use command_absences::{serves_two_absences, TwoAbsences};
 pub mod config;
-pub mod crew;
 pub mod criteria_face;
 mod deployment_image;
 pub mod detector;
