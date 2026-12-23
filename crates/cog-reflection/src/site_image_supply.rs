@@ -237,6 +237,9 @@ pub fn builder_site_for(nodes: &Value, site_label: &str, writer_site: &str) -> O
         if !ready {
             continue;
         }
+        if node.pointer("/spec/unschedulable").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         let Some(site) = node
             .pointer("/metadata/labels")
             .and_then(|labels| labels.get(site_label))
@@ -304,8 +307,9 @@ pub fn site_build_resources(
             .into_iter()
             .flatten()
         {
-            if limit.get("type").and_then(Value::as_str) != Some("Container") {
-                continue;
+            match limit.get("type").and_then(Value::as_str) {
+                Some("Container") | Some("Pod") => {}
+                _ => continue,
             }
             if let Some(max) = limit
                 .pointer("/max/cpu")
@@ -430,6 +434,7 @@ fi
 
 site_budget_wrapper=__SITE_BUDGET_WRAPPER__
 build_unfit_code=__UNFIT_EXIT_CODE__
+budget_attempt_file=__CARGO_BUDGET_ATTEMPT_FILE__
 local_registry="${LOCAL_REGISTRY_HOST%/}"
 # The k3s bundled ctr is a static Go binary and its own resolver failed on the
 # site-registry Service FQDN inside site jobs even while libc/curl resolved it;
@@ -526,9 +531,11 @@ buildah --root "$root" --runroot "$runroot" rmi --prune >/dev/null 2>&1 || true
 # the shared buildah store). Push that local image to the site registry.
 if [ -n "$ctr_kind" ]; then
     local_alias="$(printf '%s' "$local_registry" | sed 's/^localhost:/127.0.0.1:/')"
-    for ref_host in "$local_registry" "$local_alias"; do
-        ctr_ref="$ref_host/cogneva:$TAG"
-        ctr_run images ls -q 2>/dev/null | grep -Fxq "$ctr_ref" || continue
+    # Check the declared local registry names and any other local reference
+    # already carrying this revision's tag: the image may have been loaded
+    # under the writer or another site's registry name.
+    for ctr_ref in "$local_registry/cogneva:$TAG" "$local_alias/cogneva:$TAG" \
+        $(ctr_run images ls -q 2>/dev/null | grep -E "/cogneva:$TAG$" || true); do
         inspect="$(ctr_run images inspect --content "$ctr_ref" 2>/dev/null || true)"
         ctr_rev="$(printf '%s' "$inspect" | python3 -c 'import sys,json
 try:
@@ -551,15 +558,22 @@ if isinstance(d, dict):
         fi
     done
 fi
-if buildah --root "$root" --runroot "$runroot" images --format '{{.Name}}:{{.Tag}}' 2>/dev/null | grep -Fxq "$push_image"; then
-    rev="$(image_revision "$push_image")"
-    if [ "$rev" = "$REV" ]; then
+# Any local tag carrying this revision counts, not only this site's push name:
+# the shared buildah store on a builder node already holds the image another
+# site's job built, and finding it here avoids paying for a second source build.
+for local_ref in $(buildah --root "$root" --runroot "$runroot" images --format '{{.Name}}:{{.Tag}}' 2>/dev/null | grep -E ":$TAG$" || true); do
+    rev="$(image_revision "$local_ref")"
+    if [ "$rev" != "$REV" ]; then
+        continue
+    fi
+    if [ "$local_ref" = "$push_image" ] \
+        || buildah --root "$root" --runroot "$runroot" tag "$local_ref" "$push_image"; then
         if buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
             record_result local 1 0 0 0 "source=buildah"
             exit 0
         fi
     fi
-fi
+done
 
 # 2. same-site LAN: the site registry already holds this revision locally.
 manifest_accept="application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json"
@@ -631,20 +645,34 @@ for remote in $SOURCE_REMOTES; do
     rm -rf /work/worktree
     mkdir -p /work/worktree
     if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
-        wrapper_status=0
-        (cd /work/worktree && sh -c "$site_budget_wrapper") || wrapper_status=$?
-        if [ "$wrapper_status" -eq 0 ]; then
-            built_rev="$(image_revision "$push_image")"
-            if [ "$built_rev" != "$REV" ]; then
-                echo "site-image-supply source build produced revision ${built_rev:-<empty>} instead of $REV" >&2
+        remote_unfit=0
+        while :; do
+            wrapper_status=0
+            (cd /work/worktree && sh -c "$site_budget_wrapper") || wrapper_status=$?
+            if [ "$wrapper_status" -eq 0 ]; then
+                built_rev="$(image_revision "$push_image")"
+                if [ "$built_rev" != "$REV" ]; then
+                    echo "site-image-supply source build produced revision ${built_rev:-<empty>} instead of $REV" >&2
+                    break
+                fi
+                if buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
+                    record_result source-build 0 0 1 0 "remote=$remote"
+                    exit 0
+                fi
+                break
+            fi
+            if [ "$wrapper_status" -eq "$build_unfit_code" ] || [ "$wrapper_status" -gt 128 ]; then
+                echo "site-image-supply: source build unavailable (status=$wrapper_status) on remote=$remote" >&2
+                remote_unfit=1
+                break
+            fi
+            if [ -f "$budget_attempt_file" ]; then
+                echo "site-image-supply: build OOM-killed at the current width; retrying at the lowered measured budget" >&2
                 continue
             fi
-            if buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
-                record_result source-build 0 0 1 0 "remote=$remote"
-                exit 0
-            fi
-        elif [ "$wrapper_status" -eq "$build_unfit_code" ] || [ "$wrapper_status" -gt 128 ]; then
-            echo "site-image-supply: source build unavailable (status=$wrapper_status) on remote=$remote" >&2
+            break
+        done
+        if [ "$remote_unfit" = "1" ]; then
             break
         fi
     fi
@@ -678,6 +706,14 @@ exit 1
     .replace(
         "__UNFIT_EXIT_CODE__",
         &cog_core::build_budget::UNFIT_EXIT_CODE.to_string(),
+    )
+    .replace(
+        "__CARGO_BUDGET_ATTEMPT_FILE__",
+        &format!(
+            "{}/{}",
+            cog_core::build_budget::CONTAINER_STATE_DIR,
+            cog_core::build_budget::ATTEMPT_FILE
+        ),
     )
 }
 
