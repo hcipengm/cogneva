@@ -201,6 +201,27 @@ struct PreviousAttempt<'a> {
     context_board: Option<&'a serde_json::Value>,
 }
 
+/// Put the triage event id on the sub-task the triage decision names, so the
+/// task definition written from that sub-task cites the triage fact (which
+/// itself cites the arrival). A decision naming no sub-task leaves the list as
+/// it was rather than guessing which task it meant.
+fn attach_triage_id_to_subtask(result: &mut serde_json::Value, task_id: &str, triage_id: &str) {
+    if task_id.trim().is_empty() || triage_id.trim().is_empty() {
+        return;
+    }
+    let Some(sub_tasks) = result.get_mut("sub_tasks").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for sub_task in sub_tasks {
+        if sub_task.get("id").and_then(|v| v.as_str()) == Some(task_id) {
+            if !sub_task.get("input").is_some_and(|v| v.is_object()) {
+                sub_task["input"] = serde_json::json!({});
+            }
+            sub_task["input"]["intent_id"] = serde_json::json!(triage_id);
+        }
+    }
+}
+
 /// 从 planner 的同一次回答里取出每条意图的分诊结论：
 /// `(event_id, decision, reason, task_id, delivers)`。判成 talk 时不挂任务。
 pub(crate) fn intent_decisions(
@@ -292,7 +313,7 @@ impl PlannerActor {
         self
     }
 
-    async fn record_intent_decisions(&self, result: &serde_json::Value, task: &Task) {
+    async fn record_intent_decisions(&self, result: &mut serde_json::Value, task: &Task) {
         let Some(writer) = self
             .intent_writer
             .as_ref()
@@ -300,8 +321,10 @@ impl PlannerActor {
         else {
             return;
         };
-        for (event_id, decision, reason, task_id, delivers) in intent_decisions(result, &task.id) {
-            for event in cog_core::intent_triaged_events_with_delivers(
+        let decisions = intent_decisions(result, &task.id);
+        for (event_id, decision, reason, task_id, delivers) in decisions {
+            let mut triage_id = None;
+            for mut event in cog_core::intent_triaged_events_with_delivers(
                 std::slice::from_ref(&event_id),
                 &decision,
                 &reason,
@@ -310,9 +333,23 @@ impl PlannerActor {
                 cog_core::roles::PLANNER,
                 chrono::Utc::now(),
             ) {
-                if let Err(e) = writer.append(event).await {
-                    tracing::warn!(event_id, error = %e, "planner triage fact did not land");
-                    break;
+                let id = writer.next_event_id();
+                event.event_id = Some(id.clone());
+                match writer.append(event).await {
+                    Ok(()) => {
+                        if triage_id.is_none() {
+                            triage_id = Some(id);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(event_id, error = %e, "planner triage fact did not land");
+                        break;
+                    }
+                }
+            }
+            if decision == "task" {
+                if let Some(triage_id) = triage_id.as_deref() {
+                    attach_triage_id_to_subtask(result, &task_id, triage_id);
                 }
             }
         }
@@ -665,8 +702,8 @@ impl PlannerActor {
         let input = crate::actors::actor_input(task, contract, ctx);
 
         let output = match self.agent.prompt_for_task(&task.id, input).await {
-            Ok(result) => {
-                self.record_intent_decisions(&result, task).await;
+            Ok(mut result) => {
+                self.record_intent_decisions(&mut result, task).await;
                 // 校验 schema：算子显式配置优先，否则用 skill 声明的 schema（均仅告警）。
                 let effective_schema = self.output_schema.as_ref().or_else(|| {
                     self.prompt_skill
@@ -741,6 +778,19 @@ mod tests {
                 )
             ]
         );
+    }
+
+    #[test]
+    fn a_triage_decision_names_the_subtask_that_cites_its_event() {
+        let mut result = serde_json::json!({
+            "sub_tasks": [
+                {"id": "t1", "input": {}},
+                {"id": "t2", "input": {}}
+            ]
+        });
+        attach_triage_id_to_subtask(&mut result, "t2", "01TRIAGE");
+        assert_eq!(result["sub_tasks"][0]["input"].get("intent_id"), None);
+        assert_eq!(result["sub_tasks"][1]["input"]["intent_id"], "01TRIAGE");
     }
 
     #[test]

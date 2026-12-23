@@ -1028,7 +1028,7 @@ impl ReflectionEngine {
         let arrival = if let Some(events) = self.events.get() {
             cog_core::record_arrival(
                 Some(events),
-                cog_core::IntentRow::new("reflection", "reflection", "", &goal, None),
+                cog_core::IntentRow::new("change_rework", "reflection", "", &goal, None),
             )
             .await
         } else {

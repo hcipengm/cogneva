@@ -1886,7 +1886,7 @@ async fn tick(
             config.failure_window_secs,
             sample_ids.join(", ")
         );
-        let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+        let arrival = record_arrival(intent_writer, "self_signal", &goal).await;
         let outcome = submit_intent(
             orch,
             format!("self-signal-failure-{hash}"),
@@ -1924,7 +1924,7 @@ async fn tick(
                  tasks pending/scheduled (DLQ: {dlq}). Determine why tasks are not \
                  draining and fix the bottleneck."
             );
-            let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+            let arrival = record_arrival(intent_writer, "self_signal", &goal).await;
             let outcome = submit_intent(
                 orch,
                 "self-signal-backlog".to_string(),
@@ -1963,7 +1963,7 @@ async fn tick(
                         description."
                 .to_string();
             let period = now.format("%Y%m%d").to_string();
-            let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+            let arrival = record_arrival(intent_writer, "self_audit", &goal).await;
             let outcome = submit_intent(
                 orch,
                 key.clone(),
@@ -2103,7 +2103,7 @@ async fn tick(
                             continue;
                         }
                         let (goal, detail) = taste_intent(intent);
-                        let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+                        let arrival = record_arrival(intent_writer, "taste", &goal).await;
                         let outcome = submit_intent(
                             orch,
                             task_id.clone(),
@@ -2172,6 +2172,7 @@ async fn tick(
                     let key = intent_triage_key(&batch);
                     let task_id = intent_triage_task_id(&batch);
                     let (goal, detail) = intent_triage(&batch);
+                    let first_arrival = batch.first().map(|first| first.event_id.clone());
                     let outcome = submit_intent(
                         orch,
                         task_id.clone(),
@@ -2179,8 +2180,8 @@ async fn tick(
                         goal,
                         detail,
                         true,
-                        None,
-                        None,
+                        first_arrival.as_deref(),
+                        intent_writer,
                     )
                     .await;
                     // Marked on every outcome that reached the task layer,
@@ -2287,7 +2288,7 @@ async fn take_alerts_in(
         *dirty = true;
         let (goal, detail) = alert_intent(alert, config.alert_label_max_chars);
         // 到达先落事实，再派活：这条告警是这一行活的来处。
-        let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+        let arrival = record_arrival(intent_writer, "self_signal", &goal).await;
         let outcome = submit_intent(
             orch,
             alert_task_id(&alert.dedup_key),

@@ -1,15 +1,20 @@
-//! `cogneva intent say`: an out-of-process arrival through the same entry fact.
+//! `cogneva intent say` and `cogneva intent file-task`: out-of-process entry
+//! adapters over the same arrival and triage facts.
 //!
 //! Every external adapter — host launchers for Claude Code / Codex / Kimi Code,
-//! scripts and people — calls this command with its own source name; the command
-//! writes one `intent_received` fact and nothing else. Triage happens downstream
-//! from the stream, never here.
+//! scripts and people — calls `say` with its own source name; the command writes
+//! one `intent_received` fact and nothing else. Structured producers whose
+//! classification is already deterministic (document declarations, debt rows)
+//! call `file-task`, which writes arrival, triage and the task definition under
+//! the same external identity.
 
 use cog_core::{EventStore, IntentRow};
 
 fn usage() -> &'static str {
     "usage: cogneva intent say --text <words> [--source <name>] [--said-by <who>] \
-     [--addressed-to <who>] [--parent <event-id>] [--session <id>] [--external-id <id>]"
+     [--addressed-to <who>] [--parent <event-id>] [--session <id>] [--external-id <id>]\n\
+     usage: cogneva intent file-task --source <name> --external-id <id> --text <words> \
+     --task-file <path> [--workspace <id>] [--actor <who>]"
 }
 
 fn parse_flag(args: &[String], name: &str) -> Result<Option<String>, String> {
@@ -22,13 +27,18 @@ fn parse_flag(args: &[String], name: &str) -> Result<Option<String>, String> {
     Ok(Some(value.clone()))
 }
 
-/// `cogneva intent <subcommand>`: today only `say`.
+/// `cogneva intent <subcommand>`: `say` for a plain arrival, `file-task` for a
+/// structured arrival with deterministic triage and a task row.
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(2).collect();
-    if args.first().map(String::as_str) != Some("say") {
-        return Err(usage().into());
+    match args.first().map(String::as_str) {
+        Some("say") => run_say(&args[1..]).await,
+        Some("file-task") => run_file_task(&args[1..]).await,
+        _ => Err(usage().into()),
     }
-    let rest = &args[1..];
+}
+
+async fn run_say(rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let text = parse_flag(rest, "--text")?
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty())
@@ -71,5 +81,82 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .append(cog_core::intent_received_event(&row, &event_id))
         .await?;
     println!("{event_id}");
+    Ok(())
+}
+
+async fn run_file_task(rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use cog_core::EventStore as _;
+    let source = parse_flag(rest, "--source")?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{} (--source is required)", usage()))?;
+    let external_id = parse_flag(rest, "--external-id")?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{} (--external-id is required)", usage()))?;
+    let text = parse_flag(rest, "--text")?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{} (--text is required)", usage()))?;
+    let task_file = parse_flag(rest, "--task-file")?
+        .ok_or_else(|| format!("{} (--task-file is required)", usage()))?;
+    let actor = parse_flag(rest, "--actor")?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "intent-cli".to_string());
+    let workspace = parse_flag(rest, "--workspace")?
+        .or_else(|| std::env::var(cog_core::env::WORKSPACE_ID).ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let raw = std::fs::read_to_string(&task_file)?;
+    let task: cog_core::Task = serde_json::from_str(&raw)
+        .map_err(|e| format!("{task_file}: task JSON does not parse: {e}"))?;
+    if task.id.trim().is_empty() {
+        return Err("task-file carries a task with an empty id".into());
+    }
+    let url = std::env::var(cog_core::env::DATABASE_URL).map_err(|_| {
+        format!(
+            "{} is not set: no intent stream to write to",
+            cog_core::env::DATABASE_URL
+        )
+    })?;
+    let pool = sqlx::PgPool::connect(&url).await?;
+    let store = std::sync::Arc::new(cog_storage::postgres::event_log::EventLogStore::new(
+        pool.clone(),
+        "intent-cli",
+    ));
+    if let Some(existing) = store
+        .event_id_for_idempotency(&format!("{source}:{external_id}"))
+        .await?
+    {
+        println!(
+            "{}",
+            serde_json::json!({"duplicate": true, "arrival_id": existing})
+        );
+        return Ok(());
+    }
+    let backend = cog_storage::PostgresStateBackend::new(pool);
+    let events: std::sync::Arc<dyn cog_core::EventStore> = store;
+    let outcome = crate::structured_intents::file_structured_entry_to_backend(
+        &events,
+        &backend,
+        &workspace,
+        &source,
+        &actor,
+        &external_id,
+        &text,
+        task,
+        "structured entry triaged as a task",
+    )
+    .await?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "duplicate": outcome.duplicate,
+            "arrival_id": outcome.arrival_id,
+            "task_ids": outcome.task_ids,
+        })
+    );
     Ok(())
 }

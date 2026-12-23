@@ -151,8 +151,18 @@ fn request_half(task: &cog_core::Task) -> serde_json::Value {
 /// cacheable prefix at all.
 pub(crate) fn with_contract(
     mut document: serde_json::Value,
-    contract: serde_json::Value,
+    mut contract: serde_json::Value,
 ) -> serde_json::Value {
+    if let Some(map) = contract.as_object_mut() {
+        map.insert(
+            "contract_version".to_string(),
+            serde_json::json!(cog_core::contract::prompt::L0_CONTRACT_VERSION),
+        );
+    }
+    tracing::debug!(
+        contract_version = cog_core::contract::prompt::L0_CONTRACT_VERSION,
+        "actor stable contract version"
+    );
     if let Some(fields) = document.as_object_mut() {
         fields.insert(
             cog_core::contract::prompt::PROMPT_CONTRACT_KEY.to_string(),

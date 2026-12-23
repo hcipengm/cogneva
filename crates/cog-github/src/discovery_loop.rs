@@ -22,7 +22,9 @@ use crate::conversation::{ConversationState, IssueConversation};
 use crate::discovery::IssueDiscovery;
 use crate::error::{CogGitHubError, Result};
 use crate::outcome_recorder::OutcomeRecorder;
-use crate::provider::{CiFailureEvent, CiRunSummary, CodePlatformProvider, PlatformIssue};
+use crate::provider::{
+    CiFailureEvent, CiRunSummary, CodePlatformProvider, PlatformComment, PlatformIssue,
+};
 use crate::triage::{IssueTriage, TriageDecision};
 
 /// 发现循环在共用库上争的那行租约。按工作命名而不是按循环命名：两个平台轮询是同一
@@ -349,6 +351,9 @@ pub struct GitHubDiscoveryLoop {
     /// Intent guard keys whose first discovery already wrote an arrival and a
     /// `talk` triage fact (skip / clarify / escalate / forbidden label).
     talked: std::collections::HashSet<String>,
+    /// External comment identities whose arrival fact was already recorded, so
+    /// repeated polls do not write the same comment twice.
+    seen_comments: std::collections::HashSet<String>,
     /// Intent guard keys with a bot clarification question already posted and
     /// no substantive user reply seen yet. In-memory guard so concurrent
     /// triggers (webhook + polling, or the bot's own comment event arriving
@@ -433,6 +438,8 @@ struct DiscoveryGuardState {
     submitted: std::collections::HashSet<String>,
     #[serde(default)]
     talked: std::collections::HashSet<String>,
+    #[serde(default)]
+    seen_comments: std::collections::HashSet<String>,
     #[serde(default)]
     awaiting_clarification: std::collections::HashSet<String>,
     #[serde(default)]
@@ -746,6 +753,7 @@ impl GitHubDiscoveryLoop {
             recorder: OutcomeRecorder::new(),
             submitted: std::collections::HashSet::new(),
             talked: std::collections::HashSet::new(),
+            seen_comments: std::collections::HashSet::new(),
             ci_submitted: std::collections::HashSet::new(),
             awaiting_clarification: std::collections::HashSet::new(),
             ci_seen: None,
@@ -809,7 +817,12 @@ impl GitHubDiscoveryLoop {
         text: &str,
         reason: String,
     ) {
-        let key = kind.key(number);
+        self.record_talk_by_key(kind.key(number), text, reason)
+            .await;
+    }
+
+    /// Record one `talk` arrival under an explicit guard key.
+    async fn record_talk_by_key(&mut self, key: String, text: &str, reason: String) {
         if self.talked.contains(&key) {
             return;
         }
@@ -845,6 +858,126 @@ impl GitHubDiscoveryLoop {
             }
         }
         self.talked.insert(key);
+    }
+
+    /// Whether a platform comment was written by this platform's own bot.
+    fn comment_is_bot(&self, comment: &PlatformComment) -> bool {
+        let bot_logins = self.config.bot_identity.own_logins();
+        if bot_logins.contains(&comment.author) {
+            return true;
+        }
+        let sig = self.config.conversation.bot_signature.trim();
+        !sig.is_empty() && comment.body.trim_end().ends_with(sig)
+    }
+
+    /// The idempotency identity of one external comment.
+    fn comment_identity(&self, kind: IntentKind, number: u64, comment: &PlatformComment) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(comment.author.as_bytes());
+        hasher.update([0]);
+        hasher.update(comment.created_at.to_rfc3339().as_bytes());
+        hasher.update([0]);
+        hasher.update(comment.body.as_bytes());
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .take(16)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!(
+            "{}:{}:{}:comment:{}",
+            self.provider.platform_kind(),
+            kind.as_str(),
+            number,
+            digest
+        )
+    }
+
+    /// Record one arrival per newly discovered human comment. Comments are
+    /// external intent entries of their own: a first discovery writes the
+    /// arrival here and its triage decision once the round decides talk/task.
+    async fn record_new_comment_arrivals(
+        &mut self,
+        kind: IntentKind,
+        number: u64,
+        comments: &[PlatformComment],
+    ) -> Vec<String> {
+        let mut arrivals = Vec::new();
+        for comment in comments {
+            if self.comment_is_bot(comment) || comment.body.trim().is_empty() {
+                continue;
+            }
+            let key = self.comment_identity(kind, number, comment);
+            if self.seen_comments.contains(&key) {
+                continue;
+            }
+            let Some(events) = self.events.as_ref() else {
+                continue;
+            };
+            if events
+                .event_id_for_idempotency(&key)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                self.seen_comments.insert(key);
+                continue;
+            }
+            let event_id = events.next_event_id();
+            let mut row = cog_core::IntentRow::new(
+                self.provider.platform_kind(),
+                comment.author.clone(),
+                "",
+                comment.body.clone(),
+                None,
+            );
+            row.idempotency_key = Some(key.clone());
+            if let Err(error) = events
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+            {
+                tracing::warn!(%key, %error, "external comment arrival did not land");
+                continue;
+            }
+            self.seen_comments.insert(key);
+            arrivals.push(event_id);
+        }
+        arrivals
+    }
+
+    /// Write the triage decision for newly discovered comment arrivals.
+    async fn record_comment_triages(
+        &self,
+        arrivals: &[String],
+        decision: &str,
+        reason: &str,
+        task_id: &str,
+    ) {
+        let Some(events) = self.events.as_ref() else {
+            return;
+        };
+        for arrival in arrivals {
+            for event in cog_core::intent_triaged_events_with_delivers(
+                std::slice::from_ref(arrival),
+                decision,
+                reason,
+                task_id,
+                if decision == "task" {
+                    cog_core::Deliverable::Change.as_str()
+                } else {
+                    ""
+                },
+                DISCOVERY_AGENT,
+                chrono::Utc::now(),
+            ) {
+                if let Err(error) = events.append(event).await {
+                    tracing::warn!(%arrival, %error, "external comment triage fact did not land");
+                    break;
+                }
+            }
+        }
     }
 
     /// 派活之后写接手：到达→任务的边只在这里记一次。
@@ -951,6 +1084,7 @@ impl GitHubDiscoveryLoop {
             Ok(state) => {
                 self.submitted.extend(state.submitted);
                 self.talked.extend(state.talked);
+                self.seen_comments.extend(state.seen_comments);
                 self.awaiting_clarification
                     .extend(state.awaiting_clarification);
                 self.ci_submitted.extend(state.ci_submitted);
@@ -995,6 +1129,7 @@ impl GitHubDiscoveryLoop {
         let state = DiscoveryGuardState {
             submitted: self.submitted.clone(),
             talked: self.talked.clone(),
+            seen_comments: self.seen_comments.clone(),
             awaiting_clarification: self.awaiting_clarification.clone(),
             ci_submitted: self.ci_submitted.clone(),
             terminal_backoff: self
@@ -1746,6 +1881,14 @@ impl GitHubDiscoveryLoop {
     /// 处理 CI 失败事件（webhook 驱动）：拉取失败 job 日志尾部并提交
     /// `platform_ci_fix` 修复任务。重复 run 或无法提交时返回 false。
     pub async fn process_ci_failure(&mut self, event: CiFailureEvent) -> Result<bool> {
+        let ci_text = format!(
+            "{} CI run {} failed in workflow \"{}\" on branch {} (commit {})",
+            self.provider.platform_kind(),
+            event.run_id,
+            event.workflow_name,
+            event.head_branch,
+            event.head_sha
+        );
         if self.ci_submitted.contains(&event.run_id) {
             tracing::debug!(
                 run_id = event.run_id,
@@ -1759,6 +1902,12 @@ impl GitHubDiscoveryLoop {
                 run_id = event.run_id,
                 "Orchestrator not available; cannot submit platform_ci_fix task"
             );
+            self.record_talk_by_key(
+                format!("ci:{}", event.run_id),
+                &ci_text,
+                "CI failure observed without an orchestrator in this process".to_string(),
+            )
+            .await;
             return Ok(false);
         };
 
@@ -1786,6 +1935,15 @@ impl GitHubDiscoveryLoop {
                     latest_run = latest.run_id,
                     "Skipping CI self-heal: a later run of the same workflow is green"
                 );
+                self.record_talk_by_key(
+                    format!("ci:{}", event.run_id),
+                    &ci_text,
+                    format!(
+                        "a later run ({}) of the same workflow on this branch is green",
+                        latest.run_id
+                    ),
+                )
+                .await;
                 self.ci_submitted.insert(event.run_id);
                 return Ok(false);
             }
@@ -1798,6 +1956,12 @@ impl GitHubDiscoveryLoop {
                     "the branch is still red on a later run; filing the fix for that one"
                 );
                 if self.ci_submitted.contains(&latest.run_id) {
+                    self.record_talk_by_key(
+                        format!("ci:{}", event.run_id),
+                        &ci_text,
+                        format!("failing run {} is already being handled", latest.run_id),
+                    )
+                    .await;
                     self.ci_submitted.insert(event.run_id);
                     return Ok(false);
                 }
@@ -1849,6 +2013,12 @@ impl GitHubDiscoveryLoop {
                 branch = %event.head_branch,
                 "Skipping CI self-heal: a repair for this workflow is still in flight"
             );
+            self.record_talk_by_key(
+                format!("ci:{}", event.run_id),
+                &ci_text,
+                "a repair for this workflow and branch is still in flight".to_string(),
+            )
+            .await;
             self.ci_submitted.insert(event.run_id);
             return Ok(false);
         }
@@ -1956,7 +2126,9 @@ impl GitHubDiscoveryLoop {
         // Rebuild conversation state from platform comments and run the shared
         // state-machine guards (stale / awaiting / already submitted). `None`
         // means this round needs no action.
-        let Some(mut conversation) = self.prepare_conversation(kind, issue.number).await? else {
+        let Some((mut conversation, comment_arrivals)) =
+            self.prepare_conversation(kind, issue.number).await?
+        else {
             self.record_talk_once(
                 kind,
                 issue.number,
@@ -1985,6 +2157,7 @@ impl GitHubDiscoveryLoop {
         let is_fix = self
             .act_on_decision(kind, issue.number, &key, decision, &mut conversation)
             .await?;
+        let mut submitted_task_id = None;
         if is_fix && self.config.auto_submit_fixes {
             // Read what the intent's row already holds before submitting. A
             // stable id means a submission for an intent the graph already
@@ -1993,15 +2166,30 @@ impl GitHubDiscoveryLoop {
             if self.apply_fix_decision(&key, kind, issue.number).await {
                 self.submit_fix_task(issue, &conversation).await?;
                 self.submitted.insert(key.clone());
+                submitted_task_id = Some(self.intent_task_id(kind, issue.number));
             }
         } else {
             let reason = if is_fix {
                 "auto_submit_fixes is disabled".to_string()
             } else {
-                talk_reason
+                talk_reason.clone()
             };
-            self.record_talk_once(kind, issue.number, &arrival_text, reason)
+            self.record_talk_once(kind, issue.number, &arrival_text, reason.clone())
                 .await;
+            self.record_comment_triages(&comment_arrivals, "talk", &reason, "")
+                .await;
+        }
+        if let Some(task_id) = submitted_task_id {
+            self.record_comment_triages(&comment_arrivals, "task", &talk_reason, &task_id)
+                .await;
+        } else if is_fix && self.config.auto_submit_fixes {
+            self.record_comment_triages(
+                &comment_arrivals,
+                "talk",
+                "fix decision could not be filed this round",
+                "",
+            )
+            .await;
         }
 
         self.conversations.insert(key, conversation);
@@ -2017,13 +2205,16 @@ impl GitHubDiscoveryLoop {
         &mut self,
         kind: IntentKind,
         number: u64,
-    ) -> Result<Option<IssueConversation>> {
+    ) -> Result<Option<(IssueConversation, Vec<String>)>> {
         let comments = match kind {
             IntentKind::Issue => self.provider.list_issue_comments(number).await,
             IntentKind::Pr => self.provider.list_pull_comments(number).await,
         }
         .unwrap_or_default();
         let key = kind.key(number);
+        let comment_arrivals = self
+            .record_new_comment_arrivals(kind, number, &comments)
+            .await;
         let bot_logins = self.config.bot_identity.own_logins();
         let conversation = IssueConversation::from_comments(
             number,
@@ -2035,6 +2226,13 @@ impl GitHubDiscoveryLoop {
         match conversation.state {
             ConversationState::Stale => {
                 tracing::info!(%key, "Conversation stale; skipping");
+                self.record_comment_triages(
+                    &comment_arrivals,
+                    "talk",
+                    "comment arrived on a stale conversation",
+                    "",
+                )
+                .await;
                 self.conversations.insert(key, conversation);
                 return Ok(None);
             }
@@ -2044,6 +2242,13 @@ impl GitHubDiscoveryLoop {
                 // comment event arriving before the just-posted comment is
                 // re-read) cannot post a second question.
                 self.awaiting_clarification.insert(key.clone());
+                self.record_comment_triages(
+                    &comment_arrivals,
+                    "talk",
+                    "comment arrived while the conversation awaits clarification",
+                    "",
+                )
+                .await;
                 self.conversations.insert(key, conversation);
                 return Ok(None);
             }
@@ -2070,11 +2275,18 @@ impl GitHubDiscoveryLoop {
                 IntentTaskAction::Redrive
             )
         {
+            self.record_comment_triages(
+                &comment_arrivals,
+                "talk",
+                "comment replied to an intent that already has a task",
+                "",
+            )
+            .await;
             self.conversations.insert(key, conversation);
             return Ok(None);
         }
 
-        Ok(Some(conversation))
+        Ok(Some((conversation, comment_arrivals)))
     }
 
     /// Decide actionability for one external intent. With an orchestrator wired,
@@ -2618,7 +2830,9 @@ impl GitHubDiscoveryLoop {
         // thread rebuild, same state-machine guards, same semantic actionability
         // judge (multimodal assess task with local heuristic fallback). PRs can
         // also receive a clarification question when the intent is unclear.
-        let Some(mut conversation) = self.prepare_conversation(kind, pr.number).await? else {
+        let Some((mut conversation, comment_arrivals)) =
+            self.prepare_conversation(kind, pr.number).await?
+        else {
             self.record_talk_once(
                 kind,
                 pr.number,
@@ -2644,21 +2858,37 @@ impl GitHubDiscoveryLoop {
         let is_fix = self
             .act_on_decision(kind, pr.number, &key, decision, &mut conversation)
             .await?;
+        let mut submitted_task_id = None;
         if is_fix && self.config.auto_submit_fixes {
             // Same stable id as issues: read the row before submitting, or a
             // re-submission for an abandoned attempt reads back as success.
             if self.apply_fix_decision(&key, kind, pr.number).await {
                 self.submit_pr_intent_task(pr).await?;
                 self.submitted.insert(key.clone());
+                submitted_task_id = Some(self.intent_task_id(kind, pr.number));
             }
         } else {
             let reason = if is_fix {
                 "auto_submit_fixes is disabled".to_string()
             } else {
-                talk_reason
+                talk_reason.clone()
             };
-            self.record_talk_once(kind, pr.number, &arrival_text, reason)
+            self.record_talk_once(kind, pr.number, &arrival_text, reason.clone())
                 .await;
+            self.record_comment_triages(&comment_arrivals, "talk", &reason, "")
+                .await;
+        }
+        if let Some(task_id) = submitted_task_id {
+            self.record_comment_triages(&comment_arrivals, "task", &talk_reason, &task_id)
+                .await;
+        } else if is_fix && self.config.auto_submit_fixes {
+            self.record_comment_triages(
+                &comment_arrivals,
+                "talk",
+                "fix decision could not be filed this round",
+                "",
+            )
+            .await;
         }
 
         self.conversations.insert(key, conversation);
@@ -4526,6 +4756,82 @@ pub(crate) mod tests {
                 assert_eq!(fact.decision, "task");
                 assert_eq!(fact.task_id, "task-7");
                 assert_eq!(fact.causation.as_deref(), Some(arrival.as_str()));
+            }
+            other => panic!("{}", other.kind()),
+        }
+    }
+
+    #[tokio::test]
+    async fn first_discovery_of_a_comment_writes_its_own_arrival_and_triage() {
+        #[derive(Default)]
+        struct RecordingEvents {
+            rows: std::sync::Mutex<Vec<cog_core::FactEvent>>,
+        }
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for RecordingEvents {
+            fn writer(&self) -> &str {
+                "probe"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01COMMENT{:019}", self.rows.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.rows.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        let events = Arc::new(RecordingEvents::default());
+        let sink: Arc<dyn cog_core::EventStore> = events.clone();
+        let mut loop_ = GitHubDiscoveryLoop::new(
+            Arc::new(MockProvider {
+                issues: vec![],
+                comments: Mutex::new(vec![]),
+                ci_logs: vec![],
+                ci_runs: Mutex::new(vec![]),
+                ci_green_runs: Mutex::new(Vec::new()),
+                prs: vec![],
+                pr_details: HashMap::new(),
+            }),
+            IssueTriage::rules_only(),
+            config(),
+            None,
+            None,
+        )
+        .with_events(sink);
+        let comment = PlatformComment {
+            author: "alice".into(),
+            body: "expected under 50ms, actual 500ms; repro attached".into(),
+            created_at: chrono::Utc::now(),
+        };
+        let arrivals = loop_
+            .record_new_comment_arrivals(IntentKind::Issue, 11, std::slice::from_ref(&comment))
+            .await;
+        assert_eq!(
+            arrivals.len(),
+            1,
+            "one arrival for the newly discovered comment"
+        );
+        let again = loop_
+            .record_new_comment_arrivals(IntentKind::Issue, 11, std::slice::from_ref(&comment))
+            .await;
+        assert!(again.is_empty(), "the same comment is not recorded twice");
+        loop_
+            .record_comment_triages(&arrivals, "talk", "comment needs no task", "")
+            .await;
+        let rows = events.rows.lock().unwrap();
+        assert_eq!(rows.len(), 2, "arrival and triage for the comment");
+        match &rows[0].payload {
+            cog_core::EventPayload::IntentRecorded(row) => {
+                assert_eq!(row.said_by, "alice");
+                assert_eq!(row.text, comment.body);
+                assert_eq!(row.source, loop_.provider.platform_kind());
+            }
+            other => panic!("{}", other.kind()),
+        }
+        match &rows[1].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                assert_eq!(fact.decision, "talk");
+                assert_eq!(fact.causation.as_deref(), Some(arrivals[0].as_str()));
             }
             other => panic!("{}", other.kind()),
         }

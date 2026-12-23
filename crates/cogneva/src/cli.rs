@@ -66,7 +66,7 @@ pub enum Command {
     TokenFaces,
     /// 五格台账的读法与批次规则：`cogneva ledger status`。
     Ledger,
-    /// 统一意图入口：`cogneva intent say`。
+    /// 统一意图入口：`cogneva intent say` / `cogneva intent file-task`。
     Intent,
     VolumeWalker,
     HostLedger,
@@ -310,6 +310,8 @@ COMMANDS:
     ledger <SUB>           Read the five-cell ledger, say what the next step is, or
                            open a round on it; <SUB> is one of status, next, open
     intent say --text T    Write one intent arrival from an out-of-process source
+    intent file-task ...   File a structured task with deterministic arrival, triage
+                           and task definition (see `cogneva intent --help`/usage)
 
     With no COMMAND the full application starts.
 

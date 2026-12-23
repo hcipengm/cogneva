@@ -311,11 +311,18 @@ async fn every_stable_half_carries_the_answer_shape_and_nothing_else() {
         let expected: std::collections::BTreeSet<&str> = if role == "planner" {
             // planner 的四个 cell 定义是输入合同（world/now/terminal/gap 各是什么意思），
             // 不是判断规则；其余角色没有这格词表。
-            ["definitions", "output_schema", "response_format"]
+            [
+                "contract_version",
+                "definitions",
+                "output_schema",
+                "response_format",
+            ]
+            .into_iter()
+            .collect()
+        } else {
+            ["contract_version", "output_schema", "response_format"]
                 .into_iter()
                 .collect()
-        } else {
-            ["output_schema", "response_format"].into_iter().collect()
         };
         assert_eq!(
             keys, expected,

@@ -88,6 +88,7 @@ pub mod session_model;
 pub mod shutdown_coordinator;
 pub mod startup_guard;
 pub mod storage_pressure;
+pub mod structured_intents;
 pub mod table_census;
 pub mod table_copy;
 pub mod table_digest;
