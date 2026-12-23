@@ -6069,9 +6069,17 @@ impl MainlineDeployer {
                 reasons.push((platform, r));
             }
         }
+        // 两个上游平台都要有答案：一个平台明确绿，另一个平台仍在跑、读不到
+        // 或答了个读不懂的响应时，这一版还不能算验过。唯一的例外是结构性沉默
+        // （NoRuns）——某个镜像端根本不承载检查，它不是对这一版的反对票。
         let verdict = if verdicts.iter().any(|v| !*v) {
             Some(false)
         } else if verdicts.is_empty() {
+            None
+        } else if reasons
+            .iter()
+            .any(|(_, reason)| *reason != CiNoVerdictReason::NoRuns)
+        {
             None
         } else {
             Some(true)
