@@ -2023,10 +2023,6 @@ pub fn shape(
                         "value": cog_core::topology::EVOLUTION,
                       },
                       {
-                        "name": cog_core::env::ENV_NPM_REGISTRY,
-                        "value": "https://mirrors.cloud.tencent.com/npm/",
-                      },
-                      {
                         "name": cog_core::env::LLM_ORIGIN,
                         "value": "gateway_pool",
                       },
@@ -2422,10 +2418,6 @@ pub fn shape(
                         "value": cog_core::topology::EVOLUTION,
                       },
                       {
-                        "name": cog_core::env::ENV_NPM_REGISTRY,
-                        "value": "https://mirrors.cloud.tencent.com/npm/",
-                      },
-                      {
                         "name": cog_core::env::LLM_ORIGIN,
                         "value": "gateway_pool",
                       },
@@ -2811,10 +2803,6 @@ pub fn shape(
                       {
                         "name": cog_core::env::NATS_STREAM_REPLICAS,
                         "value": "3",
-                      },
-                      {
-                        "name": cog_core::env::ENV_NPM_REGISTRY,
-                        "value": "https://mirrors.cloud.tencent.com/npm/",
                       },
                       {
                         "name": cog_core::env::LLM_ORIGIN,

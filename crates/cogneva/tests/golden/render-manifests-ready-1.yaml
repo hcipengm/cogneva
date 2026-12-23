@@ -3835,8 +3835,6 @@ spec:
           value: cogneva-evolution
         - name: COGNEVA_NATS_STREAM_REPLICAS
           value: '3'
-        - name: COGNEVA_NPM_REGISTRY
-          value: https://mirrors.cloud.tencent.com/npm/
         - name: COGNEVA_LLM_ORIGIN
           value: gateway_pool
         - name: COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD
@@ -4162,8 +4160,6 @@ spec:
           value: evolution-standby
         - name: COGNEVA_NATS_STREAM_REPLICAS
           value: '3'
-        - name: COGNEVA_NPM_REGISTRY
-          value: https://mirrors.cloud.tencent.com/npm/
         - name: COGNEVA_LLM_ORIGIN
           value: gateway_pool
         - name: COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD

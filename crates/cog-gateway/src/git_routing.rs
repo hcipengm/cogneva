@@ -1,3 +1,4 @@
+// census-keep: shapes=file-destroys,discards — 删的是本次调用自建的临时目录（只含内嵌 bootstrap.sh 副本），删后可由内嵌字节重建，不丢宿主或持久数据；由内嵌副本重建兜住
 //! git 传输选路：**实测优先、策略表兜底**。
 //!
 //! 网关对 GitHub 有两条通道——HTTPS 透传（带平台 token）与自持 SSH 镜像（带部署
@@ -34,7 +35,7 @@ use std::time::{Duration, Instant};
 use cog_core::contract::transport::{
     plan as policy_plan, rank_by_measurement, resolve as resolve_against_policy, Credential,
     NetProbe, NetworkProfile, NetworkVerdict, Operation, Platform, Transport, TransportMeasurement,
-    TransportPlan, NET_PROFILE_ENV, RESTRICTED_NET_SIGNALS,
+    TransportPlan, NET_PROFILE_ENV,
 };
 
 use crate::git_mirror::{ssh_command_for, ssh_url_for, GitMirrorConfig};
@@ -216,10 +217,9 @@ impl TransportRouting {
         }
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            let client = NetworkProbeClient::from_env();
             // 两条通道的握手与网络画像并行探：实测是秒级成本，串起来就是两倍
             let (measurements, probes) =
-                tokio::join!(measure_channels(&config, &repo), probe_signals(&client));
+                tokio::join!(measure_channels(&config, &repo), probe_signals());
             tracing::info!(
                 order = ?measurements
                     .iter()
@@ -331,19 +331,65 @@ impl NetworkProbeClient {
     }
 }
 
-/// 按同一份信号表探网络画像。清单来自选路契约（`RESTRICTED_NET_SIGNALS`），
-/// 与引导脚本是同一组目标——两份清单漂移过就会得出两个画像。
-pub(crate) async fn probe_signals(client: &NetworkProbeClient) -> Vec<NetProbe> {
-    let probes = RESTRICTED_NET_SIGNALS
-        .iter()
-        .map(|url| client.probe(url, SIGNAL_PROBE_TIMEOUT));
-    let results = futures::future::join_all(probes).await;
-    RESTRICTED_NET_SIGNALS
-        .iter()
-        .zip(results)
-        .map(|(url, reachable)| NetProbe {
-            url: (*url).to_string(),
-            reachable,
+/// 按元启动的受限网络信号表探网络画像：调内嵌 bootstrap.sh 的
+/// meta_bootstrap_net_probe_evidence，不在 Rust 侧另写一份信号探测。
+pub(crate) async fn probe_signals() -> Vec<NetProbe> {
+    const BOOTSTRAP_SH: &str = include_str!("../../../bootstrap.sh");
+    let joined = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let dir = std::env::temp_dir().join(format!(
+            "cogneva-gateway-bootstrap-sh-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|error| format!("创建临时目录失败: {error}"))?;
+        let script = dir.join("bootstrap.sh");
+        if let Err(error) = std::fs::write(&script, BOOTSTRAP_SH) {
+            if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
+                tracing::warn!(%cleanup, "清理临时 bootstrap.sh 目录失败");
+            }
+            return Err(format!("写入临时 bootstrap.sh 失败: {error}"));
+        }
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$1\" >/dev/null 2>&1; meta_bootstrap_net_probe_evidence")
+            .arg("sh")
+            .arg(&script)
+            .output();
+        if let Err(error) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!(%error, "清理临时 bootstrap.sh 目录失败");
+        }
+        let output = output.map_err(|error| format!("执行内嵌 bootstrap.sh 失败: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "内嵌 bootstrap.sh 失败: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    })
+    .await;
+    let text = match joined {
+        Ok(Ok(text)) => text,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "网络画像探测失败，本轮无新证据");
+            return Vec::new();
+        }
+        Err(error) => {
+            tracing::warn!(%error, "网络画像探测任务失败，本轮无新证据");
+            return Vec::new();
+        }
+    };
+    text.lines()
+        .filter_map(|line| {
+            let (url, status) = line.rsplit_once(' ')?;
+            let reachable = match status {
+                "reachable" => true,
+                "unreachable" => false,
+                _ => return None,
+            };
+            Some(NetProbe {
+                url: url.to_string(),
+                reachable,
+            })
         })
         .collect()
 }
@@ -351,6 +397,7 @@ pub(crate) async fn probe_signals(client: &NetworkProbeClient) -> Vec<NetProbe> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cog_core::contract::transport::RESTRICTED_NET_SIGNALS;
 
     fn ms(t: Transport, reachable: bool, latency_ms: u64) -> TransportMeasurement {
         TransportMeasurement {
