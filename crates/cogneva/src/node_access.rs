@@ -12,8 +12,6 @@
 //! The token is copied with the kubeconfig and refreshed on a fixed cadence so
 //! a rotated projected token does not leave the host holding a stale credential.
 
-// file-axis: one-axis — 触发: `run_from_env` 的同一次周期同步；写入与刷新同一个进程
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
