@@ -83,9 +83,12 @@ fi
 # answers is what this gate is for.
 for consumer in deploy/scripts/build-release-image.sh crates/bootstrap/src/main.rs crates/cog-reflection/src/site_image_supply.rs; do
   [ -f "${consumer}" ] || fail "找不到 ${consumer}"
-  grep -q -F 'RUST_TOOLCHAIN=stable' "${consumer}" \
-    || fail "${consumer} 不再走 CN 的 stable 覆盖；它现在是第几个答案要先说清楚"
+  grep -q -F 'meta_bootstrap_build_mirror_args' "${consumer}" \
+    || fail "${consumer} 不再从元启动的 meta_bootstrap_build_mirror_args 取镜像参数；它现在是第几个答案要先说清楚"
 done
+grep -q -F 'RUST_TOOLCHAIN=stable' bootstrap.sh \
+  || fail "元启动的 meta_bootstrap_build_mirror_args 不再发 CN 的 stable 工具链覆盖"
+
 grep -q -F -- '--default-toolchain stable' Dockerfile \
   || fail "运行期那把自进化工具链不再是 stable 通道了；它与钉住那把有意不同，变了要在这里说"
 while IFS= read -r f; do
@@ -93,7 +96,7 @@ while IFS= read -r f; do
     Dockerfile) continue ;;
     deploy/scripts/declared-toolchain.sh) continue ;;
     deploy/scripts/tests/toolchain-declaration-wiring.test.sh) continue ;;
-    deploy/scripts/build-release-image.sh|crates/bootstrap/src/main.rs|crates/cog-reflection/src/site_image_supply.rs) continue ;;
+    bootstrap.sh) continue ;;
   esac
   if grep -q -- 'RUST_TOOLCHAIN' "${f}" 2>/dev/null; then
     fail "${f} 也带上了 RUST_TOOLCHAIN；它是新出现的载体，得先在这个门禁里声明"
