@@ -232,13 +232,61 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
-    let backend = cog_storage::PostgresStateBackend::new(pool);
+    let backend = cog_storage::PostgresStateBackend::new(pool.clone());
+    let events: std::sync::Arc<dyn cog_core::EventStore> = std::sync::Arc::new(
+        cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "ledger-import"),
+    );
     let mut written = 0usize;
     let mut mismatched = 0usize;
     for row in &rows {
         let task_id = task_id_for(&file, &row.id);
-        let task = task_of(row, &file, &task_id);
-        backend.dag_set_task(&workspace, &task.id, &task).await?;
+        let mut task = task_of(row, &file, &task_id);
+        let existing_intent =
+            backend
+                .dag_get_task(&workspace, &task.id)
+                .await?
+                .and_then(|existing| {
+                    existing
+                        .input
+                        .get("intent_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                });
+        if let Some(intent_id) = existing_intent {
+            task.input["intent_id"] = serde_json::json!(intent_id);
+            backend.dag_set_task(&workspace, &task.id, &task).await?;
+        } else {
+            let text = if row.terminal.trim().is_empty() {
+                row.gap.trim()
+            } else {
+                row.terminal.trim()
+            };
+            let key = format!("ledger-import:{}:{}", workspace, task.id);
+            if events.event_id_for_idempotency(&key).await?.is_none() {
+                let mut intent = cog_core::IntentRow::new("cli", "ledger-import", "", text, None);
+                intent.idempotency_key = Some(key);
+                let arrival_id = events.next_event_id();
+                events
+                    .append(cog_core::intent_received_event(&intent, &arrival_id))
+                    .await?;
+                let prepared = cog_core::prepare_triage_with_delivers(
+                    Some(&events),
+                    Some(&arrival_id),
+                    &task.id,
+                    "ledger-import",
+                    "ledger import row triaged as a task",
+                    task.deliverable().as_str(),
+                );
+                if let Some((triage_id, _)) = prepared.as_ref() {
+                    task.input["intent_id"] = serde_json::json!(triage_id);
+                }
+                backend.dag_set_task(&workspace, &task.id, &task).await?;
+                cog_core::commit_prepared_triage(Some(&events), prepared.map(|(_, event)| event))
+                    .await;
+            } else {
+                backend.dag_set_task(&workspace, &task.id, &task).await?;
+            }
+        }
         // 影子对账：写完立刻读回，五格逐格比。读不回来或哪一格不同都算没对上。
         match backend.dag_get_task(&workspace, &task.id).await? {
             Some(read)
