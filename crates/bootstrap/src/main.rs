@@ -3680,6 +3680,10 @@ async fn build_image_locally(image: &str) -> Result<()> {
                 "mirrors.aliyun.com",
                 "https://mirrors.aliyun.com/ubuntu/dists/noble/Release",
             ),
+            (
+                "mirrors.huaweicloud.com",
+                "https://mirrors.huaweicloud.com/ubuntu/dists/noble/Release",
+            ),
         ])
         .await;
         let npm_registry = pick_alive(&[
@@ -5236,6 +5240,34 @@ mod profile_tests {
             nju < daocloud,
             "containerd 不越过 403 回退，可用的 quay.nju.edu.cn 必须排在前面: {y}"
         );
+    }
+
+    /// Rust 引导器与 bootstrap.sh 是同一批国内镜像候选的两份实现：任何一侧
+    /// 改了候选地址而另一侧没跟上，这里红。
+    #[test]
+    fn cn_mirror_candidate_hosts_match_shell() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bootstrap.sh");
+        let shell =
+            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("读取 {path} 失败: {e}"));
+        for host in [
+            "rsproxy.cn",
+            "mirrors.ustc.edu.cn",
+            "mirrors.tuna.tsinghua.edu.cn",
+            "mirrors.aliyun.com",
+            "mirrors.huaweicloud.com",
+            "registry.npmmirror.com",
+            "mirrors.cloud.tencent.com",
+            "repo.huaweicloud.com",
+            "docker.m.daocloud.io",
+            "docker.1ms.run",
+            "docker.1panel.live",
+            "hub.rat.dev",
+        ] {
+            assert!(
+                shell.contains(host),
+                "bootstrap.sh 缺国内镜像候选 {host}（Rust 与 shell 的镜像候选已漂移）"
+            );
+        }
     }
 
     #[test]

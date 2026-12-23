@@ -216,6 +216,8 @@ pick_first_ok() {
     echo "$1"
 }
 
+# 国内镜像候选是公开镜像站的地址约定（fixed）：与 crates/bootstrap/src/main.rs
+# 里的同类清单保持一致，由 cn_mirror_candidate_hosts_match_shell 测试盯着不漂移。
 # 量一个真实小文件的下载吞吐（字节/秒）；测不到回 0。只探"HTTP 200"不够：
 # 镜像站可以秒回一个索引，却在下一个 crate 文件上挂死。
 measure_download_bps() {
