@@ -136,6 +136,26 @@ pub struct SiteBuildJobSpec<'a> {
     /// The declared node-local registry endpoint (`localhost:<NodePort>`), used
     /// only to find an image already present in the node's containerd.
     pub local_registry: &'a str,
+    /// Container bounds derived from the chosen builder node's allocatable
+    /// resources and the namespace's admission constraints. `None` leaves the
+    /// pod to the namespace defaults.
+    pub resources: Option<SiteBuildResources>,
+}
+
+/// A ready non-writer node's measured allocatable capacity. The source build
+/// Job is sized from this reading rather than a fixed constant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuilderSite {
+    pub site: String,
+    pub memory_bytes: u64,
+    pub cpu_millicores: u64,
+}
+
+/// The CPU and memory bound one site build container may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiteBuildResources {
+    pub cpu_millicores: u64,
+    pub memory_bytes: u64,
 }
 
 /// Pick the Job's builder image from the tags the target site's own registry
@@ -197,8 +217,8 @@ pub fn job_name(site: &str, rev: &str) -> String {
 /// for the Rust workspace; a small site node keeps its local image paths but
 /// does not have to carry the build alone when another site in the cluster is
 /// roomier. `None` when no non-writer site has a readable ready node.
-pub fn builder_site_for(nodes: &Value, site_label: &str, writer_site: &str) -> Option<String> {
-    let mut best: Option<(f64, String)> = None;
+pub fn builder_site_for(nodes: &Value, site_label: &str, writer_site: &str) -> Option<BuilderSite> {
+    let mut best: Option<BuilderSite> = None;
     for node in nodes
         .get("items")
         .and_then(Value::as_array)
@@ -229,22 +249,133 @@ pub fn builder_site_for(nodes: &Value, site_label: &str, writer_site: &str) -> O
         let memory = node
             .pointer("/status/allocatable/memory")
             .and_then(Value::as_str)
-            .and_then(cog_core::claim_footprint::quantity_bytes)
-            .unwrap_or(0.0);
-        if memory <= 0.0 || !memory.is_finite() {
+            .and_then(crate::workload_resources::parse_memory_bytes)
+            .unwrap_or(0);
+        let cpu = node
+            .pointer("/status/allocatable/cpu")
+            .and_then(Value::as_str)
+            .and_then(crate::workload_resources::parse_cpu_millicores)
+            .unwrap_or(0);
+        if memory == 0 || cpu == 0 {
             continue;
         }
+        let candidate = BuilderSite {
+            site: site.to_string(),
+            memory_bytes: memory,
+            cpu_millicores: cpu,
+        };
         let take = match &best {
             None => true,
-            Some((seen, seen_site)) => {
-                memory > *seen || (memory == *seen && site < seen_site.as_str())
+            Some(seen) => {
+                candidate.memory_bytes > seen.memory_bytes
+                    || (candidate.memory_bytes == seen.memory_bytes && candidate.site < seen.site)
             }
         };
         if take {
-            best = Some((memory, site.to_string()));
+            best = Some(candidate);
         }
     }
-    best.map(|(_, site)| site)
+    best
+}
+
+/// The container bound for a site source build: the smallest of the chosen
+/// builder node's allocatable capacity, the namespace `LimitRange` container
+/// maxima, and whatever the namespace `ResourceQuota` still leaves unused.
+/// Every term is a live reading; no size is invented here.
+pub fn site_build_resources(
+    builder: &BuilderSite,
+    limit_ranges: &Value,
+    quotas: &Value,
+) -> Option<SiteBuildResources> {
+    let mut cpu = builder.cpu_millicores;
+    let mut memory = builder.memory_bytes;
+    if cpu == 0 || memory == 0 {
+        return None;
+    }
+    for item in limit_ranges
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for limit in item
+            .pointer("/spec/limits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if limit.get("type").and_then(Value::as_str) != Some("Container") {
+                continue;
+            }
+            if let Some(max) = limit
+                .pointer("/max/cpu")
+                .and_then(Value::as_str)
+                .and_then(crate::workload_resources::parse_cpu_millicores)
+            {
+                cpu = cpu.min(max);
+            }
+            if let Some(max) = limit
+                .pointer("/max/memory")
+                .and_then(Value::as_str)
+                .and_then(crate::workload_resources::parse_memory_bytes)
+            {
+                memory = memory.min(max);
+            }
+        }
+    }
+    for quota in quotas
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for (keys, is_cpu) in [
+            (["limits.cpu", "requests.cpu"], true),
+            (["limits.memory", "requests.memory"], false),
+        ] {
+            for key in keys {
+                let Some(hard) = quota
+                    .pointer("/status/hard")
+                    .and_then(|hard| hard.get(key))
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                let used = quota
+                    .pointer("/status/used")
+                    .and_then(|used| used.get(key))
+                    .and_then(Value::as_str)
+                    .unwrap_or("0");
+                let remaining = if is_cpu {
+                    let hard = crate::workload_resources::parse_cpu_millicores(hard);
+                    let used = crate::workload_resources::parse_cpu_millicores(used);
+                    match (hard, used) {
+                        (Some(hard), Some(used)) => hard.saturating_sub(used),
+                        _ => continue,
+                    }
+                } else {
+                    let hard = crate::workload_resources::parse_memory_bytes(hard);
+                    let used = crate::workload_resources::parse_memory_bytes(used);
+                    match (hard, used) {
+                        (Some(hard), Some(used)) => hard.saturating_sub(used),
+                        _ => continue,
+                    }
+                };
+                if is_cpu {
+                    cpu = cpu.min(remaining);
+                } else {
+                    memory = memory.min(remaining);
+                }
+            }
+        }
+    }
+    if cpu == 0 || memory == 0 {
+        return None;
+    }
+    Some(SiteBuildResources {
+        cpu_millicores: cpu,
+        memory_bytes: memory,
+    })
 }
 
 /// Site-image Jobs for revisions other than `rev`. The deployer removes these
@@ -493,7 +624,7 @@ cat > /work/site-build-cmd.sh <<'CMD'
 #!/bin/sh
 set -eu
 # shellcheck disable=SC2086
-exec buildah --root "$SITE_BUILD_ROOT" --runroot "$SITE_BUILD_RUNROOT" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$SITE_BUILD_REV" --build-arg "GIT_REVISION=$SITE_BUILD_REV" --build-arg "VERSION_ID=$SITE_BUILD_REV" --build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS" $SITE_BUILD_MIRROR_ARGS -t "$SITE_BUILD_PUSH_IMAGE" -f Dockerfile .
+exec buildah --root "$SITE_BUILD_ROOT" --runroot "$SITE_BUILD_RUNROOT" bud --layers --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$SITE_BUILD_REV" --build-arg "GIT_REVISION=$SITE_BUILD_REV" --build-arg "VERSION_ID=$SITE_BUILD_REV" --build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS" $SITE_BUILD_MIRROR_ARGS -t "$SITE_BUILD_PUSH_IMAGE" -f Dockerfile .
 CMD
 chmod +x /work/site-build-cmd.sh
 for remote in $SOURCE_REMOTES; do
@@ -571,6 +702,38 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
     let script = build_script();
     let mut node_selector = serde_json::Map::new();
     node_selector.insert(spec.site_label.to_string(), json!(spec.builder_site));
+    let mut container = json!({
+        "name": "site-build",
+        "image": spec.builder_image,
+        "imagePullPolicy": "IfNotPresent",
+        "command": ["/bin/sh", "-ec", script],
+        "securityContext": {"privileged": true},
+        "env": [
+            {"name": "REV", "value": spec.rev},
+            {"name": "TAG", "value": tag},
+            {"name": "LOCAL_REGISTRY_HOST", "value": spec.local_registry.trim_end_matches('/')},
+            {"name": "SITE_REGISTRY_HOST", "value": host},
+            {"name": "SITE_REGISTRY_URL", "value": url},
+            {"name": "WRITER_REGISTRY_HOST", "value": writer},
+            {"name": "SOURCE_REMOTES", "value": spec.source_remotes},
+            {"name": "TUNNEL_FALLBACK", "value": "1"}
+        ],
+        "volumeMounts": [
+            {"name": "buildah-store", "mountPath": "/var/lib/containers"},
+            {"name": "site-build-work", "mountPath": "/work"},
+            {"name": "git-mirror", "mountPath": "/host-git-mirror", "readOnly": true},
+            {"name": "host-usr", "mountPath": "/host-usr", "readOnly": true},
+            {"name": "host-run", "mountPath": "/host-run", "readOnly": false}
+        ]
+    });
+    if let Some(resources) = spec.resources {
+        let cpu = crate::workload_resources::cpu_quantity(resources.cpu_millicores);
+        let memory = crate::workload_resources::memory_quantity(resources.memory_bytes);
+        container["resources"] = json!({
+            "requests": {"cpu": cpu, "memory": memory},
+            "limits": {"cpu": cpu, "memory": memory}
+        });
+    }
     json!({
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -594,30 +757,7 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
                 "spec": {
                     "restartPolicy": "Never",
                     "nodeSelector": Value::Object(node_selector),
-                    "containers": [{
-                        "name": "site-build",
-                        "image": spec.builder_image,
-                        "imagePullPolicy": "IfNotPresent",
-                        "command": ["/bin/sh", "-ec", script],
-                        "securityContext": {"privileged": true},
-                        "env": [
-                            {"name": "REV", "value": spec.rev},
-                            {"name": "TAG", "value": tag},
-                            {"name": "LOCAL_REGISTRY_HOST", "value": spec.local_registry.trim_end_matches('/')},
-                            {"name": "SITE_REGISTRY_HOST", "value": host},
-                            {"name": "SITE_REGISTRY_URL", "value": url},
-                            {"name": "WRITER_REGISTRY_HOST", "value": writer},
-                            {"name": "SOURCE_REMOTES", "value": spec.source_remotes},
-                            {"name": "TUNNEL_FALLBACK", "value": "1"}
-                        ],
-                        "volumeMounts": [
-                            {"name": "buildah-store", "mountPath": "/var/lib/containers"},
-                            {"name": "site-build-work", "mountPath": "/work"},
-                            {"name": "git-mirror", "mountPath": "/host-git-mirror", "readOnly": true},
-                            {"name": "host-usr", "mountPath": "/host-usr", "readOnly": true},
-                            {"name": "host-run", "mountPath": "/host-run", "readOnly": false}
-                        ]
-                    }],
+                    "containers": [container],
                     "volumes": [
                         {"name": "buildah-store", "hostPath": {"path": "/var/lib/cogneva-buildah", "type": "DirectoryOrCreate"}},
                         {"name": "site-build-work", "emptyDir": {}},
@@ -780,36 +920,100 @@ mod tests {
             "items": [
                 {"metadata": {"labels": {"cogneva.io/site": "server"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
-                            "allocatable": {"memory": "64Gi"}}},
+                            "allocatable": {"cpu": "8", "memory": "64Gi"}}},
                 {"metadata": {"labels": {"cogneva.io/site": "site-a"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
-                            "allocatable": {"memory": "4Gi"}}},
+                            "allocatable": {"cpu": "2", "memory": "4Gi"}}},
                 {"metadata": {"labels": {"cogneva.io/site": "site-b"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
-                            "allocatable": {"memory": "8Gi"}}},
+                            "allocatable": {"cpu": "4", "memory": "8Gi"}}},
                 {"metadata": {"labels": {"cogneva.io/site": "down"}},
                  "status": {"conditions": [{"type": "Ready", "status": "False"}],
-                            "allocatable": {"memory": "128Gi"}}}
+                            "allocatable": {"cpu": "64", "memory": "128Gi"}}}
             ]
         });
+        let builder = builder_site_for(&nodes, "cogneva.io/site", "server").expect("builder");
+        assert_eq!(builder.site, "site-b");
         assert_eq!(
-            builder_site_for(&nodes, "cogneva.io/site", "server").as_deref(),
-            Some("site-b")
+            builder,
+            BuilderSite {
+                site: "site-b".to_string(),
+                memory_bytes: 8 * 1024 * 1024 * 1024,
+                cpu_millicores: 4000,
+            }
         );
         let swapped = json!({
             "items": [
                 {"metadata": {"labels": {"cogneva.io/site": "site-a"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
-                            "allocatable": {"memory": "16Gi"}}},
+                            "allocatable": {"cpu": "8", "memory": "16Gi"}}},
                 {"metadata": {"labels": {"cogneva.io/site": "site-b"}},
                  "status": {"conditions": [{"type": "Ready", "status": "True"}],
-                            "allocatable": {"memory": "8Gi"}}}
+                            "allocatable": {"cpu": "4", "memory": "8Gi"}}}
             ]
         });
         assert_eq!(
-            builder_site_for(&swapped, "cogneva.io/site", "server").as_deref(),
+            builder_site_for(&swapped, "cogneva.io/site", "server")
+                .as_ref()
+                .map(|builder| builder.site.as_str()),
             Some("site-a")
         );
+    }
+
+    #[test]
+    fn build_resources_follow_the_live_node_limit_range_and_quota_readings() {
+        let builder = BuilderSite {
+            site: "site-a".to_string(),
+            memory_bytes: 64 * 1024 * 1024 * 1024,
+            cpu_millicores: 24_000,
+        };
+        let empty = json!({});
+        assert_eq!(
+            site_build_resources(&builder, &empty, &empty),
+            Some(SiteBuildResources {
+                cpu_millicores: 24_000,
+                memory_bytes: 64 * 1024 * 1024 * 1024,
+            })
+        );
+        let limit_ranges = json!({"items": [{"spec": {"limits": [{
+            "type": "Container",
+            "max": {"cpu": "8", "memory": "16Gi"}
+        }]}}]});
+        let quotas = json!({"items": [{"status": {
+            "hard": {
+                "limits.cpu": "92",
+                "requests.cpu": "73",
+                "limits.memory": "154Gi",
+                "requests.memory": "131Gi"
+            },
+            "used": {
+                "limits.cpu": "83750m",
+                "requests.cpu": "13750m",
+                "limits.memory": "114848Mi",
+                "requests.memory": "17232Mi"
+            }
+        }}]});
+        let bounded = site_build_resources(&builder, &limit_ranges, &quotas).expect("bounded");
+        assert_eq!(bounded.cpu_millicores, 8000);
+        assert_eq!(bounded.memory_bytes, 16 * 1024 * 1024 * 1024);
+
+        let tighter_quota = json!({"items": [{"status": {
+            "hard": {"limits.cpu": "10", "limits.memory": "12Gi"},
+            "used": {"limits.cpu": "8", "limits.memory": "10Gi"}
+        }}]});
+        let tighter = site_build_resources(&builder, &limit_ranges, &tighter_quota).expect("tight");
+        assert_eq!(tighter.cpu_millicores, 2000);
+        assert_eq!(tighter.memory_bytes, 2 * 1024 * 1024 * 1024);
+
+        let smaller_node = BuilderSite {
+            site: "site-b".to_string(),
+            memory_bytes: 3 * 1024 * 1024 * 1024,
+            cpu_millicores: 3000,
+        };
+        let from_node =
+            site_build_resources(&smaller_node, &limit_ranges, &quotas).expect("node bound");
+        assert_eq!(from_node.cpu_millicores, 3000);
+        assert_eq!(from_node.memory_bytes, 3 * 1024 * 1024 * 1024);
     }
 
     #[test]
@@ -823,6 +1027,7 @@ mod tests {
             builder_image: "localhost:30500/cogneva:main-old",
             source_remotes: DEFAULT_SOURCE_REMOTES,
             local_registry: "localhost:30500",
+            resources: None,
         };
         let job = site_build_job(&spec, 5000);
         assert_eq!(
@@ -852,11 +1057,27 @@ mod tests {
             builder_image: "localhost:30500/cogneva:main-old",
             source_remotes: DEFAULT_SOURCE_REMOTES,
             local_registry: "localhost:30500",
+            resources: Some(SiteBuildResources {
+                cpu_millicores: 8000,
+                memory_bytes: 16 * 1024 * 1024 * 1024,
+            }),
         };
         let job = site_build_job(&spec, 5000);
         assert_eq!(
             job.pointer("/spec/template/spec/nodeSelector/cogneva.io~1site"),
             Some(&json!("worker"))
+        );
+        assert_eq!(
+            job.pointer("/spec/template/spec/containers/0/resources/limits/cpu"),
+            Some(&json!("8"))
+        );
+        assert_eq!(
+            job.pointer("/spec/template/spec/containers/0/resources/limits/memory"),
+            Some(&json!("16Gi"))
+        );
+        assert_eq!(
+            job.pointer("/spec/template/spec/containers/0/resources/requests/memory"),
+            Some(&json!("16Gi"))
         );
         let script = job
             .pointer("/spec/template/spec/containers/0/command/2")
@@ -890,6 +1111,7 @@ mod tests {
         assert!(script.contains("site_budget_wrapper="));
         assert!(script.contains(&expected_wrapper));
         assert!(script.contains("CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"));
+        assert!(script.contains("bud --layers"));
         assert!(script.contains(&format!(
             "build_unfit_code={}",
             cog_core::build_budget::UNFIT_EXIT_CODE
