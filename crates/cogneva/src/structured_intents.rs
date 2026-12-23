@@ -293,16 +293,17 @@ mod tests {
         .await
         .expect("structured entry lands");
         assert_eq!(outcome.task_ids, vec!["decl-2".to_string()]);
-        let rows = events.rows.lock().unwrap();
-        let triage_id = match &rows[1].payload {
-            cog_core::EventPayload::IntentTriaged(fact) => {
-                assert_eq!(fact.task_id, "decl-2");
-                assert_eq!(fact.causation.as_deref(), outcome.arrival_id.as_deref());
-                rows[1].event_id.clone().unwrap_or_default()
+        let triage_id = {
+            let rows = events.rows.lock().unwrap();
+            match &rows[1].payload {
+                cog_core::EventPayload::IntentTriaged(fact) => {
+                    assert_eq!(fact.task_id, "decl-2");
+                    assert_eq!(fact.causation.as_deref(), outcome.arrival_id.as_deref());
+                    rows[1].event_id.clone().unwrap_or_default()
+                }
+                other => panic!("{}", other.kind()),
             }
-            other => panic!("{}", other.kind()),
         };
-        drop(rows);
         let stored = backend
             .dag_get_task("default", "decl-2")
             .await
