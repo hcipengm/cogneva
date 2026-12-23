@@ -135,6 +135,20 @@ fn request_half(task: &cog_core::Task) -> serde_json::Value {
         // 角色已经把适用原则渲染成 `context.principles`，原始数组不再抄第二份。
         fields.remove(cog_core::INPUT_PRINCIPLES);
         fields.remove(cog_core::INPUT_PLANNER_PRINCIPLES);
+        // The Task's first-class fields are the one holder of these values when
+        // they are present; an old input copy would send the same bytes twice.
+        if !task.design_docs.is_empty() {
+            fields.remove("design_docs");
+        }
+        for (key, value) in [
+            ("terminal", &task.terminal),
+            ("now", &task.now),
+            ("gap", &task.gap),
+        ] {
+            if !value.is_empty() {
+                fields.remove(key);
+            }
+        }
     }
     let mut request = serde_json::json!({
         "input": input,
