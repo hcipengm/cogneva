@@ -10090,6 +10090,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_memory_waiting_task_also_requeues_without_a_failure_charge() {
+        let dag = DagExecutor::new("ws-doc-wait-memory".to_string());
+        let mut task = Task::new(
+            "t-doc-wait-memory",
+            TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({
+                "goal": "change the tree",
+                "wait_reason": "awaiting_design_doc_projection",
+            }),
+        );
+        task.terminal = "the tree holds".into();
+        let task_id = task.id.clone();
+        dag.add_task(task).await.unwrap();
+        dag.schedule_task(&task_id).await.unwrap();
+        dag.start_task(&task_id).await.unwrap();
+        let (retried, _, _) = dag
+            .fail_task_after_paid(
+                &task_id,
+                "awaiting_design_doc_projection".into(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(retried);
+        let view = dag.get_task(&task_id).await.unwrap();
+        assert_eq!(view.status, TaskStatus::Pending);
+        assert_eq!(view.retry_count, 0);
+        assert_eq!(view.error, None);
+        assert_eq!(view.input["wait_reason"], "awaiting_design_doc_projection");
+    }
+
+    #[tokio::test]
     async fn a_task_waiting_for_design_doc_projection_requeues_without_a_failure_charge() {
         let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
         let dag = DagExecutor::new("ws-doc-wait".into()).with_state_backend(backend);
