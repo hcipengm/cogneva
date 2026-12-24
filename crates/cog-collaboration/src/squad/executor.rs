@@ -150,6 +150,9 @@ pub struct SquadExecutor {
     pub(crate) workspace_id: Option<String>,
     /// 变更账：任务收口测量按 task_id 投影。
     pub(crate) change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
+    /// Planner 草稿的受控回写入口：提交提案并让任务等投影。
+    pub(crate) design_doc_draft_handler:
+        Option<Arc<dyn crate::squad::pge::pipeline::DesignDocDraftHandler>>,
 }
 
 /// Optional service dependencies shared by squad execution stages.
@@ -184,6 +187,9 @@ pub(crate) struct SquadDeps {
     pub workspace_id: Option<String>,
     /// 变更账：任务收口测量按 task_id 投影。
     pub change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
+    /// Planner 草稿的受控回写入口：提交提案并让任务等投影。
+    pub design_doc_draft_handler:
+        Option<Arc<dyn crate::squad::pge::pipeline::DesignDocDraftHandler>>,
 }
 
 /// 给流水线挂上阶段产物的记录位置。
@@ -191,8 +197,12 @@ pub(crate) struct SquadDeps {
 /// 挂的是任务自己的 id，不是每一趟 PGE 请求的 id：记录回答的是「这件活产出了
 /// 什么」，而每趟请求的 id 只是那一路调用的编号。
 fn archive_generations(pipeline: PgePipeline, squad: &Squad, deps: &SquadDeps) -> PgePipeline {
-    match deps.stage_store.as_ref() {
+    let pipeline = match deps.stage_store.as_ref() {
         Some(store) => pipeline.with_stage_store(store.clone(), squad.task_id.clone()),
+        None => pipeline,
+    };
+    match deps.design_doc_draft_handler.as_ref() {
+        Some(handler) => pipeline.with_design_doc_draft_handler(handler.clone()),
         None => pipeline,
     }
 }
@@ -284,6 +294,14 @@ impl SquadExecutor {
 
     pub fn with_state_backend(mut self, backend: Arc<dyn cog_core::StateBackend>) -> Self {
         self.state_backend = Some(backend);
+        self
+    }
+
+    pub(crate) fn with_design_doc_draft_handler(
+        mut self,
+        handler: Arc<dyn crate::squad::pge::pipeline::DesignDocDraftHandler>,
+    ) -> Self {
+        self.design_doc_draft_handler = Some(handler);
         self
     }
 
@@ -397,6 +415,7 @@ impl SquadExecutor {
             round_events: self.round_events.clone(),
             workspace_id: self.workspace_id.clone(),
             change_ledger: self.change_ledger.clone(),
+            design_doc_draft_handler: self.design_doc_draft_handler.clone(),
         };
         let result = Self::run_squad_with_retries(squad, deps).await;
         let squad_latency_ms = squad_start.elapsed().as_millis() as u64;

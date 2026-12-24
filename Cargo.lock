@@ -972,6 +972,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "cog-core",
+ "cog-test-support",
  "criterion",
  "futures",
  "jsonschema",
