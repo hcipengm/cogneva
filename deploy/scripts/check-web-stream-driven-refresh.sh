@@ -178,7 +178,7 @@ if "useResource(" in tasks:
 # 通信面：比快照新的边单独列着，等重读把它们并进图。重读没人触发，这块就是常驻。
 comms = read("views/CommsView.tsx")
 if not re.search(
-    r"useKindTickedRefresh\(\s*\[\s*'comms', 'tasks', resourceKey\('collaboration'\), resourceKey\('tasks'\)\s*\]",
+    r"useKindTickedRefresh\(\s*\[\s*'comms', 'tasks', resourceKey\('tasks'\)\s*\]",
     comms,
     re.S,
 ):

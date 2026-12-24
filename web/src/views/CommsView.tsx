@@ -341,7 +341,7 @@ export function CommsView() {
   // 的那段时间准备的，不该在停顿里变成常驻。任务归属一并重读：边上要挂的人名，
   // 常常是和这条边同一个时刻才有的。
   useKindTickedRefresh(
-    ['comms', 'tasks', resourceKey('collaboration'), resourceKey('tasks')],
+    ['comms', 'tasks', resourceKey('tasks')],
     [graph.refresh]
   );
   const owners = new Map((tasks.data ?? []).map((task) => [task.id, task]));
