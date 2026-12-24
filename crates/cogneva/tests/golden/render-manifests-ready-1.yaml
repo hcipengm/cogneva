@@ -5230,7 +5230,7 @@ spec:
             - mountPath: /worker-offsite
               name: worker-offsite
           nodeSelector:
-            cogneva.site: worker
+            cogneva.io/site: worker
           restartPolicy: Never
           securityContext:
             runAsGroup: 1001
@@ -5328,7 +5328,7 @@ spec:
             - mountPath: /worker-objects
               name: worker-objects
           nodeSelector:
-            cogneva.site: worker
+            cogneva.io/site: worker
           restartPolicy: Never
           securityContext:
             runAsGroup: 1001
