@@ -33,8 +33,7 @@ import {
 import { useEffect } from 'react';
 import { useServices } from '@/shell/context';
 import { useCapabilitiesStore } from '@/store/capabilitiesStore';
-import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
-import { resourceKey } from '@/store/frameTick';
+import { useStreamDrivenRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { Note } from '@/ui/Note';
 import { BarList, type BarRow } from '@/ui/plots';
 import { Empty, Loading, ReadError, Reading, Table, ViewFrame } from '@/ui/primitives';
@@ -69,7 +68,7 @@ export function CapabilitiesView() {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientRef]);
-  useKindTickedRefresh([resourceKey('capabilities')], [refresh]);
+  useStreamDrivenRefresh([refresh]);
   const inv = {
     data: page,
     error: null as string | null,

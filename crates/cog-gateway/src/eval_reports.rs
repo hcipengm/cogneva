@@ -10,13 +10,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::{
-    extract::{Query, State},
-    http::StatusCode,
-    Json,
-};
 use chrono::{DateTime, TimeZone, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::GatewayState;
 
@@ -200,11 +195,6 @@ pub fn list_reports(dir: &Path, limit: usize) -> std::io::Result<ReportListing> 
     Ok(ReportListing { reports, total })
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ListReportsQuery {
-    pub limit: Option<usize>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct ListReportsResponse {
     /// 这次读的目录。读的人要能看出「空」说的是哪个目录空。
@@ -231,17 +221,6 @@ pub async fn read_eval_reports(
         reports: listing.reports,
         total: listing.total,
     }))
-}
-
-pub async fn list_eval_reports_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(params): Query<ListReportsQuery>,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    match read_eval_reports(&state, params.limit).await {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(e) => e.into_response(),
-    }
 }
 
 #[cfg(test)]

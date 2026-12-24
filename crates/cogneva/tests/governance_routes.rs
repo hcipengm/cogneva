@@ -466,15 +466,9 @@ async fn a_missing_store_is_unavailable_rather_than_an_empty_roster() {
 #[tokio::test]
 async fn the_capability_and_output_faces_answer_and_name_their_missing_layers() {
     let state = state(None);
-    let app = create_router(state.clone());
-    let token = bearer(&state).await;
 
-    let (status, body) = ask(&app, "GET", "/api/v1/capabilities", &token, "{}").await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "the capability face answers: {body}"
-    );
+    let body = serde_json::to_value(cog_gateway::capabilities::read(&state).await)
+        .expect("the capability face serializes");
     let sources = body["sources"].as_array().expect("sources is an array");
     // 按名字判，不按条数判：少一层与多一层都要在这里现形，而条数只看得见后者。
     // 四层是 `Source` 的四个取值——进程级注册表、插件注册表、MCP 对端，以及上一轮
@@ -517,8 +511,8 @@ async fn the_capability_and_output_faces_answer_and_name_their_missing_layers() 
         "the capability face no longer reads a roster: {body}"
     );
 
-    let (status, body) = ask(&app, "GET", "/api/v1/output", &token, "{}").await;
-    assert_eq!(status, StatusCode::OK, "the output face answers: {body}");
+    let body = serde_json::to_value(cog_gateway::output::read(&state).await)
+        .expect("the output face serializes");
     assert_eq!(
         body["commits"]["state"], "unwired",
         "no change ledger is a missing layer, not zero deliveries: {body}"

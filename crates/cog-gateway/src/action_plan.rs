@@ -270,16 +270,6 @@ pub async fn read_action_plan(
     }
 }
 
-pub async fn get_action_plan_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(id): Path<String>,
-) -> Result<Json<StoredActionPlan>, ApiError> {
-    read_action_plan(&state, &id)
-        .await?
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found(format!("action plan '{}' not found", id)))
-}
-
 /// 动作计划清单的同源派生投影读法（REST 与 WS `state@cursor(action_plans)` 共用）。
 pub async fn read_action_plans(
     state: &Arc<GatewayState>,
@@ -292,11 +282,6 @@ pub async fn read_action_plans(
 }
 
 /// `GET /api/v1/action-plan` — list all stored plans.
-pub async fn list_action_plans_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<ListActionPlansResponse>, ApiError> {
-    Ok(Json(read_action_plans(&state).await?))
-}
 
 /// `DELETE /api/v1/action-plan/:id` — remove a stored plan.
 pub async fn delete_action_plan_handler(

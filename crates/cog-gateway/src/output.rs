@@ -33,12 +33,9 @@
 
 use std::collections::BTreeMap;
 
-use axum::extract::State;
-use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
-use crate::error::ApiError;
 use crate::GatewayState;
 
 pub use crate::output_reading::Reading;
@@ -404,12 +401,6 @@ fn excerpt(result: &serde_json::Value) -> String {
     }
     let head: String = flat.chars().take(RESULT_EXCERPT_CHARS).collect();
     format!("{head}…")
-}
-
-pub async fn output_handler(
-    State(state): State<std::sync::Arc<GatewayState>>,
-) -> Result<Json<Outputs>, ApiError> {
-    Ok(Json(read(&state).await))
 }
 
 /// 读这一拍的任务图与构建跑次，拼一份产出。

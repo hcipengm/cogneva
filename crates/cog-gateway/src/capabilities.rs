@@ -42,13 +42,9 @@
 //! 落空。这一条正是本文件开头警告的那个错，只不过换了一个方向：把声明当能力。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
-use axum::extract::State;
-use axum::Json;
 use serde::Serialize;
 
-use crate::error::ApiError;
 use crate::GatewayState;
 
 /// 一项动作从哪来。同名不同源要分开列：同名的两项来自两个源时，删掉其中一个源
@@ -626,12 +622,6 @@ fn finish(
         entries,
         unbounded_roles,
     }
-}
-
-pub async fn capabilities_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<Inventory>, ApiError> {
-    Ok(Json(read(&state).await))
 }
 
 #[cfg(test)]
