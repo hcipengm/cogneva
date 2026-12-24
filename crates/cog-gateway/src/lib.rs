@@ -1352,11 +1352,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/knowledge/search", post(knowledge::search_handler))
         .route("/api/v1/files/upload", post(files::upload_file_handler))
         .route("/api/v1/datasets/verify", post(datasets::verify_handler))
-        .route("/api/v1/datasets/{name}", get(datasets::list_handler))
-        .route(
-            "/api/v1/datasets/{name}/{version}",
-            get(datasets::get_handler),
-        )
         .route(
             "/api/v1/files/{id}",
             axum::routing::delete(files::delete_file_handler),

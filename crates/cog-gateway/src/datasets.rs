@@ -11,7 +11,7 @@
 //! nothing and a restore can never be mistaken for one.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -54,8 +54,9 @@ pub async fn read_dataset_versions(
 ) -> Result<serde_json::Value, crate::error::ApiError> {
     let Some(ref store) = state.datasets else {
         return Err(crate::error::ApiError::service_unavailable(
-            "dataset catalog is not wired in this deployment",
-        ));
+            "No dataset catalog is configured on this deployment",
+        )
+        .with_code("dataset_catalog_not_configured"));
     };
     let versions = store.versions(name, limit).await.map_err(|e| {
         tracing::warn!(dataset = %name, error = %e, "listing a dataset's versions failed");
@@ -69,73 +70,27 @@ pub async fn read_dataset_versions(
     }))
 }
 
-pub async fn list_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(name): Path<String>,
-    Query(query): Query<ListQuery>,
-) -> Response {
-    if state.datasets.is_none() {
-        return unavailable();
-    }
-    let limit = query.limit.unwrap_or(20);
-    match read_dataset_versions(&state, &name, limit).await {
-        Ok(data) => (
-            StatusCode::OK,
-            Json(json!({
-                "code": crate::error::simple_code::OK,
-                "data": data,
-            })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "code": crate::error::simple_code::INTERNAL_ERROR,
-                "error": "catalog_read_failed",
-                "message": e.message,
-            })),
-        )
-            .into_response(),
-    }
-}
-
-pub async fn get_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path((name, version)): Path<(String, String)>,
-) -> Response {
+/// 一个数据集版本的自述：读法与目录清单同源。
+pub async fn read_dataset_version(
+    state: &Arc<GatewayState>,
+    name: &str,
+    version: &str,
+) -> Result<serde_json::Value, crate::error::ApiError> {
     let Some(ref store) = state.datasets else {
-        return unavailable();
+        return Err(crate::error::ApiError::service_unavailable(
+            "No dataset catalog is configured on this deployment",
+        )
+        .with_code("dataset_catalog_not_configured"));
     };
-    match store.find(&name, &version).await {
-        Ok(Some(entry)) => (
-            StatusCode::OK,
-            Json(json!({
-                "code": crate::error::simple_code::OK,
-                "data": entry_json(&entry),
-            })),
-        )
-            .into_response(),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "code": crate::error::simple_code::NOT_FOUND,
-                "error": "dataset_version_not_found",
-                "name": name,
-                "version": version,
-            })),
-        )
-            .into_response(),
+    match store.find(name, version).await {
+        Ok(Some(entry)) => Ok(entry_json(&entry)),
+        Ok(None) => Err(crate::error::ApiError::not_found(format!(
+            "dataset version {name}/{version} not found"
+        ))
+        .with_code("dataset_version_not_found")),
         Err(e) => {
             tracing::warn!(dataset = %name, version = %version, error = %e, "reading a dataset version failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "code": crate::error::simple_code::INTERNAL_ERROR,
-                    "error": "catalog_read_failed",
-                    "message": e.to_string(),
-                })),
-            )
-                .into_response()
+            Err(crate::error::ApiError::internal(e.to_string()).with_code("catalog_read_failed"))
         }
     }
 }
