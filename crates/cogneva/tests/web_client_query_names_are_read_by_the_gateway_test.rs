@@ -515,8 +515,10 @@ fn every_query_name_the_client_sends_is_one_the_gateway_reads() {
     // 抽取面自检：两侧都读到东西，判据才不是在空集上假装绿。
     let client = client_query_names(&root);
     let accepted = accepted_names(&root);
+    // 业务事实面的读已切到投影/事件流，客户端剩下的 REST 查询名只属于
+    // 身份、配置、编辑器与导出动作；门槛仍拦「扫描器把题目读空」。
     assert!(
-        client.len() >= 15,
+        client.len() >= 8,
         "客户端只读到 {} 个查询参数名，扫描器本身坏了",
         client.len()
     );
@@ -525,7 +527,7 @@ fn every_query_name_the_client_sends_is_one_the_gateway_reads() {
         "网关只读到 {} 个可读的查询参数名，扫描器本身坏了",
         accepted.len()
     );
-    for known in ["limit", "path", "q", "token", "agent_id", "unread_only"] {
+    for known in ["limit", "path", "q", "token"] {
         assert!(
             client.contains_key(known),
             "读不到客户端发送的 `{known}`：解析坏了或它真的不再发送"

@@ -382,6 +382,43 @@ export class EventStreamClient {
     });
   }
 
+  /** 固定 op `append`：追加一条事实（幂等键重复投回同一条 event_id）。 */
+  appendFact(input: {
+    kind: string;
+    step: string;
+    attributes: Record<string, unknown>;
+    payload_version?: number;
+    task_id?: string;
+    causation_id?: string;
+    idempotency_key?: string;
+    session?: string;
+    workspace?: string;
+  }): void {
+    this.send({
+      type: 'append',
+      kind: input.kind,
+      step: input.step,
+      payload_version: input.payload_version,
+      attributes: input.attributes,
+      task_id: input.task_id,
+      causation_id: input.causation_id,
+      idempotency_key: input.idempotency_key,
+      session: input.session,
+      workspace: input.workspace,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  /** 固定 op `schema`：读事实注册表（载荷形状与当前调用方能写的 kind）。 */
+  requestSchema(): void {
+    this.send({ type: 'schema', timestamp: new Date().toISOString() });
+  }
+
+  /** 固定 op `unsubscribe`：结束这条连接上的事实订阅。 */
+  unsubscribeFacts(): void {
+    this.send({ type: 'unsubscribe', timestamp: new Date().toISOString() });
+  }
+
   /** 按 `artifact://<namespace>/<id>` 指针取正文/附件字节。 */
   requestBlob(key: string): void {
     this.send({

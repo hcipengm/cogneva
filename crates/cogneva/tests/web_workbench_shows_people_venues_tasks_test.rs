@@ -273,11 +273,11 @@ fn the_employee_page_says_people_and_seats_separately() {
     }
     let hook = source(&root(), "web/src/hooks/useAgentConversation.ts");
     assert!(
-        hook.contains("getAgentRoster()"),
-        "名单读的还是只有 agent 行：人／座位的读数拿不到"
+        hook.contains("useAgentsStore") && hook.contains("requestProjection('agents')"),
+        "名单读的不是同源派生投影 agents：人／座位的读数拿不到"
     );
     assert!(
-        hook.contains("seats_without_a_person"),
+        hook.contains("seats_without_a_person") && hook.contains("rosterPage.people"),
         "座位背后有没有人这一格没有读回来"
     );
 }
