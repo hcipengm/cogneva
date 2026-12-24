@@ -622,7 +622,9 @@ impl Agent {
         exclude: &[String],
     ) -> SFResult<Option<String>> {
         let Some(backend) = self.sandbox_backend.as_ref() else {
-            return Ok(None);
+            return Err(SFError::Agent(
+                "no sandbox backend to read the run's checkout".into(),
+            ));
         };
         let Some(command) = workspace_change_command(exclude) else {
             tracing::warn!(
@@ -2259,5 +2261,44 @@ mod workspace_change_tests {
             None
         );
         assert_eq!(workspace_change_from(&result(0, "\n  \n")), None);
+    }
+
+    struct Silent;
+    #[async_trait::async_trait]
+    impl cog_core::LlmClient for Silent {
+        async fn chat_stream(
+            &self,
+            _messages: &[cog_core::Message],
+            _options: &cog_core::ChatOptions,
+        ) -> cog_core::SFResult<cog_core::AssistantMessageEventStream> {
+            unimplemented!()
+        }
+        async fn complete_stream(
+            &self,
+            _prompt: &str,
+            _options: &cog_core::CompleteOptions,
+        ) -> cog_core::SFResult<cog_core::AssistantMessageEventStream> {
+            unimplemented!()
+        }
+        async fn chat(
+            &self,
+            _messages: &[cog_core::Message],
+            _options: &cog_core::ChatOptions,
+        ) -> cog_core::SFResult<cog_core::ChatResponse> {
+            unimplemented!()
+        }
+        async fn health_check(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_a_checkout_says_unreadable_not_untouched() {
+        let agent = Agent::new(cog_core::RuntimeConfig::default(), Arc::new(Silent));
+        let error = agent
+            .workspace_change("t-1", &[])
+            .await
+            .expect_err("no sandbox backend is not an untouched checkout");
+        assert!(error.to_string().contains("checkout"), "{error}");
     }
 }
