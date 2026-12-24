@@ -105,10 +105,10 @@ pub const HA_TARGET: usize = 3;
 /// Environment key carrying base64 render inputs into backup Jobs.
 pub(crate) const RENDER_INPUTS_JSON_ENV: &str = "COGNEVA_RENDER_INPUTS_JSON";
 pub const PLACEMENT_LABEL: &str = "cogneva.site";
-/// Node label naming one concrete site (worker/server/uata1/uata2). The class
-/// label above matches every worker node; stateful local-disk jobs use this one
-/// so their hostPath and volume stay on the designated worker site instead of
-/// any elastic worker node.
+/// Node label naming one concrete site (for example the worker site or a named
+/// remote site). The class label above matches every worker node; stateful
+/// local-disk jobs use this one so their hostPath and volume stay on the
+/// designated worker site instead of any elastic worker node.
 pub const SITE_LABEL: &str = "cogneva.io/site";
 pub const SITE_SERVER: &str = "server";
 pub const SITE_WORKER: &str = "worker";
