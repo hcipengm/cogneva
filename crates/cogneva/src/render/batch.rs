@@ -15,7 +15,7 @@ use super::agents::{BUILDAH_ROOT, PODMAN_ROOT};
 use super::defaults::CLUSTER_TIMEZONE;
 use super::network_policies::{LOKI_PUSH_PORT, POSTGRES_PORT, QDRANT_PORT};
 use super::pvcs::{APP_DATA_CLAIM_MULTI, APP_DATA_CLAIM_SINGLE};
-use super::{Inputs, Profile, PLACEMENT_LABEL, SITE_SERVER};
+use super::{Inputs, Profile, PLACEMENT_LABEL, SITE_LABEL, SITE_SERVER, SITE_WORKER};
 use cog_core::env::{DATABASE_URL, IMAGE_REF, INSTANCE_FINGERPRINT};
 use cog_core::paths::{DATA_DIR, PROGRESS_DIR, PROGRESS_FILE};
 use cog_core::progress::PROGRESS_FILE_ENV;
@@ -862,7 +862,7 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
                         "spec": {
                             "restartPolicy": "Never",
                             "securityContext": security_context(),
-                            "nodeSelector": {PLACEMENT_LABEL: "worker"},
+                            "nodeSelector": {SITE_LABEL: SITE_WORKER},
                             "initContainers": [tighten_init(
                                 "chown -R 1001:1001 /worker-offsite",
                                 &[("worker-offsite", "/worker-offsite")],
@@ -942,7 +942,7 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                         "spec": {
                             "restartPolicy": "Never",
                             "securityContext": security_context(),
-                            "nodeSelector": {PLACEMENT_LABEL: "worker"},
+                            "nodeSelector": {SITE_LABEL: SITE_WORKER},
                             "initContainers": [tighten_init(
                                 &format!("chown -R 1001:1001 {}", crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR),
                                 &[("worker-objects", crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR)],
@@ -1276,7 +1276,7 @@ mod tests {
         let multi = render(&inputs(Profile::Multi)).unwrap();
         let copy = by_kind(&multi, "CronJob", "cogneva-backup-worker-copy");
         let pod = &copy["spec"]["jobTemplate"]["spec"]["template"]["spec"];
-        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], "worker");
+        assert_eq!(pod["nodeSelector"][SITE_LABEL], SITE_WORKER);
         let volumes = pod["volumes"].as_array().unwrap();
         assert!(volumes.iter().any(|v| {
             v["name"] == "worker-offsite"
@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!(job["spec"]["schedule"], "*/15 * * * *");
         assert_eq!(job["spec"]["concurrencyPolicy"], "Forbid");
         let pod = &job["spec"]["jobTemplate"]["spec"]["template"]["spec"];
-        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], "worker");
+        assert_eq!(pod["nodeSelector"][SITE_LABEL], SITE_WORKER);
         assert_eq!(pod["restartPolicy"], "Never");
         assert_eq!(pod["containers"][0]["args"][0], "object-replicator");
         assert_eq!(pod["containers"][0]["name"], "object-replicator");
