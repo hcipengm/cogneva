@@ -76,6 +76,65 @@ pub fn design_doc_writeback_heartbeat_age_seconds(
     Some((now - at).num_seconds().max(0))
 }
 
+/// Where the host writeback runner records its last failed pass. Written by
+/// `cogneva wiki record-writeback-failure`, read by the gateway scrape.
+pub const DESIGN_DOC_WRITEBACK_FAILURE_ENV: &str = "COGNEVA_DESIGN_DOC_WRITEBACK_FAILURE";
+pub const DESIGN_DOC_WRITEBACK_FAILURE_DEFAULT: &str = "/tmp/cogneva-design-doc-writeback.failure";
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct DesignDocWritebackFailure {
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+pub fn design_doc_writeback_failure_path() -> String {
+    std::env::var(DESIGN_DOC_WRITEBACK_FAILURE_ENV)
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| DESIGN_DOC_WRITEBACK_FAILURE_DEFAULT.to_string())
+}
+
+/// Last failed host writeback pass, or `None` when no failure was ever recorded.
+pub fn read_design_doc_writeback_failure() -> Option<DesignDocWritebackFailure> {
+    let text = std::fs::read_to_string(design_doc_writeback_failure_path()).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn design_doc_writeback_failure_age_seconds(
+    failure: &DesignDocWritebackFailure,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<i64> {
+    let at = chrono::DateTime::parse_from_rfc3339(&failure.at).ok()?;
+    Some((now - at.with_timezone(&chrono::Utc)).num_seconds().max(0))
+}
+
+/// Prometheus readings for the last failed host writeback pass. Emits only
+/// when a failure record exists: absence means no failure was recorded, not a
+/// measured zero.
+pub fn writeback_failure_readings(
+    failure: Option<&DesignDocWritebackFailure>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<crate::observability::RawMetric> {
+    let Some(failure) = failure else {
+        return Vec::new();
+    };
+    let mut readings = vec![crate::observability::RawMetric::new(
+        "cogneva_design_doc_writeback_failures_total",
+        failure.count as f64,
+    )];
+    if let Some(age) = design_doc_writeback_failure_age_seconds(failure, now) {
+        readings.push(crate::observability::RawMetric::new(
+            "cogneva_design_doc_writeback_last_failure_age_seconds",
+            age as f64,
+        ));
+    }
+    readings
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocSyncFact {
     /// One of [`DOC_SYNC_ACTIONS`].
@@ -300,6 +359,51 @@ mod wait_reading_tests {
             at: at.into(),
             task_id: Some("t1".into()),
         }
+    }
+
+    #[test]
+    fn failure_readings_are_absent_without_a_record_and_keep_count_without_a_time() {
+        let now = "2026-12-24T00:10:00Z".parse().unwrap();
+        assert!(writeback_failure_readings(None, now).is_empty());
+        let failure = DesignDocWritebackFailure {
+            count: 3,
+            at: "2026-12-24T00:00:00Z".into(),
+            reason: "kubectl exec failed".into(),
+        };
+        let readings = writeback_failure_readings(Some(&failure), now);
+        let value = |name: &str| {
+            readings
+                .iter()
+                .find(|metric| metric.name == name)
+                .map(|metric| metric.value)
+        };
+        assert_eq!(
+            value("cogneva_design_doc_writeback_failures_total"),
+            Some(3.0)
+        );
+        assert_eq!(
+            value("cogneva_design_doc_writeback_last_failure_age_seconds"),
+            Some(600.0)
+        );
+
+        let unreadable_time = DesignDocWritebackFailure {
+            at: "not-a-time".into(),
+            ..failure
+        };
+        let readings = writeback_failure_readings(Some(&unreadable_time), now);
+        assert_eq!(
+            readings
+                .iter()
+                .find(|metric| metric.name == "cogneva_design_doc_writeback_failures_total")
+                .map(|metric| metric.value),
+            Some(3.0)
+        );
+        assert!(
+            readings.iter().all(
+                |metric| metric.name != "cogneva_design_doc_writeback_last_failure_age_seconds"
+            ),
+            "an unreadable timestamp must not be turned into zero age"
+        );
     }
 
     #[test]

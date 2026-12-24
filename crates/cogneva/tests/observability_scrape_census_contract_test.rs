@@ -515,6 +515,14 @@ const UNREGISTERED: &[(&str, Unread)] = &[
         Unread::Gap("age of the host writeback runner heartbeat; emitted only when measured, and no rule reads it yet, so the reader owed is an alert on the age when pending proposals exist"),
     ),
     (
+        "cogneva_design_doc_writeback_failures_total",
+        Unread::Gap("failed host writeback passes recorded by the runner; no rule reads the increase yet, and the reader owed is an alert on the increase beside pending proposals"),
+    ),
+    (
+        "cogneva_design_doc_writeback_last_failure_age_seconds",
+        Unread::Gap("age of the last recorded writeback failure; unread today, and the reader owed is the same alert so a repeating environment failure is visible"),
+    ),
+    (
         "cogneva_easytier_key_age_seconds",
         Unread::Gap("the age itself, published beside the overdue flag the key-age rule pages on; no rule reads the raw age, because a threshold on it would be a second copy of the ceiling the flag already carries"),
     ),
@@ -664,7 +672,7 @@ const UNREGISTERED: &[(&str, Unread)] = &[
 /// is worthless while nobody reads it. The reader owed for the two that matter
 /// is a rule on the increase over the alert window; the third is their
 /// denominator.
-const GAPS_AT_SCRAPE_CENSUS: usize = 16;
+const GAPS_AT_SCRAPE_CENSUS: usize = 18;
 
 /// How many scrape-only series are carried by a produced table and by nothing
 /// that reads them.
