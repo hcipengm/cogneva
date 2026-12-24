@@ -1474,6 +1474,7 @@ impl RalphLoop {
                     &pge_result,
                     passed,
                     pipeline.surface_adapters(),
+                    &context,
                 )
                 .await;
             }
@@ -1633,6 +1634,7 @@ impl RalphLoop {
             result,
             passed,
             &cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+            &serde_json::json!({}),
         )
         .await;
     }
@@ -1642,6 +1644,7 @@ impl RalphLoop {
         result: &PgePipelineResult,
         passed: bool,
         registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+        context: &serde_json::Value,
     ) {
         let (Some(task_id), Some(backend)) = (self.task_id.as_deref(), self.state_backend.as_ref())
         else {
@@ -1748,8 +1751,8 @@ impl RalphLoop {
             .collect();
         let world = cog_core::contract::observable_surface::SurfaceWorld {
             artifacts: &artifacts,
-            before: None,
-            after: None,
+            before: context.get("surface_before"),
+            after: context.get("surface_after"),
             root: None,
             task_input: &task.input,
         };
@@ -4706,7 +4709,7 @@ mod tests {
         let mut registry = SurfaceAdapterRegistry::empty();
         registry.register(Arc::new(CustomAdapter));
         loop_
-            .record_completion_review_with(&result, true, &registry)
+            .record_completion_review_with(&result, true, &registry, &serde_json::json!({}))
             .await;
         let writes = backend.completions.lock().unwrap();
         let expected =
