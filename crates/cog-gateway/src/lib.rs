@@ -1337,10 +1337,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         // 另一本账：平台自己做过的事（配额拒绝、授权、变更、上游池改成了什么样）。
         // 上面那一本记的是 hook 归档，两本各回答一种问题。
         .route(
-            "/api/v1/audit/events/{id}",
-            get(audit::replay_audit_event_handler),
-        )
-        .route(
             "/api/v1/supervisor/gate/pause",
             post(supervisor_gate_pause_handler),
         )
@@ -1358,7 +1354,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/agents/{id}/heartbeats",
             get(agent_heartbeats_handler),
         )
-        .route("/api/v1/alerts/active", get(alerts_active_handler))
         .route("/api/v1/alerts/{id}/ack", post(alerts_ack_handler))
         .layer(auth::middleware::require_role(
             cog_core::RoleRequirement::Operator,
@@ -3720,17 +3715,6 @@ pub async fn read_active_alerts_json(state: &Arc<GatewayState>) -> Option<serde_
         "count": alerts.len(),
         "durable_alerts_read": durable_alerts_read,
     }))
-}
-
-async fn alerts_active_handler(State(state): State<Arc<GatewayState>>) -> Response {
-    match read_active_alerts_json(&state).await {
-        Some(body) => (StatusCode::OK, Json(body)).into_response(),
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "alert store not configured"})),
-        )
-            .into_response(),
-    }
 }
 
 /// Record that the caller has seen one firing alert.
