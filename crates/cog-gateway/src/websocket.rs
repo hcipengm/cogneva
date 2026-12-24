@@ -371,6 +371,46 @@ async fn handle_type_message(
             };
             send_server_message(socket, &resp).await?;
         }
+        ClientMessage::Snapshot {
+            projection,
+            workspace,
+            ..
+        } => {
+            let (name, workspaces) = match crate::fact_ops::snapshot_scope(
+                conn.caller(),
+                projection.as_deref(),
+                workspace.as_deref(),
+            ) {
+                Ok((name, workspaces)) => (name, workspaces),
+                Err(e) => {
+                    send_op_error(socket, e.code, &e.message).await?;
+                    return Ok(());
+                }
+            };
+            match state.orchestrator.get_all_tasks_checked().await {
+                Ok(tasks) => {
+                    let rows: Vec<Value> = tasks
+                        .iter()
+                        .filter(|task| {
+                            crate::fact_ops::in_workspace_scope(
+                                task.workspace_id.as_deref(),
+                                &workspaces,
+                            )
+                        })
+                        .map(|task| serde_json::to_value(task).unwrap_or(Value::Null))
+                        .collect();
+                    let resp = ServerMessage::Snapshot {
+                        projection: name,
+                        as_of: now_iso(),
+                        count: rows.len(),
+                        rows,
+                        server_time: now_iso(),
+                    };
+                    send_server_message(socket, &resp).await?;
+                }
+                Err(e) => send_op_error(socket, "read_failed", &e.to_string()).await?,
+            }
+        }
         ClientMessage::Typing { .. } => {
             // Typing indicator is accepted but produces no response.
         }
