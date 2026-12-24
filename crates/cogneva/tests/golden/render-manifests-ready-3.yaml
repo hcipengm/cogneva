@@ -1633,6 +1633,8 @@ spec:
           name: data
         - mountPath: /etc/patroni
           name: config
+        - mountPath: /dev/shm
+          name: shm
       - args:
         - wal-archive-server
         env:
@@ -1717,6 +1719,9 @@ spec:
       - configMap:
           name: cogneva-json
         name: cogneva-config
+      - emptyDir:
+          medium: Memory
+        name: shm
   volumeClaimTemplates:
   - metadata:
       labels:

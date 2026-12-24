@@ -503,9 +503,15 @@ ALTER TABLE gateway_llm_window ADD COLUMN IF NOT EXISTS declared_reset_unix BIGI
 -- endpoint's percentage limit (`"limit": "100"` = 100%) as `capacity_tokens`.
 -- That was never a measurement; the endpoint now supplies boundary evidence
 -- only and measured rows land under `usages_endpoint_measured`, so the old
--- spelling is never written again and dropping it every initialisation is
--- idempotent.
-DELETE FROM gateway_llm_window WHERE source = 'usages_endpoint';
+-- spelling is never written again. Conditional so the steady-state start only
+-- reads the table and takes no write lock.
+DO $retire$
+BEGIN
+    IF EXISTS (SELECT 1 FROM gateway_llm_window WHERE source = 'usages_endpoint') THEN
+        DELETE FROM gateway_llm_window WHERE source = 'usages_endpoint';
+    END IF;
+END
+$retire$;
 -- Installs that predate the window length being part of the key carry a
 -- primary key on `upstream` alone, which silently forbids a second ruler.
 DO $mig$

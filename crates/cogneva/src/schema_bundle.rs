@@ -243,13 +243,14 @@ mod tests {
             &cog_observability::usage_store::ddl(),
         )
         .expect("the runner splits this text with the same splitter");
-        // 三条：窗口主键、「花了 token 就得挂任务」那条不变式，以及正文的搬迁
-        // （老行把正文留在原列里，直到搬完为止——删列会毁掉尚未搬走的那一份）。
-        // 这三类都必须写成 `DO` 块而不是平语句：这一批每条都会重跑，而
+        // 四条：窗口主键、「花了 token 就得挂任务」那条不变式、正文的搬迁
+        // （老行把正文留在原列里，直到搬完为止——删列会毁掉尚未搬走的那一份），
+        // 以及退役旧 `/usages` 探测写下的百分比行（只在行还在时才删）。
+        // 这几类都必须写成 `DO` 块而不是平语句：这一批每条都会重跑，而
         // 建第二遍约束、重复加列都是错误；建不起来的代价落在「建表」这一步。
         assert_eq!(
             opaque.len(),
-            3,
+            4,
             "a start re-sends every statement the guard cannot read: {opaque:#?}"
         );
         for statement in &opaque {
