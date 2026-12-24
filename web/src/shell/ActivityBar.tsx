@@ -1,4 +1,4 @@
-import { useMemo, useState, type DragEvent as ReactDragEvent } from 'react';
+import { useEffect, useMemo, useState, type DragEvent as ReactDragEvent } from 'react';
 import { useServices } from '@/shell/context';
 import { Icon, type IconName } from '@/shell/icons';
 import { mergeActivityOrder, moveActivity, useShell, type ActivityId } from '@/shell/store';
@@ -56,8 +56,23 @@ export function ActivityBar() {
   const setActivity = useShell((s) => s.setActivity);
   const savedOrder = useShell((s) => s.activityOrder);
   const setActivityOrder = useShell((s) => s.setActivityOrder);
-  const { alerts, notifications, signOut, username } = useServices();
+  const { alerts, notifications, signOut, username, navigation } = useServices();
   const [dragging, setDragging] = useState<ActivityId | null>(null);
+
+  // 服务端按角色与 workspace 声明的可用面；还没读到时不裁（一次读取失败不该
+  // 把导航清空成零项）。
+  const allowed = useMemo(
+    () =>
+      navigation.data
+        ? new Set(navigation.data.surfaces.map((surface) => surface.id))
+        : null,
+    [navigation.data]
+  );
+
+  // 客户工作台不该停在运营面：清单到达或变化后，当前面不在清单里就落回工作台。
+  useEffect(() => {
+    if (allowed && !allowed.has(activity)) setActivity('workspace');
+  }, [allowed, activity, setActivity]);
 
   // 拖出来的先后叠在声明名单上：名单里新加的一面会出现在末尾，删掉的那一格不会
   // 因为读者三周前拖过一次就留在屏幕上。
@@ -67,10 +82,11 @@ export function ActivityBar() {
       ITEMS.map((item) => item.id)
     );
     const byId = new Map(ITEMS.map((item) => [item.id, item]));
-    return order.map((id) => byId.get(id)).filter((item): item is (typeof ITEMS)[number] =>
-      Boolean(item)
-    );
-  }, [savedOrder]);
+    return order
+      .map((id) => byId.get(id))
+      .filter((item): item is (typeof ITEMS)[number] => Boolean(item))
+      .filter((item) => !allowed || allowed.has(item.id));
+  }, [savedOrder, allowed]);
 
   const firing = alerts.alerts?.count ?? 0;
   const unread = notifications.unreadCount;

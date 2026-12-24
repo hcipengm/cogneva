@@ -505,6 +505,32 @@ export interface LlmConfigPayload {
   context_window?: number;
 }
 
+/** 服务端按调用方的角色与 workspace 声明的前端壳与可用面。 */
+export type ShellKind = 'console' | 'customer';
+
+export interface NavigationSurface {
+  id: string;
+  title: string;
+}
+
+export interface Navigation {
+  shell: ShellKind;
+  surfaces: NavigationSurface[];
+  workspaces: string[];
+  user: {
+    id: string;
+    username: string;
+    user_type: string;
+  };
+}
+
+/**
+ * 读服务端声明的导航清单。前端不写死四十个活动项：换角色或换租户，清单跟着变。
+ */
+export async function getNavigation(): Promise<Navigation> {
+  return api.get<Navigation>('/api/v1/navigation');
+}
+
 export async function getLlmStatus(): Promise<LlmStatus> {
   return api.get<LlmStatus>('/api/v1/admin/llm-status');
 }

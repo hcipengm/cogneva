@@ -12,7 +12,7 @@ import { Note } from '@/ui/Note';
 export function TitleBar() {
   const setPalette = useShell((s) => s.setPalette);
   const setActivity = useShell((s) => s.setActivity);
-  const { alerts, notifications, llm, overlays, username } = useServices();
+  const { alerts, notifications, llm, overlays, username, navigation } = useServices();
 
   const firing = alerts.alerts?.count ?? 0;
   const unread = notifications.unreadCount;
@@ -51,7 +51,9 @@ export function TitleBar() {
           <span className="mono text-[10px] font-semibold leading-none">C</span>
         </span>
         <span className="text-[12px] tracking-[0.06em] text-[var(--paper)]">Cogneva</span>
-        <span className="text-[11px] text-[var(--muted)]">控制台</span>
+        <span className="text-[11px] text-[var(--muted)]">
+          {navigation.data?.shell === 'customer' ? '客户工作台' : '控制台'}
+        </span>
       </div>
 
       <Note
