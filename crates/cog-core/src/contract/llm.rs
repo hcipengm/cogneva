@@ -1030,6 +1030,15 @@ pub trait LlmClient: Send + Sync {
     async fn chat(&self, messages: &[Message], options: &ChatOptions) -> SFResult<ChatResponse>;
 
     async fn health_check(&self) -> bool;
+
+    /// The prompt manifest of the request body this client would send.
+    ///
+    /// Providers that can build their own wire body answer from that exact
+    /// body; wrappers without an HTTP body keep the default `None` so no path
+    /// invents a manifest from a different shape.
+    fn prompt_manifest_for(&self, _messages: &[Message], _options: &ChatOptions) -> Option<String> {
+        None
+    }
 }
 
 /// Execute an LLM request that expects a structured JSON response matching

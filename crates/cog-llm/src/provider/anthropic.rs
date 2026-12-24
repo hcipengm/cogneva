@@ -317,6 +317,11 @@ impl AnthropicProvider {
 
 #[async_trait]
 impl LLMProvider for AnthropicProvider {
+    fn prompt_manifest_for(&self, messages: &[Message], options: &ChatOptions) -> Option<String> {
+        let body = self.build_request_body(messages, options);
+        cog_core::prompt_manifest(&serde_json::to_vec(&body).ok()?)
+    }
+
     async fn chat_stream(
         &self,
         messages: &[Message],
