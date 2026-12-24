@@ -213,6 +213,16 @@ export interface WebSocketOptions {
   onState?: (frame: { projection: string; cursor: string | null; rows: unknown[]; count: number }) => void;
   /** 外部读数帧（readings op 的回执，带出处与时刻）。 */
   onReadings?: (frame: { source: string; readings: unknown[]; as_of: string }) => void;
+  /** 一份正文/附件字节（blob op 的回执，按指针）。 */
+  onBlob?: (frame: {
+    key: string;
+    namespace: string;
+    id: string;
+    content_type: string;
+    size: number;
+    encoding: string;
+    payload: string;
+  }) => void;
   /** 一条边界拒绝或未接（稳定 code）。 */
   onOpError?: (code: string, message: string) => void;
   onOpen?: () => void;
@@ -372,6 +382,15 @@ export class EventStreamClient {
     });
   }
 
+  /** 按 `artifact://<namespace>/<id>` 指针取正文/附件字节。 */
+  requestBlob(key: string): void {
+    this.send({
+      type: 'blob',
+      key,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   private subscribeFacts(since: string | null, wantProjection = false): void {
     if (!this.options.factKinds || this.options.factKinds.length === 0) return;
     this.send({
@@ -434,6 +453,28 @@ export class EventStreamClient {
       if (event) {
         this.options.onEvent(event);
       }
+    } else if (message.type === 'blob') {
+      const wire = message as unknown as {
+        key?: string;
+        namespace?: string;
+        id?: string;
+        content_type?: string;
+        size?: number;
+        encoding?: string;
+        payload?: string;
+      };
+      if (typeof wire.key === 'string' && typeof wire.payload === 'string') {
+        this.options.onBlob?.({
+          key: wire.key,
+          namespace: wire.namespace ?? '',
+          id: wire.id ?? '',
+          content_type: wire.content_type ?? '',
+          size: typeof wire.size === 'number' ? wire.size : 0,
+          encoding: wire.encoding ?? 'base64',
+          payload: wire.payload,
+        });
+      }
+      return;
     } else if (message.type === 'readings') {
       const wire = message as unknown as { source?: string; readings?: unknown[]; as_of?: string };
       this.options.onReadings?.({

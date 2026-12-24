@@ -2260,21 +2260,6 @@ export interface RawListing {
   total?: number;
 }
 
-/** 一份原始来源的字节。`encoding` 说这是 UTF-8 文本还是 base64。 */
-export interface RawContent {
-  id: string;
-  namespace: string;
-  content_type: string;
-  payload_length: number;
-  encoding: 'utf8' | 'base64';
-  payload: string;
-  created_at: string;
-}
-
-export async function getMemoryRawContent(id: string): Promise<RawContent> {
-  return api.get<RawContent>(`/api/v1/memory/raw/${encodeURIComponent(id)}/content`);
-}
-
 /**
  * 历史事件查询。
  *

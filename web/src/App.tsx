@@ -14,6 +14,7 @@ import { ShellServicesProvider, type ShellServices } from '@/shell/context';
 import { TASK_FACT_KINDS, persistedTaskCursor, useTaskFoldStore } from '@/store/taskFoldStore';
 import { useChatStore } from '@/store/chatStore';
 import { useNotificationsStore } from '@/store/notificationsStore';
+import { useBlobStore } from '@/store/blobStore';
 import { useReadingsStore } from '@/store/readingsStore';
 import { useWorkbenchStore } from '@/store/workbenchStore';
 import { useFlowStore } from '@/store/flowStore';
@@ -420,11 +421,14 @@ export default function App() {
       useReadingsStore
         .getState()
         .apply(frame.source, frame.as_of, frame.readings as never),
+    onBlob: (frame) => useBlobStore.getState().apply(frame),
     onFactSubscribed: (info) => {
       if (!info.more) useTaskFoldStore.getState().markStreamReady();
     },
-    onOpError: (code, message) =>
-      useTaskFoldStore.getState().setError(`${code}：${message}`),
+    onOpError: (code, message) => {
+      useBlobStore.getState().failPending(code, message);
+      useTaskFoldStore.getState().setError(`${code}：${message}`);
+    },
   });
 
   const notifications = useNotifications(signedIn && !USE_MOCK, clientRef);
