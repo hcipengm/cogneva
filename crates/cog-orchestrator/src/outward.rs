@@ -8,23 +8,19 @@
 //! something it assumed about the world stopped being true. Those facts arrive
 //! from outside, and nothing here was going out to meet them. This loop is the
 //! outward half of the same cycle: it asks a search backend the deployment
-//! already runs what is new on chosen subjects, and hands each result to the
-//! one path that does work — the goal graph.
+//! already runs what is new on chosen subjects, and records each result as an
+//! arrival (`intent_received`) on the one entry desk.
 //!
-//! What it deliberately does not do is decide anything. A result becomes a goal
-//! whose text says what was found and what to do with it; whether it matters is
-//! answered by whoever takes that goal, through the same handover every other
-//! piece of work arrives by. Nothing is written into the change account from
-//! here, and nothing is marked done: an item this loop hands over is an item
-//! *somebody was asked about*, which is the most it can honestly claim.
+//! What it deliberately does not do is decide anything. Triage decides whether
+//! an arrival is talk or a task, and planner writes the task's definition and
+//! cells; this loop neither submits a goal nor creates a task. Nothing is
+//! written into the change account from here, and nothing is marked done.
 //!
-//! Deduplication is the graph's job, not memory's. The id of the task that
-//! carries an item is a function of the item's URL, so an item the graph
-//! already holds is recognised across restarts, replica changes and a lost
-//! process — a `HashSet` in this loop would forget everything it knew the first
-//! time the pod restarted and re-ask the same questions every day. The loop
-//! still asks the graph first (`get_task`) so a repeat costs no planner call;
-//! the identity is what makes that check meaningful, not decoration.
+//! Deduplication is the desk's job, not memory's. The item identity is a
+//! function of its URL, and the idempotency key is `(source, identity)`, so an
+//! item already recorded is recognised across restarts, replica changes and a
+//! lost process — a `HashSet` in this loop would forget everything it knew the
+//! first time the pod restarted and re-ask the same questions every day.
 //!
 //! Everything it reads is configuration: with no queries configured it makes no
 //! outbound call at all, and says at start-up which of "not configured",
@@ -39,9 +35,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use cog_core::contract::intent_events::IntentRow;
 use cog_core::observability::{DimensionSpec, Observable, RawMetric};
-use cog_core::{
-    HttpClient, HttpRequest, OrchestratorControl, OwnerLeaseBroker, SFResult, ShutdownSignal, Task,
-};
+use cog_core::{HttpClient, HttpRequest, OwnerLeaseBroker, SFResult, ShutdownSignal};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -364,15 +358,14 @@ pub fn search_url(base: &str, query: &str) -> String {
     )
 }
 
-/// The identity of the task that carries one item.
+/// The external identity of one item, derived from its URL and nothing else.
 ///
-/// A function of the URL and of nothing else. That is what lets the graph be
-/// the deduplication memory: the same page found by two different queries, or
-/// by the same query a week later, is one row. The 16 hex characters are the
-/// first half of a BLAKE3 digest — wide enough that the collision a wrong match
-/// would need is not a thing that happens, and short enough that the id stays
-/// legible in a task list.
-pub fn task_id_for(url: &str) -> String {
+/// The arrival idempotency key is `(source, identity)`, so the same page found
+/// by two queries or a week later lands on one `intent_received` row. The 16
+/// hex characters are the first half of a BLAKE3 digest — wide enough that a
+/// collision is not a thing that happens, short enough to stay legible in a
+/// key.
+pub fn item_id_for(url: &str) -> String {
     let digest = blake3::hash(url.as_bytes()).to_hex().to_string();
     format!("outward-{}", &digest[..16])
 }
@@ -633,22 +626,7 @@ impl Observable for OutwardCensus {
     }
 }
 
-/// 交接交出去的那一行：已经发生的事实（收件台上有一行）与还差的那一件（结局）。
-///
-/// 三格由这里一次写全——没有三格的任务进不了完成判，那一段只能拿一段编出来的
-/// 终态去判。
-fn handover_row(id: &str, goal: &str) -> Task {
-    Task::goal_row(id.to_string(), goal).with_cells(
-        format!(
-            "「{}」这条发现有一个结局：有人在任务账上把它做完、判失败或明确撤回",
-            goal.lines().next().unwrap_or(goal)
-        ),
-        "这条发现已经记在收件台上，还没有任务接走",
-        "缺接走它的人与它的结局",
-    )
-}
-
-/// What one item's handover ended in.
+/// What one item's arrival ended in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Handover {
     Handed,
@@ -666,14 +644,6 @@ impl Handover {
     }
 }
 
-/// Hand one item to the goal path.
-///
-/// The graph is asked first. `submit_goal_auto` would answer an already-held id
-/// by not returning it, but by then the planner has already been asked to
-/// decompose the goal — one model call per repeated item per pass, forever,
-/// which is exactly the price a deduplication that lives in memory would have
-/// looked like it avoided. `get_task` is the cheap question; the id is what
-/// makes it answerable.
 /// The registered intent source name for one query source.
 pub fn intent_source(source: &OutwardSource) -> String {
     let channel = match source.channel.as_deref() {
@@ -683,127 +653,62 @@ pub fn intent_source(source: &OutwardSource) -> String {
     format!("{channel}:{}", source.name)
 }
 
+/// Record one item on the intent desk and nothing else.
+///
+/// The outward loop is an entry adapter: it translates a search result into an
+/// arrival (`intent_received`) and leaves the talk/task decision to the single
+/// triage path. Submitting a goal directly here would be a second dispatch door
+/// and would mark every search hit as a task before anyone judged it.
 async fn hand_over(
     desk: Option<&Arc<dyn cog_core::EventStore>>,
-    orchestrator: &Arc<dyn OrchestratorControl>,
     source: &OutwardSource,
     item: &OutwardItem,
 ) -> Handover {
-    // 先落收件台：入口只有一种写法（来源、外部身份、原文、因果父行），下游不必
-    // 知道它是从会话里说出来的还是检索找到的。落不进去不挡交接——交接是另一条
-    // 路，丢的是「这条发现被看见过」的那一行，而它会在 census 之外只留一条 warn。
-    let mut arrival: Option<String> = None;
-    if let Some(desk) = desk {
-        let source_name = intent_source(source);
-        let mut row = IntentRow::new(
-            source_name.clone(),
-            source.name.clone(),
-            "",
-            goal_for(source, item),
-            Some(item.url.clone()),
+    let Some(desk) = desk else {
+        warn!(
+            source = %source.name,
+            url = %item.url,
+            "outward: no intent desk is wired; the discovery cannot be recorded"
         );
-        // 同样的来源与 url 重投落在同一行：这是调用方给的幂等键，不是身份。
-        row.idempotency_key = Some(format!("{}:{}", source_name, task_id_for(&item.url)));
-        let existing = match row.idempotency_key.as_deref() {
-            Some(key) => desk.event_id_for_idempotency(key).await.ok().flatten(),
-            None => None,
-        };
-        if let Some(event_id) = existing {
-            arrival = Some(event_id);
-        } else {
-            let event_id = desk.next_event_id();
-            match desk
-                .append(cog_core::intent_received_event(&row, &event_id))
-                .await
-            {
-                Ok(()) => arrival = Some(event_id),
-                Err(e) => warn!(
-                    source = %source.name,
-                    url = %item.url,
-                    error = %e,
-                    "outward: an item could not be recorded on the intent desk"
-                ),
-            }
-        }
-    }
-    let id = task_id_for(&item.url);
-    // 读不到**不是**「没人拿着」：那一行可能还在图里。读失败这一拍不交，
-    // 按 Failed 记下、等下一次唤醒——否则一次库抖动会交出第二份同一 id 的目标（CC23）。
-    match orchestrator.get_task_checked(&id).await {
-        Ok(Some(_)) => {
-            record_outward_triage(desk, arrival.as_deref(), &id, &source.name).await;
-            return Handover::AlreadyHeld;
-        }
+        return Handover::Failed;
+    };
+    let source_name = intent_source(source);
+    let key = format!("{}:{}", source_name, item_id_for(&item.url));
+    let mut row = IntentRow::new(
+        source_name,
+        source.name.clone(),
+        "",
+        goal_for(source, item),
+        Some(item.url.clone()),
+    );
+    row.idempotency_key = Some(key.clone());
+    match desk.event_id_for_idempotency(&key).await {
+        Ok(Some(_)) => return Handover::AlreadyHeld,
         Ok(None) => {}
-        Err(e) => {
+        Err(error) => {
             warn!(
                 source = %source.name,
                 url = %item.url,
-                error = %e,
-                "outward: could not read whether this item is already held; leaving it for the next wake"
+                error = %error,
+                "outward: could not tell whether this item already arrived"
             );
             return Handover::Failed;
         }
     }
-    let goal = goal_for(source, item);
-    let row = handover_row(&id, &goal);
-    match cog_core::submit_triaged_task(
-        desk,
-        orchestrator.as_ref(),
-        arrival.as_deref(),
-        &goal,
-        row,
-        &source.name,
-        "outward discovery handed over as a task",
-    )
-    .await
+    let event_id = desk.next_event_id();
+    match desk
+        .append(cog_core::intent_received_event(&row, &event_id))
+        .await
     {
-        Ok(added) if added.is_empty() => {
-            // The graph took nothing: another replica handed the same item over
-            // between the read and the submission. The intent is in hand either
-            // way, which is what the empty answer means.
-            record_outward_triage(desk, arrival.as_deref(), &id, &source.name).await;
-            Handover::AlreadyHeld
-        }
-        Ok(_) => Handover::Handed,
-        Err(e) => {
+        Ok(()) => Handover::Handed,
+        Err(error) => {
             warn!(
                 source = %source.name,
                 url = %item.url,
-                error = %e,
-                "outward: an item could not be handed to the goal path"
+                error = %error,
+                "outward: an item could not be recorded on the intent desk"
             );
             Handover::Failed
-        }
-    }
-}
-
-async fn record_outward_triage(
-    desk: Option<&Arc<dyn cog_core::EventStore>>,
-    arrival: Option<&str>,
-    task_id: &str,
-    actor: &str,
-) {
-    let (Some(desk), Some(arrival)) = (desk, arrival) else {
-        return;
-    };
-    for event in cog_core::intent_triaged_events_with_delivers(
-        std::slice::from_ref(&arrival.to_string()),
-        "task",
-        "outward discovery handed over as a task",
-        task_id,
-        cog_core::Deliverable::Change.as_str(),
-        actor,
-        chrono::Utc::now(),
-    ) {
-        if let Err(e) = desk.append(event).await {
-            warn!(
-                task_id,
-                actor,
-                error = %e,
-                "outward: triage fact for the discovery did not land"
-            );
-            break;
         }
     }
 }
@@ -839,7 +744,6 @@ struct Retry {
 /// reading beside it already says how often the source was asked.
 async fn drain_retries(
     desk: Option<&Arc<dyn cog_core::EventStore>>,
-    orchestrator: &Arc<dyn OrchestratorControl>,
     sources: &[OutwardSource],
     pending: &mut Vec<Retry>,
     census: &Arc<OutwardCensus>,
@@ -860,7 +764,7 @@ async fn drain_retries(
             );
             continue;
         };
-        let outcome = hand_over(desk, orchestrator, source, &retry.item).await;
+        let outcome = hand_over(desk, source, &retry.item).await;
         if outcome == Handover::Failed && retry.attempts + 1 < HANDOVER_ATTEMPTS {
             retry.attempts += 1;
             still.push(retry);
@@ -877,7 +781,6 @@ async fn drain_retries(
 /// path, and reports what happened. A failed fetch is a reading, not a stall:
 /// the other sources still get their turn and the next tick asks again.
 pub fn spawn_outward_loop(
-    orchestrator: Arc<dyn OrchestratorControl>,
     http: Arc<dyn HttpClient>,
     role: Option<Arc<dyn OwnerLeaseBroker>>,
     shutdown: ShutdownSignal,
@@ -903,7 +806,6 @@ pub fn spawn_outward_loop(
         shutdown.clone(),
         // Rebuilt per attempt, so everything the body consumes is cloned here.
         move |beat| {
-            let orchestrator = orchestrator.clone();
             let http = http.clone();
             let role = role.clone();
             let shutdown = shutdown.clone();
@@ -945,14 +847,7 @@ pub fn spawn_outward_loop(
                     if !hold.may_act().await {
                         continue;
                     }
-                    drain_retries(
-                        intents.as_ref(),
-                        &orchestrator,
-                        &sources,
-                        &mut pending,
-                        &census,
-                    )
-                    .await;
+                    drain_retries(intents.as_ref(), &sources, &mut pending, &census).await;
                     let now = Instant::now();
                     for (index, (source, due)) in
                         sources.iter().zip(next_due.iter_mut()).enumerate()
@@ -969,8 +864,7 @@ pub fn spawn_outward_loop(
                             )
                             .await;
                         for item in &tick.items {
-                            let outcome =
-                                hand_over(intents.as_ref(), &orchestrator, source, item).await;
+                            let outcome = hand_over(intents.as_ref(), source, item).await;
                             if outcome == Handover::Failed && HANDOVER_ATTEMPTS > 1 {
                                 pending.push(Retry {
                                     source: index,
@@ -1006,12 +900,12 @@ mod tests {
     }
 
     #[test]
-    fn the_same_page_found_twice_is_one_task_and_a_new_page_is_another() {
-        let a = task_id_for("https://example.com/release");
-        assert_eq!(a, task_id_for("https://example.com/release"));
-        assert_ne!(a, task_id_for("https://example.com/release-notes"));
+    fn the_same_page_found_twice_is_one_arrival_and_a_new_page_is_another() {
+        let a = item_id_for("https://example.com/release");
+        assert_eq!(a, item_id_for("https://example.com/release"));
+        assert_ne!(a, item_id_for("https://example.com/release-notes"));
         // Stable across processes: a literal, not a hash of this run.
-        assert_eq!(a, task_id_for("https://example.com/release"));
+        assert_eq!(a, item_id_for("https://example.com/release"));
         assert!(a.starts_with("outward-"));
         assert_eq!(a.len(), "outward-".len() + 16);
     }
@@ -1269,7 +1163,6 @@ mod tests {
              than a day ever sees run"
         );
         spawn_outward_loop(
-            Arc::new(RememberingOrchestrator::default()),
             client.clone() as Arc<dyn HttpClient>,
             None,
             ShutdownSignal::new(),
@@ -1346,20 +1239,12 @@ mod tests {
         assert!(tick.items.is_empty());
     }
 
-    /// An orchestrator that remembers the ids it was given, exactly like the
-    /// graph does, so the dedup path is exercised rather than assumed.
-    #[derive(Debug, Default)]
-    struct RememberingOrchestrator {
-        held: StdMutex<std::collections::HashSet<String>>,
-        submissions: StdMutex<Vec<String>>,
-        /// How many more submissions to refuse before the graph starts taking
-        /// them: a refusal that passes, which is what the retry is for.
-        refusals_left: StdMutex<usize>,
-    }
-
-    /// 收件台的替身：只把交给它的行记下来。
+    /// 收件台的替身：记下到达并支持幂等和一次性写入失败。
     #[derive(Default)]
-    struct RecordingDesk(StdMutex<Vec<IntentRow>>);
+    struct RecordingDesk {
+        rows: StdMutex<Vec<IntentRow>>,
+        fail_appends: StdMutex<usize>,
+    }
 
     #[async_trait]
     impl cog_core::EventStore for RecordingDesk {
@@ -1367,24 +1252,37 @@ mod tests {
             "outward-probe"
         }
         fn next_event_id(&self) -> String {
-            format!("R{}", self.0.lock().unwrap().len())
+            format!("R{}", self.rows.lock().unwrap().len())
+        }
+        async fn event_id_for_idempotency(&self, key: &str) -> SFResult<Option<String>> {
+            Ok(self
+                .rows
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|row| row.idempotency_key.as_deref() == Some(key))
+                .map(|row| row.event_id.clone()))
         }
         async fn append(&self, event: cog_core::FactEvent) -> SFResult<()> {
+            {
+                let mut left = self.fail_appends.lock().unwrap();
+                if *left > 0 {
+                    *left -= 1;
+                    return Err(SFError::Internal("the desk refused this arrival".into()));
+                }
+            }
             if let cog_core::EventPayload::IntentRecorded(row) = event.payload {
-                self.0.lock().unwrap().push(row);
+                self.rows.lock().unwrap().push(row);
             }
             Ok(())
         }
     }
 
     /// 检索到的那一条也走同一个入口：来源、外部身份、原文、因果父行。
-    /// 身份与目标路径用的是同一个 id——收件台与图问的是同一条身份。
     #[tokio::test]
     async fn an_item_found_outside_lands_on_the_same_intent_desk() {
         let recording = Arc::new(RecordingDesk::default());
         let desk: Arc<dyn cog_core::EventStore> = recording.clone();
-        let orchestrator: Arc<dyn OrchestratorControl> =
-            Arc::new(RememberingOrchestrator::default());
         let source = OutwardSource {
             name: "ai-news".into(),
             query: "new inference kernels".into(),
@@ -1396,165 +1294,28 @@ mod tests {
             excerpt: "measured on two cards".into(),
         };
 
-        let first = hand_over(Some(&desk), &orchestrator, &source, &item).await;
+        let first = hand_over(Some(&desk), &source, &item).await;
         assert_eq!(first, Handover::Handed);
-        // 重放同一页：图说「已经拿着了」，而收件台照样收到同一个身份——
-        // 「收到过没有」由库的幂等键回答，不由这里的调用次数回答。
-        let again = hand_over(Some(&desk), &orchestrator, &source, &item).await;
+        // 重放同一页：幂等键让同一条发现只落一行。
+        let again = hand_over(Some(&desk), &source, &item).await;
         assert_eq!(again, Handover::AlreadyHeld);
 
-        let rows = recording.0.lock().unwrap();
-        assert_eq!(rows.len(), 2, "每一次发现都该落一行：{rows:?}");
+        let rows = recording.rows.lock().unwrap();
+        assert_eq!(rows.len(), 1, "同一条发现只该落一行：{rows:?}");
         assert_eq!(rows[0].source, "outward:ai-news");
-        assert_eq!(rows[0].idempotency_key, rows[1].idempotency_key);
         assert_eq!(
             rows[0].idempotency_key.as_deref(),
-            Some(format!("outward:ai-news:{}", task_id_for(&item.url)).as_str())
+            Some(format!("outward:ai-news:{}", item_id_for(&item.url)).as_str())
         );
         assert!(rows[0].text.contains("https://example.com/paper"));
         assert_eq!(rows[0].parent.as_deref(), Some(item.url.as_str()));
     }
 
-    impl RememberingOrchestrator {
-        fn refusing(times: usize) -> Self {
-            let this = Self::default();
-            *this.refusals_left.lock().unwrap() = times;
-            this
-        }
-    }
-
-    #[async_trait]
-    impl OrchestratorControl for RememberingOrchestrator {
-        async fn submit_goal(&self, _goal: &str, _tasks: Vec<Task>) -> SFResult<()> {
-            Ok(())
-        }
-        async fn submit_goal_auto(&self, _goal: &str, tasks: Vec<Task>) -> SFResult<Vec<String>> {
-            {
-                let mut left = self.refusals_left.lock().unwrap();
-                if *left > 0 {
-                    *left -= 1;
-                    return Err(SFError::Internal(
-                        "the graph refused this submission".into(),
-                    ));
-                }
-            }
-            let mut held = self.held.lock().unwrap();
-            let mut added = Vec::new();
-            for task in tasks {
-                self.submissions.lock().unwrap().push(task.id.clone());
-                if held.insert(task.id.clone()) {
-                    added.push(task.id.clone());
-                }
-            }
-            Ok(added)
-        }
-        async fn assign_task(&self, _task_id: &str, _agent_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn add_task(&self, _task: Task) -> SFResult<()> {
-            Ok(())
-        }
-        async fn crew_can_retry(&self, _task_ids: &[String]) -> bool {
-            false
-        }
-        async fn crew_retry_all(&self, _task_ids: &[String]) -> usize {
-            0
-        }
-        async fn get_ready_tasks(&self) -> Vec<Task> {
-            Vec::new()
-        }
-        async fn get_all_tasks(&self) -> Vec<Task> {
-            Vec::new()
-        }
-        async fn push_to_dlq(&self, _task_id: &str, _error: String) -> SFResult<bool> {
-            Ok(false)
-        }
-        async fn retry_task(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn dlq_len(&self) -> SFResult<usize> {
-            Ok(0)
-        }
-        async fn start_task(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn complete_task(
-            &self,
-            _task_id: &str,
-            _result: serde_json::Value,
-        ) -> SFResult<Vec<String>> {
-            Ok(Vec::new())
-        }
-        async fn fail_task(
-            &self,
-            _task_id: &str,
-            _error: String,
-            _cause: Option<cog_core::contract::llm::UpstreamFailure>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
-            Ok((false, Vec::new(), false))
-        }
-        async fn fail_task_after(
-            &self,
-            _task_id: &str,
-            _error: String,
-            _cause: Option<cog_core::contract::llm::UpstreamFailure>,
-            _retry_after_secs: Option<u64>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
-            Ok((false, Vec::new(), false))
-        }
-        async fn cancel_task(&self, _task_id: &str) -> SFResult<Vec<String>> {
-            Ok(Vec::new())
-        }
-        async fn get_task(&self, task_id: &str) -> Option<Task> {
-            self.held
-                .lock()
-                .unwrap()
-                .contains(task_id)
-                .then(|| Task::goal_row(task_id.to_string(), "held"))
-        }
-        async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-            Vec::new()
-        }
-        async fn get_dependents(&self, _task_id: &str) -> Option<Vec<Task>> {
-            None
-        }
-        async fn get_dependencies(&self, _task_id: &str) -> Option<Vec<Task>> {
-            None
-        }
-        async fn get_graph(&self) -> (Vec<Task>, Vec<(String, String)>) {
-            (Vec::new(), Vec::new())
-        }
-        async fn delete_task(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn all_completed(&self) -> bool {
-            true
-        }
-        async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
-            Ok(false)
-        }
-    }
-
-    /// 交接行带着三格：事实在「现在」，缺的结局在「差距」。
-    #[test]
-    fn a_handover_row_carries_the_fact_and_the_missing_ending() {
-        use cog_core::contract::task_cells::LedgerState;
-        let row = handover_row("outward:https://x/1", "某条发现");
-        let item = row.cells().expect("三格在任务的一等字段上");
-        assert_eq!(item.id, "outward:https://x/1");
-        assert_eq!(item.state, LedgerState::Open);
-        assert!(item.terminal.contains("结局"), "{}", item.terminal);
-        assert!(item.now.contains("收件台"), "{}", item.now);
-        assert!(item.gap.contains("接走"), "{}", item.gap);
-    }
-
+    /// 任何一件发现先只落到达，不由这个入口适配器建任务。
     #[tokio::test]
-    async fn an_item_is_handed_over_once_and_a_second_pass_asks_the_graph_not_the_planner() {
-        let orchestrator = Arc::new(RememberingOrchestrator::default());
-        let control: Arc<dyn OrchestratorControl> = orchestrator.clone();
+    async fn an_item_lands_once_without_the_adapter_creating_a_task() {
+        let recording = Arc::new(RecordingDesk::default());
+        let desk: Arc<dyn cog_core::EventStore> = recording.clone();
         let source = OutwardSource {
             name: "rust".into(),
             query: "rust".into(),
@@ -1567,16 +1328,16 @@ mod tests {
         };
 
         assert_eq!(
-            hand_over(None, &control, &source, &item).await,
+            hand_over(Some(&desk), &source, &item).await,
             Handover::Handed
         );
         assert_eq!(
-            hand_over(None, &control, &source, &item).await,
+            hand_over(Some(&desk), &source, &item).await,
             Handover::AlreadyHeld
         );
-        // The second pass never reached the submission path: the graph answered
-        // first, so nothing was decomposed twice.
-        assert_eq!(orchestrator.submissions.lock().unwrap().len(), 1);
+        assert_eq!(recording.rows.lock().unwrap().len(), 1);
+        // 没有收件台就没有入口：不能退回直接派活。
+        assert_eq!(hand_over(None, &source, &item).await, Handover::Failed);
     }
 
     async fn census_items(census: &OutwardCensus) -> Vec<(String, String, f64)> {
@@ -1604,13 +1365,14 @@ mod tests {
     /// 只有 `failed`，而下一次提问在二十四小时之后。
     #[tokio::test]
     async fn an_item_whose_hand_over_failed_is_asked_again_on_the_next_wake() {
-        let orchestrator = Arc::new(RememberingOrchestrator::refusing(1));
+        let recording = Arc::new(RecordingDesk::default());
+        *recording.fail_appends.lock().unwrap() = 1;
+        let desk: Arc<dyn cog_core::EventStore> = recording.clone();
         let sources = vec![OutwardSource {
             name: "rust".into(),
             query: "rust".into(),
             ..OutwardSource::default()
         }];
-        let control: Arc<dyn OrchestratorControl> = orchestrator.clone();
         let census = Arc::new(OutwardCensus::new());
         let mut pending = vec![Retry {
             source: 0,
@@ -1622,14 +1384,14 @@ mod tests {
             attempts: 1,
         }];
 
-        drain_retries(None, &control, &sources, &mut pending, &census).await;
+        drain_retries(Some(&desk), &sources, &mut pending, &census).await;
         assert_eq!(pending.len(), 1, "被拒的那一条留在队里等下一拍");
         assert!(
             census_items(&census).await.is_empty(),
             "还没定局的东西不记进 items：这一格数的是发现的下场，不是尝试次数"
         );
 
-        drain_retries(None, &control, &sources, &mut pending, &census).await;
+        drain_retries(Some(&desk), &sources, &mut pending, &census).await;
         assert!(pending.is_empty());
         assert_eq!(
             census_items(&census).await,
@@ -1670,13 +1432,14 @@ mod tests {
     /// 一直交不出去的那一条最终要算一次 `failed`，而不是无声消失。
     #[tokio::test]
     async fn an_item_that_never_lands_is_counted_once_and_given_up_on() {
-        let orchestrator = Arc::new(RememberingOrchestrator::refusing(usize::MAX));
+        let recording = Arc::new(RecordingDesk::default());
+        *recording.fail_appends.lock().unwrap() = usize::MAX;
+        let desk: Arc<dyn cog_core::EventStore> = recording.clone();
         let sources = vec![OutwardSource {
             name: "rust".into(),
             query: "rust".into(),
             ..OutwardSource::default()
         }];
-        let control: Arc<dyn OrchestratorControl> = orchestrator.clone();
         let census = Arc::new(OutwardCensus::new());
         let mut pending = vec![Retry {
             source: 0,
@@ -1689,7 +1452,7 @@ mod tests {
         }];
 
         for _ in 0..HANDOVER_ATTEMPTS {
-            drain_retries(None, &control, &sources, &mut pending, &census).await;
+            drain_retries(Some(&desk), &sources, &mut pending, &census).await;
         }
         assert!(pending.is_empty(), "给过的尝试次数用完就不再占着队");
         assert_eq!(
