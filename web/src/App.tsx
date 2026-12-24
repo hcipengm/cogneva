@@ -13,6 +13,7 @@ import { AuthOverlay } from '@/overlay/AuthOverlay';
 import { ShellServicesProvider, type ShellServices } from '@/shell/context';
 import { TASK_FACT_KINDS, persistedTaskCursor, useTaskFoldStore } from '@/store/taskFoldStore';
 import { useChatStore } from '@/store/chatStore';
+import { useNotificationsStore } from '@/store/notificationsStore';
 import { useReadingsStore } from '@/store/readingsStore';
 import { useWorkbenchStore } from '@/store/workbenchStore';
 import { useFlowStore } from '@/store/flowStore';
@@ -70,10 +71,6 @@ export default function App() {
       }/ws?token=${auth.token}&platform=web`
     : '';
 
-  // 通知中心先于事件流建：推送到达时要直接落进它的列表，顺序反过来只能缓存
-  // 或轮询，两种都是「看得见但要晚一拍」。
-  const notifications = useNotifications(signedIn && !USE_MOCK);
-
   // 本地派生缓存里的游标：有就从它续读，没缓存就从流开头重放；缓存不是事实源。
   const initialFactCursor = useMemo(() => persistedTaskCursor(), []);
   const { clientRef } = useEventStream({
@@ -86,7 +83,8 @@ export default function App() {
     // 「这个面下的读数过期了」。少了这一条订阅，设置、存储、变更流水这些面在界面上
     // 只能靠各自的轮询往前走——它们订的那些 `resourceKey(...)` 键一次都不会被抬起。
     channels: ['agent:*', 'task:*', 'hooks', 'resource:*'],
-    onNotification: notifications.receive,
+    onNotification: (notification) =>
+      useNotificationsStore.getState().receive(notification),
     // 任务面的事实流：连上后从游标分页重放 task 族事实直到追平，再由客户端折叠；
     // 没有快照这种第二份形状，这一面也不再定时重读 REST。
     factKinds: TASK_FACT_KINDS,
@@ -263,6 +261,17 @@ export default function App() {
         }
         return;
       }
+      if (frame.projection === 'notifications') {
+        const page = frame.rows[0] as
+          | { data?: never | null; error?: string | null }
+          | undefined;
+        if (page) {
+          useNotificationsStore
+            .getState()
+            .applyPage((page.data as never) ?? null, page.error ?? null, at);
+        }
+        return;
+      }
       if (frame.projection === 'chat_sessions') {
         const page = frame.rows[0] as
           | { data?: { items?: never[] } | null; error?: string | null }
@@ -417,6 +426,8 @@ export default function App() {
     onOpError: (code, message) =>
       useTaskFoldStore.getState().setError(`${code}：${message}`),
   });
+
+  const notifications = useNotifications(signedIn && !USE_MOCK, clientRef);
 
   const llm = useLlmStatus(signedIn && !USE_MOCK);
   const alerts = useActiveAlerts(signedIn && !USE_MOCK, 30_000, clientRef);

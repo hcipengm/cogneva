@@ -1482,10 +1482,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             axum::routing::delete(files::delete_file_handler),
         )
         .route(
-            "/api/v1/notifications",
-            get(notifications::list_notifications_handler),
-        )
-        .route(
             "/api/v1/notifications/{id}/read",
             post(notifications::mark_read_handler),
         )

@@ -1768,6 +1768,43 @@ async fn subscribe_facts(
                     }
                 }
             }
+            "notifications" => {
+                let caller = conn.caller();
+                let owner = caller.user_id.trim();
+                if owner.is_empty() {
+                    send_op_error(socket, "unauthorized", "authentication required").await?;
+                    return Ok(());
+                }
+                let unread_only = params
+                    .as_ref()
+                    .and_then(|p| p.get("unread_only"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let limit = params
+                    .as_ref()
+                    .and_then(|p| p.get("limit"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u32);
+                let cursor = params
+                    .as_ref()
+                    .and_then(|p| p.get("cursor"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                match crate::notifications::read_notifications(
+                    &state,
+                    owner,
+                    unread_only,
+                    limit,
+                    cursor,
+                )
+                .await
+                {
+                    Ok(data) => vec![serde_json::json!({ "data": data, "error": null })],
+                    Err(message) => {
+                        vec![serde_json::json!({ "data": null, "error": message })]
+                    }
+                }
+            }
             "storage_console" => {
                 let ns = conn
                     .workspaces

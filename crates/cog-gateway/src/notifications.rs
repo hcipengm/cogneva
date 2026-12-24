@@ -1,6 +1,6 @@
-//! Notification HTTP handlers — backed by any [`cog_core::NotificationStore`].
-//! Routes wired in [`crate::create_router`]:
-//! - `GET  /api/v1/notifications`                  — list notifications
+//! Notification handlers — backed by any [`cog_core::NotificationStore`].
+//! The list read is the same derived projection `notifications` over WebSocket;
+//! the remaining write/action routes wired in [`crate::create_router`]:
 //! - `POST /api/v1/notifications/{id}/read`        — mark single as read
 //! - `POST /api/v1/notifications/read-all`         — mark all as read
 
@@ -15,16 +15,6 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::GatewayState;
-
-#[derive(Debug, Default, Deserialize)]
-pub struct ListNotificationsQuery {
-    #[serde(default)]
-    pub limit: Option<u32>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub unread_only: Option<bool>,
-}
 
 /// The owner every handler here answers for.
 ///
@@ -46,55 +36,35 @@ fn unauthenticated() -> Response {
         .into_response()
 }
 
-pub async fn list_notifications_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-    Query(q): Query<ListNotificationsQuery>,
-) -> Response {
-    let Some(owner) = owner_of(&claims) else {
-        return unauthenticated();
-    };
+/// 一个人的通知列表：同源派生投影 `notifications` 与旧读面共用这一份读法。
+pub async fn read_notifications(
+    state: &Arc<GatewayState>,
+    owner: &str,
+    unread_only: bool,
+    limit: Option<u32>,
+    cursor: Option<String>,
+) -> Result<serde_json::Value, String> {
     let store = match state.notification_store {
         Some(ref s) => s,
         None => {
-            return (
-                StatusCode::OK,
-                Json(json!({
-                    "code": crate::error::simple_code::OK,
-                    "data": {
-                        "items": [],
-                        "unread_count": 0,
-                        "next_cursor": null,
-                        "has_more": false,
-                    }
-                })),
-            )
-                .into_response();
+            return Ok(json!({
+                "items": [],
+                "unread_count": 0,
+                "next_cursor": null,
+                "has_more": false,
+            }));
         }
     };
-
     let default_limit = state.config.read().unwrap().effective_notification_limit() as usize;
     let filter = cog_core::NotificationFilter {
-        unread_only: q.unread_only == Some(true),
-        limit: q
-            .limit
-            .map(|l| l as usize)
-            .unwrap_or(default_limit)
-            .min(1000),
-        cursor: q.cursor,
+        unread_only,
+        limit: limit.map(|l| l as usize).unwrap_or(default_limit).min(1000),
+        cursor,
     };
-
-    let list = match store.list(&owner, filter).await {
-        Ok(l) => l,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("store error: {}", e)})),
-            )
-                .into_response();
-        }
-    };
-
+    let list = store
+        .list(owner, filter)
+        .await
+        .map_err(|e| format!("store error: {e}"))?;
     let json_items: Vec<serde_json::Value> = list
         .items
         .into_iter()
@@ -109,20 +79,12 @@ pub async fn list_notifications_handler(
             })
         })
         .collect();
-
-    (
-        StatusCode::OK,
-        Json(json!({
-            "code": crate::error::simple_code::OK,
-            "data": {
-                "items": json_items,
-                "unread_count": list.unread_count,
-                "next_cursor": list.next_cursor,
-                "has_more": list.has_more,
-            }
-        })),
-    )
-        .into_response()
+    Ok(json!({
+        "items": json_items,
+        "unread_count": list.unread_count,
+        "next_cursor": list.next_cursor,
+        "has_more": list.has_more,
+    }))
 }
 
 pub async fn mark_read_handler(

@@ -1067,22 +1067,7 @@ export interface NotificationPage {
   has_more: boolean;
 }
 
-/**
- * 当前用户的通知。
- *
- * 列表端点在未配置通知存储时也回 200（空列表），所以「空」在这里分不出
- * 「没人发过」与「这个部署没接存储」——要分就看得失配的 `unread_count` 与
- * WebSocket 推送，而不是靠列表长度猜。
- */
-export async function listNotifications(
-  unreadOnly = false
-): Promise<NotificationPage> {
-  const query = unreadOnly ? '?unread_only=true' : '';
-  const res = await api.get<{ code: string; data: NotificationPage }>(
-    `/api/v1/notifications${query}`
-  );
-  return res.data;
-}
+/** 通知列表走同源派生投影 `notifications`；这里只保留两条写面动作。 */
 
 export async function markNotificationRead(id: string): Promise<void> {
   await api.post(
