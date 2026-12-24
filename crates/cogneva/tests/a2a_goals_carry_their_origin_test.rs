@@ -16,7 +16,7 @@ fn both_a2a_entries_record_an_arrival_and_never_create_a_task() {
 
     assert_eq!(
         production
-            .matches("record_a2a_arrival(state.as_ref(")
+            .matches("let arrival = record_a2a_arrival(")
             .count(),
         2,
         "流与 send 两个入口都必须先落意图到达"
