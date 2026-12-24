@@ -1,14 +1,15 @@
 import { useRef, useState } from 'react';
 import {
   listDatasetVersions,
-  listEvalDatasets,
   uploadFile,
   verifyDatasets,
   type DatasetCheckView,
   type DatasetVerifyReport,
   type DatasetVersionView,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useEvalDatasetsStore } from '@/store/evalDatasetsStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { useShell } from '@/shell/store';
@@ -37,14 +38,27 @@ import { Note } from '@/ui/Note';
  */
 
 export function DatasetsView() {
-  const evalDatasets = useResource('评测数据集', listEvalDatasets, 60_000);
-  // 这一面读的三个消费者各有一个前缀：评测目录在 `eval` 下，登记版本在 `datasets`
-  // 下，上传写在 `files` 下。任何一条成功的写都让这一面重读——上传完的那一份要
-  // 不重读，目录里已经多了字节而列表还是旧的那一版。
+  const { clientRef } = useServices();
+  const datasetPage = useEvalDatasetsStore((s) => s.page);
+  const reload = () => clientRef.current?.requestProjection('eval_datasets');
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 三个写前缀（eval / datasets / files）任一帧到就重取同源派生投影。
   useKindTickedRefresh(
     [resourceKey('eval'), resourceKey('datasets'), resourceKey('files')],
-    evalDatasets.refresh
+    [reload]
   );
+  const evalDatasets = {
+    data: datasetPage,
+    error: null as string | null,
+    loading: datasetPage === null,
+    refresh: reload,
+    what: '评测数据集（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
   const appendOutput = useShell((s) => s.appendOutput);
 
   const [name, setName] = useState('');

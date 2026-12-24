@@ -1,5 +1,7 @@
-import { getSnapshotUrl, listSnapshots } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { getSnapshotUrl } from '@/api/client';
+import { useServices } from '@/shell/context';
+import { useSnapshotsStore, type SnapshotRow } from '@/store/snapshotsStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { useShell } from '@/shell/store';
 import { Button, Empty, Loading, ReadError, Table, ViewFrame } from '@/ui/primitives';
@@ -12,11 +14,27 @@ import { Button, Empty, Loading, ReadError, Table, ViewFrame } from '@/ui/primit
  * 画面：这一面列的是检查点，一行一个可回到的点；它回答「哪一步之后有落点」，不是分布。同一任务的多个快照在时间上相邻，成图只会把「有没有落点」画成一堆点。
  *
  */
+const SNAPSHOT_PAGE = 100;
+
 export function SnapshotsView() {
-  const page = useResource('快照', () => listSnapshots({ limit: 100 }), 30_000);
-  // 快照不是谁写出来的，是任务跑到某一步留下的点：读它该订任务那一族帧，而不是
-  // 等 30 秒一拍。任务在跑的时候，新落点跟着任务帧一起到。
-  useKindTickedRefresh(['tasks'], page.refresh);
+  const { clientRef } = useServices();
+  const rowsPage = useSnapshotsStore((s) => s.rows);
+  const reload = () => clientRef.current?.requestProjection('snapshots', SNAPSHOT_PAGE);
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 快照是任务跑到某一步留下的落点：任务那一族事实帧到就重取投影，不再定时轮询。
+  useKindTickedRefresh(['tasks'], [reload]);
+  const page = {
+    data: rowsPage ? { snapshots: rowsPage as unknown as SnapshotRow[] } : null,
+    error: null as string | null,
+    loading: rowsPage === null,
+    refresh: reload,
+    what: '快照（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
   const appendOutput = useShell((s) => s.appendOutput);
 
   /**

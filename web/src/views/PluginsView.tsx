@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { listPlugins, loadPlugin, unloadPlugin, type PluginSummary } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { loadPlugin, unloadPlugin, type PluginSummary } from '@/api/client';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { usePluginsStore } from '@/store/pluginsStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { useShell } from '@/shell/store';
@@ -45,10 +47,24 @@ function capabilityText(plugin: PluginSummary): string {
 }
 
 export function PluginsView() {
-  const page = useResource('插件', listPlugins, 30_000);
-  // 装载、卸载都是 `/api/v1/plugins` 下的写：目录里多一份或少一份清单，这一面
-  // 要跟着帧重读，而不是等下一拍。
-  useKindTickedRefresh([resourceKey('plugins')], page.refresh);
+  const { clientRef } = useServices();
+  const pluginsPage = usePluginsStore((s) => s.plugins);
+  const refresh = () => clientRef.current?.requestProjection('plugins');
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 装载、卸载都是写到同一处：目录里多一份或少一份清单，这一面跟着帧重取投影。
+  useKindTickedRefresh([resourceKey('plugins')], [refresh]);
+  const page = {
+    data: pluginsPage ? { plugins: pluginsPage } : null,
+    error: null as string | null,
+    loading: pluginsPage === null,
+    refresh,
+    what: '插件（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
   const appendOutput = useShell((s) => s.appendOutput);
   const [open, setOpen] = useState(false);
   const [manifest, setManifest] = useState('');

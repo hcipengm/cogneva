@@ -17,15 +17,11 @@
 //! 到 `ungrouped`），所以项目是容器、任务是明细。两格并列时印的是同一批数的两种切
 //! 法，读的人会在两处看到「在跑 3」却看不出它们是同一件事。
 
-use axum::{extract::State, Json};
+use crate::observability::SpendTotals;
+use crate::GatewayState;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-
-use crate::error::ApiError;
-use crate::observability::SpendTotals;
-use crate::GatewayState;
 
 /// 工作台上的一格。名字与前端的面一一对应，顺序不代表优先级（那是 `priority`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -786,12 +782,6 @@ pub async fn read(state: &GatewayState) -> Workbench {
         capabilities,
         outputs,
     })
-}
-
-pub async fn workbench_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<Workbench>, ApiError> {
-    Ok(Json(read(&state).await))
 }
 
 #[cfg(test)]

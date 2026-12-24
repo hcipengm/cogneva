@@ -3,7 +3,6 @@ import {
   createProject,
   createProjectTask,
   downloadProjectCsv,
-  getProjectAudit,
   moveTask,
   saveTaskPlan,
   updateTask,
@@ -12,8 +11,8 @@ import {
   type ProjectRow,
   type ProjectView,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useProjectAudit } from '@/hooks/useOpsConsole';
 import { resourceKey } from '@/store/frameTick';
 import { Note } from '@/ui/Note';
 import { Button, Empty, Loading, Moment, ReadError } from '@/ui/primitives';
@@ -562,10 +561,10 @@ export function ExportCsvButton({
  */
 export function AuditTimeline({ projectId }: { projectId: string }) {
   const [limit, setLimit] = useState(50);
-  const audit = useResource(
-    `改动时间线（${projectId}）`,
-    () => getProjectAudit(projectId, limit),
-    30_000
+  const audit = useProjectAudit(
+    projectId,
+    limit,
+    `改动时间线（${projectId}·同源派生投影）`
   );
   // 时间线是一份快照，而它记的正是别处刚发生的事——不订帧的话，一个人在自己这一屏
   // 改完一张卡，切到时间线看到的是三十秒前的那一版，于是他会以为那一改没写进去。

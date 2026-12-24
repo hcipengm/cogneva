@@ -1,11 +1,9 @@
 //! Process overview — aggregates DAG state, crew (squad) progress, and agent
 //! load into a single read-only snapshot for the WebUI Process view.
 
-use axum::{extract::State, Json};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::error::ApiError;
 use crate::GatewayState;
@@ -142,9 +140,9 @@ pub struct ProcessOverview {
     pub dlq_len: usize,
 }
 
-pub async fn process_overview_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<ProcessOverview>, ApiError> {
+/// 流程总览的同源派生投影：与事实流同一份任务行现算，WS `state@cursor(processes)` 与
+/// 旧 REST 处理器共用这一份读法。
+pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiError> {
     let tasks = crate::tasks::task_rows_from_reading(
         state.orchestrator.get_all_tasks_checked().await,
         "process overview",
@@ -319,14 +317,14 @@ pub async fn process_overview_handler(
 
     let dlq_len = dlq_len_from_reading(state.orchestrator.dlq_len().await)?;
 
-    Ok(Json(ProcessOverview {
+    Ok(ProcessOverview {
         timestamp: Utc::now(),
         goals: goal_groups,
         crews,
         agents,
         health,
         dlq_len,
-    }))
+    })
 }
 
 #[cfg(test)]

@@ -13,7 +13,6 @@ use std::sync::Arc;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
-    response::IntoResponse,
     Json,
 };
 use chrono::{DateTime, TimeZone, Utc};
@@ -216,31 +215,32 @@ pub struct ListReportsResponse {
 }
 
 /// 列举评测报告。目录与总数都回报，读者不必猜自己看到的是不是全部。
+/// 评测报告列表同源派生投影读法（REST 与 WS `state@cursor(eval_reports)` 共用）。
+pub async fn read_eval_reports(
+    state: &Arc<GatewayState>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let dir = reports_dir(&state.data_dir);
+    let limit = limit
+        .unwrap_or(DEFAULT_LIST_LIMIT)
+        .clamp(1, DEFAULT_LIST_LIMIT);
+    let listing =
+        list_reports(&dir, limit).map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    Ok(serde_json::json!(ListReportsResponse {
+        dir: dir.display().to_string(),
+        reports: listing.reports,
+        total: listing.total,
+    }))
+}
+
 pub async fn list_eval_reports_handler(
     State(state): State<Arc<GatewayState>>,
     Query(params): Query<ListReportsQuery>,
 ) -> axum::response::Response {
-    let dir = reports_dir(&state.data_dir);
-    let limit = params
-        .limit
-        .unwrap_or(DEFAULT_LIST_LIMIT)
-        .clamp(1, DEFAULT_LIST_LIMIT);
-
-    match list_reports(&dir, limit) {
-        Ok(listing) => (
-            StatusCode::OK,
-            Json(ListReportsResponse {
-                dir: dir.display().to_string(),
-                reports: listing.reports,
-                total: listing.total,
-            }),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "list_failed", "message": e.to_string()})),
-        )
-            .into_response(),
+    use axum::response::IntoResponse;
+    match read_eval_reports(&state, params.limit).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 

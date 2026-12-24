@@ -20,40 +20,33 @@ use std::sync::Arc;
 /// mounts a different volume at it. Without the provenance, an empty list from a
 /// process that cannot see the queue is indistinguishable from an empty queue,
 /// and those two call for opposite things.
+/// 演化变更队列读法（同源派生投影与 REST 共用）。
+pub async fn read_evolution_changes(
+    state: &Arc<crate::GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(admin) = state.evolution_admin.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "evolution_admin_not_configured",
+        ));
+    };
+    let changes = admin
+        .list_changes()
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    let queue = match admin.change_queue_view().await {
+        Ok(queue) => queue,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the change queue's provenance");
+            None
+        }
+    };
+    Ok(json!({ "changes": changes, "queue": queue }))
+}
+
 pub async fn list_changes_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
-    match state.evolution_admin {
-        Some(ref admin) => match admin.list_changes().await {
-            Ok(changes) => {
-                let queue = match admin.change_queue_view().await {
-                    Ok(queue) => queue,
-                    // A provenance that could not be read is reported as absent,
-                    // not as an empty queue: the listing above still answers, and
-                    // it is the reader of an empty one that needs to know why.
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            "could not read the change queue's provenance"
-                        );
-                        None
-                    }
-                };
-                (
-                    StatusCode::OK,
-                    Json(json!({ "changes": changes, "queue": queue })),
-                )
-                    .into_response()
-            }
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "list_failed", "message": e.to_string()})),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "evolution_admin_not_configured"})),
-        )
-            .into_response(),
+    match read_evolution_changes(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -153,21 +146,26 @@ pub async fn deploy_change_handler(
 /// 与 `/metrics` 那几族计数并排读：计数说这类变更一共花了多少主机时间，行说
 /// 这一次是谁、什么时候、以什么结局结束。窗口是演进进程内存里的，重启清零，
 /// 所以这一格回答的是「这一轮构建过什么」，不是「历史」。
+/// 构建跑次同源派生投影读法（REST 与 WS `state@cursor(delivery)` 共用）。
+pub async fn read_build_runs(
+    state: &Arc<crate::GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(admin) = state.evolution_admin.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "evolution_admin_not_configured",
+        ));
+    };
+    let view = admin
+        .build_runs(BUILD_RUN_ROWS_ASKED)
+        .await
+        .map_err(|e| crate::error::ApiError::service_unavailable(e.to_string()))?;
+    Ok(serde_json::to_value(view).unwrap_or(serde_json::Value::Null))
+}
+
 pub async fn build_runs_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
-    match state.evolution_admin {
-        Some(ref admin) => match admin.build_runs(BUILD_RUN_ROWS_ASKED).await {
-            Ok(view) => (StatusCode::OK, Json(view)).into_response(),
-            Err(e) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "build_runs_unavailable", "message": e.to_string()})),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "evolution_admin_not_configured"})),
-        )
-            .into_response(),
+    match read_build_runs(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -186,14 +184,14 @@ pub(crate) const BUILD_RUN_ROWS_ASKED: usize = 200;
 const SSE_KEEP_ALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Return the current self-evolution counters from the D5 observable metrics.
-pub async fn metrics_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
+/// 演化计数读法（同源派生投影与 REST 共用）。
+pub async fn read_evolution_metrics(state: &Arc<crate::GatewayState>) -> EvolutionMetricsSnapshot {
     let mut snapshot = EvolutionMetricsSnapshot {
         events_total: 0,
         events_failed: 0,
         changes_applied: 0,
         changes_failed: 0,
     };
-
     for observable in &state.observables {
         match observable.collect_metrics("D5").await {
             Ok(metrics) => {
@@ -214,8 +212,11 @@ pub async fn metrics_handler(State(state): State<Arc<crate::GatewayState>>) -> R
             }
         }
     }
+    snapshot
+}
 
-    (StatusCode::OK, Json(snapshot)).into_response()
+pub async fn metrics_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
+    (StatusCode::OK, Json(read_evolution_metrics(&state).await)).into_response()
 }
 
 /// SSE stream of change-row changes for the takeover console.
@@ -359,21 +360,26 @@ pub async fn events_handler(
 }
 
 /// 自动晋级运行时开关快照（一键暂停状态）。
+/// 晋级开关快照读法（同源派生投影与 REST 共用）。
+pub async fn read_promotion_switch(
+    state: &Arc<crate::GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(admin) = state.evolution_admin.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "evolution_admin_not_configured",
+        ));
+    };
+    let info = admin
+        .promotion_switch()
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    Ok(serde_json::to_value(info).unwrap_or(serde_json::Value::Null))
+}
+
 pub async fn promotion_switch_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
-    match state.evolution_admin {
-        Some(ref admin) => match admin.promotion_switch().await {
-            Ok(info) => (StatusCode::OK, Json(info)).into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "promotion_switch_failed", "message": e.to_string()})),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "evolution_admin_not_configured"})),
-        )
-            .into_response(),
+    match read_promotion_switch(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -408,45 +414,54 @@ pub async fn set_promotion_switch_handler(
 }
 
 /// 晋级台账历史（新在前），接管台晋级历史页数据源。
+/// 晋级台账读法（同源派生投影与 REST 共用）。
+pub async fn read_promotions(
+    state: &Arc<crate::GatewayState>,
+    limit: usize,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(admin) = state.evolution_admin.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "evolution_admin_not_configured",
+        ));
+    };
+    let promotions = admin
+        .list_promotions(limit)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    Ok(json!({ "promotions": promotions }))
+}
+
 pub async fn promotions_handler(
     State(state): State<Arc<crate::GatewayState>>,
     axum::extract::Query(query): axum::extract::Query<EventsQuery>,
 ) -> Response {
     let limit = query.limit.unwrap_or(100);
-    match state.evolution_admin {
-        Some(ref admin) => match admin.list_promotions(limit).await {
-            Ok(promotions) => {
-                (StatusCode::OK, Json(json!({ "promotions": promotions }))).into_response()
-            }
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "promotions_failed", "message": e.to_string()})),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "evolution_admin_not_configured"})),
-        )
-            .into_response(),
+    match read_promotions(&state, limit).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
 /// 最新晋级周报（eval 长期趋势），含趋势向下告警。
+/// 晋级周报读法（同源派生投影与 REST 共用）。
+pub async fn read_promotion_trend(
+    state: &Arc<crate::GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(admin) = state.evolution_admin.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "evolution_admin_not_configured",
+        ));
+    };
+    let report = admin
+        .promotion_trend()
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    Ok(serde_json::to_value(report).unwrap_or(serde_json::Value::Null))
+}
+
 pub async fn promotion_trend_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
-    match state.evolution_admin {
-        Some(ref admin) => match admin.promotion_trend().await {
-            Ok(report) => (StatusCode::OK, Json(report)).into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "promotion_trend_failed", "message": e.to_string()})),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "evolution_admin_not_configured"})),
-        )
-            .into_response(),
+    match read_promotion_trend(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }

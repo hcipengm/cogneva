@@ -1,7 +1,10 @@
 import { useMemo, useState } from 'react';
-import { getTrace, listTraces, type AgentTrace, type TraceMeta, type WireFrame } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { type AgentTrace, type TraceMeta, type WireFrame } from '@/api/client';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useTracesStore } from '@/store/tracesStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useTraceDetail } from '@/hooks/useOpsConsole';
 import { resourceKey } from '@/store/frameTick';
 import { describeEvent, type ActivityEntry } from '@/store/streamStore';
 import type { AgentEvent } from '@/types/events';
@@ -81,7 +84,7 @@ function TraceScrubber({ trace, origin }: { trace: AgentTrace; origin: ExplainOr
           回到最后一帧
         </button>
       </div>
-      <Readings from={origin} source="GET /api/v1/traces/{id} 读回来的那一份轨迹" caveat="这条读数是本地拖动状态：位置与「当时」随游标变，不代表平台此刻的样子。">
+      <Readings from={origin} source="同源派生投影 state@cursor(trace_detail) 读回来的那一份轨迹" caveat="这条读数是本地拖动状态：位置与「当时」随游标变，不代表平台此刻的样子。">
       <div className="flex flex-wrap py-2">
         <Reading label="拖到的位置" value={`${cursor + 1} / ${frames.length}`} />
         <Reading label="当时" value={now ? clock(now) : '—'} note={first ? `起点 ${clock(first)}` : undefined} />
@@ -166,22 +169,37 @@ function TraceScrubber({ trace, origin }: { trace: AgentTrace; origin: ExplainOr
  * 与活动流不是同一份东西：活动流是这一台浏览器连上之后收到的帧，刷新就没了；轨迹是
  * 采集器边跑边落盘的，重启、换一台机器都还在。要回答「昨天那次为什么失败」，只有后者答得了。
  */
+const TRACE_PAGE = 50;
+
 export function TimelineView() {
-  const traces = useResource('执行轨迹', () => listTraces(50), 60_000);
+  const { clientRef } = useServices();
+  const traceRows = useTracesStore((s) => s.rows);
+  const reloadTraces = () => clientRef.current?.requestProjection('traces', TRACE_PAGE);
+  useEffect(() => {
+    reloadTraces();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  const traces = {
+    data: traceRows,
+    error: null as string | null,
+    loading: traceRows === null,
+    refresh: reloadTraces,
+    what: '执行轨迹（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
   const [picked, setPicked] = useState<TraceMeta | null>(null);
   // 没选的时候不读：这条读面按名字重开，选中的轨迹名一变就重新读它那一份。
-  const trace = useResource<AgentTrace | null>(
-    picked ? `轨迹 ${picked.trace_id}` : '轨迹（未选）',
-    async () => (picked ? getTrace(picked.trace_id) : null),
-    300_000,
-    picked !== null
+  const trace = useTraceDetail(
+    picked?.trace_id ?? null,
+    picked ? `轨迹 ${picked.trace_id}（同源派生投影）` : '轨迹（未选）'
   );
 
   // 一份轨迹是一次运行跑完之后落盘的：总线上那次运行结束的帧就是它的「到货通知」。
   // 不订 `usage` 也不订 `alerts`——它们启动不了任何一次新的轨迹。
   useKindTickedRefresh(
     ['agents', 'tasks', resourceKey('traces')],
-    traces.refresh
+    [reloadTraces]
   );
 
   const rows = traces.data ?? [];
@@ -189,7 +207,7 @@ export function TimelineView() {
   return (
     <ViewFrame
       title="时间轴"
-      meta={traces.data ? `${rows.length} 份轨迹 · 按 60 秒重读` : '采集器落盘的执行轨迹 · 按 60 秒重读'}
+      meta={traces.data ? `${rows.length} 份轨迹 · 同源派生投影` : '采集器落盘的执行轨迹 · 同源派生投影'}
     >
       <section className="border-b border-[var(--line)]">
         <h2 className="px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">执行轨迹</h2>
@@ -236,7 +254,7 @@ export function TimelineView() {
         {rows.length > 0 && (
           <BarList
             label="每份轨迹记下了多少帧"
-            note="帧数来自列表这一页（GET /api/v1/traces）；帧多的那一趟不一定跑得久，但一定更值得点开"
+            note="帧数来自列表这一页（同源派生投影 traces 这一页）；帧多的那一趟不一定跑得久，但一定更值得点开"
             rows={rows
               .map((t) => ({ id: t.trace_id, label: t.trace_id, value: t.event_count }))
               .sort((a, b) => b.value - a.value)}

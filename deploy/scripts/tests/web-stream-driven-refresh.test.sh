@@ -47,13 +47,13 @@ import sys
 
 path = sys.argv[1]
 src = open(path, encoding="utf-8").read()
-before = "account.refresh, overview.refresh]"
-after = "account.refresh]"
+before = "[reload, overview.refresh]"
+after = "[reload]"
 if before not in src:
-    sys.exit("fixture: TokenView.tsx 里找不到「account.refresh, overview.refresh]」")
+    sys.exit("fixture: TokenView.tsx 里找不到「[reload, overview.refresh]」")
 open(path, "w", encoding="utf-8").write(src.replace(before, after))
 PY
-grep -qF "account.refresh, overview.refresh]" "${work}/web/src/views/TokenView.tsx" \
+grep -qF "[reload, overview.refresh]" "${work}/web/src/views/TokenView.tsx" \
   && fail "改动没落到 TokenView.tsx：overview.refresh 还挂在订阅上"
 expect_red "额度窗不跟帧" "没把池子的那份读数跟花销几读一起交给"
 
@@ -108,17 +108,21 @@ expect_red "只由人触发的面被加上了定时器" "没订任何帧：LazyV
 
 # 4. 接好的三面里少一行订阅，那一条就得红：面名由路径算出来的那几处也一样。
 fixture
-python3 - "${work}/web/src/views/WikiView.tsx" <<'PY'
+python3 - "${work}/web/src/views/SettingsView.tsx" <<'PY'
 import sys
 
 path = sys.argv[1]
 src = open(path, encoding="utf-8").read()
-before = "  useKindTickedRefresh([resourceKey('wiki')], [page.refresh, info.refresh]);\n"
+before = """  useKindTickedRefresh(
+    ['usage', resourceKey('quota'), resourceKey('eval'), resourceKey('admin')],
+    [datasets.refresh, quota.refresh, searchFallback.refresh, contribution.refresh]
+  );
+"""
 if before not in src:
-    sys.exit("fixture: WikiView.tsx 里找不到订阅知识那一族的那一行")
+    sys.exit("fixture: SettingsView.tsx 里找不到订阅那一族的那一行")
 open(path, "w", encoding="utf-8").write(src.replace(before, ""))
 PY
-expect_red "知识面又退回定时器" "没订任何帧：WikiView.tsx"
+expect_red "设置面又退回定时器" "没订任何帧：SettingsView.tsx"
 
 # 真树：今天必须绿，否则这条门守的是夹具、不是这棵树。
 #

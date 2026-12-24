@@ -1,10 +1,7 @@
 // census-keep: shapes=clocks — 界面上的提示计时（复制成功、提示消失之类）：只影响提示停留多久，不参与任何决定；删掉只是提示不自动消失或一直不消失
+import { useEffect } from 'react';
+import { useDeliveryStore } from '@/store/deliveryStore';
 import {
-  getBuildGate,
-  getBuildRuns,
-  getObservabilityReadings,
-  getSourceLine,
-  getWorkloads,
   type BuildGateReport,
   type BuildGateRun,
   type BuildGateStep,
@@ -14,7 +11,8 @@ import {
   type WorkloadView,
   type WorkloadsReport,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useServices } from '@/shell/context';
+import { useReadingsStore } from '@/store/readingsStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
@@ -38,22 +36,48 @@ import { BarList, Strip, type StripSegment } from '@/ui/plots';
  * 下半页的 0 可能是没人报。
  */
 export function DeliveryView() {
-  const workloads = useResource('工作负载', getWorkloads, 15_000);
+  const deliveryPage = useDeliveryStore((s) => s.page);
+  const reloadDelivery = () => clientRef0.current?.requestProjection('delivery');
+  useEffect(() => {
+    reloadDelivery();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const deliveryMeta = {
+    error: null as string | null,
+    loading: deliveryPage === null,
+    refresh: reloadDelivery,
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const workloads = { ...deliveryMeta, data: deliveryPage?.workloads ?? null, what: '工作负载（同源派生投影）' };
   const report = workloads.data;
   const rows = report?.workloads ?? [];
 
-  const builds = useResource('构建跑次', getBuildRuns, 20_000);
+  const builds = { ...deliveryMeta, data: deliveryPage?.builds ?? null, what: '构建跑次（同源派生投影）' };
   // 槽位是宿主上的文件与内核锁，没有任何一条总线事件会在它变的时候说话：那是宿主上的
   // 进程在拿锁，不是集群里的一次写。所以它按秒级轮询，不是「有变化才读」——一份「谁
   // 占着」的读数晚半分钟就答不了「现在为什么不动」。
-  const gate = useResource('构建槽', getBuildGate, 5_000);
+  const gate = { ...deliveryMeta, data: deliveryPage?.gate ?? null, what: '构建槽（同源派生投影）' };
   // 源线同样来自宿主上的文件（共享裸仓库），没有任何总线事件会在引用移动时说话。
   // 与槽同一档的理由：一份「推上去没有」的读数晚半分钟就答不了「现在为什么不动」。
-  const line = useResource('源线', getSourceLine, 15_000);
+  const line = { ...deliveryMeta, data: deliveryPage?.line ?? null, what: '源线（同源派生投影）' };
   // 部署器「此刻被 CI 扣住没有」只写在它自己的三行读数上，工作负载与源线都不知道。
   // 一次取回整张读数表（四十来条序列打 Prometheus），所以按 30 秒取，比槽慢一档：
   // 这一格答的是「为什么还没上线」，一份晚半分钟的答案仍然答对了那一问。
-  const observability = useResource('观测读数', getObservabilityReadings, 30_000);
+  // 外部读数统一走网关固定 op `readings`（带出处/时刻），数据从 WS 回执落进 store。
+  const { clientRef: clientRef0 } = useServices();
+  const readingsStore = useReadingsStore();
+  useEffect(() => {
+    clientRef0.current?.requestReadings();
+    const timer = window.setInterval(() => clientRef0.current?.requestReadings(), 30_000);
+    return () => window.clearInterval(timer);
+  }, [clientRef0]);
+  const observability = {
+    data: readingsStore.readings
+      ? { prometheus: readingsStore.source ?? '', readings: readingsStore.readings }
+      : null,
+    error: readingsStore.error,
+  };
   // 两半各有各的帧：工作负载来自集群对象，一次滚动的每一步都是一次写；构建跑次
   // 来自演进进程，一次跑完就落一条。两张表在同一屏上，一次触发两半一起重读——
   // 分两次读会让上半页先变、下半页还是上一轮。
@@ -115,7 +139,7 @@ export function DeliveryView() {
           <Empty>整个集群里没有读到工作负载。</Empty>
         ) : (
           <>
-            <Readings from={workloads} source="GET /api/v1/cluster/deployments" caveat="「采集于」是服务端读 apiserver 的时刻；这份读数在两次轮询之间不会自己变。范围是整个集群的全部命名空间，不只是本进程那一个。Deployment / StatefulSet / DaemonSet / CronJob / Job 五种，加上没有控制器拥有的裸 Pod（评测环境就是这种），都在这一份里。">
+            <Readings from={workloads} source="同源派生投影 state@cursor(delivery).workloads" caveat="「采集于」是服务端读 apiserver 的时刻；这份读数在两次轮询之间不会自己变。范围是整个集群的全部命名空间，不只是本进程那一个。Deployment / StatefulSet / DaemonSet / CronJob / Job 五种，加上没有控制器拥有的裸 Pod（评测环境就是这种），都在这一份里。">
             <div className="flex flex-wrap py-2">
               <Reading label="工作负载" value={rows.length} note={kindSummary(rows)} />
               <Reading
@@ -180,7 +204,7 @@ export function DeliveryView() {
                 （CronJob）不画：给它画一根 0% 的条是把「没有这回事」画成「没做到」。 */}
             <BarList
               label="每个工作负载滚到了几成"
-              note="就绪副本 ÷ 目标副本（GET /api/v1/cluster/deployments）；红的是还没滚到位；没有目标副本的工种不画"
+              note="就绪副本 ÷ 目标副本（同源派生投影 delivery）；红的是还没滚到位；没有目标副本的工种不画"
               max={100}
               rows={rolling.map((d) => ({
                 id: `${d.namespace}/${d.kind}/${d.name}`,
@@ -226,7 +250,7 @@ export function DeliveryView() {
           <>
             <Readings
               from={builds}
-              source="GET /api/v1/evolution/builds"
+              source="同源派生投影 state@cursor(delivery).builds"
               caveat="窗口是演进进程内存里的，最多留最近若干次，重启清零：这一格回答的是「这一轮构建过什么」，不是历史。"
             >
               <div className="flex flex-wrap py-2">
@@ -254,7 +278,7 @@ export function DeliveryView() {
                 是预算把它杀了、后者是它自己崩了。 */}
             <Strip
               label="窗口里这几次构建各是什么结局"
-              note="按 outcome 分组数（GET /api/v1/evolution/builds）；窗口是进程内存里的，重启清零"
+              note="按 outcome 分组数（同源派生投影 delivery）；窗口是进程内存里的，重启清零"
               segments={outcomeSegments(runs)}
             />
             <Table
@@ -344,7 +368,7 @@ function BuildGatePanel({
     <>
       <Readings
         from={{ what: '宿主构建槽', at: report.generated_at }}
-        source="GET /api/v1/delivery/build-gate"
+        source="同源派生投影 state@cursor(delivery).gate"
         caveat="位子是不是被占着由内核的锁回答，不由记录文件在不在回答：一个被复制、被遗留的文件会让空位子读成占着。压力与负载是同一瞬间从 /proc 读的，与位子同拍，否则答不了「是构建压住了这台机器，还是别的东西」。"
       >
         <div className="flex flex-wrap py-2">
@@ -496,7 +520,7 @@ function GateRunPanel({ report }: { report: BuildGateReport }) {
     <div className="border-t border-[var(--line)]">
       <Readings
         from={{ what: '推之前那道门', at: report.generated_at }}
-        source="GET /api/v1/delivery/build-gate（槽目录 runs/）"
+        source="同源派生投影 state@cursor(delivery).gate（槽目录 runs/）"
         caveat="合计是各格秒数之和，不是这一跑的墙钟时长：格子之间与构建槽排队的时间不在里面。"
       >
         <div className="flex flex-wrap py-2">
@@ -764,7 +788,7 @@ function commitNode(gate: BuildGateReport | null, gateError: string | null): Cha
   const base = {
     id: 'commit',
     stage: '提交',
-    evidence: 'GET /api/v1/delivery/build-gate（runs/ precommit）',
+    evidence: '同源派生投影 delivery.gate（runs/ precommit）',
   };
   const run = lastRun(gate, 'precommit');
   if (!run || gateError || run.read_error) {
@@ -808,7 +832,7 @@ function prePushNode(gate: BuildGateReport | null, gateError: string | null): Ch
   const base = {
     id: 'prepush',
     stage: '推之前',
-    evidence: 'GET /api/v1/delivery/build-gate（runs/ prepush）',
+    evidence: '同源派生投影 delivery.gate（runs/ prepush）',
   };
   const run = lastRun(gate, 'prepush');
   if (!run || gateError || run.read_error) {
@@ -833,7 +857,7 @@ function prePushNode(gate: BuildGateReport | null, gateError: string | null): Ch
   };
 }
 
-const SOURCE_LINE_EVIDENCE = 'GET /api/v1/delivery/source-line';
+const SOURCE_LINE_EVIDENCE = '同源派生投影 delivery.line';
 
 function editNode(line: SourceLineReport | null, error: string | null): ChainNode {
   const base = { id: 'edit', stage: '编辑', evidence: SOURCE_LINE_EVIDENCE };
@@ -898,7 +922,7 @@ function editNode(line: SourceLineReport | null, error: string | null): ChainNod
 }
 
 function gateNode(gate: BuildGateReport | null, error: string | null): ChainNode {
-  const base = { id: 'gate', stage: '编译与测', evidence: 'GET /api/v1/delivery/build-gate' };
+  const base = { id: 'gate', stage: '编译与测', evidence: '同源派生投影 delivery.gate' };
   if (error) {
     return { ...base, state: 'unknown', verdict: `读不到构建槽：${error}`, sinceNote: '没有读数' };
   }
@@ -1017,7 +1041,7 @@ function mainlineJob(
 }
 
 function buildNode(builds: BuildRunsView | null, workloads: WorkloadsReport | null): ChainNode {
-  const base = { id: 'build', stage: '镜像构建', evidence: 'GET /api/v1/evolution/builds' };
+  const base = { id: 'build', stage: '镜像构建', evidence: '同源派生投影 delivery.builds' };
   // 链路上的镜像构建是主线部署那个 Job。演进进程那份窗口记的是**变更级**构建，且随
   // 进程重启清零：2026-11-10 实测它 13:54 重启后一直为空，而同一时间主线 Job 已经把
   // 18c1a02049b0 编出来并滚上了现网。只读那份窗口，这一格就会一直说「启动以来还没
@@ -1033,7 +1057,7 @@ function buildNode(builds: BuildRunsView | null, workloads: WorkloadsReport | nu
     const ageSecs = job.at == null ? undefined : Math.max(0, (Date.now() - job.at) / 1000);
     return {
       ...base,
-      evidence: 'GET /api/v1/cluster/deployments（主线部署 Job）',
+      evidence: '同源派生投影 delivery.workloads（主线部署 Job）',
       state: failed ? 'stuck' : done ? 'ok' : 'running',
       verdict: `主线 Job 构建 ${job.rev.slice(0, 12)}：${failed ? '失败' : done ? '完成' : '在跑'}`,
       owner: `${job.workload.namespace}/${job.workload.name}`,
@@ -1169,7 +1193,7 @@ function deployNode(
   line: SourceLineReport | null,
   observability: ObservabilityReading[] | null
 ): ChainNode {
-  const base = { id: 'deploy', stage: '部署与现网', evidence: 'GET /api/v1/cluster/deployments' };
+  const base = { id: 'deploy', stage: '部署与现网', evidence: '同源派生投影 delivery.workloads' };
   if (!workloads) return { ...base, state: 'unknown', verdict: '还在读工作负载', sinceNote: '没有读数' };
   if (workloads.error) return { ...base, state: 'unknown', verdict: workloads.error, sinceNote: '没有读数' };
   const rolling = workloads.workloads.filter((w) => w.desired != null);

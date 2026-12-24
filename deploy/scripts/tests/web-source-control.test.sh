@@ -32,16 +32,12 @@ mk_tree() { # <dir>
     cp "${gate}" "${dir}/deploy/scripts/check-web-source-control.sh"
     ln -s "${node_modules}" "${dir}/web/node_modules"
     cat >"${dir}/web/src/api/client.ts" <<'TS'
-const STATUS = "/api/v1/ide/git/status";
-const LOG = "/api/v1/ide/git/log";
 const DIFF = "/api/v1/ide/git/diff";
 const INIT = "/api/v1/ide/git/init";
 const STAGE = "/api/v1/ide/git/stage";
 const UNSTAGE = "/api/v1/ide/git/unstage";
 const COMMIT = "/api/v1/ide/git/commit";
 
-export async function getScmStatus() {}
-export async function getScmLog() {}
 export async function getScmDiff(path: string, side: string) {}
 export async function initWorkspaceRepo() {}
 export async function stagePaths() {}
@@ -66,16 +62,16 @@ TSX
 import {
   commitStaged,
   getScmDiff,
-  getScmLog,
-  getScmStatus,
   initWorkspaceRepo,
   stagePaths,
   unstagePaths,
 } from '@/api/client';
 
-export function SourceControlView() {
-  const status = getScmStatus();
-  const log = getScmLog();
+export function SourceControlView({ client }: { client: { requestProjection: (name: string) => void } }) {
+  client.requestProjection('scm_status');
+  client.requestProjection('scm_log');
+  const status: unknown[] = [];
+  const log: unknown[] = [];
   const open = (path: string, side: string) => ({
     view: 'diff',
     id: `diff:${path}`,
@@ -272,13 +268,12 @@ python3 - "${tree}/web/src/views/SourceControlView.tsx" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-s = s.replace("  getScmLog,\n", "")
-s = s.replace("  const log = getScmLog();\n", "")
-s = s.replace("      <ul>{status.length + log.length}</ul>", "      <ul>{status.length}</ul>")
+s = s.replace("  stagePaths,\n", "")
+s = s.replace("      <button onClick={() => stagePaths()}>stage</button>\n", "")
 open(p, "w").write(s)
 PY
 out="$(run_gate "${tree}")" && rc=0 || rc=$?
-[ "${rc}" = 1 ] && grep -q '没有人调用 getScmLog' <<<"${out}" &&
+[ "${rc}" = 1 ] && grep -q '没有人调用 stagePaths' <<<"${out}" &&
     ok "死取数函数 ⇒ 红并点名" ||
     fail "死取数函数没有判红或没点名（rc=${rc}）：${out}"
 

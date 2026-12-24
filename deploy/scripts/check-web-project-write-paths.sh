@@ -64,6 +64,8 @@ for fn in WRITERS:
     if not re.search(rf"export\s+async\s+function\s+{fn}\b", client):
         die(f"client.ts 没有导出 {fn}：{WRITERS[fn]} 这一端没有前端取数")
 for fn in ("getProjectAudit", "downloadProjectCsv"):
+    if fn == "getProjectAudit" and re.search(r"\buseProjectAudit\b", write):
+        continue
     if not re.search(rf"export\s+async\s+function\s+{fn}\b", client):
         die(f"client.ts 没有导出 {fn}：改动时间线与导出在界面上无从取")
 

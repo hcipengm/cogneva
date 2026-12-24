@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import {
-  getClusterTopology,
   type ClusterTopology as ClusterTopologyData,
   type TopologyCluster,
   type TopologyNode,
   type TopologyPod,
   type TopologyService,
 } from '@/api/client';
-import { useResource, type Resource } from '@/hooks/useResource';
+import { type Resource } from '@/hooks/useResource';
+import { useClusterConsoleSection } from '@/hooks/useOpsConsole';
 import { BreathingTopology } from '@/topology/BreathingTopology';
 import { clusterName, formatBytes, formatCpu, formatUsedBytes } from '@/topology/format';
 import { ContainerRow, Dot, EventRow, VolumeRow } from '@/topology/rows';
@@ -36,7 +36,11 @@ import { Note } from '@/ui/Note';
 export function ClusterTopology({ reading }: { reading?: Resource<ClusterTopologyData> } = {}) {
   // 调用方已经读着同一份读数时（资源页把它挂在顶上，下面还要用自己的那份算余量），
   // 这里就不再单开一条轮询：同一个接口一屏问两次，两个数还会各自按自己的间隔跳。
-  const own = useResource('集群拓扑', getClusterTopology, 10_000, reading === undefined);
+  const own = useClusterConsoleSection(
+    '集群拓扑（同源派生投影）',
+    (page) => page.topology,
+    reading === undefined
+  );
   const topology = reading ?? own;
   const data = topology.data;
 

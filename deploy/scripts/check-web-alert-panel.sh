@@ -33,7 +33,7 @@ ROOT = sys.argv[1]
 WEB = os.path.join(ROOT, "web/src")
 CLIENT = "api/client.ts"
 ENTRY = "main.tsx"
-FETCHERS = ("getActiveAlerts", "acknowledgeAlert")
+FETCHERS = ("acknowledgeAlert",)
 GATEWAY = "crates/cog-gateway/src/lib.rs"
 STORE = "crates/cog-observability/src/alert_store.rs"
 ENTRY_TYPE = "crates/cog-gateway/src/alert_store.rs"
@@ -46,16 +46,13 @@ if not os.path.isfile(client):
     sys.exit(f"读不到 {CLIENT}——没有它，「谁在读这两条路由」无从问起")
 client_src = open(client, encoding="utf-8").read()
 
-# ── 1. 路由路径与取它的函数 ──
-if "/api/v1/alerts/active" not in client_src:
-    sys.exit(f"{CLIENT} 里没有 /api/v1/alerts/active：前端这一侧没有声明活跃告警的路由")
-# 确认走的是 `/api/v1/alerts/<id>/ack`，路径在模板串里被拆成两段，问的是拼起来
-# 之后的那条路由，不是某个字面量。
+# ── 1. 读面走固定 op 的派生投影，写面走确认路由 ──
+# 活跃告警的读面不再是 REST：它经 WebSocket 的 `subscribe { projection: 'active_alerts' }`
+# 取同源派生投影帧；只有「确认」是一次写，仍走 `/api/v1/alerts/<id>/ack`。
 if not re.search(r"/api/v1/alerts/\$\{[^}]*\}/ack", client_src):
     sys.exit(f"{CLIENT} 里没有 /api/v1/alerts/<id>/ack：确认按钮没有服务端的落点")
-for fn in FETCHERS:
-    if not re.search(rf"export\s+(?:async\s+)?function\s+{fn}\b", client_src):
-        sys.exit(f"{CLIENT} 没有导出 {fn}：路径在了，但没有人能取它")
+if not re.search(r"export\s+(?:async\s+)?function\s+acknowledgeAlert\b", client_src):
+    sys.exit(f"{CLIENT} 没有导出 acknowledgeAlert：确认按钮没有可调用的写函数")
 
 # ── import 图 ──
 IMPORT = re.compile(r"""^\s*(?:import|export)\b[^'"]*?from\s+['"]([^'"]+)['"]""", re.M)
@@ -92,7 +89,17 @@ def reachable():
 
 graph = reachable()
 
-# ── 2. 每个取数函数都有可达的调用点 ──
+# ── 2. 投影读面与确认写函数都有可达的调用点 ──
+projection_callers = [
+    rel
+    for rel in sorted(graph)
+    if rel != CLIENT and re.search(r"requestProjection\(\s*['\"]active_alerts['\"]", read(rel))
+]
+if not projection_callers:
+    sys.exit(
+        f"从 {ENTRY} 可达的源码里没有任何一处 requestProjection('active_alerts')："
+        "活跃告警的投影没有活的消费者"
+    )
 callers = {}
 for fn in FETCHERS:
     found = [
@@ -103,9 +110,10 @@ for fn in FETCHERS:
     if not found:
         sys.exit(
             f"从 {ENTRY} 可达的源码里没有任何一处调用 {fn}："
-            "这条路由没有活的消费者（死文件里的调用点不算，它不可达）"
+            "这条写路由没有活的消费者（死文件里的调用点不算，它不可达）"
         )
     callers[fn] = found
+callers["requestProjection('active_alerts')"] = projection_callers
 
 # ── 3. 那一屏被渲染，且同时接上列表与确认回调 ──
 screens = [
@@ -118,7 +126,7 @@ screens = [
 ]
 
 wired = []
-for rel in set(callers["getActiveAlerts"]) | set(callers["acknowledgeAlert"]):
+for rel in set(callers["requestProjection('active_alerts')"]) | set(callers["acknowledgeAlert"]):
     for screen_rel, _ in screens:
         if screen_rel == rel:
             continue

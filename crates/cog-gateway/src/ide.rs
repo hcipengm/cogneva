@@ -1244,6 +1244,18 @@ pub async fn upload_handler(
 }
 
 /// 按需建立用户根：第一次打开文件面板的人不该看到一个「目录不存在」的错误。
+/// 按用户 id 定位/创建工作区根：WS 投影与 REST 走同一份路径规则。
+pub(crate) async fn ensure_user_root_for(user_id: &str) -> Result<PathBuf, ApiError> {
+    let root = configured_root();
+    let id = uuid::Uuid::parse_str(user_id)
+        .map_err(|e| ApiError::forbidden(format!("token does not name a user: {e}")))?;
+    let user = root.join(id.to_string());
+    tokio::fs::create_dir_all(&user)
+        .await
+        .map_err(|e| ApiError::internal(format!("cannot create workspace: {e}")))?;
+    Ok(user)
+}
+
 pub(crate) async fn ensure_user_root(claims: &Claims) -> Result<PathBuf, ApiError> {
     let root = configured_root();
     let user = user_root(&root, claims)?;

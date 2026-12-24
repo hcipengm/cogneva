@@ -1,8 +1,8 @@
-import { useState } from 'react';
-import { getTokenAccount, getTokenOutcomes, getTokenUsage, getTokenUsageSeries, type ActorUsage, type LlmPaceView } from '@/api/client';
+import { useEffect, useState } from 'react';
+import { type ActorUsage, type LlmPaceView } from '@/api/client';
 import { useNow } from '@/hooks/useNow';
-import { useResource } from '@/hooks/useResource';
 import { useServices } from '@/shell/context';
+import { useTokenStore } from '@/store/tokenStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { SpendBars } from '@/observability/SpendBars';
@@ -53,30 +53,31 @@ import { localZoneLabel, percentOf } from '@/topology/format';
  */
 export function TokenView() {
   const [hours, setHours] = useState(24);
-  const { overview } = useServices();
-  const series = useResource(`令牌花销（${hours} 小时）`, () => getTokenUsageSeries(hours), 60_000);
-  const usage = useResource(`模型用量（${hours} 小时）`, () => getTokenUsage(hours), 60_000);
-  // 累计这一读问的是「这账号一共花过多少」，`hours=0` 即「整本折叠账」。它每分钟
-  // 重问一次没有意义——一个只在增长的总数，问得越勤只让同一个数字重复出现——所以
-  // 它按 5 分钟重读，也不跟 `turn_end` 一起刷新。
-  const cumulative = useResource('累计花销（整本折叠账）', () => getTokenUsage(0), 300_000);
-  // 这一读从逐笔账本取，答的是「每次尝试怎么结束的」。它和上面两读同窗不同源：
-  // 折叠表只留「失败了几次」，说不出一分没花是因为池子空着还是熔断开着。
-  const outcomes = useResource(`调用结局（${hours} 小时）`, () => getTokenOutcomes(hours), 60_000);
-  // 第三种零花销：根本没发起过。省下账与判定账都是「决定不花」那一侧，
-  // 一直在写、以前没有任何读法，于是「本来在花、无声停了」这句话没人读得到。
-  const account = useResource(`决定不花（${hours} 小时）`, () => getTokenAccount(hours), 60_000);
-  // 这本账的写者是一轮话、一次运行：`turn_end` 与 `agent_end` 就是那一笔落账的时刻。
-  // 整点折叠改的是同一本账的另一个粒度，落在 observability 前缀下。
-  //
-  // 额度窗那一节也挂在这条信号上：它读的是池子此刻的账（花了多少、还能摊多少、
-  // 最后一次成功在何时），而这些恰好是「一件活刚跑完」时才变的东西。把它留给
-  // 30 秒的兜底轮询，屏幕上就会有一段时间——账已经往前走了一笔、额度窗还停在
-  // 上一笔上，两节的说法对不上。
+  const { overview, clientRef } = useServices();
+  const tokenPage = useTokenStore((s) => s.page);
+  const reload = () => clientRef.current?.requestProjection('token_console', undefined, hours);
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef, hours]);
+  // 花销、逐窗口、结局、决定不花、累计都是同一事件流上的同源派生投影：
+  // 帧到就重取，不再定时轮询 REST。
   useKindTickedRefresh(
     ['usage', resourceKey('observability')],
-    [series.refresh, usage.refresh, outcomes.refresh, account.refresh, overview.refresh]
+    [reload, overview.refresh]
   );
+  const meta = {
+    error: null as string | null,
+    loading: tokenPage === null,
+    refresh: reload,
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const series = { ...meta, data: tokenPage?.series ?? null, what: `令牌花销（${hours} 小时·同源派生投影）` };
+  const usage = { ...meta, data: tokenPage?.usage ?? null, what: `模型用量（${hours} 小时·同源派生投影）` };
+  const cumulative = { ...meta, data: tokenPage?.cumulative ?? null, what: '累计花销（整本折叠账·同源派生投影）' };
+  const outcomes = { ...meta, data: tokenPage?.outcomes ?? null, what: `调用结局（${hours} 小时·同源派生投影）` };
+  const account = { ...meta, data: tokenPage?.account ?? null, what: `决定不花（${hours} 小时·同源派生投影）` };
 
   const rows = series.data?.rows ?? [];
   const actors = usage.data?.actors ?? [];
@@ -137,7 +138,7 @@ export function TokenView() {
         ) : (
           <Readings
             from={cumulative}
-            source="GET /api/v1/observability/token-usage?hours=0"
+            source="同源派生投影 state@cursor(token_console).cumulative"
             caveat="`hours=0` 是「整本折叠账」，端点报出的覆盖起点就是这本账的第一格。聚合面每个执行者一行，所以问全史也不会把整本账拉过来；逐窗口那一面没有这个读法。命中率的分母是 `input + cached`（记账面归一之后 `input` 只装没被缓存服务的那部分）；这本账里更早的行是旧口径、`input` 已经含命中，所以跨过那次变更的合计会把两种口径加起来，比例偏低。"
           >
             <div className="flex flex-wrap py-2">
@@ -235,7 +236,7 @@ export function TokenView() {
               <>
                 <Readings
                   from={series}
-                  source={`GET /api/v1/observability/token-usage/series?hours=${hours}`}
+                  source={`同源派生投影 state@cursor(token_console).series?hours=${hours}`}
                   caveat="端点给的是折叠读实际覆盖到的窗口，不是请求的区间：最近那一小时通常还没折，所以它不在覆盖里。覆盖里的一格没有行，才是「那一格真的没花」。"
                 >
                   <div className="flex flex-wrap py-2">
@@ -354,7 +355,7 @@ export function TokenView() {
             ) : (
               <Readings
                 from={outcomes}
-                source={`GET /api/v1/observability/token-usage/outcomes?hours=${hours}`}
+                source={`同源派生投影 state@cursor(token_console).outcomes?hours=${hours}`}
                 caveat="这一读取逐笔账本，不是折叠表：折叠只留「失败了几次」，说不出被谁挡下来。区间是它实际读的那一段，不是请求的那一段。同一读还答一件事：成功的调用里有多少次上游真的报了用量——没报的那些 token 记成 0，和真的没花钱在账上是同一行，所以上面的花销合计是下界还是测量，看这一格。"
               >
                 <OutcomeBreakdown data={outcomes.data} />
@@ -371,7 +372,7 @@ export function TokenView() {
             ) : (
               <Readings
                 from={account}
-                source={`GET /api/v1/observability/token-usage/account?hours=${hours}`}
+                source={`同源派生投影 state@cursor(token_console).account?hours=${hours}`}
                 caveat="省下账与判定账是两本账，写的东西不一样：省下账一次决定一行（阶段 + 理由），判定账一个调用点一小时一行（被判成什么）。前者的计数单位是「决定」、后者是「窗口」，两栏各说各的，加起来没有意义。这两本账也是唯一说得出「根本没发起」与「本来在花、现在停了」的读数。"
               >
                 <SpendAccount data={account.data} />
@@ -394,7 +395,7 @@ export function TokenView() {
               <>
                 <Readings
                   from={usage}
-                  source={`GET /api/v1/observability/token-usage?hours=${hours}`}
+                  source={`同源派生投影 state@cursor(token_console).usage?hours=${hours}`}
                   caveat="和上面的柱是同源两次读：两次之间正好折了一个窗口，就会只出现在一边。这里是把窗口加起来，所以它答不出尖峰。上游、协议、环境三个计数点得开，个数就是清单长度——它们来自同一批行，不会一个说十几个、一个只列得出十个。执行者那一个不点开：它的清单就是紧跟着的那张表，带表头、能一路追问到「哪个环境、哪条上游、哪种协议」，在这里再画一遍只会多出一份没有表头的名单。"
                 >
                   <DimensionCounts actors={actors} />
@@ -489,7 +490,7 @@ function AllowanceWindow() {
       ) : (
         <Readings
           from={overview}
-          source="GET /api/v1/observability/cluster-overview → llm_pool"
+          source="同源派生投影 state@cursor(cluster_console).overview → llm_pool"
           caveat="额度窗读的是持有凭证的网关发布的那份快照，不是折叠账。允许量是实测容量按窗长摊平到此刻，不是上游公布的剩余额度——上游不公布。"
         >
           <div className="flex flex-wrap py-2">

@@ -1,15 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   commitStaged,
-  getScmLog,
-  getScmStatus,
   initWorkspaceRepo,
   stagePaths,
   unstagePaths,
   type ScmChange,
   type ScmStatus,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useServices } from '@/shell/context';
+import { useScmStore } from '@/store/scmStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { useShell } from '@/shell/store';
@@ -31,14 +30,37 @@ export function SourceControlView() {
   const openTab = useShell((s) => s.openTab);
   const appendOutput = useShell((s) => s.appendOutput);
 
-  const statusRes = useResource('工作区仓库', getScmStatus, 20_000);
-  const logRes = useResource('提交历史', () => getScmLog(20), 60_000);
-  // 暂存、提交、初始化都是 ide 前缀下的写。别处（比如文件面保存）也会落在同一个
-  // 前缀下——同一个工作区的改动就都在这一族帧里，两个面一起重读。
-  useKindTickedRefresh(
-    [resourceKey('ide')],
-    [statusRes.refresh, logRes.refresh]
-  );
+  const { clientRef } = useServices();
+  const stored = useScmStore();
+  const reload = () => {
+    clientRef.current?.requestProjection('scm_status');
+    clientRef.current?.requestProjection('scm_log', 20);
+  };
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 暂存、提交、初始化都是 ide 前缀下的写：帧到就重取同源派生投影，不再轮询 REST。
+  useKindTickedRefresh([resourceKey('ide')], [reload]);
+  const meta = {
+    error: null as string | null,
+    loading: false,
+    refresh: reload,
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const statusRes = {
+    ...meta,
+    data: stored.status,
+    loading: stored.status === null,
+    what: '工作区仓库（同源派生投影）',
+  };
+  const logRes = {
+    ...meta,
+    data: stored.log,
+    loading: stored.log === null,
+    what: '提交历史（同源派生投影）',
+  };
 
   const [status, setStatus] = useState<ScmStatus | null>(null);
   const [message, setMessage] = useState('');

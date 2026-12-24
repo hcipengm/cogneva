@@ -4,19 +4,27 @@
 //! `INSERT`——复制出来的每一份都要各自与迁移保持逐列一致，而它们不会一起红。
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use chrono::Utc;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 
 use cog_core::{check as check_envelope, EnvelopeFields, EventLog, SFError, SFResult};
 
+/// 事实流新行的通知频道：正本的写口在同一个事务里发 `pg_notify`，别的进程的
+/// 订阅者经 `LISTEN` 收到 `event_id` 再回正本读整行。通知只是「有新的一行」，
+/// 不携带载荷的第二份副本。
+const FACT_NOTIFY_CHANNEL: &str = "cogneva_event";
+
 const INSERT: &str = "\
+WITH ins AS (\
 INSERT INTO cogneva_event (\
     event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
     idempotency_key, session, workspace, writer, attributes, recorded_at) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())";
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW()) \
+RETURNING event_id) \
+SELECT pg_notify('cogneva_event', event_id) FROM ins";
 
 /// 先占身份槽：一条事实一行、一次重试不写第二遍。分区表上放不下全局唯一键，
 /// 这两条唯一性住在 `cogneva_event_identity`（不分区）；写在同一条连接/事务上，
@@ -37,6 +45,7 @@ ON CONFLICT DO NOTHING RETURNING event_id";
 /// 仍要 1.2–1.8 秒，564k 行约四小时，而安全网关的启动探针 5 分钟就把进程杀掉重来）。
 /// 行数不变、列不变、检查不变，少的只是往返。
 const INSERT_BATCH: &str = "\
+WITH ins AS (\
 INSERT INTO cogneva_event (\
     event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
     idempotency_key, session, workspace, writer, attributes, recorded_at) \
@@ -46,7 +55,9 @@ SELECT t.event_id, t.at, t.kind, t.step, t.payload_version, t.agent_id, t.task_i
               $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], \
               $12::text[], $13::text[]) \
        AS t(event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
-            idempotency_key, session, workspace, writer, attributes)";
+            idempotency_key, session, workspace, writer, attributes) \
+RETURNING event_id) \
+SELECT pg_notify('cogneva_event', event_id) FROM ins";
 
 /// 同一份信封检查、同一份列清单，一次往返写一族行。
 ///
@@ -165,6 +176,25 @@ pub async fn append_on(
         // 同一条事实的重放：身份槽已经有人，事实不写第二遍。
         return Ok(());
     }
+    // 任务族里的转移/尝试/租约事实由库里按任务 id 派生，构造器只填了 task_id；
+    // 工作区是任务的属性，写口在这里从最新定义补齐，否则多租户订阅按 workspace
+    // 过滤时会把它们漏掉（它们的 workspace 列是 NULL）。
+    let workspace: Option<String> = if fields.workspace.is_none() {
+        match fields.task_id.as_deref() {
+            Some(task_id) => sqlx::query_scalar::<_, Option<String>>(
+                "SELECT workspace_id FROM task_definition_read \
+                  WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
+            )
+            .bind(task_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| SFError::Database(format!("derive task workspace: {e}")))?
+            .flatten(),
+            None => None,
+        }
+    } else {
+        fields.workspace.clone()
+    };
     sqlx::query(INSERT)
         .bind(&fields.event_id)
         .bind(fields.at)
@@ -176,7 +206,7 @@ pub async fn append_on(
         .bind(&fields.causation_id)
         .bind(&fields.idempotency_key)
         .bind(&fields.session)
-        .bind(&fields.workspace)
+        .bind(workspace.as_deref())
         .bind(&fields.writer)
         .bind(&fields.attributes)
         .execute(&mut *conn)
@@ -193,6 +223,31 @@ pub struct EventLogStore {
     /// 写一条要多久：p99 是「存储还跟不跟得上」的写入面读数。没接指标后端时
     /// 不记，append 的行为不变。
     metrics: Option<Arc<dyn cog_core::MetricsBackend>>,
+    /// 归档冷段的对象后端：装配时对象后端晚于事件流发布，这里留一个槽，
+    /// 装好后 `read_facts` 就能把搬走的月份当同一条流的冷段续读。
+    cold: Arc<OnceLock<ColdFacts>>,
+    /// 已读过的归档段（归档对象封口后不再改写，按对象键缓存解析结果）。
+    cold_cache: Mutex<HashMap<String, Arc<Vec<ColdRow>>>>,
+}
+
+/// 归档冷段：归档命令把整月写成 `<prefix>/<YYYY-MM>.ndjson`（每行一行 `to_jsonb`
+/// 的整行），读面按同一份对象键把它当同一条流的早段读回来。
+pub struct ColdFacts {
+    backend: Arc<dyn cog_core::ObjectBackend>,
+    prefix: String,
+}
+
+impl ColdFacts {
+    pub fn new(backend: Arc<dyn cog_core::ObjectBackend>) -> Self {
+        let prefix = std::env::var(cog_core::env::FACT_ARCHIVE_PREFIX)
+            .unwrap_or_else(|_| cog_core::env::DEFAULT_FACT_ARCHIVE_PREFIX.to_string());
+        Self { backend, prefix }
+    }
+}
+
+struct ColdRow {
+    seq: i64,
+    envelope: EnvelopeFields,
 }
 
 #[async_trait]
@@ -241,12 +296,20 @@ impl EventLogStore {
             writer: writer.into(),
             ids: std::sync::Mutex::new(cog_core::EventIdFactory::seeded(now_ms, seed)),
             metrics: None,
+            cold: Arc::new(OnceLock::new()),
+            cold_cache: Mutex::new(HashMap::new()),
         }
     }
 
     /// 接上指标后端：之后每一次 append 都记一条耗时。
     pub fn with_metrics(mut self, metrics: Option<Arc<dyn cog_core::MetricsBackend>>) -> Self {
         self.metrics = metrics;
+        self
+    }
+
+    /// 冷段后端的装配槽：对象后端建好后由装配处填进去。
+    pub fn with_cold_slot(mut self, slot: Arc<OnceLock<ColdFacts>>) -> Self {
+        self.cold = slot;
         self
     }
 }
@@ -352,23 +415,86 @@ impl cog_core::FactStream for EventLogStore {
         }
     }
 
+    async fn head(&self) -> SFResult<Option<String>> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM cogneva_event ORDER BY seq DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read the fact stream head: {e}")))
+    }
+
+    async fn tail(&self) -> SFResult<Box<dyn cog_core::FactTail>> {
+        let mut listener = sqlx::postgres::PgListener::connect_with(&self.pool)
+            .await
+            .map_err(|e| SFError::Database(format!("open the fact tail: {e}")))?;
+        listener
+            .listen(FACT_NOTIFY_CHANNEL)
+            .await
+            .map_err(|e| SFError::Database(format!("listen on {FACT_NOTIFY_CHANNEL}: {e}")))?;
+        Ok(Box::new(PgFactTail {
+            listener,
+            pool: self.pool.clone(),
+        }))
+    }
+
+    async fn task_exists(&self, task_id: &str) -> SFResult<bool> {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM task_current_read WHERE task_id = $1)",
+        )
+        .bind(task_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("check task existence: {e}")))
+    }
+
     async fn read_facts(&self, query: cog_core::FactQuery) -> SFResult<Vec<EnvelopeFields>> {
-        let mut sql = String::from(
-            "SELECT event_id, at, kind, step, payload_version, agent_id, task_id, \
-                    causation_id, idempotency_key, session, workspace, writer, attributes \
-               FROM cogneva_event WHERE seq > $1",
-        );
-        let since_seq = match query.since.as_deref() {
-            Some(cursor) => sqlx::query_scalar::<_, i64>(
+        let limit = query
+            .limit
+            .map(|n| (n.max(1) as i64).min(FACT_PAGE_MAX))
+            .unwrap_or(FACT_PAGE_MAX);
+        let mut since_seq: Option<i64> = None;
+        let mut cursor_in_cold = false;
+        if let Some(cursor) = query.since.as_deref() {
+            since_seq = sqlx::query_scalar::<_, i64>(
                 "SELECT seq FROM cogneva_event WHERE event_id = $1 LIMIT 1",
             )
             .bind(cursor)
             .fetch_optional(&self.pool)
             .await
-            .map_err(|e| SFError::Database(format!("read fact cursor: {e}")))?
-            .ok_or_else(|| SFError::Validation(format!("unknown fact cursor: {cursor}")))?,
-            None => 0,
-        };
+            .map_err(|e| SFError::Database(format!("read fact cursor: {e}")))?;
+            if since_seq.is_none() {
+                if let Some(cold) = self.cold.get() {
+                    since_seq = cold_cursor_seq(cold, &self.cold_cache, cursor).await?;
+                    cursor_in_cold = since_seq.is_some();
+                }
+            }
+            if since_seq.is_none() {
+                return Err(SFError::Validation(format!(
+                    "unknown fact cursor: {cursor}"
+                )));
+            }
+        }
+        let after_seq = since_seq.unwrap_or(0);
+        let mut result: Vec<EnvelopeFields> = Vec::new();
+        // 游标在在线段时，归档段全都早于游标，不必翻；游标为空（从头重放）或落在
+        // 归档段时，先透明读冷段，再接着读在线段，调用方看到的仍是一条连续的流。
+        if query.since.is_none() || cursor_in_cold {
+            if let Some(cold) = self.cold.get() {
+                let cold_rows =
+                    cold_rows_after(cold, &self.cold_cache, after_seq, &query, limit).await?;
+                result.extend(cold_rows.into_iter().map(|row| row.envelope));
+            }
+        }
+        let online_limit = limit - result.len() as i64;
+        if online_limit <= 0 {
+            return Ok(result);
+        }
+        let mut sql = String::from(
+            "SELECT event_id, at, kind, step, payload_version, agent_id, task_id, \
+                    causation_id, idempotency_key, session, workspace, writer, attributes \
+               FROM cogneva_event WHERE seq > $1",
+        );
         let mut next_param = 2;
         let kinds_param = if query.kinds.is_empty() {
             None
@@ -385,12 +511,8 @@ impl cog_core::FactStream for EventLogStore {
                 Some(list.clone())
             }
         };
-        let limit = query
-            .limit
-            .map(|n| (n.max(1) as i64).min(FACT_PAGE_MAX))
-            .unwrap_or(FACT_PAGE_MAX);
         sql.push_str(&format!(" ORDER BY seq ASC LIMIT ${next_param}"));
-        let mut statement = sqlx::query(&sql).bind(since_seq);
+        let mut statement = sqlx::query(&sql).bind(after_seq);
         if let Some(kinds) = kinds_param {
             statement = statement.bind(kinds);
         }
@@ -398,29 +520,227 @@ impl cog_core::FactStream for EventLogStore {
             statement = statement.bind(workspaces);
         }
         let rows = statement
-            .bind(limit)
+            .bind(online_limit)
             .fetch_all(&self.pool)
             .await
             .map_err(|e| SFError::Database(format!("read facts: {e}")))?;
-        use sqlx::Row;
-        Ok(rows
-            .into_iter()
-            .map(|row| EnvelopeFields {
-                event_id: row.get("event_id"),
-                at: row.get("at"),
-                kind: row.get("kind"),
-                step: row.get("step"),
-                payload_version: row.get("payload_version"),
-                agent_id: row.get("agent_id"),
-                task_id: row.get("task_id"),
-                causation_id: row.get("causation_id"),
-                idempotency_key: row.get("idempotency_key"),
-                session: row.get("session"),
-                workspace: row.get("workspace"),
-                writer: row.get("writer"),
-                attributes: row.get("attributes"),
-            })
-            .collect())
+        result.extend(rows.into_iter().map(envelope_from_row));
+        Ok(result)
+    }
+}
+
+/// 冷段对象键的月份段：`<prefix>/YYYY-MM.ndjson` 的文件名就是月份。
+fn cold_month_suffix(key: &str) -> Option<&str> {
+    let name = key.rsplit('/').next()?;
+    let month = name.strip_suffix(".ndjson")?;
+    if month.len() == 7
+        && month.as_bytes()[4] == b'-'
+        && month[..4].bytes().all(|b| b.is_ascii_digit())
+        && month[5..].bytes().all(|b| b.is_ascii_digit())
+    {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+fn cold_line_to_row(line: &str) -> Option<ColdRow> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let text = |name: &str| -> Option<String> {
+        value.get(name).and_then(|v| v.as_str()).map(str::to_string)
+    };
+    let opt_text = |name: &str| -> Option<String> {
+        match value.get(name) {
+            Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        }
+    };
+    let at = chrono::DateTime::parse_from_rfc3339(value.get("at")?.as_str()?)
+        .ok()?
+        .with_timezone(&Utc);
+    let attributes = match value.get("attributes") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => "{}".to_string(),
+    };
+    Some(ColdRow {
+        seq: value.get("seq")?.as_i64()?,
+        envelope: EnvelopeFields {
+            event_id: text("event_id")?,
+            at,
+            kind: text("kind")?,
+            step: text("step").unwrap_or_default(),
+            payload_version: value
+                .get("payload_version")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1) as i32,
+            agent_id: text("agent_id").unwrap_or_default(),
+            task_id: opt_text("task_id"),
+            causation_id: opt_text("causation_id"),
+            idempotency_key: text("idempotency_key").unwrap_or_default(),
+            session: opt_text("session"),
+            workspace: opt_text("workspace"),
+            writer: text("writer").unwrap_or_default(),
+            attributes,
+        },
+    })
+}
+
+async fn load_cold_segments(
+    cold: &ColdFacts,
+    cache: &Mutex<HashMap<String, Arc<Vec<ColdRow>>>>,
+) -> SFResult<Vec<Arc<Vec<ColdRow>>>> {
+    let trimmed = cold.prefix.trim_end_matches('/');
+    let listing = if trimmed.is_empty() {
+        None
+    } else {
+        Some(format!("{trimmed}/"))
+    };
+    let mut keys = cold.backend.list(listing.as_deref()).await?;
+    keys.sort();
+    let mut segments = Vec::new();
+    for key in keys {
+        if cold_month_suffix(&key).is_none() {
+            continue;
+        }
+        if let Some(hit) = cache
+            .lock()
+            .map_err(|_| SFError::Database("cold archive cache poisoned".into()))?
+            .get(&key)
+            .cloned()
+        {
+            segments.push(hit);
+            continue;
+        }
+        let bytes =
+            cold.backend.get(&key).await?.ok_or_else(|| {
+                SFError::Database(format!("archived fact segment {key} is missing"))
+            })?;
+        let text = String::from_utf8(bytes).map_err(|e| {
+            SFError::Database(format!("archived fact segment {key} is not UTF-8: {e}"))
+        })?;
+        let mut rows = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let row = cold_line_to_row(line).ok_or_else(|| {
+                SFError::Database(format!(
+                    "archived fact segment {key} line {} cannot be decoded",
+                    index + 1
+                ))
+            })?;
+            rows.push(row);
+        }
+        let rows = Arc::new(rows);
+        cache
+            .lock()
+            .map_err(|_| SFError::Database("cold archive cache poisoned".into()))?
+            .insert(key, Arc::clone(&rows));
+        segments.push(rows);
+    }
+    Ok(segments)
+}
+
+async fn cold_cursor_seq(
+    cold: &ColdFacts,
+    cache: &Mutex<HashMap<String, Arc<Vec<ColdRow>>>>,
+    cursor: &str,
+) -> SFResult<Option<i64>> {
+    for segment in load_cold_segments(cold, cache).await? {
+        if let Some(row) = segment.iter().find(|row| row.envelope.event_id == cursor) {
+            return Ok(Some(row.seq));
+        }
+    }
+    Ok(None)
+}
+
+fn cold_row_matches(row: &ColdRow, query: &cog_core::FactQuery) -> bool {
+    if !query.kinds.is_empty() && !query.kinds.contains(&row.envelope.kind) {
+        return false;
+    }
+    match query.workspaces.as_ref() {
+        None => true,
+        Some(list) => row
+            .envelope
+            .workspace
+            .as_ref()
+            .map(|w| list.contains(w))
+            .unwrap_or(false),
+    }
+}
+
+async fn cold_rows_after(
+    cold: &ColdFacts,
+    cache: &Mutex<HashMap<String, Arc<Vec<ColdRow>>>>,
+    after_seq: i64,
+    query: &cog_core::FactQuery,
+    limit: i64,
+) -> SFResult<Vec<ColdRow>> {
+    let mut rows: Vec<ColdRow> = Vec::new();
+    for segment in load_cold_segments(cold, cache).await? {
+        for row in segment.iter() {
+            if row.seq > after_seq && cold_row_matches(row, query) {
+                rows.push(ColdRow {
+                    seq: row.seq,
+                    envelope: row.envelope.clone(),
+                });
+            }
+        }
+    }
+    rows.sort_by_key(|row| row.seq);
+    rows.truncate(limit.max(0) as usize);
+    Ok(rows)
+}
+
+/// 正本的一行 → 信封十三列（读面与尾巴共用同一份列名）。
+fn envelope_from_row(row: sqlx::postgres::PgRow) -> EnvelopeFields {
+    EnvelopeFields {
+        event_id: row.get("event_id"),
+        at: row.get("at"),
+        kind: row.get("kind"),
+        step: row.get("step"),
+        payload_version: row.get("payload_version"),
+        agent_id: row.get("agent_id"),
+        task_id: row.get("task_id"),
+        causation_id: row.get("causation_id"),
+        idempotency_key: row.get("idempotency_key"),
+        session: row.get("session"),
+        workspace: row.get("workspace"),
+        writer: row.get("writer"),
+        attributes: row.get("attributes"),
+    }
+}
+
+/// 跨进程的事实尾巴：`LISTEN` 收到一条 `event_id` 就回正本把整行读回来。
+struct PgFactTail {
+    listener: sqlx::postgres::PgListener,
+    pool: PgPool,
+}
+
+#[async_trait]
+impl cog_core::FactTail for PgFactTail {
+    async fn next(&mut self) -> SFResult<EnvelopeFields> {
+        loop {
+            let notification = self
+                .listener
+                .recv()
+                .await
+                .map_err(|e| SFError::Database(format!("fact tail recv: {e}")))?;
+            let event_id = notification.payload().to_string();
+            let row = sqlx::query(
+                "SELECT event_id, at, kind, step, payload_version, agent_id, task_id, \
+                        causation_id, idempotency_key, session, workspace, writer, attributes \
+                   FROM cogneva_event WHERE event_id = $1 LIMIT 1",
+            )
+            .bind(&event_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| SFError::Database(format!("read notified fact {event_id}: {e}")))?;
+            if let Some(row) = row {
+                return Ok(envelope_from_row(row));
+            }
+        }
     }
 }
 
@@ -476,5 +796,106 @@ mod append_reading_tests {
     #[tokio::test]
     async fn without_a_backend_nothing_is_recorded() {
         observe_append(None, "change_landed", 0.01).await;
+    }
+}
+
+#[cfg(test)]
+mod fact_tail_tests {
+    use super::{FACT_NOTIFY_CHANNEL, INSERT, INSERT_BATCH};
+
+    /// 写口的 SQL 与监听端用的是同一个频道名：两处各写一个词，改一处就悄悄没人收。
+    #[test]
+    fn the_writer_notifies_the_channel_the_tail_listens_on() {
+        assert!(INSERT.contains(&format!("pg_notify('{FACT_NOTIFY_CHANNEL}'")));
+        assert!(INSERT_BATCH.contains(&format!("pg_notify('{FACT_NOTIFY_CHANNEL}'")));
+        assert!(INSERT.contains("RETURNING event_id"));
+        assert!(INSERT_BATCH.contains("RETURNING event_id"));
+    }
+}
+
+#[cfg(test)]
+mod cold_archive_tests {
+    use super::*;
+    use cog_core::{FactQuery, ObjectBackend};
+
+    fn line(seq: i64, id: &str, kind: &str, workspace: Option<&str>) -> String {
+        serde_json::json!({
+            "seq": seq,
+            "event_id": id,
+            "at": "2026-01-15T00:00:00+00:00",
+            "kind": kind,
+            "step": "x",
+            "payload_version": 1,
+            "agent_id": "agent-1",
+            "task_id": null,
+            "causation_id": null,
+            "idempotency_key": format!("key-{id}"),
+            "session": null,
+            "workspace": workspace,
+            "writer": "w",
+            "attributes": "{}",
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_cursor_in_an_archived_month_continues_into_the_next_month() {
+        let backend: Arc<dyn ObjectBackend> = Arc::new(crate::MemoryObjectBackend::new());
+        let month_one = [
+            line(1, "evt-1", "task.defined", Some("ws-a")),
+            line(2, "evt-2", "task.transitioned", Some("ws-a")),
+        ]
+        .join("\n");
+        let month_two = [
+            line(3, "evt-3", "task.transitioned", Some("ws-b")),
+            line(4, "evt-4", "task.transitioned", Some("ws-a")),
+        ]
+        .join("\n");
+        backend
+            .put("facts/2026-01.ndjson", month_one.as_bytes())
+            .await
+            .unwrap();
+        backend
+            .put("facts/2026-02.ndjson", month_two.as_bytes())
+            .await
+            .unwrap();
+        let cold = ColdFacts::new(backend);
+        let cache = Mutex::new(HashMap::new());
+
+        let cursor_seq = cold_cursor_seq(&cold, &cache, "evt-2").await.unwrap();
+        assert_eq!(cursor_seq, Some(2), "归档段里的旧游标仍要能定位");
+
+        let query = FactQuery {
+            since: Some("evt-2".into()),
+            kinds: vec!["task.transitioned".into()],
+            workspaces: Some(vec!["ws-a".into()]),
+            limit: None,
+        };
+        let rows = cold_rows_after(&cold, &cache, cursor_seq.unwrap(), &query, 10)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.envelope.event_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["evt-4"],
+            "要从归档月份接着读下一个月，并守住过滤条件"
+        );
+
+        let unfiltered = FactQuery {
+            since: Some("evt-2".into()),
+            ..Default::default()
+        };
+        let rows = cold_rows_after(&cold, &cache, 2, &unfiltered, 10)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.envelope.event_id.as_str()).collect();
+        assert_eq!(ids, vec!["evt-3", "evt-4"]);
+    }
+
+    #[test]
+    fn only_month_named_objects_are_treated_as_fact_segments() {
+        assert!(cold_month_suffix("facts/2026-01.ndjson").is_some());
+        assert!(cold_month_suffix("facts/notes.ndjson").is_none());
+        assert!(cold_month_suffix("facts/2026-1.ndjson").is_none());
     }
 }

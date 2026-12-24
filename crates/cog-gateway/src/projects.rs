@@ -626,6 +626,28 @@ async fn visible_tasks(
         .collect())
 }
 
+/// 按固定 op 订阅的调用方身份读可见任务：与 REST 的 claims 过滤同一套工作区边界。
+async fn visible_tasks_for_caller(
+    state: &Arc<GatewayState>,
+    caller: crate::fact_ops::Caller<'_>,
+) -> Result<Vec<Task>, ApiError> {
+    let rows = crate::tasks::task_rows_from_reading(
+        state.orchestrator.get_all_tasks_checked().await,
+        "project task list",
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter(|t| {
+            if caller.admin || caller.workspaces.is_empty() {
+                return true;
+            }
+            t.workspace_id
+                .as_deref()
+                .is_some_and(|ws| caller.workspaces.iter().any(|held| held == ws))
+        })
+        .collect())
+}
+
 /// 读这个部署里的全部计划基线，读不到时返回 `None` 而不是空表。
 ///
 /// 空表的意思是「这些任务都没排过期」，读不到的意思是「没人问得出」。两个都
@@ -750,17 +772,13 @@ fn build_project_rows(
     projects
 }
 
-pub async fn list_projects_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<Extension<cog_core::Claims>>,
-    axum::extract::Query(page): axum::extract::Query<ListProjectsQuery>,
-) -> Result<Json<ProjectsResponse>, ApiError> {
-    let claims = claims.as_ref().map(|Extension(c)| c);
-    let tasks = visible_tasks(&state, claims).await?;
+fn projects_response(
+    tasks: &[Task],
+    plans: Option<&BTreeMap<String, cog_core::TaskPlan>>,
+    page: &ListProjectsQuery,
+) -> ProjectsResponse {
     let total_tasks = tasks.len();
-    let plans = readable_plans(&state.orchestrator).await;
-
-    let all = build_project_rows(&tasks, plans.as_ref());
+    let all = build_project_rows(tasks, plans);
     let total_projects = all.len();
     let limit = page
         .limit
@@ -770,15 +788,36 @@ pub async fn list_projects_handler(
     let end = (start + limit).min(total_projects);
     let projects: Vec<ProjectRow> = all.into_iter().skip(start).take(end - start).collect();
     let counted_tasks: usize = projects.iter().map(|p| p.tasks).sum();
-
-    Ok(Json(ProjectsResponse {
+    ProjectsResponse {
         projects,
         counted_tasks,
         total_tasks,
         total_projects,
         next_cursor: (end < total_projects).then(|| end.to_string()),
         source: now_source("in-memory task graph"),
-    }))
+    }
+}
+
+/// 项目清单的同源派生投影读法（固定 op 与 REST 共用）。
+pub async fn read_projects_for_caller(
+    state: &Arc<GatewayState>,
+    caller: crate::fact_ops::Caller<'_>,
+    page: &ListProjectsQuery,
+) -> Result<ProjectsResponse, ApiError> {
+    let tasks = visible_tasks_for_caller(state, caller).await?;
+    let plans = readable_plans(&state.orchestrator).await;
+    Ok(projects_response(&tasks, plans.as_ref(), page))
+}
+
+pub async fn list_projects_handler(
+    State(state): State<Arc<GatewayState>>,
+    claims: Option<Extension<cog_core::Claims>>,
+    axum::extract::Query(page): axum::extract::Query<ListProjectsQuery>,
+) -> Result<Json<ProjectsResponse>, ApiError> {
+    let claims = claims.as_ref().map(|Extension(c)| c);
+    let tasks = visible_tasks(&state, claims).await?;
+    let plans = readable_plans(&state.orchestrator).await;
+    Ok(Json(projects_response(&tasks, plans.as_ref(), &page)))
 }
 
 fn tasks_of_project<'a>(tasks: &'a [Task], id: &str) -> Vec<&'a Task> {
@@ -880,14 +919,12 @@ fn build_gantt_rows(
     out
 }
 
-pub async fn project_board_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<Extension<cog_core::Claims>>,
-    Path(id): Path<String>,
-) -> Result<Json<BoardResponse>, ApiError> {
-    let claims = claims.as_ref().map(|Extension(c)| c);
-    let tasks = visible_tasks(&state, claims).await?;
-    let rows = tasks_of_project(&tasks, &id);
+async fn board_response(
+    _state: &Arc<GatewayState>,
+    tasks: &[Task],
+    id: &str,
+) -> Result<BoardResponse, ApiError> {
+    let rows = tasks_of_project(tasks, id);
 
     // 项目不存在与项目为空是两件事：前者是路径写错了，后者是这个 goal 还没
     // 分解出任何任务。都返回空列的话，读者分不出该去改 URL 还是该去看分解。
@@ -905,10 +942,10 @@ pub async fn project_board_handler(
             "board WIP limit entry ignored"
         );
     }
-    let columns = build_board_columns(&rows, &tasks, &limits);
+    let columns = build_board_columns(&rows, tasks, &limits);
 
-    Ok(Json(BoardResponse {
-        project_id: id,
+    Ok(BoardResponse {
+        project_id: id.to_string(),
         columns,
         total: rows.len(),
         wip_limits: WipLimitsReading::read(
@@ -917,7 +954,71 @@ pub async fn project_board_handler(
             problems,
         ),
         source: now_source("in-memory task graph"),
-    }))
+    })
+}
+
+async fn gantt_response(
+    state: &Arc<GatewayState>,
+    tasks: &[Task],
+    id: &str,
+) -> Result<GanttResponse, ApiError> {
+    let rows = tasks_of_project(tasks, id);
+    if rows.is_empty() && id != UNGROUPED {
+        return Err(ApiError::not_found(format!("project {id}")));
+    }
+    // 基线读不到时不是「没有基线」：把原因带回去，行才不会被整屏读成未排期。
+    let plans = readable_plans(&state.orchestrator).await;
+    Ok(build_gantt_response(id.to_string(), &rows, plans.as_ref()))
+}
+
+async fn evm_response(
+    state: &Arc<GatewayState>,
+    tasks: &[Task],
+    id: &str,
+) -> Result<EvmResponse, ApiError> {
+    let rows = tasks_of_project(tasks, id);
+    if rows.is_empty() && id != UNGROUPED {
+        return Err(ApiError::not_found(format!("project {id}")));
+    }
+    Ok(evm_view(state, id.to_string(), &rows).await)
+}
+
+/// 同源派生投影 `project_console` 读法（WS 固定 op 与 REST 共用同一份拼装）。
+pub async fn read_project_board(
+    state: &Arc<GatewayState>,
+    caller: crate::fact_ops::Caller<'_>,
+    id: &str,
+) -> Result<BoardResponse, ApiError> {
+    let tasks = visible_tasks_for_caller(state, caller).await?;
+    board_response(state, &tasks, id).await
+}
+
+pub async fn read_project_gantt(
+    state: &Arc<GatewayState>,
+    caller: crate::fact_ops::Caller<'_>,
+    id: &str,
+) -> Result<GanttResponse, ApiError> {
+    let tasks = visible_tasks_for_caller(state, caller).await?;
+    gantt_response(state, &tasks, id).await
+}
+
+pub async fn read_project_evm(
+    state: &Arc<GatewayState>,
+    caller: crate::fact_ops::Caller<'_>,
+    id: &str,
+) -> Result<EvmResponse, ApiError> {
+    let tasks = visible_tasks_for_caller(state, caller).await?;
+    evm_response(state, &tasks, id).await
+}
+
+pub async fn project_board_handler(
+    State(state): State<Arc<GatewayState>>,
+    claims: Option<Extension<cog_core::Claims>>,
+    Path(id): Path<String>,
+) -> Result<Json<BoardResponse>, ApiError> {
+    let claims = claims.as_ref().map(|Extension(c)| c);
+    let tasks = visible_tasks(&state, claims).await?;
+    Ok(Json(board_response(&state, &tasks, &id).await?))
 }
 
 pub async fn project_gantt_handler(
@@ -927,15 +1028,7 @@ pub async fn project_gantt_handler(
 ) -> Result<Json<GanttResponse>, ApiError> {
     let claims = claims.as_ref().map(|Extension(c)| c);
     let tasks = visible_tasks(&state, claims).await?;
-    let rows = tasks_of_project(&tasks, &id);
-
-    if rows.is_empty() && id != UNGROUPED {
-        return Err(ApiError::not_found(format!("project {id}")));
-    }
-
-    // 基线读不到时不是「没有基线」：把原因带回去，行才不会被整屏读成未排期。
-    let plans = readable_plans(&state.orchestrator).await;
-    Ok(Json(build_gantt_response(id, &rows, plans.as_ref())))
+    Ok(Json(gantt_response(&state, &tasks, &id).await?))
 }
 
 pub async fn project_evm_handler(
@@ -945,13 +1038,7 @@ pub async fn project_evm_handler(
 ) -> Result<Json<EvmResponse>, ApiError> {
     let claims = claims.as_ref().map(|Extension(c)| c);
     let tasks = visible_tasks(&state, claims).await?;
-    let rows = tasks_of_project(&tasks, &id);
-
-    if rows.is_empty() && id != UNGROUPED {
-        return Err(ApiError::not_found(format!("project {id}")));
-    }
-
-    Ok(Json(evm_view(&state, id, &rows).await))
+    Ok(Json(evm_response(&state, &tasks, &id).await?))
 }
 
 /// 一次挣值的完整读数：三张表的取数与拼装。
@@ -1526,6 +1613,51 @@ pub struct ProjectAuditQuery {
     pub limit: Option<i64>,
 }
 
+async fn project_audit_response(
+    state: &Arc<GatewayState>,
+    tasks: &[Task],
+    id: &str,
+    requested_limit: Option<i64>,
+) -> Result<serde_json::Value, ApiError> {
+    if tasks_of_project(tasks, id).is_empty() && id != UNGROUPED {
+        return Err(ApiError::not_found(format!("project {id}")));
+    }
+    let limit = requested_limit.unwrap_or(100).clamp(1, 500);
+    let rows = match crate::project_audit::recent(id, limit).await {
+        Ok(Some(rows)) => rows,
+        Ok(None) => {
+            return Err(ApiError::service_unavailable(
+                "this deployment has no audit store wired: the timeline of a project \
+                 cannot be answered from anywhere else",
+            )
+            .with_code("audit_store_missing"))
+        }
+        Err(e) => {
+            return Err(ApiError::service_unavailable(format!(
+                "the audit store did not answer: {e}"
+            ))
+            .with_code("audit_read_failed"))
+        }
+    };
+    Ok(serde_json::json!({
+        "project_id": id,
+        "count": rows.len(),
+        "rows": rows,
+        "source": now_source("audit_logs"),
+    }))
+}
+
+/// 项目审计时间线的同源派生投影读法（固定 op 与 REST 共用）。
+pub async fn read_project_audit_for_caller(
+    state: &Arc<GatewayState>,
+    caller: crate::fact_ops::Caller<'_>,
+    id: &str,
+    limit: Option<i64>,
+) -> Result<serde_json::Value, ApiError> {
+    let tasks = visible_tasks_for_caller(state, caller).await?;
+    project_audit_response(state, &tasks, id, limit).await
+}
+
 pub async fn project_audit_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<Extension<cog_core::Claims>>,
@@ -1536,34 +1668,9 @@ pub async fn project_audit_handler(
     // 看不到的项目不给时间线：告诉一个租户「这个项目存在但你没权限」，
     // 与告诉它「不存在」是不同的信息泄漏。
     let tasks = visible_tasks(&state, claims).await?;
-    if tasks_of_project(&tasks, &id).is_empty() && id != UNGROUPED {
-        return Err(ApiError::not_found(format!("project {id}")));
-    }
-    let limit = q.limit.unwrap_or(100).clamp(1, 500);
-    let rows = match crate::project_audit::recent(&id, limit).await {
-        Ok(Some(rows)) => rows,
-        Ok(None) => {
-            return Err(ApiError::service_unavailable(
-                "this deployment has no audit store wired: the timeline of a project \
-                 cannot be answered from anywhere else",
-            )
-            .with_code("audit_store_missing"))
-        }
-        // 有存储、读失败。与上面那条分开：那条说这台部署没有审计，这条说这一次没读到。
-        // 客户看到「没有审计」会去问运维为什么关掉了审计，而真正的事是一次查询失败了。
-        Err(e) => {
-            return Err(ApiError::service_unavailable(format!(
-                "the audit store did not answer: {e}"
-            ))
-            .with_code("audit_read_failed"))
-        }
-    };
-    Ok(Json(serde_json::json!({
-        "project_id": id,
-        "count": rows.len(),
-        "rows": rows,
-        "source": now_source("audit_logs"),
-    })))
+    Ok(Json(
+        project_audit_response(&state, &tasks, &id, q.limit).await?,
+    ))
 }
 
 /// 新建一个项目：它就是一整棵 goal 树的根。

@@ -612,26 +612,12 @@ fn memory_judged_routes() -> Router<Arc<GatewayState>> {
 fn project_read_routes() -> Router<Arc<GatewayState>> {
     Router::new()
         .route("/api/v1/projects", get(projects::list_projects_handler))
-        .route(
-            "/api/v1/projects/{id}/board",
-            get(projects::project_board_handler),
-        )
-        .route(
-            "/api/v1/projects/{id}/gantt",
-            get(projects::project_gantt_handler),
-        )
         // 范围树。与列表分开：列表答「有哪些项目」，这一条答「这个项目里谁挂在
         // 谁下面」——两者的形状不同，塞进一个响应里会让不想要树的人也得付树的
         // 代价。
         .route(
             "/api/v1/projects/{id}/wbs",
             get(projects::project_wbs_handler),
-        )
-        // 挣值：计划价值、挣值、实际成本三个量每次现算，不落表也不缓存成列。
-        // 一旦缓存，读的人就分不出这个数是此刻算的还是上一拍留下的。
-        .route(
-            "/api/v1/projects/{id}/evm",
-            get(projects::project_evm_handler),
         )
         // 导出：四个读面各一份 CSV，列与页面同源。挂在这一组里，因为它读的
         // 是同一份图，也一样贵。
@@ -934,7 +920,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/action-plan/{id}",
             axum::routing::delete(action_plan::delete_action_plan_handler),
         )
-        .route("/api/v1/plugins", get(plugins_list_handler))
         .route("/api/v1/plugins", post(plugin_upload_handler))
         .route(
             "/api/v1/plugins/{id}",
@@ -951,7 +936,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/eval/cases/job", post(eval_case_job_handler))
         .route("/api/v1/eval/run", post(eval_run_handler))
         .route("/api/v1/eval/compare", post(eval_compare_handler))
-        .route("/api/v1/eval/datasets", get(eval_list_datasets_handler))
         .route(
             "/api/v1/eval/reports",
             get(eval_reports::list_eval_reports_handler),
@@ -982,10 +966,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         )
         .route("/api/v1/evolution/metrics", get(evolution::metrics_handler))
         .route(
-            "/api/v1/evolution/builds",
-            get(evolution::build_runs_handler),
-        )
-        .route(
             "/api/v1/evolution/rollback",
             post(evolution::rollback_handler),
         )
@@ -1002,10 +982,7 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/evolution/promotion/trend",
             get(evolution::promotion_trend_handler),
         )
-        .route(
-            "/api/v1/admin/keys",
-            get(keys_api::list_keys_handler).post(keys_api::issue_key_handler),
-        )
+        .route("/api/v1/admin/keys", post(keys_api::issue_key_handler))
         .route(
             "/api/v1/admin/keys/rotate",
             post(keys_api::rotate_key_handler),
@@ -1155,8 +1132,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         )
         // 源代码管理面：工作区里那本本地 git 历史。与文件面同一组权限——
         // 能改这个工作区的人，才轮得到给它的历史记账。
-        .route("/api/v1/ide/git/status", get(scm::status_handler))
-        .route("/api/v1/ide/git/log", get(scm::log_handler))
         .route("/api/v1/ide/git/diff", get(scm::diff_handler))
         .route(
             "/api/v1/ide/git/init",
@@ -1180,7 +1155,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/governance/progress",
             get(progress::progress_handler),
         )
-        .route("/api/v1/workbench", get(workbench::workbench_handler))
         // 对话里 `/` 打头那一句能点哪些名字。与上面的能力面同一种读法：这份名单
         // 是「这个部署里真有的」技能表读出来的，不是一个写死的列表。
         .route("/api/v1/chat/commands", get(commands::catalogue_handler))
@@ -1194,16 +1168,8 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/output", get(output::output_handler))
         // 宿主构建槽的读数。它与产出面同一条读法：交付停下来时，第一件要问的事是
         // 「构建有没有在跑」，而这件事只在槽位上答得出来。
-        .route(
-            "/api/v1/delivery/build-gate",
-            get(buildgate::build_gate_handler),
-        )
         // 链路的另外两格：一次改动从哪条分支出发（编辑），以及主线走到了哪个字节
         // （推送）。这两句只有共享裸仓库答得出来，而它已经挂在这个进程里了。
-        .route(
-            "/api/v1/delivery/source-line",
-            get(source_line::source_line_handler),
-        )
         .route(
             "/api/v1/governance/principles",
             get(governance::principles_handler),
@@ -1224,13 +1190,8 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             get(governance::change_timeline_handler),
         )
         .route("/api/v1/tasks/{id}", get(tasks::get_task_handler))
-        .route("/api/v1/tasks/list", get(tasks::list_tasks_handler))
-        .route("/api/v1/tasks/ready", get(tasks::get_ready_tasks_handler))
-        .route("/api/v1/tasks/status", get(tasks::task_summary_handler))
-        .route("/api/v1/tasks/graph", get(tasks::get_task_graph_handler))
         // 场地这一维读的是同一批任务行，只是按「在哪儿做」分组：谁在做、在
         // 哪儿做、怎么算做完，三个问题各自回答自己那一格。
-        .route("/api/v1/venues", get(venues::venues_handler))
         // 项目面的读在下面的 `project_read_routes` 里单独成组，因为那一组要挂
         // 限速层；这里只留写端点。
         .route(
@@ -1263,36 +1224,11 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             axum::routing::post(tasks::move_task_handler),
         )
         .merge(project_read_routes())
-        .route(
-            "/api/v1/processes",
-            get(processes::process_overview_handler),
-        )
-        .route(
-            "/api/v1/cluster/components",
-            get(cluster::cluster_components_handler),
-        )
         // 拓扑：集群 → 节点 → Pod → 容器。与 components 分开是因为两者的读者不同：
         // 那张卡片答「三个进程活着吗」，这一面答「东西跑在哪、那台机器还剩多少」。
-        .route(
-            "/api/v1/cluster/topology",
-            get(cluster::cluster_topology_handler),
-        )
         // 资源面要的另一半：配额头寸（准入前的账）与部署版本（变更落到第几版）。
         // 与拓扑分开是因为两者读的对象不同、读者的动作也不同：拓扑看状态，
         // 这两面看余量与版本。
-        .route("/api/v1/cluster/quota", get(cluster::cluster_quota_handler))
-        .route(
-            "/api/v1/cluster/deployments",
-            get(cluster::cluster_deployments_handler),
-        )
-        .route(
-            "/api/v1/tasks/{id}/dependents",
-            get(tasks::get_task_dependents_handler),
-        )
-        .route(
-            "/api/v1/tasks/{id}/blocking",
-            get(tasks::get_task_dependencies_handler),
-        )
         // 招人：属主与成员都能在工作台上添一个员工。这是名单上的加法，不是
         // 对已有员工的处置，所以它与读名单同组；杀掉、重启仍在管理员组。
         .route(
@@ -1307,7 +1243,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/agents/{id}/messages",
             post(agents::send_message_handler).get(agents::conversation_handler),
         )
-        .route("/api/v1/hooks", get(hooks::list_hooks_handler))
         .route(
             "/api/v1/memory/search",
             post(memory::unified_search_handler),
@@ -1386,10 +1321,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         )
         // 同一本折叠账的另一个粒度：按窗口分行，给时间轴用。合计那一读
         // 答的是「谁花得多」，这一读答的是「什么时候花的」，互相推不出来。
-        .route(
-            "/api/v1/observability/token-usage/series",
-            get(observability::token_series_handler),
-        )
         // 花销为零时唯一还有信息量的那一读：同一段窗口里每次调用是怎么结束的。
         // 它读的是逐笔账本而不是折叠表——折叠只留「失败了几次」，说不出为什么。
         .route(
@@ -1401,12 +1332,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route(
             "/api/v1/observability/token-usage/account",
             get(observability::token_account_handler),
-        )
-        // 花了多少钱：直读逐笔账本，按调用时刻切任意区间。上面那几个读的是折叠
-        // 表，最新一个数是一小时前的，而且折叠里没有钱这一列。
-        .route(
-            "/api/v1/observability/token-usage/spend",
-            get(observability::token_spend_handler),
         )
         // 按主体看当天花销：额度写入面收的是一个 id，而运维在看见「谁在花」之前
         // 不知道该给谁写上限。窗口就是额度判定的那个 UTC 日，不是「最近 N 小时」。
@@ -1432,17 +1357,12 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/snapshots/{id}",
             get(observability::snapshot_url_handler),
         )
-        .route("/api/v1/snapshots", get(snapshots_list_handler))
         .route("/api/v1/traces", get(traces_list_handler))
         .route("/api/v1/traces/{id}", get(trace_get_handler))
         .route("/api/v1/traces/{id}/replay", post(trace_replay_handler))
         .route(
             "/api/v1/traces/{id}/fanout",
             get(trace_fanout::trace_fanout_handler),
-        )
-        .route(
-            "/api/v1/observability/readings",
-            get(readings::observability_readings_handler),
         )
         .route(
             "/api/v1/raw_logs/index",
@@ -1463,21 +1383,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             get(audit::replay_audit_event_handler),
         )
         .route(
-            "/api/v1/collaboration/graph",
-            get(collaboration::collaboration_graph_handler),
-        )
-        .route(
-            "/api/v1/collaboration/links/{id}",
-            get(collaboration::task_collaboration_handler),
-        )
-        .route("/api/v1/supervisor/status", get(supervisor_status_handler))
-        .route("/api/v1/hooks/health", get(hooks_health_handler))
-        .route(
-            "/api/v1/supervisor/queue_stats",
-            get(supervisor_queue_stats_handler),
-        )
-        .route("/api/v1/supervisor/gate", get(supervisor_gate_handler))
-        .route(
             "/api/v1/supervisor/gate/pause",
             post(supervisor_gate_pause_handler),
         )
@@ -1490,7 +1395,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             get(supervisor_control_plane_handler),
         )
         .route("/api/v1/dlq/retry", post(dlq_retry_handler))
-        .route("/api/v1/health/backends", get(backends_health_handler))
         .route("/api/v1/tasks/{id}/timeline", get(task_timeline_handler))
         .route(
             "/api/v1/agents/{id}/heartbeats",
@@ -1509,10 +1413,7 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         // 图形面：Grafana 挂在本进程的同源子路径上，复用这一层的鉴权。地址是相对的，
         // 所以换了域名不会断，构建期也不再需要注入一个主机名。
         .route("/grafana/{*path}", get(grafana_export::proxy_get))
-        .route("/api/v1/wiki", get(wiki::list_handler))
         .route("/api/v1/wiki", post(wiki::create_handler))
-        .route("/api/v1/wiki/info", get(wiki::info_handler))
-        .route("/api/v1/wiki/document", get(wiki::get_document_handler))
         .route("/api/v1/wiki/search", post(wiki::search_handler))
         .route(
             "/api/v1/wiki/doc-sync/revisions",
@@ -3440,37 +3341,31 @@ async fn supervisor_status_handler(
 
 // ─── HookEngine Health Handler ───
 
-async fn hooks_health_handler(State(state): State<Arc<GatewayState>>) -> Response {
+/// 钩子引擎健康读数：REST 与 WS `state@cursor(hooks_health)` 共用这一份读法。
+pub fn read_hooks_health(state: &GatewayState) -> serde_json::Value {
     let mut tiers = serde_json::Map::new();
-
-    // Tier 1: Redis (always present if hook_engine is configured)
     tiers.insert(
         "redis".to_string(),
         json!({"status": "unknown", "configured": state.hook_engine.is_some()}),
     );
-
-    // Tier 2 & 3: We can't introspect deeply without adding methods to HookEngine,
-    // but we can report whether the hook_engine and hook_archive are present.
     tiers.insert(
         "archive".to_string(),
         json!({"status": if state.hook_archive.is_some() { "up" } else { "disabled" }, "configured": state.hook_archive.is_some()}),
     );
-
     let overall = if state.hook_engine.is_some() {
         "up"
     } else {
         "down"
     };
+    json!({
+        "overall": overall,
+        "tiers": tiers,
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+    })
+}
 
-    (
-        StatusCode::OK,
-        Json(json!({
-            "overall": overall,
-            "tiers": tiers,
-            "timestamp": chrono::Utc::now().to_rfc3339(),
-        })),
-    )
-        .into_response()
+async fn hooks_health_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    (StatusCode::OK, Json(read_hooks_health(&state))).into_response()
 }
 
 // ─── Supervisor Queue Stats Handler ───
@@ -3899,23 +3794,25 @@ pub(crate) async fn read_active_alerts(
     Some((alerts, durable_alerts_read))
 }
 
+/// 活跃告警同源派生投影读法（REST 与 WS `state@cursor(active_alerts)` 共用）。
+pub async fn read_active_alerts_json(state: &Arc<GatewayState>) -> Option<serde_json::Value> {
+    let (alerts, durable_alerts_read) = read_active_alerts(state).await?;
+    Some(json!({
+        "alerts": alerts,
+        "count": alerts.len(),
+        "durable_alerts_read": durable_alerts_read,
+    }))
+}
+
 async fn alerts_active_handler(State(state): State<Arc<GatewayState>>) -> Response {
-    let Some((alerts, durable_alerts_read)) = read_active_alerts(&state).await else {
-        return (
+    match read_active_alerts_json(&state).await {
+        Some(body) => (StatusCode::OK, Json(body)).into_response(),
+        None => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error": "alert store not configured"})),
         )
-            .into_response();
-    };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "alerts": alerts,
-            "count": alerts.len(),
-            "durable_alerts_read": durable_alerts_read,
-        })),
-    )
-        .into_response()
+            .into_response(),
+    }
 }
 
 /// Record that the caller has seen one firing alert.
@@ -3991,49 +3888,37 @@ fn acknowledging_identity(claims: &cog_core::Claims) -> String {
 
 // ─── Snapshots List Handler ───
 
-#[derive(Debug, serde::Deserialize)]
-struct SnapshotsListQuery {
-    #[serde(default = "default_snapshot_limit")]
-    pub limit: usize,
-}
-
 fn default_snapshot_limit() -> usize {
     // 一屏：与 A2A 的 `page_size` 默认值同一个数，列表面共用页长。
     cog_core::config::A2A_LIST_PAGE_SIZE as usize
 }
 
-async fn snapshots_list_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(query): Query<SnapshotsListQuery>,
-) -> Response {
-    match state.snapshot_store {
-        Some(ref store) => match store.list(query.limit).await {
-            Ok(snapshots) => {
-                let items: Vec<serde_json::Value> = snapshots
-                    .into_iter()
-                    .map(|s| {
-                        serde_json::json!({
-                            "snapshot_id": s.checkpoint_id,
-                            "task_id": s.task_id,
-                            "event_offset": s.event_offset,
-                            "timestamp": s.timestamp.to_rfc3339(),
-                        })
-                    })
-                    .collect();
-                (StatusCode::OK, Json(json!({"snapshots": items}))).into_response()
-            }
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "list_failed", "message": e.to_string()})),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "snapshot_store_not_configured"})),
-        )
-            .into_response(),
-    }
+/// 快照列表的同源派生投影：REST 与 WS `state@cursor(snapshots)` 共用这一份读法。
+pub async fn read_snapshots(
+    state: &Arc<GatewayState>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(store) = state.snapshot_store.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "snapshot_store_not_configured",
+        ));
+    };
+    let snapshots = store
+        .list(limit.unwrap_or_else(default_snapshot_limit))
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    let items: Vec<serde_json::Value> = snapshots
+        .into_iter()
+        .map(|s| {
+            serde_json::json!({
+                "snapshot_id": s.checkpoint_id,
+                "task_id": s.task_id,
+                "event_offset": s.event_offset,
+                "timestamp": s.timestamp.to_rfc3339(),
+            })
+        })
+        .collect();
+    Ok(json!({"snapshots": items}))
 }
 
 // ─── Trace & Replay Handlers ───
@@ -4049,39 +3934,43 @@ fn default_trace_limit() -> usize {
     cog_core::config::A2A_LIST_PAGE_SIZE as usize
 }
 
+/// 轨迹列表的同源派生投影：REST 与 WS `state@cursor(traces)` 共用这一份读法。
+pub async fn read_traces(
+    state: &Arc<GatewayState>,
+    limit: usize,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(store) = state.trace_store.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "trace_store_not_configured",
+        ));
+    };
+    let meta = store
+        .list_meta(limit)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    let items: Vec<serde_json::Value> = meta
+        .into_iter()
+        .map(|m| {
+            serde_json::json!({
+                "trace_id": m.trace_id,
+                "agent_id": m.agent_id,
+                "task_id": m.task_id,
+                "event_count": m.event_count,
+                "created_at": m.created_at.to_rfc3339(),
+                "tier": m.tier.as_str(),
+            })
+        })
+        .collect();
+    Ok(json!({"traces": items}))
+}
+
 async fn traces_list_handler(
     State(state): State<Arc<GatewayState>>,
     Query(query): Query<TracesListQuery>,
 ) -> Response {
-    match state.trace_store {
-        Some(ref store) => match store.list_meta(query.limit).await {
-            Ok(meta) => {
-                let items: Vec<serde_json::Value> = meta
-                    .into_iter()
-                    .map(|m| {
-                        serde_json::json!({
-                            "trace_id": m.trace_id,
-                            "agent_id": m.agent_id,
-                            "task_id": m.task_id,
-                            "event_count": m.event_count,
-                            "created_at": m.created_at.to_rfc3339(),
-                            "tier": m.tier.as_str(),
-                        })
-                    })
-                    .collect();
-                (StatusCode::OK, Json(json!({"traces": items}))).into_response()
-            }
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "list_failed", "message": e.to_string()})),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "trace_store_not_configured"})),
-        )
-            .into_response(),
+    match read_traces(&state, query.limit).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -4167,29 +4056,28 @@ async fn trace_replay_handler(
 // Plugin handlers
 // ---------------------------------------------------------------------------
 
-async fn plugins_list_handler(State(state): State<Arc<GatewayState>>) -> Response {
+/// 插件清单的同源派生投影：REST 处理器与 WS `state@cursor(plugins)` 共用这一份读法。
+pub async fn read_plugins(
+    state: &Arc<GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
     match state.plugin_registry {
-        Some(ref registry) => {
-            // MVP: list from local dir only. In future support remote registry query.
-            match registry
-                .discover(&cog_core::paths::app_path_str("plugins"))
-                .await
-            {
-                Ok(manifests) => {
-                    (StatusCode::OK, Json(json!({ "plugins": manifests }))).into_response()
-                }
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": "discovery_failed", "message": e.to_string()})),
-                )
-                    .into_response(),
-            }
-        }
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "plugin_registry_not_configured"})),
-        )
-            .into_response(),
+        Some(ref registry) => match registry
+            .discover(&cog_core::paths::app_path_str("plugins"))
+            .await
+        {
+            Ok(manifests) => Ok(json!({ "plugins": manifests })),
+            Err(e) => Err(crate::error::ApiError::internal(e.to_string())),
+        },
+        None => Err(crate::error::ApiError::service_unavailable(
+            "plugin_registry_not_configured",
+        )),
+    }
+}
+
+async fn plugins_list_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    match read_plugins(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -4565,82 +4453,75 @@ async fn eval_compare_handler(
     }
 }
 
-async fn eval_list_datasets_handler(State(state): State<Arc<GatewayState>>) -> Response {
+/// 评测数据集列表同源派生投影读法（REST 与 WS `state@cursor(eval_datasets)` 共用）。
+pub async fn read_eval_datasets(
+    state: &Arc<GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
     let dir = eval_datasets::datasets_dir(&state.data_dir);
-    let listed = match eval_datasets::list_datasets(&dir) {
-        Ok(listed) => listed,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "eval_datasets_unreadable",
-                    "dir": dir.display().to_string(),
-                    "message": e.to_string(),
-                })),
-            )
-                .into_response()
-        }
-    };
+    let listed = eval_datasets::list_datasets(&dir)
+        .map_err(|e| crate::error::ApiError::internal(format!("eval_datasets_unreadable: {e}")))?;
     let resp = cog_core::EvalListDatasetsResponse {
         datasets: listed.datasets,
         dir: dir.display().to_string(),
         present: listed.present,
     };
-    (StatusCode::OK, Json(json!(resp))).into_response()
+    Ok(json!(resp))
+}
+
+async fn eval_list_datasets_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    match read_eval_datasets(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// 单份评测报告：REST 与同源派生投影 `eval_report_detail` 共用这一份读法。
+pub async fn read_eval_report(
+    state: &Arc<GatewayState>,
+    report_id: &str,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let report_path = std::path::PathBuf::from(format!(
+        "{}/eval/reports/{}.json",
+        state.data_dir, report_id
+    ));
+    if !report_path.exists() {
+        return Err(crate::error::ApiError::not_found(format!(
+            "report {report_id} not found"
+        )));
+    }
+    let content = std::fs::read_to_string(&report_path)
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    let dataset_name = serde_json::from_str::<serde_json::Value>(&content)
+        .ok()
+        .and_then(|v| {
+            v.get("dataset_name")
+                .and_then(|d| d.as_str())
+                .map(String::from)
+        })
+        .unwrap_or_default();
+    let report_markdown = match state.eval_service {
+        Some(ref service) => service
+            .render_report(&content, "markdown")
+            .await
+            .map_err(|e| crate::error::ApiError::bad_request(e.to_string()))?,
+        None => String::new(),
+    };
+    let resp = cog_core::EvalGetReportResponse {
+        run_id: report_id.to_string(),
+        dataset_name,
+        report_markdown,
+        report_json: content,
+    };
+    Ok(json!(resp))
 }
 
 async fn eval_get_report_handler(
     State(state): State<Arc<GatewayState>>,
     Path(report_id): Path<String>,
 ) -> Response {
-    let report_path = std::path::PathBuf::from(format!(
-        "{}/eval/reports/{}.json",
-        state.data_dir, report_id
-    ));
-    if !report_path.exists() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "report_not_found", "report_id": report_id})),
-        )
-            .into_response();
-    }
-
-    match std::fs::read_to_string(&report_path) {
-        Ok(content) => {
-            let dataset_name = serde_json::from_str::<serde_json::Value>(&content)
-                .ok()
-                .and_then(|v| {
-                    v.get("dataset_name")
-                        .and_then(|d| d.as_str())
-                        .map(String::from)
-                })
-                .unwrap_or_default();
-            let report_markdown = match state.eval_service {
-                Some(ref service) => match service.render_report(&content, "markdown").await {
-                    Ok(md) => md,
-                    Err(e) => {
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            Json(json!({"error": "render_failed", "message": e.to_string()})),
-                        )
-                            .into_response();
-                    }
-                },
-                None => String::new(),
-            };
-            let resp = cog_core::EvalGetReportResponse {
-                run_id: report_id,
-                dataset_name,
-                report_markdown,
-                report_json: content,
-            };
-            (StatusCode::OK, Json(json!(resp))).into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "read_failed", "message": e.to_string()})),
-        )
-            .into_response(),
+    match read_eval_report(&state, &report_id).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 

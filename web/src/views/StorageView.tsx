@@ -1,13 +1,9 @@
 // census-keep: shapes=clocks — 界面上的提示计时（复制成功、提示消失之类）：只影响提示停留多久，不参与任何决定；删掉只是提示不自动消失或一直不消失
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useServices } from '@/shell/context';
+import { useStorageStore } from '@/store/storageStore';
 import {
-  getMemoryMetrics,
   getMemoryRawContent,
-  getMemoryStats,
-  listMemoryRaw,
-  listMemorySchema,
-  listMemorySummary,
-  listRawLogs,
   searchMemory,
   type MemoryMetrics,
   type MemorySearchHit,
@@ -97,29 +93,35 @@ export function StorageView() {
   // 在旁边让人以为是同一段时间的。
   const [windowSecs, setWindowSecs] = useState(60);
 
-  // 筛选条件进标签：这个读面按名字重开，闭包里换参数不会触发重读。
-  const raw = useResource(
-    prefix ? `原始来源（前缀 ${prefix}）` : '原始来源',
-    () => listMemoryRaw({ prefix: prefix || undefined, limit: PAGE }),
-    60_000
-  );
-  const stats = useResource('归档计数', getMemoryStats, 60_000);
-  // 读数把窗口大小一起带回来：`useResource` 换 `what` 时不清旧数据，若只看
-  // `data` 是不是空，换窗口的头一拍会把上一个窗口的样本挂在新区间的标签下。
-  const timeline = useResource(
-    `记忆操作时序（${windowSecs}s）`,
-    async () => ({ secs: windowSecs, metrics: await getMemoryMetrics(windowSecs) }),
-    30_000
-  );
-  const logs = useResource('日志索引', () => listRawLogs({ limit: PAGE }), 60_000);
-  const schema = useResource('结构化记忆', listMemorySchema, 120_000);
-  const summary = useResource('摘要记忆', listMemorySummary, 120_000);
-  // 存进去、清出去都落在 memory 前缀下；原始日志进的是 raw_logs 那一族。五份一起
-  // 重读——上半页的条目与下半页的计数是同一批东西的两个视角，分两次读会自相矛盾。
+  const { clientRef } = useServices();
+  const stored = useStorageStore((s) => s.page);
+  const reload = () =>
+    clientRef.current?.requestProjection('storage_console', PAGE, undefined, {
+      prefix: prefix || undefined,
+      window_secs: windowSecs,
+    });
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef, prefix, windowSecs]);
+  // 六份读数是同一事件流上的同源派生投影：存储/日志帧到就一起重取。
   useKindTickedRefresh(
     [resourceKey('memory'), resourceKey('raw_logs')],
-    [raw.refresh, stats.refresh, timeline.refresh, logs.refresh, schema.refresh, summary.refresh]
+    [reload]
   );
+  const meta = {
+    error: null as string | null,
+    loading: stored === null,
+    refresh: reload,
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const raw = { ...meta, data: stored?.raw ?? null, what: prefix ? `原始来源（前缀 ${prefix}）` : '原始来源' };
+  const stats = { ...meta, data: stored?.stats ?? null, what: '归档计数' };
+  const timeline = { ...meta, data: stored?.timeline ?? null, what: `记忆操作时序（${windowSecs}s）` };
+  const logs = { ...meta, data: stored?.logs ?? null, what: '日志索引' };
+  const schema = { ...meta, data: stored?.schema?.results ?? null, what: '结构化记忆' };
+  const summary = { ...meta, data: stored?.summary?.results ?? null, what: '摘要记忆' };
 
   const listing = raw.data;
   const items = listing?.items ?? [];
@@ -139,7 +141,7 @@ export function StorageView() {
       {stats.data && (
         <Readings
           from={stats}
-          source="GET /api/v1/memory/stats"
+          source="同源派生投影 state@cursor(storage_console).stats"
           caveat="这六个数是网关进程自己的计数器：从进程启动算起，重启归零；它们数的是动作，不是存量。"
         >
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">
@@ -164,7 +166,7 @@ export function StorageView() {
         <div className="border-b border-[var(--line)]">
           <BarList
             label="这六类动作各发生过几次"
-            note="进程启动算起的累计次数（GET /api/v1/memory/stats），重启归零"
+            note="进程启动算起的累计次数（同源派生投影 storage_console），重启归零"
             rows={[
               { label: '归档来源', value: stats.data.raw_archived },
               { label: '读回原始来源', value: stats.data.raw_retrieved },
@@ -250,7 +252,7 @@ export function StorageView() {
           <>
             <Readings
               from={logs}
-              source="GET /api/v1/memory/raw_logs 返回的这一页"
+              source="同源派生投影 storage_console.logs 返回的这一页"
               caveat="三个数只覆盖这一页：翻页、换过滤之后它们各自重算，不是全仓的总量。"
             >
             <div className="flex flex-wrap py-2">
@@ -290,7 +292,7 @@ export function StorageView() {
             />
             <BarList
               label="这一页里每个流各占多少字节"
-              note="按这一页的 size_bytes 汇总（GET /api/v1/memory/raw_logs），不是整个归档的合计"
+              note="按这一页的 size_bytes 汇总（同源派生投影 storage_console），不是整个归档的合计"
               rows={[...logEntries
                 .reduce((byStream, entry) => {
                   byStream.set(entry.stream_name, (byStream.get(entry.stream_name) ?? 0) + entry.size_bytes);
@@ -392,7 +394,7 @@ function MemoryTimeline({
             {w.label}
           </Button>
         ))}
-        <span className="mono ml-auto text-[10px] text-[var(--muted)]">GET /api/v1/memory/metrics?seconds=</span>
+        <span className="mono ml-auto text-[10px] text-[var(--muted)]">同源派生投影 storage_console.metrics?seconds=</span>
       </div>
       {timeline.error ? (
         <ReadError what="操作时序" error={timeline.error} onRetry={timeline.refresh} />

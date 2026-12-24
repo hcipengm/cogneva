@@ -1,11 +1,11 @@
 // census-keep: shapes=clocks — 界面上的提示计时（复制成功、提示消失之类）：只影响提示停留多久，不参与任何决定；删掉只是提示不自动消失或一直不消失
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useServices } from '@/shell/context';
+import { useAgentsStore } from '@/store/agentsStore';
+import { useAgentConversationStore } from '@/store/agentConversationStore';
 import {
-  getAgentConversation,
-  getAgentRoster,
   sendAgentPrompt,
   type AgentConversationLine,
-  type AgentSummary,
 } from '@/api/client';
 
 /**
@@ -25,78 +25,51 @@ import {
  * 重读。于是「等」不再是界面的职责，界面只是读。
  */
 export function useAgentConversation(enabled: boolean, waitSecs = 0) {
-  const [agents, setAgents] = useState<AgentSummary[]>([]);
-  const [agentsError, setAgentsError] = useState<string | null>(null);
-  /**
-   * 名单读回来过没有。
-   *
-   * 空名单与「还没读到」在界面上现在长得一样（都只剩一个转圈），而它们说的是两件
-   * 事：前者是平台此刻真的没有在岗的人（心跳 30 秒不来就会被摘掉），后者是这一面
-   * 还没开口。没有这一位，读者看着一个永远转的圈，会以为界面坏了。
-   */
-  const [agentsLoaded, setAgentsLoaded] = useState(false);
-  /**
-   * 名单的单位读数：多少位人、多少个座位背后没有人。
-   *
-   * 名册上的行是**地址**（座位），人是身份：一个人可以占着几个地址，一个地址
-   * 也可能背后还没有人。只数行数会把「座位多」读成「人多」；`seats_without_a_person`
-   * 为 `null` 时是「名册没读到」，不是「一个都没有」——两个答案不能画成同一个数。
-   */
-  const [rosterUnits, setRosterUnits] = useState<{
-    people: number;
-    seatsWithoutAPerson: number | null;
-  } | null>(null);
+  const { clientRef } = useServices();
+  const rosterPage = useAgentsStore((s) => s.page);
+  const agents = rosterPage?.agents ?? [];
+  const agentsError: string | null = null;
+  const agentsLoaded = rosterPage !== null;
+  const rosterUnits = rosterPage
+    ? {
+        people: rosterPage.people?.length ?? 0,
+        seatsWithoutAPerson: rosterPage.seats_without_a_person ?? null,
+      }
+    : null;
   const [selected, setSelected] = useState<string | null>(null);
-  const [lines, setLines] = useState<AgentConversationLine[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const storedConversation = useAgentConversationStore((s) =>
+    selected ? s.pages[selected] : undefined
+  );
+  const lines: AgentConversationLine[] = storedConversation?.data ?? [];
+  const loading = selected !== null && storedConversation === undefined;
+  const error = storedConversation?.error ?? null;
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
 
-  const refreshAgents = useCallback(async () => {
-    try {
-      const page = await getAgentRoster();
-      const roster = page.agents;
-      setAgents(roster);
-      setRosterUnits({
-        people: page.people?.length ?? 0,
-        seatsWithoutAPerson: page.seats_without_a_person ?? null,
-      });
-      setAgentsError(null);
-      setAgentsLoaded(true);
-      // 选中的那个下线了就把选中让给名单里的第一个：留着一个已不在岗的名字，
-      // 面板会一直对一个不会回话的地址说。
-      setSelected((current) => {
-        if (current && roster.some((a) => a.agent_id === current)) return current;
-        return roster[0]?.agent_id ?? null;
-      });
-    } catch (e) {
-      const err = e as { status?: number; message?: string };
-      setAgents([]);
-      setRosterUnits(null);
-      setAgentsError(err?.message?.trim() || `读不到 agent 名单（HTTP ${err?.status ?? '?'}）`);
-    }
-  }, []);
+  const refreshAgents = useCallback(() => {
+    clientRef.current?.requestProjection('agents');
+  }, [clientRef]);
 
-  const refreshConversation = useCallback(async (agentId: string | null) => {
-    if (!agentId) {
-      setLines([]);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      setLines(await getAgentConversation(agentId));
-    } catch (e) {
-      const err = e as { status?: number; message?: string };
-      setLines([]);
-      setError(err?.message?.trim() || `读不到会话（HTTP ${err?.status ?? '?'}）`);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  useEffect(() => {
+    setSelected((current) => {
+      if (current && agents.some((a) => a.agent_id === current)) return current;
+      return agents[0]?.agent_id ?? null;
+    });
+  }, [agents]);
+
+  const refreshConversation = useCallback(
+    (agentId: string | null) => {
+      if (!agentId) return;
+      clientRef.current?.requestProjection('agent_conversation', undefined, undefined, {
+        agent_id: agentId,
+        // not-a-bound: 界面订阅的一页会话条数；与服务端会话读法同源，不是可调界
+        limit: 200,
+      });
+    },
+    [clientRef]
+  );
 
   const send = useCallback(
     async (text: string) => {
@@ -110,7 +83,7 @@ export function useAgentConversation(enabled: boolean, waitSecs = 0) {
         if (outcome.error) setSendError(outcome.error);
       } finally {
         setSending(false);
-        await refreshConversation(agentId);
+        refreshConversation(agentId);
       }
     },
     [refreshConversation, waitSecs]

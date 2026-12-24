@@ -24,7 +24,10 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
         .first()
         .ok_or("usage: cogneva archive-facts <YYYY-MM> [prefix]")?
         .clone();
-    let prefix = args.get(1).cloned().unwrap_or_else(|| "facts/".to_string());
+    let prefix = args.get(1).cloned().unwrap_or_else(|| {
+        std::env::var(cog_core::env::FACT_ARCHIVE_PREFIX)
+            .unwrap_or_else(|_| cog_core::env::DEFAULT_FACT_ARCHIVE_PREFIX.to_string())
+    });
 
     let config = crate::config_loader::load();
     let url = std::env::var(cog_core::env::DATABASE_URL)

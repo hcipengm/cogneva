@@ -1,7 +1,7 @@
-import { getVenues, type VenueReading, type VenueVerdict } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
-import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
-import { resourceKey } from '@/store/frameTick';
+import { useMemo } from 'react';
+import type { VenueReading, VenueVerdict, VenuesReading } from '@/api/client';
+import type { Resource } from '@/hooks/useResource';
+import { taskRowsOf, useTaskFoldStore, venuesOf } from '@/store/taskFoldStore';
 import { Empty, Loading, Moment, ReadError, Reading, ViewFrame } from '@/ui/primitives';
 import { Note } from '@/ui/Note';
 import { BarList } from '@/ui/plots';
@@ -77,8 +77,17 @@ function VenueColumn({ row, windowSecs }: { row: VenueReading; windowSecs: numbe
 }
 
 export function VenuesView() {
-  const venues = useResource('场地读数', getVenues, 20_000);
-  useKindTickedRefresh(['tasks', resourceKey('tasks')], venues.refresh);
+  const fold = useTaskFoldStore();
+  const board = useMemo(() => venuesOf(taskRowsOf(fold), Date.now()), [fold]);
+  const venues: Resource<VenuesReading> = {
+    data: fold.streamReady ? board : null,
+    error: fold.error,
+    loading: !fold.streamReady,
+    refresh: () => {},
+    what: '场地读数（事件流折叠）',
+    at: fold.at,
+    pollMs: 0,
+  };
 
   const data = venues.data;
 
@@ -87,7 +96,7 @@ export function VenuesView() {
       title="场地"
       meta={
         data
-          ? `${data.venues.length} 个场地 · 读的是同一条任务图，按「在哪儿做」分组 · 每 ${venues.pollMs / 1000} 秒重读`
+          ? `${data.venues.length} 个场地 · 读的是同一条任务折叠态，按「在哪儿做」分组`
           : '同一条任务图，按「在哪儿做」分组'
       }
       actions={

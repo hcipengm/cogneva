@@ -47,6 +47,12 @@ export class MockEventStreamClient {
    * 演示流不往服务端送东西，除了一个停止：那一帧在这里要真的应验，否则演示里
    * 的停止按钮就是一个按下去什么都不发生的按钮——而它与真后端上的那个长得一样。
    */
+  /** 演示流不连网关：外部读数在这里没有来源，不发请求也不编一份。 */
+  requestReadings(_ids?: string[]): void {}
+
+  /** 演示流不连网关：派生投影帧没有来源，不编一份。 */
+  requestProjection(_projection: string, _limit?: number, _hours?: number, _params?: Record<string, unknown>): void {}
+
   send(message: unknown): void {
     const type = (message as { type?: string | null } | null)?.type;
     if (type === 'chat_cancel') this.cancelStream();

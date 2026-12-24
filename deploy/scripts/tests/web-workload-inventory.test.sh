@@ -86,9 +86,9 @@ export interface WorkloadView {
 EOF
 
   cat >"${work}/web/src/views/DeliveryView.tsx" <<'EOF'
-import { getWorkloads } from '@/api/client';
-export function DeliveryView() {
-  const workloads = useResource('工作负载', getWorkloads, 15_000);
+export function DeliveryView({ requestProjection }: { requestProjection: (p: string) => void }) {
+  requestProjection('delivery');
+  const workloads = { data: { workloads: [] as { conditions: { kind: string; ok: boolean }[]; reason: string; revision?: string; kind: string }[] } };
   const stuck = workloads.data?.workloads.filter((d) => d.conditions.some(conditionIsTrouble)) ?? [];
   return (
     <Table

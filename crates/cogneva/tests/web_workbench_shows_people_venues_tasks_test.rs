@@ -81,8 +81,8 @@ fn the_workbench_is_four_cells_read_in_one_snapshot() {
     let root = root();
     let view = source(&root, "web/src/views/WorkbenchView.tsx");
     assert!(
-        view.contains("getWorkbench"),
-        "工作台没有读 `/api/v1/workbench`：四格回到各自去取数，四份响应各有各的时刻"
+        view.contains("requestProjection('workbench')"),
+        "工作台没有经网关固定 op 取同源派生投影 workbench：四格回到各自去取数，四份响应各有各的时刻"
     );
     for stale in ["listAgents", "getVenues", "getTaskSummary"] {
         assert!(

@@ -1,15 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  getCollaborationGraph,
-  getTaskCollaboration,
-  listTasks,
   type CollaborationLink,
   type CollaborationLinkType,
   type TaskRow,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { type Resource } from '@/hooks/useResource';
+import { useServices } from '@/shell/context';
+import { taskRowsOf, useTaskFoldStore } from '@/store/taskFoldStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
+import { useCollaborationStore } from '@/store/collaborationStore';
 import { outcomesSinceSnapshot, type LiveCommsRow } from '@/store/liveComms';
 import { useLiveCommsStore } from '@/store/liveCommsStore';
 import { Note } from '@/ui/Note';
@@ -106,7 +106,7 @@ function AgentCell({
           openExplain({
             label: '智能体',
             value: link.agent_id as string,
-            source: 'GET /api/v1/collaboration/graph',
+            source: '同源派生投影 state@cursor(collaboration_graph)',
             computedAt: link.timestamp,
             caveat:
               '这个执行者是加边那一刻记在边上的：之后任务换了人，这一格不变。重启边记的是「谁被重启」，交接与失败边记的是「结果是谁交的／谁指定来做」。',
@@ -129,7 +129,7 @@ function AgentCell({
           openExplain({
             label: '智能体（任务现在的归属）',
             value: current,
-            source: 'GET /api/v1/tasks/list',
+            source: '事件流任务折叠态',
             computedAt: tasksAt,
             caveat:
               '这条边加的时候没有带执行者（那时还没有写入者）。这里显示的是任务行现在的归属：交过结果的人优先，其次是被指定的人。任务换过人，这一格会跟着变。',
@@ -159,11 +159,26 @@ function AgentCell({
  * 只记下真的发生过的完成与失败，所以一个还没跑完的任务在这里两侧都是空的。
  */
 function TaskLinks({ taskId, onClose }: { taskId: string; onClose: () => void }) {
-  const links = useResource(
-    `任务交接 ${taskId}`,
-    () => getTaskCollaboration(taskId),
-    30_000
-  );
+  const { clientRef } = useServices();
+  const stored = useCollaborationStore((s) => s.links[taskId]);
+  const reload = () =>
+    clientRef.current?.requestProjection('task_collaboration', undefined, undefined, {
+      task_id: taskId,
+    });
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef, taskId]);
+  useKindTickedRefresh(['comms', 'tasks'], [reload]);
+  const links = {
+    error: null as string | null,
+    data: stored?.data ?? null,
+    loading: stored === undefined,
+    refresh: reload,
+    what: `任务交接 ${taskId}（同源派生投影）`,
+    at: stored?.at ?? null,
+    pollMs: 0,
+  };
   const data = links.data;
 
   return (
@@ -286,13 +301,40 @@ function FreshOutcomes({ rows }: { rows: LiveCommsRow[] }) {
  * 事件监听器一条一条加上去。
  */
 export function CommsView() {
-  const graph = useResource('交接图', getCollaborationGraph, 15_000);
+  const { clientRef } = useServices();
+  const storedGraph = useCollaborationStore((s) => s.graph);
+  const storedAt = useCollaborationStore((s) => s.graphAt);
+  const reloadGraph = () => clientRef.current?.requestProjection('collaboration_graph');
+  useEffect(() => {
+    reloadGraph();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  const graph = {
+    error: null as string | null,
+    data: storedGraph,
+    loading: storedGraph === null,
+    refresh: reloadGraph,
+    what: '交接图（同源派生投影）',
+    at: storedAt,
+    pollMs: 0,
+  };
   const liveRows = useLiveCommsStore((s) => s.rows);
   // 帧比这份图晚，就说明它的边不可能是这份图里的：只列那几条，重读之后它们自己
   // 消失，所以同一条交接不会在表和这一块各出现一次。
   const fresh = outcomesSinceSnapshot(graph.at, liveRows);
   // 任务行是「谁干的」的正本：边上有执行者就用边上的，边上没有就退回这里。
-  const tasks = useResource('任务归属', () => listTasks({ limit: 500 }), 60_000);
+  const fold = useTaskFoldStore();
+  const taskRows = useMemo(() => taskRowsOf(fold), [fold]);
+  // 任务归属来自与任务面同一条事件流的折叠态，不再单独轮询 REST。
+  const tasks: Resource<TaskRow[]> = {
+    data: fold.streamReady ? taskRows.slice(0, 500) : null,
+    error: fold.error,
+    loading: !fold.streamReady,
+    refresh: () => {},
+    what: '任务归属（事件流）',
+    at: fold.at,
+    pollMs: 0,
+  };
   // 「重读之后它们自己消失」靠的是一直有重读在发生。以前只有那一拍 15 秒：轮询
   // 一调长，那条边就会以「图上还没有」的样子留在这一块里，比这一面自己的读数还久。
   // 交接帧一到就重读，图当场把边收进去，这一块随之清空——这一块本来就是为两拍之间
@@ -300,7 +342,7 @@ export function CommsView() {
   // 常常是和这条边同一个时刻才有的。
   useKindTickedRefresh(
     ['comms', 'tasks', resourceKey('collaboration'), resourceKey('tasks')],
-    [graph.refresh, tasks.refresh]
+    [graph.refresh]
   );
   const owners = new Map((tasks.data ?? []).map((task) => [task.id, task]));
   const [picked, setPicked] = useState<string | null>(null);
@@ -324,7 +366,7 @@ export function CommsView() {
       {stats && (
         <Readings
           from={graph}
-          source="GET /api/v1/collaboration/graph 的 stats 一栏"
+          source="同源派生投影 state@cursor(collaboration_graph) 的 stats 一栏"
           caveat="这张图活在网关进程的内存里：重启归零，归零不等于没有过交接。"
         >
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">
@@ -367,7 +409,7 @@ export function CommsView() {
         <div className="border-b border-[var(--line)]">
           <Strip
             label="这些边各是哪一种"
-            note="按 stats 那一栏数（GET /api/v1/collaboration/graph）；重启边只数「手上还有在跑的任务」的那些"
+            note="按 stats 那一栏数（同源派生投影 collaboration_graph）；重启边只数「手上还有在跑的任务」的那些"
             segments={[
               { label: LINK_LABELS.hand_off, value: stats.handoffs, tone: 'magnitude' as Tone },
               { label: LINK_LABELS.retry, value: stats.retries, tone: 'warn' as Tone },

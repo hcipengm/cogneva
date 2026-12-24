@@ -1,15 +1,10 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useServices } from '@/shell/context';
+import { useChangesConsoleStore } from '@/store/changesConsoleStore';
+import { changeTimelineKey, useChangeTimelineStore } from '@/store/changeTimelineStore';
 import {
   applyEvolutionChange,
   approveEvolutionChange,
-  getChangeFunnel,
-  getChangeTimeline,
-  getEvolutionChanges,
-  getEvolutionMetrics,
-  getGovernanceChanges,
-  getPromotionSwitch,
-  getPromotionTrend,
-  listPromotions,
   rollbackEvolution,
   setPromotionPaused,
   type ChangeFunnelDay,
@@ -19,7 +14,6 @@ import {
   type PromotionRecord,
   type PromotionTrendWeek,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { useRecordFocus } from '@/shell/useRecordFocus';
 import { useShell } from '@/shell/store';
@@ -84,11 +78,29 @@ function Cells({ cells }: { cells: ChangeCells | undefined }) {
  * 从来没动过」，而那正是最容易被当成结论的那个答案。
  */
 function ChangeHistory({ row, onClose }: { row: ChangeLedgerRow; onClose: () => void }) {
-  const timeline = useResource(
-    `变更时间线 ${row.identity}`,
-    () => getChangeTimeline({ kind: row.kind, scope: row.scope, literal: row.literal }),
-    30_000
+  const { clientRef } = useServices();
+  const stored = useChangeTimelineStore(
+    (s) => s.pages[changeTimelineKey(row.kind, row.scope, row.literal)]
   );
+  const reload = useCallback(() => {
+    clientRef.current?.requestProjection('change_timeline', undefined, undefined, {
+      kind: row.kind,
+      scope: row.scope,
+      literal: row.literal,
+    });
+  }, [clientRef, row.kind, row.scope, row.literal]);
+  useEffect(() => {
+    reload();
+  }, [reload]);
+  const timeline = {
+    data: stored?.page ?? null,
+    error: null as string | null,
+    loading: stored === undefined,
+    refresh: reload,
+    what: `变更时间线 ${row.identity}`,
+    at: stored?.at ?? null,
+    pollMs: 0,
+  };
   // 一条变更的状态迁移由任务面推着走：判读、落地、回退都是任务换态。历史是服务端
   // 从账里现读的，帧只说明「该再看一眼了」。
   useKindTickedRefresh(
@@ -179,18 +191,33 @@ function rate(numerator: number, denominator: number): string {
 /**
  * 一天一行的「尝试 → 落地」漏斗。
  *
- * 这条读数是服务端自己算的（GET /api/v1/governance/changes/funnel），不是谁手工跑
+ * 这条读数是服务端自己算的（同源派生投影 changes_console.funnel），不是谁手工跑
  * 一遍 SQL：手工数在没人跑的那天就是空的，而空着正好是「今天是不是没产出」这个问题
  * 最需要回答的时候。两半来自两张表——尝试数智能体自己记的轮次事件，落地数账上真的
  * 落了地的那一头——所以只看一个数看不出是在哪一段丢掉的。
  */
 function FunnelPanel() {
-  const funnel = useResource('变更漏斗', () => getChangeFunnel(14), 60_000);
-  // 两半各有各的写者：尝试事件随任务换态推出来，落地随账换态推出来。
+  const { clientRef } = useServices();
+  const page = useChangesConsoleStore((s) => s.page);
+  const reload = () => clientRef.current?.requestProjection('changes_console');
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 同源派生投影帧到就重取，不再定时轮询 REST。
   useKindTickedRefresh(
     ['tasks', resourceKey('governance'), resourceKey('evolution')],
-    funnel.refresh
+    [reload]
   );
+  const funnel = {
+    data: page?.funnel ?? null,
+    error: null as string | null,
+    loading: page === null,
+    refresh: reload,
+    what: '变更漏斗（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
   const days = funnel.data?.days ?? [];
   // 合计是服务端算的（`FunnelSummary::of`），页面只负责印。这里刻意不留一份「自己再加
   // 一遍」的备份算法：两份算法只要有一天不一致，页面上的数就与 API 上的数对不上，而没有
@@ -232,7 +259,7 @@ function FunnelPanel() {
         <>
           <Readings
             from={funnel}
-            source="GET /api/v1/governance/changes/funnel?days=14，近 14 天求和"
+            source="同源派生投影 changes_console.funnel，近 14 天求和"
             caveat="尝试数的是智能体自己的轮次事件，交付数的是账上带着交付版本的那一头——「结为成立」里绝大多数是本来就成立、什么都没交付的条，两者相加会把每天五六笔的交付读成上百笔。合计是把每天的尝试数加起来，跨天重复尝试的变更会被数两次。调用数与成本取自网关自己的用量表，含所有调用方（反思、评估、发现都算），所以这些比值是整个部署的代价，不只是这条账上尝试的代价；调用数印「未读到」时是没读到用量表，不是零调用。成本按价目表自己的币种印（符号来自那本价目），页上不替它选汇率；数字前面带「≥」的是还有调用没有记价——那是下界，不是花销总额，读成省钱会正好读反。**每笔成本有两个分母，两个都对，答的是两个问题**：「每笔落地成本」除以全部关掉的条，「每笔送出变更成本」只除以带 rev 的那几条——后者才是账上 ¥ 目标所说的那个分母。两者的比就是「带 rev 覆盖率」：覆盖率不到 100% 时，前者看着低，是因为分母里混着大量本来就已经成立、什么都没送出去的条；而后者在覆盖率为 0 时不存在（印「无 rev 交付」），别把它读成一个便宜的数。"
           >
             <div className="flex flex-wrap py-2">
@@ -412,21 +439,33 @@ const PROMO_STATUS: Record<string, string> = {
  * 「谁在等一次构建」。把两者相加只会得到一个解释不了的总数。
  */
 export function ChangesView() {
-  const ledger = useResource('变更账', getGovernanceChanges, 30_000);
-  const queue = useResource('变更队列', getEvolutionChanges, 20_000);
-  const metrics = useResource('演化计数', getEvolutionMetrics, 60_000);
-  // 晋级那一面读的是 evolution_admin 的台账与开关；没配 evolution_admin 时这三条
-  // 答 503，各自落在「读不到」上，不会伪装成空台账。
-  const promoSwitch = useResource('晋级开关', getPromotionSwitch, 30_000);
-  const promotions = useResource('晋级台账', () => listPromotions(100), 60_000);
-  const trend = useResource('晋级周报', getPromotionTrend, 120_000);
-  // 这几份账各有各的写者：账本身在 governance 前缀下，队列、计数与晋级在 evolution
-  // 前缀下，而一条变更的进度是任务换态推出来的。都订上，且一次触发一起重读——
-  // 只刷其中一份，同一屏上就会出现「账说 N 条、计数说 M 条」。
+  const { clientRef } = useServices();
+  const consolePage = useChangesConsoleStore((s) => s.page);
+  const reload = () => clientRef.current?.requestProjection('changes_console');
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 账、队列、计数、晋级四条读数是同一事件流上的同源派生投影：帧到就一起重取。
   useKindTickedRefresh(
     ['tasks', 'projects', resourceKey('governance'), resourceKey('evolution')],
-    [ledger.refresh, queue.refresh, metrics.refresh, promoSwitch.refresh, promotions.refresh, trend.refresh]
+    [reload]
   );
+  const meta = {
+    error: null as string | null,
+    loading: consolePage === null,
+    refresh: reload,
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const ledger = { ...meta, data: consolePage?.ledger ?? null, what: '变更账（同源派生投影）' };
+  const queue = { ...meta, data: consolePage?.queue ?? null, what: '变更队列（同源派生投影）' };
+  const metrics = { ...meta, data: consolePage?.metrics ?? null, what: '演化计数（同源派生投影）' };
+  // 晋级那一面读的是 evolution_admin 的台账与开关；没配 evolution_admin 时这三条
+  // 答 503，各自落在「读不到」上，不会伪装成空台账。
+  const promoSwitch = { ...meta, data: consolePage?.promo_switch ?? null, what: '晋级开关（同源派生投影）' };
+  const promotions = { ...meta, data: consolePage?.promotions ?? null, what: '晋级台账（同源派生投影）' };
+  const trend = { ...meta, data: consolePage?.trend ?? null, what: '晋级周报（同源派生投影）' };
   const [picked, setPicked] = useState<ChangeLedgerRow | null>(null);
   const appendOutput = useShell((s) => s.appendOutput);
   const [acting, setActing] = useState<string | null>(null);
@@ -537,7 +576,7 @@ export function ChangesView() {
         <div className="border-b border-[var(--line)]">
           <Strip
             label="台账里这些变更各处在哪个状态"
-            note="按这次读回来的 census 数（GET /api/v1/governance/changes）；黄的那几段是还要人动手的欠账"
+            note="按这次读回来的 census 数（同源派生投影 changes_console）；黄的那几段是还要人动手的欠账"
             segments={page.census.map((cell) => ({
               label: cell.state,
               value: cell.rows,
@@ -659,7 +698,7 @@ export function ChangesView() {
         {metrics.error ? (
           <ReadError what="演化计数" error={metrics.error} onRetry={metrics.refresh} />
         ) : metrics.data ? (
-          <Readings from={metrics} source="GET /api/v1/evolution/metrics 的累计一栏" caveat="这些是演化进程自己的累计计数，进程重启后从头算。">
+          <Readings from={metrics} source="同源派生投影 changes_console.metrics 的累计一栏" caveat="这些是演化进程自己的累计计数，进程重启后从头算。">
           <div className="flex flex-wrap py-2">
             <Reading label="事件" value={metrics.data.events_total} />
             <Reading
@@ -701,7 +740,7 @@ export function ChangesView() {
         ) : promoSwitch.data ? (
           <Readings
             from={promoSwitch}
-            source="GET /api/v1/evolution/promotion/switch"
+            source="同源派生投影 changes_console.promo_switch"
             caveat="实际生效 = 配置总开关 ∧ 运行时暂停标志；暂停只影响排队中的变更，已生效的不回滚。"
           >
             <div className="flex flex-wrap py-2">

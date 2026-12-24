@@ -129,8 +129,8 @@ if not re.search(r"key:\s*'kind',\s*title:\s*'类型'", view):
     problems.append("DeliveryView: 表里没有「类型」这一列——同一张表里五种工作负载混在一起，分不出谁是谁")
 if not re.search(r"\bd\.kind\b", view):
     problems.append("DeliveryView: 类型列没有读 d.kind——那一格是别的来源，不是服务端报的工种")
-if not re.search(r"getWorkloads", view):
-    problems.append("DeliveryView: 没有用 getWorkloads——清单可能还停在只读 Deployment 的那一版")
+if not re.search(r"requestProjection\(\s*['\"]delivery['\"]", view):
+    problems.append("DeliveryView: 没有用 requestProjection('delivery')——工作负载清单没有从同源派生投影取数")
 
 # ── 6. 不适用的格子写「不适用」 ──
 if "不适用" not in view:

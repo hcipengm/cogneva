@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
-import { listEvents } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEventHistoryReading } from '@/hooks/useOpsConsole';
 import { describeEvent } from '@/store/streamStore';
 import { normalizeAgentEvent } from '@/transport/websocket';
 import type { AgentEvent } from '@/types/events';
@@ -16,7 +15,7 @@ import { Empty, Loading, ReadError, Reading, Readings, Table } from '@/ui/primit
  * 归一走的是实时流同一个 `normalizeAgentEvent`，两条路不会把同一帧说成两件事。
  */
 export function EventsBoard() {
-  const page = useResource('历史事件', () => listEvents(), 60_000);
+  const page = useEventHistoryReading();
 
   // 服务端给的是平铺的变体（没有 id 也没有 payload 层），索引当兜底 id。
   const events = useMemo<AgentEvent[]>(() => {

@@ -1,6 +1,9 @@
-import { useMemo, useState } from 'react';
-import { getTokenSpend, type SpendLine, type TokenSpend } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect, useMemo, useState } from 'react';
+import { type SpendLine, type TokenSpend } from '@/api/client';
+import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useServices } from '@/shell/context';
+import { resourceKey } from '@/store/frameTick';
+import { useTokenSpendStore } from '@/store/tokenSpendStore';
 import { compact } from '@/observability/usageRows';
 import { money } from '@/topology/format';
 import { Loading, ReadError, Readings } from '@/ui/primitives';
@@ -29,7 +32,28 @@ export function SpendLedger() {
   const [editing, setEditing] = useState(false);
 
   const label = `花费（${range.since} – ${range.until}）`;
-  const spend = useResource(label, () => getTokenSpend(range), 60_000);
+  const { clientRef } = useServices();
+  const stored = useTokenSpendStore();
+  const reload = () => {
+    clientRef.current?.requestProjection('token_spend', undefined, undefined, {
+      since: range.since,
+      until: range.until,
+    });
+  };
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef, range.since, range.until]);
+  useKindTickedRefresh(['usage', resourceKey('observability')], [reload]);
+  const spend = {
+    error: null as string | null,
+    data: stored.page,
+    loading: stored.page === null,
+    refresh: reload,
+    what: label,
+    at: stored.at,
+    pollMs: 0,
+  };
 
   return (
     <div className="flex flex-col gap-2 px-4 py-3" style={{ userSelect: 'text' }}>
@@ -88,7 +112,7 @@ export function SpendLedger() {
       ) : (
         <Readings
           from={spend}
-          source={`GET /api/v1/observability/token-usage/spend?since=${encodeURIComponent(
+          source={`同源派生投影 state@cursor(token_spend)?since=${encodeURIComponent(
             spend.data.requested_since,
           )}&until=${encodeURIComponent(spend.data.requested_until)}`}
           caveat="这一读直读逐笔账本（gateway_llm_usage），不是折叠表：折叠每小时落一行、没有钱这一列，读它得到的「现在花了多少」在整点前是错的、整点后是对的——而这种错最危险，因为没人会去复查一个一直对的数。金额是落账那一刻按当时那版价目折算并存下来的，不是前端乘出来的：跨时段、跨调价的价格在读取侧折会算错。"

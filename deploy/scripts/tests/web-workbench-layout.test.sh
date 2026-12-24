@@ -25,8 +25,8 @@ check_view() {
   local f="$1"
   [ -f "${f}" ] || { echo "missing: ${f}"; return 1; }
   # 1. 四格来自一次读数：这一层不自己拼几份。
-  grep -qF 'getWorkbench' "${f}" \
-    || { echo "工作台没有读 /api/v1/workbench：四格回到各自取数，四份响应各有各的时刻"; return 1; }
+  grep -qF "requestProjection('workbench')" "${f}" \
+    || { echo "工作台没有请求 workbench 同源派生投影：四格回到各自取数，四份响应各有各的时刻"; return 1; }
   for stale in listAgents getVenues getTaskSummary ConversationPane; do
     if grep -qF "${stale}" "${f}"; then
       echo "工作台里还有 ${stale}：四格之外的东西（员工/场地/任务/会话）都搬走了"; return 1

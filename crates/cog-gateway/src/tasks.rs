@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::{error::ApiError, GatewayState};
-use cog_core::{AgentEvent, Task, TaskFilter, TaskType};
+#[cfg(test)]
+use cog_core::TaskFilter;
+use cog_core::{AgentEvent, Task, TaskType};
 use std::collections::HashSet;
 
 /// Put a task's new state on the bus.
@@ -203,6 +205,7 @@ pub struct FailTaskRequest {
 
 /// `/api/v1/tasks/list` 与 `/api/v1/tasks/graph` 的过滤参数。不带 query 时与从前逐字相同。
 #[derive(Debug, Deserialize, Default)]
+#[cfg(test)]
 pub struct TaskQuery {
     /// 只看这一个 goal 下的任务。值就是提交响应里的 `goal_id`；占位任务与它分解出的
     /// 子任务带同一个值，所以按它过滤能拿到一次提交的全貌。
@@ -233,6 +236,7 @@ pub struct TaskQuery {
 }
 
 /// 一条任务是否属于被查询的 goal。没有 goal 条件时一律留下（既有行为不变）。
+#[cfg(test)]
 fn in_goal(query: &TaskQuery, task: &Task) -> bool {
     match &query.goal_id {
         Some(want) => task.goal_id.as_deref() == Some(want.as_str()),
@@ -240,22 +244,10 @@ fn in_goal(query: &TaskQuery, task: &Task) -> bool {
     }
 }
 
-/// The goal and executor half of the filter. Separate from [`matches_status`]
-/// because the tests that pin "no goal means everything" are about that one
-/// dimension, and folding the state into it would let a change to either
-/// dimension turn them red for an unrelated reason.
-fn matches_query(query: &TaskQuery, task: &Task) -> bool {
-    in_goal(query, task)
-        && query
-            .agent_id
-            .as_deref()
-            .is_none_or(|want| task.agent_id.as_deref() == Some(want))
-        && in_ids(query, task)
-}
-
 /// 一条任务是否在被点名的这一组里。不给 id 就一律留下。
 ///
 /// 一次调用读了几个 id，就只读这几个 id 的行——列表要的是它自己派的那几行。
+#[cfg(test)]
 fn in_ids(query: &TaskQuery, task: &Task) -> bool {
     match query.ids.as_deref() {
         None => true,
@@ -270,6 +262,7 @@ fn in_ids(query: &TaskQuery, task: &Task) -> bool {
 /// what an empty state returns too -- a tab whose word no row carries would
 /// report "nothing waiting" instead of "that is not a word I know". So the
 /// caller is told what it can ask for.
+#[cfg(test)]
 fn status_filter(query: &TaskQuery) -> Result<Option<TaskFilter>, ApiError> {
     match query.status.as_deref() {
         None => Ok(None),
@@ -292,6 +285,7 @@ fn status_filter(query: &TaskQuery) -> Result<Option<TaskFilter>, ApiError> {
 /// ready predicate returned, so the tab and the count above it cannot disagree
 /// about what "ready" means -- a second definition here would have them drift
 /// the moment one side changed.
+#[cfg(test)]
 fn matches_status(
     filter: Option<TaskFilter>,
     ready_ids: Option<&HashSet<String>>,
@@ -310,31 +304,7 @@ fn matches_status(
 /// predicate walks the whole graph (it needs the blockers' states), and doing
 /// that once per candidate row would turn a list of a few hundred tasks into a
 /// few hundred graph walks.
-async fn ready_ids(
-    state: &Arc<GatewayState>,
-    filter: Option<TaskFilter>,
-) -> Result<Option<HashSet<String>>, ApiError> {
-    match filter {
-        Some(TaskFilter::Ready) => {
-            let tasks = task_rows_from_reading(
-                state.orchestrator.get_ready_tasks_checked().await,
-                "ready queue",
-            )?;
-            Ok(Some(tasks.into_iter().map(|task| task.id).collect()))
-        }
-        _ => Ok(None),
-    }
-}
-
-/// The ids a ready read carries, with a failed read refusing instead of
-/// answering an empty queue.
-///
-/// The `ready` filter asks for the queue itself, not for a state word, so the
-/// answer is a bare set of ids and the reader has no rows to compare it
-/// against: an empty set is exactly what a quiet deployment looks like. Folding
-/// a store error into it makes a gateway that cannot read the graph report
-/// "nothing waiting" to the tab and the count above it. Absence of the answer
-/// is a 503, the same way every other unreadable read on this surface answers.
+#[cfg(test)]
 #[cfg(test)]
 fn ready_ids_from(reading: cog_core::SFResult<Vec<Task>>) -> Result<HashSet<String>, ApiError> {
     Ok(task_rows_from_reading(reading, "ready queue")?
@@ -403,8 +373,10 @@ fn task_to_change<'a>(rows: &'a [Task], id: &str) -> Result<&'a Task, ApiError> 
 /// of the answer is a 503, the same way every other unreadable read on this
 /// surface answers.
 /// The tasks and the edges between them, as the store hands both over.
+#[cfg(test)]
 type TaskGraphRows = (Vec<Task>, Vec<(String, String)>);
 
+#[cfg(test)]
 fn graph_from_reading(
     reading: cog_core::SFResult<TaskGraphRows>,
 ) -> Result<TaskGraphRows, ApiError> {
@@ -420,6 +392,7 @@ fn graph_from_reading(
 /// the same empty list, so folding the failure in says "this task depends on
 /// nothing" about a graph nobody managed to read. `None` still answers an empty
 /// list: that is a read answer (no such relation), not a failure.
+#[cfg(test)]
 fn related_tasks_from_reading(
     reading: cog_core::SFResult<Option<Vec<Task>>>,
     what: &str,
@@ -1252,37 +1225,6 @@ pub async fn get_task_handler(
     }
 }
 
-pub async fn list_tasks_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-    Query(query): Query<TaskQuery>,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let claims = claims.as_ref().map(|axum::Extension(c)| c);
-    let filter = status_filter(&query)?;
-    let page = page_limit(&query)?;
-    let ready = ready_ids(&state, filter).await?;
-    let tasks = task_rows_from_reading(
-        state.orchestrator.get_all_tasks_checked().await,
-        "task list",
-    )?;
-    let mut rows: Vec<Task> = tasks
-        .into_iter()
-        .filter(|t| {
-            matches_query(&query, t)
-                && matches_status(filter, ready.as_ref(), t)
-                && visible_to_claims(claims, t)
-        })
-        .collect();
-    if let Some(limit) = page {
-        rows = newest_page(rows, limit);
-    }
-    let mut replies = Vec::with_capacity(rows.len());
-    for task in rows {
-        replies.push(task_reply_with_docs(&state, task).await);
-    }
-    Ok(Json(replies))
-}
-
 /// 一页最多几行。
 ///
 /// 这个数不是从哪条读数推出来的，是「一个读者真的会读几条」定的：浏览器上的
@@ -1299,6 +1241,7 @@ pub const MAX_TASKS_PER_PAGE: usize = 1000;
 /// 不认 `offset`：今天没有任何读者在读第二页——工作台看的是最近三百行，台账
 /// 读口看的是最老的五十行且不翻页。真有人要往下走的时候，要加的不止一个
 /// `offset`：还得有一条总数，因为裸数组说不出「后面还有」。
+#[cfg(test)]
 fn page_limit(query: &TaskQuery) -> Result<Option<usize>, ApiError> {
     match query.limit {
         None => Ok(None),
@@ -1314,6 +1257,7 @@ fn page_limit(query: &TaskQuery) -> Result<Option<usize>, ApiError> {
 /// 定这个顺序是因为「前 N 行」只有在顺序定下来之后才是一个说法：从前这里是存
 /// 储层给的顺序，浏览器那头照样截前三百行，屏上写的是「最近」，拿到的却是任
 /// 意三行。创建时刻相同的两行按 id 排，否则同一份数据两次读到两个顺序。
+#[cfg(test)]
 fn newest_page(mut rows: Vec<Task>, limit: usize) -> Vec<Task> {
     rows.sort_by(|a, b| {
         b.created_at
@@ -1322,26 +1266,6 @@ fn newest_page(mut rows: Vec<Task>, limit: usize) -> Vec<Task> {
     });
     rows.truncate(limit);
     rows
-}
-
-pub async fn get_ready_tasks_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let claims = claims.as_ref().map(|axum::Extension(c)| c);
-    let tasks = task_rows_from_reading(
-        state.orchestrator.get_ready_tasks_checked().await,
-        "ready queue",
-    )?;
-    let rows: Vec<Task> = tasks
-        .into_iter()
-        .filter(|t| visible_to_claims(claims, t))
-        .collect();
-    let mut replies = Vec::with_capacity(rows.len());
-    for task in rows {
-        replies.push(task_reply_with_docs(&state, task).await);
-    }
-    Ok(Json(replies))
 }
 
 pub async fn schedule_task_handler(
@@ -1607,127 +1531,6 @@ pub async fn purge_tasks_handler(
         "matched_ids": matched.iter().take(100).map(|t| t.id.clone()).collect::<Vec<_>>(),
         "cancelled": cancelled.len(),
         "resisted": failed,
-    })))
-}
-
-pub async fn task_summary_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-) -> Result<Json<TaskSummary>, ApiError> {
-    let claims = claims.as_ref().map(|axum::Extension(c)| c);
-    let all: Vec<Task> = task_rows_from_reading(
-        state.orchestrator.get_all_tasks_checked().await,
-        "task list",
-    )?
-    .into_iter()
-    .filter(|t| visible_to_claims(claims, t))
-    .collect();
-    let ready: Vec<Task> = task_rows_from_reading(
-        state.orchestrator.get_ready_tasks_checked().await,
-        "ready queue",
-    )?
-    .into_iter()
-    .filter(|t| visible_to_claims(claims, t))
-    .collect();
-    // Counted over what this reader can see, not the whole graph: a summary
-    // whose totals and body disagree sends the reader looking for tasks it is
-    // never shown.
-    let all_completed = !all.is_empty()
-        && all
-            .iter()
-            .all(|t| t.status == cog_core::TaskStatus::Completed);
-    // Counted by comparing states, not their `Debug` spelling: a word retyped
-    // here would keep counting after a rename turned it into a comparison that
-    // is never true, and a column reading zero is the same shape as a column
-    // with nothing in it.
-    let counted = |want: cog_core::TaskStatus| all.iter().filter(|t| t.status == want).count();
-
-    Ok(Json(TaskSummary {
-        total: all.len(),
-        ready: ready.len(),
-        running: counted(cog_core::TaskStatus::Running),
-        completed: counted(cog_core::TaskStatus::Completed),
-        failed: counted(cog_core::TaskStatus::Failed),
-        all_completed,
-    }))
-}
-
-pub async fn get_task_dependents_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-    Path(id): Path<String>,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let claims = claims.as_ref().map(|axum::Extension(c)| c);
-    let tasks = related_tasks_from_reading(
-        state.orchestrator.get_dependents_checked(&id).await,
-        "dependents",
-    )?;
-    let rows: Vec<Task> = tasks
-        .into_iter()
-        .filter(|t| visible_to_claims(claims, t))
-        .collect();
-    let mut replies = Vec::with_capacity(rows.len());
-    for task in rows {
-        replies.push(task_reply_with_docs(&state, task).await);
-    }
-    Ok(Json(replies))
-}
-
-pub async fn get_task_dependencies_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-    Path(id): Path<String>,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let claims = claims.as_ref().map(|axum::Extension(c)| c);
-    let tasks = related_tasks_from_reading(
-        state.orchestrator.get_dependencies_checked(&id).await,
-        "dependencies",
-    )?;
-    let rows: Vec<Task> = tasks
-        .into_iter()
-        .filter(|t| visible_to_claims(claims, t))
-        .collect();
-    let mut replies = Vec::with_capacity(rows.len());
-    for task in rows {
-        replies.push(task_reply_with_docs(&state, task).await);
-    }
-    Ok(Json(replies))
-}
-
-pub async fn get_task_graph_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-    Query(query): Query<TaskQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let claims = claims.as_ref().map(|axum::Extension(c)| c);
-    let filter = status_filter(&query)?;
-    let ready = ready_ids(&state, filter).await?;
-    let (tasks, edges) = graph_from_reading(state.orchestrator.get_graph_checked().await)?;
-    let kept: Vec<Task> = tasks
-        .into_iter()
-        .filter(|t| {
-            matches_query(&query, t)
-                && matches_status(filter, ready.as_ref(), t)
-                && visible_to_claims(claims, t)
-        })
-        .collect();
-    // 过滤时边跟着节点收口：只留两端都还在的边，否则图里会出现指向已被滤掉节点的悬边，
-    // 读的人会以为那条边通向一张没被过滤掉的任务。工作区过滤也会滤掉节点，所以这一段
-    // 从「给了 goal_id 才收口」改成「只要滤掉了任何一个节点就收口」。
-    let edges: Vec<(String, String)> = {
-        let ids: std::collections::HashSet<&str> = kept.iter().map(|t| t.id.as_str()).collect();
-        edges
-            .into_iter()
-            .filter(|(from, to)| ids.contains(from.as_str()) && ids.contains(to.as_str()))
-            .collect()
-    };
-    let mut nodes: Vec<serde_json::Value> = Vec::with_capacity(kept.len());
-    for task in kept {
-        nodes.push(task_reply_with_docs(&state, task).await);
-    }
-    Ok(Json(serde_json::json!({
-        "nodes": nodes,
-        "edges": edges,
     })))
 }
 

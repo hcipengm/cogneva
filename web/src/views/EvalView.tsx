@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import {
-  getEvalReport,
-  listEvalDatasets,
-  listEvalReports,
   runEval,
-  type EvalReportDetail,
   type EvalReportSummary,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useEvalDatasetsStore } from '@/store/evalDatasetsStore';
+import { useEvalReportsStore } from '@/store/evalReportsStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useEvalReportDetail } from '@/hooks/useOpsConsole';
 import { resourceKey } from '@/store/frameTick';
 import { Button, Empty, Loading, Moment, ReadError, Reading, Table, ViewFrame } from '@/ui/primitives';
 import { BarList } from '@/ui/plots';
@@ -29,11 +29,7 @@ function bytes(n: number): string {
  * 半吊子的版本，读者会以为表格错乱是报告写的，其实是这里画的。原文至少是准的。
  */
 function ReportBody({ report, onClose }: { report: EvalReportSummary; onClose: () => void }) {
-  const detail = useResource<EvalReportDetail>(
-    `评测报告 ${report.id}`,
-    () => getEvalReport(report.id),
-    300_000
-  );
+  const detail = useEvalReportDetail(report.id, `评测报告 ${report.id}`);
   const [showJson, setShowJson] = useState(false);
   const data = detail.data;
 
@@ -73,12 +69,41 @@ function ReportBody({ report, onClose }: { report: EvalReportSummary; onClose: (
  * 这句不是为了客气，是因为这一面上别的都是读，只有这一下是写。
  */
 export function EvalView() {
-  const datasets = useResource('评测数据集', listEvalDatasets, 60_000);
-  const reports = useResource('评测报告', () => listEvalReports(PAGE), 30_000);
+  const { clientRef } = useServices();
+  const datasetPage = useEvalDatasetsStore((s) => s.page);
+  const reloadDatasets = () => clientRef.current?.requestProjection('eval_datasets');
+  useEffect(() => {
+    reloadDatasets();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  const datasets = {
+    data: datasetPage,
+    error: null as string | null,
+    loading: datasetPage === null,
+    refresh: reloadDatasets,
+    what: '评测数据集（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const reportPage = useEvalReportsStore((s) => s.page);
+  const reloadReports = () => clientRef.current?.requestProjection('eval_reports', PAGE);
+  useEffect(() => {
+    reloadReports();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  const reports = {
+    data: reportPage,
+    error: null as string | null,
+    loading: reportPage === null,
+    refresh: reloadReports,
+    what: '评测报告（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
   // 一次评测跑起来就是一条任务，跑完就是一次 `task_status_change`——报告列表在总
   // 线上有对应的事。以前只有「在这个页面点过跑评测」的那一条路会刷，别处跑完的要
   // 等下一拍 30 秒；而这一面答的正是「刚才那一轮做得怎么样」。
-  useKindTickedRefresh(['tasks', resourceKey('eval')], [reports.refresh, datasets.refresh]);
+  useKindTickedRefresh(['tasks', resourceKey('eval')], [reloadReports, reloadDatasets]);
   const [picked, setPicked] = useState<EvalReportSummary | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
@@ -212,7 +237,7 @@ export function EvalView() {
         {reportList.length > 0 && (
           <BarList
             label="每个数据集跑过几份报告"
-            note="只数这一页列出来的报告（GET /api/v1/eval/reports）；报告里没有分数，这里也就画不出分数"
+            note="只数这一页列出来的报告（同源派生投影 eval_reports）；报告里没有分数，这里也就画不出分数"
             rows={[...reportList
               .reduce((byDataset, report) => {
                 const name = report.dataset_name || '（报告里没有数据集名）';
@@ -235,21 +260,21 @@ export function EvalView() {
         <Reading
           label="数据集"
           from={datasets}
-          source="GET /api/v1/eval/datasets"
+          source="同源派生投影 state@cursor(eval_datasets)"
           value={datasets.data && !datasets.data.present ? '未供给' : setList.length}
           note={datasets.data?.dir}
         />
         <Reading
           label="报告（全目录）"
           from={reports}
-          source="GET /api/v1/eval/reports 的 total"
+          source="同源派生投影 eval_reports 的 total"
           caveat="服务端在截断前数出来的：目录里还有更老的报告，这一页不一定列全。"
           value={reportTotal}
         />
         <Reading
           label="报告（这一页）"
           from={reports}
-          source="GET /api/v1/eval/reports 返回的这一页"
+          source="同源派生投影 eval_reports 返回的这一页"
           value={reportList.length}
         />
       </div>

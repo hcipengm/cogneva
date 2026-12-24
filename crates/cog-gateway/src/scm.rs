@@ -629,26 +629,36 @@ fn author_of(claims: &Claims) -> (String, String) {
     (name, format!("{}@users.cogneva.invalid", claims.sub))
 }
 
+/// 源码管理状态同源派生投影读法（REST 与 WS `state@cursor(scm_status)` 共用）。
+pub async fn read_status_for(user_id: &str) -> Result<ScmStatus, ApiError> {
+    let root = crate::ide::ensure_user_root_for(user_id).await?;
+    git_status(&root).await
+}
+
 pub async fn status_handler(
     Extension(claims): Extension<Claims>,
 ) -> Result<Json<ScmStatus>, ApiError> {
-    let root = ensure_user_root(&claims).await?;
-    Ok(Json(git_status(&root).await?))
+    Ok(Json(read_status_for(&claims.sub).await?))
 }
 
-pub async fn log_handler(
-    Extension(claims): Extension<Claims>,
-    Query(query): Query<LogQuery>,
-) -> Result<Json<LogOut>, ApiError> {
-    let root = ensure_user_root(&claims).await?;
-    let limit = query.limit.unwrap_or(LOG_DEFAULT).clamp(1, LOG_MAX);
+/// 提交历史同源派生投影读法。
+pub async fn read_log_for(user_id: &str, limit: Option<usize>) -> Result<LogOut, ApiError> {
+    let root = crate::ide::ensure_user_root_for(user_id).await?;
+    let limit = limit.unwrap_or(LOG_DEFAULT).clamp(1, LOG_MAX);
     let repo = is_repo(&root).await?;
     let commits = if repo {
         git_log(&root, limit).await?
     } else {
         Vec::new()
     };
-    Ok(Json(LogOut { repo, commits }))
+    Ok(LogOut { repo, commits })
+}
+
+pub async fn log_handler(
+    Extension(claims): Extension<Claims>,
+    Query(query): Query<LogQuery>,
+) -> Result<Json<LogOut>, ApiError> {
+    Ok(Json(read_log_for(&claims.sub, query.limit).await?))
 }
 
 pub async fn diff_handler(

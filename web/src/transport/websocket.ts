@@ -134,6 +134,14 @@ export interface PermissionAskWire {
   diff?: PermissionDiff | null;
 }
 
+/** 一页事实重放的回执：游标、流头顶与「还有没有更早的页要补」。 */
+export interface FactSubscribedInfo {
+  cursor: string | null;
+  head: string | null;
+  more: boolean;
+  count: number;
+}
+
 export interface WebSocketOptions {
   url: string;
   channels?: string[];
@@ -193,6 +201,20 @@ export interface WebSocketOptions {
    * 重连之后，这一页需要第一件事就是把「我正在看的那一段」重新接上——不然那一轮
    * 还在说，而屏幕上再也不会有下文。
    */
+  /** 订哪些事实 kind；设了就连上从当前游标重放这条流，直到追平再收实时帧。 */
+  factKinds?: string[];
+  /** 上次留下的游标（可丢弃缓存）；没有就从流的开头重放。 */
+  initialFactCursor?: string | null;
+  /** 一条事实帧：重放的历史与实时帧是同一个形状。 */
+  onFact?: (fact: import('@/store/eventFold').FactEnvelope) => void;
+  /** 一页重放的回执（游标与是否已追平）。 */
+  onFactSubscribed?: (info: FactSubscribedInfo) => void;
+  /** 派生投影帧 state@cursor（大族冷启动起点）。 */
+  onState?: (frame: { projection: string; cursor: string | null; rows: unknown[]; count: number }) => void;
+  /** 外部读数帧（readings op 的回执，带出处与时刻）。 */
+  onReadings?: (frame: { source: string; readings: unknown[]; as_of: string }) => void;
+  /** 一条边界拒绝或未接（稳定 code）。 */
+  onOpError?: (code: string, message: string) => void;
   onOpen?: () => void;
   onStatusChange?: (status: ConnectionStatus) => void;
   onError?: (error: Error) => void;
@@ -216,6 +238,10 @@ export interface ServerMessage {
 export class EventStreamClient {
   private ws: WebSocket | null = null;
   private options: WebSocketOptions;
+  /** 这条连接在事实流上的游标（最后一条收到的事实 event_id）。 */
+  private factCursor: string | null = null;
+  /** 游标是否追平了订阅时的流头顶：追平之后实时事实才推进游标。 */
+  private factCaughtUp = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -235,6 +261,7 @@ export class EventStreamClient {
       channels: [],
       ...options,
     };
+    this.factCursor = options.initialFactCursor ?? null;
   }
 
   connect(): void {
@@ -295,12 +322,18 @@ export class EventStreamClient {
   }
 
   subscribe(): void {
-    if (!this.options.channels || this.options.channels.length === 0) return;
-    this.send({
-      type: 'subscribe',
-      channels: this.options.channels,
-      timestamp: new Date().toISOString(),
-    });
+    if (this.options.channels && this.options.channels.length > 0) {
+      this.send({
+        type: 'subscribe',
+        channels: this.options.channels,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    // 事实流没有第二份「快照」形状：从当前游标（首次为空＝从头）起分页订阅，
+    // 每页回执带游标与是否已追平，追平之后同一连接继续收实时帧。
+    if (this.options.factKinds && this.options.factKinds.length > 0) {
+      this.subscribeFacts(this.factCursor, this.factCursor === null);
+    }
   }
 
   typing(sessionId: string, isTyping: boolean): void {
@@ -308,6 +341,44 @@ export class EventStreamClient {
       type: 'typing',
       session_id: sessionId,
       is_typing: isTyping,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  /** 要一份同源派生投影的 `state@cursor` 帧（工作台等聚合读）。 */
+  requestProjection(
+    projection: string,
+    limit?: number,
+    hours?: number,
+    params?: Record<string, unknown>
+  ): void {
+    this.send({
+      type: 'subscribe',
+      kinds: [],
+      projection,
+      ...(limit !== undefined ? { limit } : {}),
+      ...(hours !== undefined ? { hours } : {}),
+      ...(params !== undefined ? { params } : {}),
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  /** 要一份外部系统读数（Prometheus 等）；回执带出处与时刻。 */
+  requestReadings(ids?: string[]): void {
+    this.send({
+      type: 'readings',
+      ...(ids && ids.length > 0 ? { ids } : {}),
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  private subscribeFacts(since: string | null, wantProjection = false): void {
+    if (!this.options.factKinds || this.options.factKinds.length === 0) return;
+    this.send({
+      type: 'subscribe',
+      kinds: this.options.factKinds,
+      ...(since ? { since } : {}),
+      ...(wantProjection ? { projection: 'tasks' } : {}),
       timestamp: new Date().toISOString(),
     });
   }
@@ -363,6 +434,66 @@ export class EventStreamClient {
       if (event) {
         this.options.onEvent(event);
       }
+    } else if (message.type === 'readings') {
+      const wire = message as unknown as { source?: string; readings?: unknown[]; as_of?: string };
+      this.options.onReadings?.({
+        source: typeof wire.source === 'string' ? wire.source : '',
+        readings: Array.isArray(wire.readings) ? wire.readings : [],
+        as_of: typeof wire.as_of === 'string' ? wire.as_of : new Date().toISOString(),
+      });
+      return;
+    } else if (message.type === 'state') {
+      const wire = message as unknown as {
+        projection?: string;
+        cursor?: string | null;
+        rows?: unknown[];
+        count?: number;
+      };
+      this.options.onState?.({
+        projection: typeof wire.projection === 'string' ? wire.projection : 'tasks',
+        cursor: typeof wire.cursor === 'string' ? wire.cursor : null,
+        rows: Array.isArray(wire.rows) ? wire.rows : [],
+        count: typeof wire.count === 'number' ? wire.count : 0,
+      });
+      return;
+    } else if (message.type === 'fact_subscribed') {
+      const wire = message as unknown as {
+        cursor?: string | null;
+        head?: string | null;
+        more?: boolean;
+        count?: number;
+      };
+      const info: FactSubscribedInfo = {
+        cursor: typeof wire.cursor === 'string' ? wire.cursor : null,
+        head: typeof wire.head === 'string' ? wire.head : null,
+        more: wire.more === true,
+        count: typeof wire.count === 'number' ? wire.count : 0,
+      };
+      if (info.more && info.cursor) {
+        this.factCaughtUp = false;
+        this.factCursor = info.cursor;
+        this.subscribeFacts(info.cursor);
+      } else {
+        this.factCaughtUp = true;
+        if (info.cursor) this.factCursor = info.cursor;
+      }
+      this.options.onFactSubscribed?.(info);
+      return;
+    } else if (message.type === 'fact') {
+      const fact = (message as unknown as { fact?: import('@/store/eventFold').FactEnvelope })
+        .fact;
+      if (fact && typeof fact.event_id === 'string') {
+        if (this.factCaughtUp) this.factCursor = fact.event_id;
+        this.options.onFact?.(fact);
+      }
+      return;
+    } else if (message.type === 'op_error') {
+      const wire = message as unknown as { code?: string; message?: string };
+      this.options.onOpError?.(
+        typeof wire.code === 'string' ? wire.code : 'op_error',
+        typeof wire.message === 'string' ? wire.message : ''
+      );
+      return;
     } else if (message.type === 'permission_request') {
       // 认不出请求号的帧不能落地：答案是按它回去的，没有它就等于一条永远等在
       // 那里的问题。

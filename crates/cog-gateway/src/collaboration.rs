@@ -138,31 +138,44 @@ pub struct TaskCollaborationResponse {
     pub downstream: Vec<CollaborationLink>,
 }
 
-pub async fn collaboration_graph_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<CollaborationGraphResponse>, ApiError> {
+pub async fn read_collaboration_graph(
+    state: &Arc<GatewayState>,
+) -> Result<CollaborationGraphResponse, ApiError> {
     let graph = state
         .collaboration_graph
         .as_ref()
         .ok_or_else(|| ApiError::not_found("collaboration graph not initialized"))?;
     let links = graph.all_links().await;
     let stats = graph.stats().await;
-    Ok(Json(CollaborationGraphResponse { links, stats }))
+    Ok(CollaborationGraphResponse { links, stats })
+}
+
+pub async fn read_task_collaboration(
+    state: &Arc<GatewayState>,
+    task_id: &str,
+) -> Result<TaskCollaborationResponse, ApiError> {
+    let graph = state
+        .collaboration_graph
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("collaboration graph not initialized"))?;
+    let upstream = graph.upstream_links(task_id).await;
+    let downstream = graph.downstream_links(task_id).await;
+    Ok(TaskCollaborationResponse {
+        task_id: task_id.to_string(),
+        upstream,
+        downstream,
+    })
+}
+
+pub async fn collaboration_graph_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Result<Json<CollaborationGraphResponse>, ApiError> {
+    Ok(Json(read_collaboration_graph(&state).await?))
 }
 
 pub async fn task_collaboration_handler(
     State(state): State<Arc<GatewayState>>,
     Path(task_id): Path<String>,
 ) -> Result<Json<TaskCollaborationResponse>, ApiError> {
-    let graph = state
-        .collaboration_graph
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("collaboration graph not initialized"))?;
-    let upstream = graph.upstream_links(&task_id).await;
-    let downstream = graph.downstream_links(&task_id).await;
-    Ok(Json(TaskCollaborationResponse {
-        task_id,
-        upstream,
-        downstream,
-    }))
+    Ok(Json(read_task_collaboration(&state, &task_id).await?))
 }

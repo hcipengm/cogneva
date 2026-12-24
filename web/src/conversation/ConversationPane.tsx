@@ -3,7 +3,6 @@ import {
   getChatCommands,
   getChatQuota,
   getWorkspaceTree,
-  listTasks,
   type ChatCommand,
   type ChatQuota,
   type WorkspaceEntry,
@@ -21,6 +20,7 @@ import {
   type PermissionAsk,
 } from '@/store/permissionStore';
 import { useMemoryStore } from '@/store/memoryStore';
+import { useTaskFoldStore } from '@/store/taskFoldStore';
 import { useShell } from '@/shell/store';
 import type {
   BackgroundCard,
@@ -300,34 +300,23 @@ function BackgroundCardView({ card }: { card: BackgroundCard }) {
  */
 function TurnTasks({ rows }: { rows: TurnTaskRow[] }) {
   const liveTasks = useStreamStore((s) => s.liveTasks);
-  const ids = rows.map((row) => row.taskId).join(',');
-  const [status, setStatus] = useState<
-    Record<string, { status: string; ledger: TurnTaskCells | null }>
-  >({});
-  const [readable, setReadable] = useState<boolean | null>(null);
-  useEffect(() => {
-    let alive = true;
-    setReadable(null);
-    listTasks({ ids })
-      .then((read) => {
-        if (!alive) return;
-        const next: Record<string, { status: string; ledger: TurnTaskCells | null }> = {};
-        for (const task of read) {
-          next[task.id] = {
-            status: task.status,
-            ledger: task.cells ?? null,
-          };
-        }
-        setStatus(next);
-        setReadable(true);
-      })
-      .catch(() => {
-        if (alive) setReadable(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [ids]);
+  // 任务状态来自事件流折叠态（唯一正本），不再按 ids 轮询 REST。
+  const fold = useTaskFoldStore();
+  const status = useMemo(() => {
+    const next: Record<string, { status: string; ledger: TurnTaskCells | null }> = {};
+    for (const row of rows) {
+      const found = fold.rows[row.taskId];
+      if (found) {
+        next[row.taskId] = { status: found.status, ledger: found.cells ?? null };
+      }
+    }
+    return next;
+  }, [rows, fold.rows]);
+  const readable: boolean | null = fold.streamReady
+    ? true
+    : fold.error
+      ? false
+      : null;
   const live = useMemo(
     () => new Map(liveTasks.map((entry) => [entry.taskId, entry.status])),
     [liveTasks]

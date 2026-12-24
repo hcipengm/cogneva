@@ -52,10 +52,10 @@ COVERAGE = ("covered_since", "covered_until")
 
 # 一本账的几条读面：(请求路径, 取它的函数, 那一屏必须读出来的区间字段)。
 READS = [
-    ("/api/v1/observability/token-usage", "getTokenUsage", COVERAGE),
-    ("/api/v1/observability/token-usage/series", "getTokenUsageSeries", COVERAGE),
-    ("/api/v1/observability/token-usage/outcomes", "getTokenOutcomes", ("since", "until")),
-    ("/api/v1/observability/token-usage/account", "getTokenAccount", ("since", "until")),
+    ("/api/v1/observability/token-usage", "getTokenUsage", COVERAGE, "usage"),
+    ("/api/v1/observability/token-usage/series", "getTokenUsageSeries", COVERAGE, "series"),
+    ("/api/v1/observability/token-usage/outcomes", "getTokenOutcomes", ("since", "until"), "outcomes"),
+    ("/api/v1/observability/token-usage/account", "getTokenAccount", ("since", "until"), "account"),
 ]
 
 if not os.path.isdir(WEB):
@@ -136,15 +136,55 @@ screens = [
 problems = []
 summary = []
 
-for ROUTE, FETCHER, RANGE_FIELDS in READS:
-    # ── 1. 路由路径与取它的函数 ──
-    # 按字面量判，不按裸子串：`/token-usage` 是 `/token-usage/series` 的前缀，
-    # 子串判法会让「基础读面的声明被删掉」在还留着 series 那条时照样通过。
-    # 两端各要一个定界符，收尾允许 `${`（模板串里接查询参数的那种写法）。
-    if not re.search(r"""['"`]""" + re.escape(ROUTE) + r"""(?:['"`]|\$\{)""", client_src):
+token_projection_callers = [
+    rel
+    for rel in sorted(graph)
+    if rel != CLIENT and re.search(r"requestProjection\(\s*['\"]token_console['\"]", read(rel))
+]
+
+for ROUTE, FETCHER, RANGE_FIELDS, PROJECTION_FIELD in READS:
+    # ── 1. 读面来源：同源派生投影 `state@cursor(token_console)` 是唯一读法 ──
+    old_route = bool(re.search(r"""['"`]""" + re.escape(ROUTE) + r"""(?:['"`]|\$\{)""", client_src))
+    old_fetcher = bool(re.search(rf"export\s+(?:async\s+)?function\s+{FETCHER}\b", client_src))
+    if not old_route and not old_fetcher:
+        # 事件流终态：四条读面合成一个同源派生投影帧，按字段分开验。
+        if not token_projection_callers:
+            problems.append(
+                f"从 {ENTRY} 可达的源码里没有任何一处 requestProjection('token_console')："
+                f"令牌花销读面（{PROJECTION_FIELD}）没有活的投影消费者"
+            )
+            continue
+        for rel in token_projection_callers:
+            readers = [s for s in screens if imported_by([s[0]], rel)]
+            if not readers:
+                problems.append(
+                    f"{rel}: 请求了 token_console 投影，但可达图里没有一格渲染出来的组件用到它"
+                )
+                continue
+            screen_files = {s[0] for s in readers} | {rel}
+            shown = "".join(read(f) for f in screen_files)
+            if PROJECTION_FIELD not in shown:
+                problems.append(
+                    f"{rel}: 那一屏（{', '.join(sorted(screen_files))}）没有画 {PROJECTION_FIELD} "
+                    "这一格——投影给了字段而屏上不读，等于没读"
+                )
+            elif not any(f in shown for f in RANGE_FIELDS):
+                problems.append(
+                    f"{rel}: 那一屏（{', '.join(sorted(screen_files))}）没有读它实际答出的区间"
+                    f"（{RANGE_FIELDS[0]}/{RANGE_FIELDS[1]}）——"
+                    "不读区间的屏会把「这段没折叠」或「这段读的是别处」显示成「这期间没花销」"
+                )
+            else:
+                summary.append(
+                    f"token_console.{PROJECTION_FIELD}: "
+                    + ", ".join(f"{s[0]} ← {s[1]}" for s in readers)
+                )
+        continue
+    # 旧 REST 读面（只在夹具或过渡树里存在）：仍按原判据检查。
+    if not old_route:
         problems.append(f"{CLIENT} 里没有 {ROUTE}：前端这一侧没有声明这条读面的路径")
         continue
-    if not re.search(rf"export\s+(?:async\s+)?function\s+{FETCHER}\b", client_src):
+    if not old_fetcher:
         problems.append(f"{CLIENT} 没有导出 {FETCHER}：路径在了，但没有人能取它")
         continue
 
@@ -199,9 +239,16 @@ for ROUTE, FETCHER, RANGE_FIELDS in READS:
 #   - `client.ts` 里那一行是它自己的声明，不是调用点：把它算成消费者，可达性会从
 #     「谁调用了这一读」变成「谁 import 了 client」，整棵树都成了那一屏。
 PACE_FIELD = re.compile(r"\.pace\b")
-for rel in sorted(graph):
-    if rel == CLIENT or not re.search(r"\bgetTokenUsageSeries\s*\(", read(rel)):
-        continue
+pace_callers = [
+    rel
+    for rel in sorted(graph)
+    if rel != CLIENT
+    and (
+        re.search(r"\bgetTokenUsageSeries\s*\(", read(rel))
+        or re.search(r"requestProjection\(\s*['\"]token_console['\"]", read(rel))
+    )
+]
+for rel in pace_callers:
     readers = [s for s in screens if imported_by([s[0]], rel)]
     screen_files = {s[0] for s in readers} | {rel}
     consumer = [

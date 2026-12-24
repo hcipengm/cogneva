@@ -1,7 +1,10 @@
-import { listRawLogs } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useServices } from '@/shell/context';
+import { resourceKey } from '@/store/frameTick';
+import { useStorageStore } from '@/store/storageStore';
 import { useShell } from '@/shell/store';
-import { Button, Empty, Loading, ReadError, Table } from '@/ui/primitives';
+import { Button, Empty, Loading, ReadError, Readings, Table } from '@/ui/primitives';
 
 /**
  * 日志板：归档索引，不是日志正文。
@@ -14,7 +17,23 @@ import { Button, Empty, Loading, ReadError, Table } from '@/ui/primitives';
  */
 export function LogsBoard() {
   const setActivity = useShell((s) => s.setActivity);
-  const page = useResource('日志归档', () => listRawLogs({ limit: 50 }), 60_000);
+  const { clientRef } = useServices();
+  const stored = useStorageStore();
+  const reload = () => clientRef.current?.requestProjection('storage_console', 50);
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  useKindTickedRefresh([resourceKey('memory'), resourceKey('raw_logs')], [reload]);
+  const page = {
+    error: null as string | null,
+    data: stored.page?.logs ?? null,
+    loading: stored.page === null,
+    refresh: reload,
+    what: '日志归档（同源派生投影）',
+    at: stored.at,
+    pollMs: 0,
+  };
 
   if (page.error) {
     return <ReadError what="日志归档" error={page.error} onRetry={page.refresh} />;
@@ -32,7 +51,11 @@ export function LogsBoard() {
   }
 
   return (
-    <>
+    <Readings
+      from={page}
+      source="同源派生投影 state@cursor(storage_console).logs"
+      caveat="count 是这一页返回的行数，不是归档总量。"
+    >
       <div className="flex items-center gap-3 px-4 py-2 text-[11px] text-[var(--muted)]">
         <span>这一页 {page.data.count} 份归档</span>
         <Button onClick={page.refresh}>重读</Button>
@@ -75,6 +98,6 @@ export function LogsBoard() {
         rows={entries}
         rowKey={(e) => `${e.tier}|${e.file_path}`}
       />
-    </>
+    </Readings>
   );
 }

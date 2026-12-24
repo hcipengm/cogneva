@@ -69,3 +69,13 @@ export function useServices(): ShellServices {
   if (!services) throw new Error('工作台组件挂在了 ShellServicesProvider 之外');
   return services;
 }
+
+/**
+ * 当前登录的工作区上下文：服务端导航清单里这一位调用方的第一个 workpace。
+ * 客户工作台的每一面都落在这个上下文里；还没读到清单时是 null，
+ * 读不到不当成「没有工作区」。
+ */
+export function useWorkspace(): string | null {
+  const { navigation } = useServices();
+  return navigation.data?.workspaces[0] ?? null;
+}

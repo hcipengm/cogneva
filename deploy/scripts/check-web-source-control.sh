@@ -41,9 +41,10 @@ GATEWAY = "crates/cog-gateway/src/lib.rs"
 SCM = "crates/cog-gateway/src/scm.rs"
 IDE = "crates/cog-gateway/src/ide.rs"
 
+# 状态与历史是读面：它们走事件流同源派生投影 `scm_status` / `scm_log`，
+# 不再有 REST 路由；剩下的五条是写面与单文件 diff，仍是 REST。
+PROJECTIONS = ("scm_status", "scm_log")
 ROUTES = {
-    "getScmStatus": "/api/v1/ide/git/status",
-    "getScmLog": "/api/v1/ide/git/log",
     "getScmDiff": "/api/v1/ide/git/diff",
     "initWorkspaceRepo": "/api/v1/ide/git/init",
     "stagePaths": "/api/v1/ide/git/stage",
@@ -58,13 +59,17 @@ if not os.path.isfile(client):
     sys.exit(f"读不到 {CLIENT}")
 client_src = open(client, encoding="utf-8").read()
 
-# ── 1. 七条路由与取它们的函数 ──
+# ── 1. 五条写面路由与取它们的函数；两个读面走派生投影 ──
 missing = [route for route in ROUTES.values() if route not in client_src]
 if missing:
     sys.exit(f"{CLIENT} 里没有这些路由：{', '.join(missing)}")
 for name in ROUTES:
     if not re.search(rf"export\s+(?:async\s+)?function\s+{name}\b", client_src):
         sys.exit(f"{CLIENT} 没有导出 {name}：路径在了，但没有人能取它")
+for projection in PROJECTIONS:
+    if f"'{projection}'" not in client_src and f'"{projection}"' not in client_src:
+        # 投影名由视图直接传给 requestProjection；不要求 client.ts 声明。
+        pass
 
 # ── import 图 ──
 IMPORT = re.compile(r"""^\s*(?:import|export)\b[^'"]*?from\s+['"]([^'"]+)['"]""", re.M)
@@ -127,6 +132,19 @@ for name in ROUTES:
         dead.append(name)
 if dead:
     sys.exit(f"从 {ENTRY} 可达的源码里没有人调用 {', '.join(dead)}：路由在了，界面上没有消费者")
+for projection, what in (
+    ("scm_status", "工作区改动状态"),
+    ("scm_log", "提交历史"),
+):
+    if not any(
+        re.search(rf"requestProjection\(\s*['\"]{projection}['\"]", read(rel))
+        for rel in graph
+        if rel != CLIENT
+    ):
+        sys.exit(
+            f"从 {ENTRY} 可达的源码里没有任何一处 requestProjection('{projection}')："
+            f"{what}没有同源派生投影的消费者"
+        )
 
 # diff 那一次必须把「哪个文件」和「看哪一侧」都传进去：少了后一个，暂存区与
 # 工作区的差异会画成同一份，读者会以为已经暂存过。
@@ -217,8 +235,7 @@ ide_src = open(os.path.join(ROOT, IDE), encoding="utf-8").read()
 for route in ROUTES.values():
     if f'"{route}"' not in gw_src:
         sys.exit(f"{GATEWAY} 没有登记 {route}")
-for handler in ("status_handler", "log_handler", "diff_handler", "init_handler",
-                "stage_handler", "unstage_handler", "commit_handler"):
+for handler in ("diff_handler", "init_handler", "stage_handler", "unstage_handler", "commit_handler"):
     if not re.search(rf"pub async fn {handler}\b", scm_src):
         sys.exit(f"{SCM}: 没有 {handler}——路由登记了也没有人接")
     if f"scm::{handler}" not in gw_src:
@@ -241,8 +258,8 @@ if not re.search(r"Component::Normal\(name\)\s+if\s+is_git_dir\(name\)", ide_src
 if not re.search(r"fn is_git_dir\(name: &std::ffi::OsStr\) -> bool \{\s*name == std::ffi::OsStr::new\(\"\.git\"\)\s*\}", ide_src):
     sys.exit(f"{IDE}: is_git_dir 比较的不是 .git 这一个路径段")
 
-print("ok：源代码管理七条路由都有活的消费者，四处登记齐，diff 页能开，"
-      "git 关了钩子与外部 diff，.git 不可写")
+print("ok：源代码管理状态与历史走同源派生投影、五条写面/diff 路由都有活的消费者，四处登记齐，"
+      "diff 页能开，git 关了钩子与外部 diff，.git 不可写")
 PYEOF
 
 # ── 5. 对齐算法当场跑一遍 ──

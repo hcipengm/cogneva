@@ -1,6 +1,5 @@
-import { getBackendHealth } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
-import { Loading, Moment, ReadError, Status, Table } from '@/ui/primitives';
+import { useBackendHealthReading } from '@/hooks/useOpsConsole';
+import { Loading, Moment, ReadError, Readings, Status, Table } from '@/ui/primitives';
 import { BarList } from '@/ui/plots';
 
 /**
@@ -10,7 +9,7 @@ import { BarList } from '@/ui/plots';
  * `down` 不是一回事——前者是「探过但没结论」（超时、被跳过），后者是「探了，拒绝了」。
  */
 export function ProbesBoard() {
-  const health = useResource('后端健康', getBackendHealth, 20_000);
+  const health = useBackendHealthReading();
   const data = health.data;
 
   if (health.error) {
@@ -19,7 +18,11 @@ export function ProbesBoard() {
   if (!data) return <Loading what="后端健康" />;
 
   return (
-    <>
+    <Readings
+      from={health}
+      source="同源派生投影 state@cursor(backend_health)"
+      caveat="unknown 是探过但没结论，不是通了；延迟没量到的行在表里显示「—」，不画成 0 毫秒。"
+    >
       <p className="px-4 py-2 text-[11px] text-[var(--muted)]">
         总体 {data.overall} · 逐行是各后端最近一次探测的读数；`unknown` 是没探出结论，不是通了。
       </p>
@@ -45,19 +48,20 @@ export function ProbesBoard() {
       <div className="border-t border-[var(--line)]">
         <BarList
           label="每个后端最近一次探测回了多少毫秒"
-          note="长度按最慢的那个归一；没探出延迟的行不占长度，写着它是哪一种没探出来"
+          note="长度按最慢的那个归一；没探出延迟的行不画（表里写着状态），不补成 0 毫秒"
           rows={data.backends
+            .filter((b) => b.latency_ms != null)
             .map((b) => ({
               id: b.name,
               label: b.name,
-              value: b.latency_ms ?? 0,
-              note: b.latency_ms != null ? `${b.latency_ms} ms` : b.status,
+              value: b.latency_ms as number,
+              note: `${b.latency_ms} ms`,
               tone: b.status === 'up' ? undefined : ('danger' as const),
               detail: b.status === 'up' ? undefined : '这一行不是通的，延迟读不出来',
             }))
             .sort((a, b) => b.value - a.value)}
         />
       </div>
-    </>
+    </Readings>
   );
 }

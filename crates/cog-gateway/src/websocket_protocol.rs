@@ -42,6 +42,15 @@ pub enum ClientMessage {
         /// 一页最多收几条；不指定由流侧取默认页。
         #[serde(default)]
         limit: Option<usize>,
+        /// 冷启动用派生投影帧 `state@cursor` 代替从头重放（仅大族／无本地游标时）。
+        #[serde(default)]
+        projection: Option<String>,
+        /// 窗口类派生投影（如 token_console）的窗口小时数；不传由投影取默认窗。
+        #[serde(default)]
+        hours: Option<i64>,
+        /// 带参数的投影（如 storage_console）的具名参数对象。
+        #[serde(default)]
+        params: Option<serde_json::Value>,
         #[serde(default)]
         timestamp: Option<String>,
     },
@@ -269,15 +278,19 @@ pub enum ClientMessage {
         #[serde(default)]
         timestamp: Option<String>,
     },
-    /// 固定 op：初次加载一份投影快照（与之后折叠出的结构同形，并带 as_of）。
-    #[serde(rename = "snapshot")]
-    Snapshot {
-        /// 哪一份投影；不指定取 `tasks`。
+    /// 固定 op：读外部系统读数（Prometheus 等），带出处；只给运营者。
+    #[serde(rename = "readings")]
+    Readings {
+        /// 只读这几条；不指定读全量。点名的 id 不认识就整单拒绝。
         #[serde(default)]
-        projection: Option<String>,
-        /// 限在哪个工作区；不带时按调用方的 workspace 归属过滤。
+        ids: Option<Vec<String>>,
         #[serde(default)]
-        workspace: Option<String>,
+        timestamp: Option<String>,
+    },
+    /// 固定 op：按 `artifact://<namespace>/<id>` 指针取正文/附件字节，不解析语义。
+    #[serde(rename = "blob")]
+    Blob {
+        key: String,
         #[serde(default)]
         timestamp: Option<String>,
     },
@@ -427,6 +440,17 @@ pub enum ServerMessage {
         created: bool,
         server_time: String,
     },
+    /// 派生投影帧：事件流在 `cursor` 水位上的同一投影结构（同源折叠，可重建，不是第二份正本）。
+    #[serde(rename = "state")]
+    State {
+        projection: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+        rows: Vec<serde_json::Value>,
+        count: usize,
+        as_of: String,
+        server_time: String,
+    },
     /// 一条事实：信封的十三列。订阅的历史页与之后的实时帧是同一个形状。
     #[serde(rename = "fact")]
     Fact {
@@ -441,8 +465,14 @@ pub enum ServerMessage {
         since: Option<String>,
         workspaces: Vec<String>,
         count: usize,
+        /// 这一页把游标推到哪条；断线重连带它续读。
         #[serde(skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
+        /// 订阅时流此刻的头顶；`cursor == head` 就是已经追平（或流是空的）。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+        /// 这一页之后流里还有更早的通知要补：客户端按 cursor 再发一页 subscribe。
+        more: bool,
         server_time: String,
     },
     /// 事实注册表：每种 `(kind, step, payload_version)` 的载荷字段，以及调用方
@@ -463,13 +493,24 @@ pub enum ServerMessage {
     /// 这条连接上的事实订阅已经结束。
     #[serde(rename = "unsubscribed")]
     Unsubscribed { server_time: String },
-    /// 一份投影快照：`as_of` 是这份读数的时刻，`rows` 与折叠出来的结构同形。
-    #[serde(rename = "snapshot")]
-    Snapshot {
-        projection: String,
+    /// 外部系统读数：出处（Prometheus 地址）＋每行的值、判词与来路。
+    #[serde(rename = "readings")]
+    Readings {
+        source: String,
+        readings: serde_json::Value,
         as_of: String,
-        rows: Vec<serde_json::Value>,
-        count: usize,
+        server_time: String,
+    },
+    /// 一份正文/附件字节：指针、类型、长度与 base64 正文。
+    #[serde(rename = "blob")]
+    Blob {
+        key: String,
+        namespace: String,
+        id: String,
+        content_type: String,
+        size: usize,
+        encoding: String,
+        payload: String,
         server_time: String,
     },
 }

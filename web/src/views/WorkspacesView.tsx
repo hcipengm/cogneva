@@ -1,11 +1,7 @@
 import { useEffect, useState } from 'react';
-import {
-  getWorkspace,
-  listWorkspaces,
-  type WorkspaceMemberView,
-  type WorkspaceSummary,
-} from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import type { WorkspaceMemberView, WorkspaceSummary } from '@/api/client';
+import { useServices } from '@/shell/context';
+import { useWorkspacesStore } from '@/store/workspacesStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { Empty, Loading, Moment, ReadError, Table, ViewFrame } from '@/ui/primitives';
@@ -30,28 +26,40 @@ interface WorkspaceDetail extends WorkspaceSummary {
 }
 
 export function WorkspacesView() {
-  const list = useResource('工作区', listWorkspaces, 30_000);
+  const { clientRef } = useServices();
+  const workspaceRows = useWorkspacesStore((s) => s.rows);
+  const reload = () => clientRef.current?.requestProjection('workspaces');
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
   const [selected, setSelected] = useState<string | null>(null);
 
-  // 选中的那一格变了才重读详情；闭包每次渲染都是新的，`useResource` 把它放在
-  // ref 里，所以这里写内联箭头函数不会让定时器每帧重开。
   useEffect(() => {
-    if (!selected && list.data && list.data.length > 0) {
-      setSelected(list.data[0].id);
+    if (!selected && workspaceRows && workspaceRows.length > 0) {
+      setSelected(workspaceRows[0].id);
     }
-  }, [list.data, selected]);
+  }, [workspaceRows, selected]);
 
-  const detail = useResource<WorkspaceDetail | null>(
-    `工作区 ${selected ?? ''}`,
-    () => (selected ? getWorkspace(selected) : Promise.resolve(null)),
-    30_000,
-    Boolean(selected)
-  );
-  // 工作区面现在只有读，但写它的不止这一面：一次落在 `/api/v1/workspaces` 下的写
-  // （别的入口建的、改的）同样要让列表与选中那份重读。
-  useKindTickedRefresh([resourceKey('workspaces')], [list.refresh, detail.refresh]);
+  // 工作区与成员是同一事件流上的同源派生投影：帧到就重取，不再轮询 REST。
+  useKindTickedRefresh([resourceKey('workspaces')], [reload]);
 
-  const items = list.data ?? [];
+  const meta = {
+    error: null as string | null,
+    loading: workspaceRows === null,
+    refresh: reload,
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const items = workspaceRows ?? [];
+  const list = { ...meta, data: workspaceRows, what: '工作区（同源派生投影）' };
+  const chosen = selected ? items.find((w) => w.id === selected) ?? null : null;
+  const detail = {
+    ...meta,
+    data: chosen as WorkspaceDetail | null,
+    loading: workspaceRows === null,
+    what: `工作区（同源派生投影）`,
+  };
 
   return (
     <ViewFrame
