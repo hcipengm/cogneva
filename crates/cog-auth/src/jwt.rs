@@ -149,6 +149,7 @@ impl JwtManager {
             workspace_ids: workspace_ids.clone(),
             permissions: permissions.clone(),
             roles: roles.clone(),
+            doc_write_paths: Vec::new(),
         };
 
         let refresh_claims = Claims {
@@ -164,6 +165,7 @@ impl JwtManager {
             workspace_ids,
             permissions,
             roles,
+            doc_write_paths: Vec::new(),
         };
 
         let header = Header::new(self.algorithm);
@@ -225,6 +227,7 @@ impl JwtManager {
             workspace_ids: claims.workspace_ids,
             permissions: claims.permissions,
             roles: claims.roles,
+            doc_write_paths: claims.doc_write_paths,
         };
 
         let header = Header::new(self.algorithm);
