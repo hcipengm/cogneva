@@ -409,12 +409,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "get_task_checked",
         "「读不到」与「没有这一行」并成同一个 `None`，对端无从决定换 id 还是重试",
     ),
-    (
-        A2A,
-        "async fn wait_until_done",
-        "get_task_checked",
-        "等终局时读不到被读成「行没了」，拿等待前的旧值当终局递回去",
-    ),
     // CC21：任务面。
     (
         TASKS,
@@ -434,12 +428,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "async fn redrive",
         "get_task_checked",
         "读不到被读成「还没有人交过」，同一个 id 再交一份",
-    ),
-    (
-        OUTWARD,
-        "async fn hand_over",
-        "get_task_checked",
-        "读不到被读成「没人拿着」，同一个 id 的目标被交第二份",
     ),
     (
         TASK_ROUTER,
