@@ -1423,18 +1423,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             post(wiki::doc_sync_principle_writeback_handler),
         )
         .route("/api/v1/knowledge/search", post(knowledge::search_handler))
-        .route(
-            "/api/v1/workspaces",
-            get(workspaces::list_workspaces_handler),
-        )
-        .route(
-            "/api/v1/workspaces/{id}",
-            get(workspaces::get_workspace_handler),
-        )
-        .route(
-            "/api/v1/workspaces/{id}/members",
-            get(workspaces::list_workspace_members_handler),
-        )
         .route("/api/v1/files/upload", post(files::upload_file_handler))
         .route("/api/v1/datasets/verify", post(datasets::verify_handler))
         .route("/api/v1/datasets/{name}", get(datasets::list_handler))

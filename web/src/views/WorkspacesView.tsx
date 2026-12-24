@@ -2,8 +2,6 @@ import { useEffect, useState } from 'react';
 import type { WorkspaceMemberView, WorkspaceSummary } from '@/api/client';
 import { useServices } from '@/shell/context';
 import { useWorkspacesStore } from '@/store/workspacesStore';
-import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
-import { resourceKey } from '@/store/frameTick';
 import { Empty, Loading, Moment, ReadError, Table, ViewFrame } from '@/ui/primitives';
 import { Note } from '@/ui/Note';
 
@@ -40,9 +38,6 @@ export function WorkspacesView() {
       setSelected(workspaceRows[0].id);
     }
   }, [workspaceRows, selected]);
-
-  // 工作区与成员是同一事件流上的同源派生投影：帧到就重取，不再轮询 REST。
-  useKindTickedRefresh([resourceKey('workspaces')], [reload]);
 
   const meta = {
     error: null as string | null,

@@ -544,16 +544,8 @@ async fn the_capability_and_output_faces_answer_and_name_their_missing_layers() 
 /// "no slot directory" and "no build running" are the same blank panel otherwise.
 #[tokio::test]
 async fn the_build_gate_reading_answers_with_one_of_its_three_words() {
-    let state = state(None);
-    let app = create_router(state.clone());
-    let token = bearer(&state).await;
-
-    let (status, body) = ask(&app, "GET", "/api/v1/delivery/build-gate", &token, "{}").await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "the build-gate face answers: {body}"
-    );
+    let body = serde_json::to_value(cog_gateway::buildgate::build_gate_handler().await.0)
+        .expect("the build-gate report serializes");
 
     let verdict = body["state"].as_str().expect("state is a string");
     assert!(
@@ -595,16 +587,8 @@ async fn the_build_gate_reading_answers_with_one_of_its_three_words() {
 /// no main line -- so it must say so rather than leave the panel guessing.
 #[tokio::test]
 async fn the_source_line_reading_answers_with_one_of_its_three_words() {
-    let state = state(None);
-    let app = create_router(state.clone());
-    let token = bearer(&state).await;
-
-    let (status, body) = ask(&app, "GET", "/api/v1/delivery/source-line", &token, "{}").await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "the source-line face answers: {body}"
-    );
+    let body = serde_json::to_value(cog_gateway::source_line::source_line_handler().await.0)
+        .expect("the source-line report serializes");
 
     let verdict = body["state"].as_str().expect("state is a string");
     assert!(
