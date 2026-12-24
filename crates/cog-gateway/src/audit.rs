@@ -3,7 +3,7 @@
 //! them for audit, debugging, and downstream analytics.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -89,12 +89,6 @@ pub async fn read_audit_events(
 }
 
 /// List archived hook events.
-pub async fn list_audit_events_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(query): Query<AuditQuery>,
-) -> Result<Json<Vec<cog_core::HookArchiveEntry>>, ApiError> {
-    Ok(Json(read_audit_events(&state, &query).await?))
-}
 
 /// 平台自己那本账的查询参数（哈希链，不是 hook 归档）。
 ///
@@ -148,13 +142,6 @@ pub async fn read_audit_stream(
         "matched": matched.len(),
         "items": items,
     }))
-}
-
-pub async fn list_audit_stream_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(query): Query<AuditStreamQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(read_audit_stream(&state, &query).await?))
 }
 
 /// Replay a specific archived event by its database id.

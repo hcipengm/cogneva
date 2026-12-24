@@ -1304,8 +1304,8 @@ async function loadEvents() {
 
 async function loadAudit() {
   try {
-    const body = await api('/api/v1/audit/events?limit=50');
-    const events = body.events || body;
+    const page = await wsProjection('audit_events', { limit: 50 });
+    const events = (page && page.data) || [];
     renderEvents($('audit'), events, (e) =>
       `[${e.kind || e.action || 'audit'}] ${e.actor || ''} ${e.target || e.resource || ''} ${e.timestamp || e.created_at || ''}`);
   } catch (e) { $('audit').innerHTML = `<li class="muted">${t('loadFailed')}${e.message}</li>`; }

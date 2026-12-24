@@ -1,7 +1,5 @@
 use axum::{
-    extract::{Path, Query, State, WebSocketUpgrade},
-    http::StatusCode,
-    response::{IntoResponse, Response},
+    extract::{Path, Query, State},
     Json,
 };
 use futures::StreamExt;
@@ -1401,40 +1399,6 @@ pub async fn events_handler(
 }
 
 // ─── Events Live (WebSocket) ───
-
-pub async fn events_live_handler(
-    State(state): State<Arc<GatewayState>>,
-    ws: WebSocketUpgrade,
-    Query(filter): Query<EventFilterQuery>,
-) -> Response {
-    let gateway = match state.observability_gateway.clone() {
-        Some(g) => g,
-        None => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({"error": "observability gateway not configured"})),
-            )
-                .into_response();
-        }
-    };
-
-    let event_types = filter.event_types.map(|s| {
-        s.split(',')
-            .map(|t| t.trim().to_string())
-            .collect::<Vec<_>>()
-    });
-    let level_filter = filter.level;
-
-    let event_filter = cog_core::EventFilter {
-        agent_id: filter.agent_id,
-        task_id: filter.task_id,
-        squad_id: filter.squad_id,
-        event_types,
-        since: None,
-    };
-
-    ws.on_upgrade(move |socket| handle_events_live_ws(socket, gateway, event_filter, level_filter))
-}
 
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 
