@@ -1637,6 +1637,15 @@ pub async fn update_task_handler(
     Json(req): Json<UpdateTaskRequest>,
 ) -> Result<Json<UpdateTaskResponse>, ApiError> {
     let claims = claims.as_ref().map(|axum::Extension(c)| c);
+    Ok(Json(update_task_fields(&state, claims, &id, req).await?))
+}
+
+pub(crate) async fn update_task_fields(
+    state: &GatewayState,
+    claims: Option<&cog_core::Claims>,
+    id: &str,
+    req: UpdateTaskRequest,
+) -> Result<UpdateTaskResponse, ApiError> {
     let visible: Vec<Task> = task_rows_from_reading(
         state.orchestrator.get_all_tasks_checked().await,
         "task list",
@@ -1644,7 +1653,7 @@ pub async fn update_task_handler(
     .into_iter()
     .filter(|t| visible_to_claims(claims, t))
     .collect();
-    let mut task = task_to_change(&visible, &id)?.clone();
+    let mut task = task_to_change(&visible, id)?.clone();
     // 改前的样子先留一份：审计问的是「改成了什么」，只有改后的值答不了。
     let before = serde_json::json!({
         "parent_task_id": task.parent_task_id,
@@ -1846,12 +1855,12 @@ pub async fn update_task_handler(
     })
     .await;
 
-    Ok(Json(UpdateTaskResponse {
+    Ok(UpdateTaskResponse {
         id: task.id.clone(),
         parent_task_id: task.parent_task_id.clone(),
         title: crate::projects::task_title(&task),
         acceptance: task.how_it_ends(),
-    }))
+    })
 }
 
 // ─── 计划基线：把「当初打算怎么做」写进去 ──────────────────────────────
