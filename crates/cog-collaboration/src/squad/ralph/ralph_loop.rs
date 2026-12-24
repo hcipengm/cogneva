@@ -1327,12 +1327,30 @@ impl RalphLoop {
                 (self.state_backend.as_ref(), self.task_id.as_ref())
             {
                 if let Ok(Some(stored)) = backend.dag_get_task(&self.workspace_id, task_id).await {
-                    if let Some(review) = stored
+                    let mut cached = stored
                         .result
                         .as_ref()
                         .and_then(|result| result.get("completion_review"))
-                    {
-                        input["cached_completion_review"] = review.clone();
+                        .cloned();
+                    if cached.is_none() {
+                        match backend
+                            .latest_completion_review(&self.workspace_id, task_id)
+                            .await
+                        {
+                            Ok(found) => cached = found,
+                            Err(e) => {
+                                tracing::warn!(
+                                    task_id,
+                                    error = %e,
+                                    "could not read the completion review fact; this round re-asks the evaluator"
+                                );
+                            }
+                        }
+                    }
+                    if let Some(review) = cached {
+                        input["cached_completion_review"] = review;
+                        input["_completion_task_id"] = serde_json::json!(task_id);
+                        input["_completion_terminal"] = serde_json::json!(&stored.terminal);
                         input["_completion_terminal_sha"] =
                             serde_json::json!(terminal_sha256(&stored.terminal));
                     }
