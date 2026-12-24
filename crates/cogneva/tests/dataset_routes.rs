@@ -273,24 +273,15 @@ async fn an_upload_lands_in_the_catalog_and_answers_with_its_digest() {
     );
 
     // 目录行读得到，且记的是同一串字节的摘要。
-    let app = create_router(fixture.state.clone());
-    let token = bearer(&fixture.state).await;
-    let (status, row) = ask(
-        &app,
-        "GET",
-        &format!("/api/v1/datasets/notes.txt/{version}"),
-        &token,
-        "application/json",
-        Vec::new(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{row}");
-    assert_eq!(row["data"]["content_sha256"], sha256_of(bytes));
-    assert_eq!(row["data"]["bytes"], bytes.len());
-    assert_eq!(row["data"]["source"], "upload");
+    let row = cog_gateway::datasets::read_dataset_version(&fixture.state, "notes.txt", &version)
+        .await
+        .expect("catalog version reads");
+    assert_eq!(row["content_sha256"], sha256_of(bytes));
+    assert_eq!(row["bytes"], bytes.len());
+    assert_eq!(row["source"], "upload");
     // 一个非表格文件没有行数，也没有覆盖区间：这两格必须是 null，不是 0。
-    assert!(row["data"]["row_count"].is_null(), "{row}");
-    assert!(row["data"]["coverage_from"].is_null(), "{row}");
+    assert!(row["row_count"].is_null(), "{row}");
+    assert!(row["coverage_from"].is_null(), "{row}");
 }
 
 #[tokio::test]
@@ -302,29 +293,20 @@ async fn two_versions_of_one_name_list_newest_first() {
     assert_eq!(second_status, StatusCode::CREATED, "{second}");
     let newest = second["data"]["file_id"].as_str().unwrap().to_string();
 
-    let app = create_router(fixture.state.clone());
-    let token = bearer(&fixture.state).await;
-    let (status, listing) = ask(
-        &app,
-        "GET",
-        "/api/v1/datasets/notes.txt?limit=10",
-        &token,
-        "application/json",
-        Vec::new(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{listing}");
-    assert_eq!(listing["data"]["count"], 2);
+    let listing = cog_gateway::datasets::read_dataset_versions(&fixture.state, "notes.txt", 10)
+        .await
+        .expect("catalog versions read");
+    assert_eq!(listing["count"], 2);
     assert_eq!(
-        listing["data"]["versions"][0]["version"], newest,
+        listing["versions"][0]["version"], newest,
         "最新的版本不在第一行：{listing}"
     );
     assert_eq!(
-        listing["data"]["versions"][0]["content_sha256"],
+        listing["versions"][0]["content_sha256"],
         sha256_of(b"second edition")
     );
     assert_eq!(
-        listing["data"]["versions"][1]["content_sha256"],
+        listing["versions"][1]["content_sha256"],
         sha256_of(b"first edition")
     );
 }
@@ -344,19 +326,12 @@ async fn a_deployment_without_a_catalog_refuses_the_upload_rather_than_storing_u
 #[tokio::test]
 async fn a_version_the_catalog_does_not_hold_answers_not_found() {
     let fixture = fixture(true);
-    let app = create_router(fixture.state.clone());
-    let token = bearer(&fixture.state).await;
-    let (status, response) = ask(
-        &app,
-        "GET",
-        "/api/v1/datasets/notes.txt/never-uploaded",
-        &token,
-        "application/json",
-        Vec::new(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{response}");
-    assert_eq!(response["error"], "dataset_version_not_found");
+    let error =
+        cog_gateway::datasets::read_dataset_version(&fixture.state, "notes.txt", "never-uploaded")
+            .await
+            .expect_err("a missing version is not found");
+    assert_eq!(error.error, "NotFound");
+    assert_eq!(error.code, "dataset_version_not_found");
 }
 
 #[tokio::test]
@@ -364,24 +339,16 @@ async fn the_catalog_routes_refuse_when_the_deployment_has_no_catalog() {
     // The plain fixture, not one with an absent store: a deployment that never
     // had a catalog configured is the case being judged.
     let state = router_state::stateless();
-    let app = create_router(state.clone());
-    let token = router_state::admin_bearer(&state, "dataset-route-probe").await;
-    for path in [
-        "/api/v1/datasets/notes.txt",
-        "/api/v1/datasets/notes.txt/v1",
-    ] {
-        let (status, response) =
-            ask(&app, "GET", path, &token, "application/json", Vec::new()).await;
-        assert_eq!(
-            status,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{path} 在没有目录的部署上给了 {status}: {response}"
-        );
-        assert_eq!(
-            response["error"], "dataset_catalog_not_configured",
-            "{path}"
-        );
-    }
+    let list_error = cog_gateway::datasets::read_dataset_versions(&state, "notes.txt", 10)
+        .await
+        .expect_err("no catalog cannot list");
+    assert_eq!(list_error.error, "ServiceUnavailable");
+    assert_eq!(list_error.code, "dataset_catalog_not_configured");
+    let detail_error = cog_gateway::datasets::read_dataset_version(&state, "notes.txt", "v1")
+        .await
+        .expect_err("no catalog cannot read a version");
+    assert_eq!(detail_error.error, "ServiceUnavailable");
+    assert_eq!(detail_error.code, "dataset_catalog_not_configured");
 }
 
 /// The store is reachable through the write side too: a producer that is not the

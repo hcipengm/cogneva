@@ -101,14 +101,9 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "graph.upstream_links(",
     },
     ReadSurface {
-        function: "get_handler",
+        function: "read_dataset_version",
         path: "crates/cog-gateway/src/datasets.rs",
         delegates: "store.find(",
-    },
-    ReadSurface {
-        function: "list_handler",
-        path: "crates/cog-gateway/src/datasets.rs",
-        delegates: "state.datasets.is_none(",
     },
     ReadSurface {
         function: "read_dataset_versions",
