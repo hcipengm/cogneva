@@ -27,6 +27,40 @@ fn app(state: &Arc<GatewayState>) -> axum::Router {
     cog_gateway::create_router(Arc::clone(state))
 }
 
+fn admin_caller() -> cog_gateway::fact_ops::Caller<'static> {
+    cog_gateway::fact_ops::Caller {
+        user_id: "",
+        workspaces: &[],
+        admin: true,
+    }
+}
+
+async fn project_listing(
+    state: &Arc<GatewayState>,
+    caller: cog_gateway::fact_ops::Caller<'_>,
+) -> serde_json::Value {
+    let page = cog_gateway::projects::ListProjectsQuery {
+        limit: None,
+        cursor: None,
+    };
+    serde_json::to_value(
+        cog_gateway::projects::read_projects_for_caller(state, caller, &page)
+            .await
+            .expect("projects read answers"),
+    )
+    .expect("projects serialize")
+}
+
+async fn project_wbs(
+    state: &Arc<GatewayState>,
+    caller: cog_gateway::fact_ops::Caller<'_>,
+    id: &str,
+) -> Result<serde_json::Value, cog_gateway::error::ApiError> {
+    cog_gateway::projects::read_project_wbs(state, caller, id)
+        .await
+        .map(|wbs| serde_json::to_value(wbs).expect("wbs serializes"))
+}
+
 async fn call(
     app: &axum::Router,
     method: &str,
@@ -90,8 +124,7 @@ async fn project_contract_create_then_read_back() {
         "每个响应都要说得清自己读的是哪张表"
     );
 
-    let (status, listing) = call(&app, "GET", "/api/v1/projects", &token, None).await;
-    assert_eq!(status, StatusCode::OK);
+    let listing = project_listing(&state, admin_caller()).await;
     let found = listing["projects"]
         .as_array()
         .expect("projects is a list")
@@ -138,15 +171,9 @@ async fn project_contract_a_task_lands_under_its_parent_in_the_tree() {
         serde_json::Value::String(project.clone())
     );
 
-    let (status, wbs) = call(
-        &app,
-        "GET",
-        &format!("/api/v1/projects/{project}/wbs"),
-        &token,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "body: {wbs}");
+    let wbs = project_wbs(&state, admin_caller(), &project)
+        .await
+        .expect("wbs reads");
     assert_eq!(wbs["total"], 2, "根 + 一片: {wbs}");
     let roots = wbs["roots"].as_array().expect("roots");
     assert_eq!(roots.len(), 1, "只有根是顶层: {wbs}");
@@ -321,14 +348,9 @@ async fn project_contract_a_cross_project_parent_is_refused() {
     );
 
     // 被拒之后什么都没落下：甲里仍然只有根那一行.
-    let (_, wbs) = call(
-        &app,
-        "GET",
-        &format!("/api/v1/projects/{a}/wbs"),
-        &token,
-        None,
-    )
-    .await;
+    let wbs = project_wbs(&state, admin_caller(), &a)
+        .await
+        .expect("wbs reads");
     assert_eq!(
         wbs["total"], 1,
         "拒绝必须是拒绝，不是「报错但写进去了」: {wbs}"
@@ -364,17 +386,11 @@ async fn project_contract_reading_an_unknown_project_is_not_found() {
     let app = app(&state);
     let token = router_state::admin_bearer(&state, "project-contract").await;
 
-    let (status, body) = call(
-        &app,
-        "GET",
-        "/api/v1/projects/no-such-project/wbs",
-        &token,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "wbs: {body}");
-    assert_eq!(body["error"], "NotFound", "wbs: {body}");
-    assert_eq!(body["code"], "not_found", "wbs: {body}");
+    let error = project_wbs(&state, admin_caller(), "no-such-project")
+        .await
+        .expect_err("unknown project");
+    assert_eq!(error.error, "NotFound", "wbs: {}", error.message);
+    assert_eq!(error.code, "not_found", "wbs: {}", error.message);
 
     let caller = cog_gateway::fact_ops::Caller {
         user_id: "",
@@ -428,8 +444,13 @@ async fn project_contract_workspace_isolation() {
 
     let tenant = router_state::admin_bearer_scoped_to(&state, "tenant-alpha", &["alpha"]).await;
 
-    let (status, listing) = call(&app, "GET", "/api/v1/projects", &tenant, None).await;
-    assert_eq!(status, StatusCode::OK, "body: {listing}");
+    let owned = vec!["alpha".to_string()];
+    let tenant_caller = cog_gateway::fact_ops::Caller {
+        user_id: "tenant-alpha",
+        workspaces: &owned,
+        admin: false,
+    };
+    let listing = project_listing(&state, tenant_caller).await;
     let seen: Vec<String> = listing["projects"]
         .as_array()
         .expect("projects is a list")
@@ -442,7 +463,7 @@ async fn project_contract_workspace_isolation() {
         "别人的项目不许出现在列表里: {listing}"
     );
 
-    let (_, operator_view) = call(&app, "GET", "/api/v1/projects", &operator, None).await;
+    let operator_view = project_listing(&state, admin_caller()).await;
     let all: Vec<&str> = operator_view["projects"]
         .as_array()
         .expect("projects is a list")
@@ -454,33 +475,15 @@ async fn project_contract_workspace_isolation() {
         "平台运营方仍然看得到全部——fail-closed 关的是租户，不是平台: {operator_view}"
     );
 
-    let (status, body) = call(
-        &app,
-        "GET",
-        &format!("/api/v1/projects/{beta}/wbs"),
-        &tenant,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "beta wbs: {body}");
-    assert_eq!(body["code"], "not_found", "beta wbs: {body}");
-
-    let (status, body) = call(
-        &app,
-        "GET",
-        &format!("/api/v1/projects/{alpha}/wbs"),
-        &tenant,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "alpha wbs: {body}");
-
-    let owned = vec!["alpha".to_string()];
-    let caller = cog_gateway::fact_ops::Caller {
-        user_id: "tenant-alpha",
-        workspaces: &owned,
-        admin: false,
-    };
+    let error = project_wbs(&state, tenant_caller, &beta)
+        .await
+        .expect_err("beta wbs");
+    assert_eq!(error.code, "not_found", "beta wbs: {}", error.message);
+    assert!(
+        project_wbs(&state, tenant_caller, &alpha).await.is_ok(),
+        "alpha wbs reads"
+    );
+    let caller = tenant_caller;
     let error = cog_gateway::projects::read_project_board(&state, caller, &beta)
         .await
         .expect_err("board beta");

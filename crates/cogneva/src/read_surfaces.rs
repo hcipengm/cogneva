@@ -341,11 +341,6 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "state.orchestrator.as_ref(",
     },
     ReadSurface {
-        function: "list_projects_handler",
-        path: "crates/cog-gateway/src/projects.rs",
-        delegates: "visible_tasks(",
-    },
-    ReadSurface {
         function: "read_project_audit_for_caller",
         path: "crates/cog-gateway/src/projects.rs",
         delegates: "visible_tasks_for_caller(",
@@ -362,6 +357,11 @@ pub const READ_SURFACES: &[ReadSurface] = &[
     },
     ReadSurface {
         function: "read_project_gantt",
+        path: "crates/cog-gateway/src/projects.rs",
+        delegates: "visible_tasks_for_caller(",
+    },
+    ReadSurface {
+        function: "read_project_wbs",
         path: "crates/cog-gateway/src/projects.rs",
         delegates: "visible_tasks_for_caller(",
     },

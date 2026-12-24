@@ -611,25 +611,11 @@ fn memory_judged_routes() -> Router<Arc<GatewayState>> {
 /// 计数才知道该记在谁头上。
 fn project_read_routes() -> Router<Arc<GatewayState>> {
     Router::new()
-        .route("/api/v1/projects", get(projects::list_projects_handler))
-        // 范围树。与列表分开：列表答「有哪些项目」，这一条答「这个项目里谁挂在
-        // 谁下面」——两者的形状不同，塞进一个响应里会让不想要树的人也得付树的
-        // 代价。
-        .route(
-            "/api/v1/projects/{id}/wbs",
-            get(projects::project_wbs_handler),
-        )
         // 导出：四个读面各一份 CSV，列与页面同源。挂在这一组里，因为它读的
         // 是同一份图，也一样贵。
         .route(
             "/api/v1/projects/{id}/export.csv",
             get(projects::export_csv_handler),
-        )
-        // 改动时间线：这一面唯一一条「把写到的东西读回来」的路。写审计而没人
-        // 读，与没写审计在效果上一样——都是「改过但查不到」。
-        .route(
-            "/api/v1/projects/{id}/audit",
-            get(projects::project_audit_handler),
         )
         .layer(from_fn(project_rate_limit::guard))
 }
