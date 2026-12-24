@@ -1470,7 +1470,12 @@ impl RalphLoop {
             }
             let feedback = pge_result.final_evaluation.feedback.clone();
             if completion_review_is_a_work_verdict(&pge_result) {
-                self.record_completion_review(&pge_result, passed).await;
+                self.record_completion_review_with(
+                    &pge_result,
+                    passed,
+                    pipeline.surface_adapters(),
+                )
+                .await;
             }
 
             let analysis = if passed {
@@ -1623,6 +1628,20 @@ impl RalphLoop {
     }
 
     async fn record_completion_review(&self, result: &PgePipelineResult, passed: bool) {
+        self.record_completion_review_with(
+            result,
+            passed,
+            &cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+        )
+        .await;
+    }
+
+    async fn record_completion_review_with(
+        &self,
+        result: &PgePipelineResult,
+        passed: bool,
+        registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+    ) {
         let (Some(task_id), Some(backend)) = (self.task_id.as_deref(), self.state_backend.as_ref())
         else {
             return;
@@ -1733,13 +1752,11 @@ impl RalphLoop {
             root: None,
             task_input: &task.input,
         };
-        let registry =
-            cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
         let fingerprint = if surfaces.is_empty() {
             None
         } else {
             match cog_core::contract::observable_surface::observation_fingerprint(
-                &surfaces, &world, &registry,
+                &surfaces, &world, registry,
             ) {
                 Ok(fingerprint) => fingerprint,
                 Err(reason) => {
@@ -4612,6 +4629,97 @@ mod tests {
             terminal_sha256("the world holds the change")
         );
         assert_eq!(actor, "ralph:task-completion");
+    }
+
+    #[tokio::test]
+    async fn completion_review_uses_the_pipeline_surface_registry() {
+        use cog_core::contract::observable_surface::{
+            ObservableSurface, SurfaceAdapter, SurfaceAdapterRegistry, SurfaceObservation,
+            SurfaceWorld,
+        };
+        #[derive(Debug)]
+        struct CustomAdapter;
+        impl SurfaceAdapter for CustomAdapter {
+            fn name(&self) -> &str {
+                "custom"
+            }
+            fn observe(
+                &self,
+                _surface: &ObservableSurface,
+                _world: &SurfaceWorld<'_>,
+            ) -> Result<SurfaceObservation, String> {
+                Ok(SurfaceObservation {
+                    canonical: "after".into(),
+                    fingerprint: "fp".into(),
+                    changed: true,
+                    changed_in_scope: true,
+                    detail: None,
+                })
+            }
+        }
+        let backend = Arc::new(BoardMockBackend::new());
+        let mut task = Task::new(
+            "task-custom-surface",
+            TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({
+                "goal": "finish the work",
+                "observable_surfaces": [{
+                    "kind": "object",
+                    "selector": "key",
+                    "adapter": "custom"
+                }]
+            }),
+        );
+        task.terminal = "the object holds key".into();
+        backend.task.lock().unwrap().replace(task);
+        let loop_ = RalphLoop::new()
+            .with_task("task-custom-surface")
+            .with_history_store("task-custom-surface".into(), backend.clone());
+        let result = PgePipelineResult {
+            attempts: 1,
+            passed: true,
+            final_plan: PlannerOutput {
+                summary: "plan".into(),
+                plan: serde_json::json!({}),
+                sub_tasks: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                targets: Vec::new(),
+                items: Vec::new(),
+                definition: None,
+                design_doc_draft: None,
+            },
+            final_generation: crate::squad::pge::types::GeneratorOutput {
+                content: serde_json::json!("done"),
+                artifacts: Vec::new(),
+            },
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Pass,
+                feedback: "read the object".into(),
+                score: Some(100),
+                criteria: Vec::new(),
+                details: None,
+            },
+            history: Vec::new(),
+            terminal_reason: None,
+        };
+        let mut registry = SurfaceAdapterRegistry::empty();
+        registry.register(Arc::new(CustomAdapter));
+        loop_
+            .record_completion_review_with(&result, true, &registry)
+            .await;
+        let writes = backend.completions.lock().unwrap();
+        let expected =
+            cog_core::contract::observable_surface::combined_fingerprint(&[SurfaceObservation {
+                canonical: "after".into(),
+                fingerprint: "fp".into(),
+                changed: true,
+                changed_in_scope: true,
+                detail: None,
+            }]);
+        assert_eq!(
+            writes[0].4["change_fingerprint"], expected,
+            "a custom adapter registered on the pipeline must be usable by the completion fact too"
+        );
     }
 
     #[tokio::test]
