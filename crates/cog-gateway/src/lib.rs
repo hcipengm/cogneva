@@ -2532,6 +2532,20 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
         ));
     }
 
+    // 宿主回写器最近一次失败的读数：计数与距上次失败的时间。只有真的记过
+    // 失败才出序列，没记过不是「量到零次」。
+    let now = chrono::Utc::now();
+    let writeback_failures = cog_core::contract::event_doc_sync::writeback_failure_readings(
+        cog_core::contract::event_doc_sync::read_design_doc_writeback_failure().as_ref(),
+        now,
+    );
+    if !writeback_failures.is_empty() {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(&prometheus_render::render_raw_metrics(&writeback_failures));
+    }
+
     // 等待文档投影的生命周期读数：待处理提案数、最老等待时长与回写器心跳年龄。
     // 读不到提案表或心跳时不出对应序列——缺席是「量不到」，不是零。
     if let Some(reader) = state.design_doc_status.as_ref() {

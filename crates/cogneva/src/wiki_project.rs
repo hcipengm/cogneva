@@ -32,7 +32,9 @@ SUBCOMMANDS:
     record-writeback-conflict [--database-url <url>]
         Read one conflict JSON object on stdin and append its doc_sync fact.
     record-writeback-heartbeat
-        Stamp the host writeback runner heartbeat file with the current time.";
+        Stamp the host writeback runner heartbeat file with the current time.
+    record-writeback-failure
+        Read the failure reason on stdin and record one failed writeback pass.";
 
 fn resolve_database_url(flag: Option<&str>) -> SFResult<String> {
     if let Some(url) = flag.map(str::trim).filter(|s| !s.is_empty()) {
@@ -254,6 +256,42 @@ fn decode_pending_content(doc_path: &str, bytes: &[u8]) -> Result<String, String
         .map_err(|e| format!("{doc_path}: proposed design document is not UTF-8: {e}"))
 }
 
+fn record_writeback_failure_at(
+    path: &str,
+    reason: &str,
+) -> Result<cog_core::contract::event_doc_sync::DesignDocWritebackFailure, Box<dyn std::error::Error>>
+{
+    let reason = reason.trim();
+    let reason = if reason.is_empty() {
+        "writeback runner failed without a reason"
+    } else {
+        reason
+    };
+    let mut failure: cog_core::contract::event_doc_sync::DesignDocWritebackFailure =
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+    failure.count = failure.count.saturating_add(1);
+    failure.at = chrono::Utc::now().to_rfc3339();
+    failure.reason = reason.to_string();
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = format!("{path}.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&failure)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(failure)
+}
+
+async fn record_writeback_failure() -> Result<(), Box<dyn std::error::Error>> {
+    let mut reason = String::new();
+    std::io::stdin().read_to_string(&mut reason)?;
+    let path = cog_core::contract::event_doc_sync::design_doc_writeback_failure_path();
+    record_writeback_failure_at(&path, &reason)?;
+    Ok(())
+}
+
 async fn pending_writebacks(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let pool = sqlx::PgPool::connect(database_url).await?;
     let state = cog_storage::doc_sync_state(&pool).await?;
@@ -423,6 +461,7 @@ async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             | "pending-writebacks"
             | "record-writeback-conflict"
             | "record-writeback-heartbeat"
+            | "record-writeback-failure"
     ) {
         let mut database_url: Option<String> = None;
         let mut i = 1;
@@ -443,6 +482,7 @@ async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "pending-writebacks" => pending_writebacks(&url).await,
             "record-writeback-conflict" => record_writeback_conflict(&url).await,
             "record-writeback-heartbeat" => record_writeback_heartbeat().await,
+            "record-writeback-failure" => record_writeback_failure().await,
             _ => unreachable!(),
         };
     }
@@ -460,6 +500,23 @@ pub async fn run_from_args() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::decode_pending_content;
+
+    #[test]
+    fn writeback_failures_increment_and_keep_the_last_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("writeback.failure");
+        let path = path.to_str().unwrap();
+        let first = super::record_writeback_failure_at(path, "kubectl exec failed").unwrap();
+        assert_eq!(first.count, 1);
+        assert_eq!(first.reason, "kubectl exec failed");
+        assert!(chrono::DateTime::parse_from_rfc3339(&first.at).is_ok());
+        let second = super::record_writeback_failure_at(path, "   ").unwrap();
+        assert_eq!(second.count, 2);
+        assert_eq!(second.reason, "writeback runner failed without a reason");
+        let stored: cog_core::contract::event_doc_sync::DesignDocWritebackFailure =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(stored.count, 2);
+    }
 
     #[test]
     fn a_pending_design_document_is_utf8_and_a_sealed_principle_is_unwrapped() {
