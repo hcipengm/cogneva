@@ -817,22 +817,22 @@ fn intent_triage(batch: &[cog_core::IntentRow]) -> (String, serde_json::Value) {
     let mut quoted = String::new();
     for intent in batch {
         quoted.push_str(&format!(
-            "\n- {} at {} said: {}",
+            "\n- [{}] {} at {} said: {}",
+            intent.source,
             intent.said_by,
             intent.at.to_rfc3339(),
             intent.text
         ));
     }
     let goal = format!(
-        "Take up {} message(s) said in the WebUI conversation\n\nThe owner typed \
-         the messages quoted below in the conversation. For each one, decide \
-         whether it asks for work — a change, a fix, something to be made or \
-         checked — or is a question or remark the conversation already answered: \
+        "Take up {} arrived message(s)\n\nThe messages quoted below arrived from \
+         the sources named beside each one (for example a WebUI conversation or \
+         an A2A peer). For each one, decide whether it asks for work — a change, \
+         a fix, something to be made or checked — or is a question or remark: \
          file every message that asks for work as work and see it through, and \
-         say in the change description why each of the others asked for none. \
-         Do not drop a message for being short, and do not restate one as a \
-         different task: the quoted text is the requirement exactly as it was \
-         stated.{}",
+         say why each of the others asked for none. Do not drop a message for \
+         being short, and do not restate one as a different task: the quoted \
+         text is the requirement exactly as it was stated.{}",
         batch.len(),
         quoted
     );
@@ -5111,6 +5111,18 @@ mod tests {
         let (goal, detail) = intent_triage(&batch);
         assert!(goal.contains("员工和角色要解绑"));
         assert!(goal.contains("今天几号"));
+        assert!(
+            goal.contains("[chat] owner"),
+            "the quoted line names the source and speaker: {goal}"
+        );
+        let mut a2a = chat_row("a2a:s1:cc", "帮我看一下外部请求");
+        a2a.source = "a2a".into();
+        a2a.said_by = "peer-agent".into();
+        let (mixed_goal, _) = intent_triage(&[a2a]);
+        assert!(
+            mixed_goal.contains("[a2a] peer-agent"),
+            "an asynchronous source entering the same batch keeps its origin: {mixed_goal}"
+        );
         assert_eq!(
             detail.get("kind").and_then(|v| v.as_str()),
             Some(cog_core::CHAT_INTENT_TASK_KIND)

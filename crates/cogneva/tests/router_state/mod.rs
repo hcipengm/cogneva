@@ -258,6 +258,71 @@ impl cog_core::LlmUsageLedger for UnaskedLedger {
 
 /// The gateway state the router is built over: every component either absent or
 /// a stand-in, and none of them touched by a request that only has to be routed.
+/// 一份只活在测试进程里的意图事件流：记下每条到达并回答幂等键。
+///
+/// A2A、任务门与对话入口都经统一写口落 `intent_received`；测试要读回「哪条到达
+/// 落下来了、同一条 `messageId` 是否落在同一行」，就在这一份上读。
+#[derive(Default)]
+pub struct MemoryEvents {
+    rows: std::sync::Mutex<Vec<cog_core::FactEvent>>,
+    idempotency: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+}
+
+impl MemoryEvents {
+    pub fn rows(&self) -> Vec<cog_core::FactEvent> {
+        self.rows.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl cog_core::EventStore for MemoryEvents {
+    fn writer(&self) -> &str {
+        "test"
+    }
+    fn next_event_id(&self) -> String {
+        let n = self.rows.lock().unwrap_or_else(|e| e.into_inner()).len();
+        format!("01TEST{:020}", n)
+    }
+    async fn append(&self, event: cog_core::FactEvent) -> SFResult<()> {
+        let key = event.payload.idempotency_key();
+        let id = event
+            .event_id
+            .clone()
+            .unwrap_or_else(|| self.next_event_id());
+        if !key.is_empty() {
+            self.idempotency
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(key)
+                .or_insert(id);
+        }
+        self.rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(event);
+        Ok(())
+    }
+    async fn event_id_for_idempotency(&self, key: &str) -> SFResult<Option<String>> {
+        Ok(self
+            .idempotency
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned())
+    }
+}
+
+/// 同一份 stateless 状态，另接一条测试内存事件流；返回状态与流供断言。
+pub fn with_intent_events() -> (Arc<GatewayState>, Arc<MemoryEvents>) {
+    let events = Arc::new(MemoryEvents::default());
+    let mut state = match Arc::try_unwrap(stateless()) {
+        Ok(state) => state,
+        Err(_) => panic!("the fixture just built it, so this is the only handle"),
+    };
+    state.intent_events = Some(events.clone());
+    (Arc::new(state), events)
+}
+
 pub fn stateless() -> Arc<GatewayState> {
     stateless_with_datasets(None)
 }

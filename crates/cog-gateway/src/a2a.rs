@@ -1,26 +1,14 @@
 //! principle: feedback_a_field_named_error_is_not_a_failure_until_the_row_says_it_is_terminal
 //! principle: feedback_an_acceptance_is_a_promise_the_id_it_hands_out_must_read_back
-//! A2A 服务端：`message/stream` —— 一条 message 进来，任务状态作为 SSE 流出去。
+//! A2A 服务端入口与任务面。
 //!
-//! 这张名片一直在对外的 Agent Card 上宣称 `streaming: true` 与
-//! `state_transition_history: true`，而这两个承诺指名的那个端点从来不存在：
-//! 名片是网关唯一一条 A2A 路由，`message/stream` 一次都没被服务过。一个挂着
-//! 「能流式」的旗、旗后什么都没有的名片，是平台对外的**假承诺**——对端按旗子
-//! 去开流，只会撞上 404。
+//! 每条 message 先经统一入口写成 `intent_received`（原话不改写，`messageId` 作为
+//! 幂等键），入口不判断它是 talk 还是 task，也不直接建根任务。语义分诊决定 task
+//! 之后建出的任务才出现在任务面里；任务状态、产物与历史都从同一个任务图读，不在
+//! A2A 侧另造一套任务状态。
 //!
-//! 修法是把旗子兑现，不是把旗子摘掉：摘掉等于宣告 cogneva 不能作为流式的 A2A
-//! 对端参与协作，那是把能力削掉来对齐文档。所以这里补的是旗子指名的那个方法。
-//!
-//! 状态从哪来：cogneva 里一次被委派的工作就是**一个 goal**，而 `message/stream`
-//! 的一条 message 落成的正是 `POST /api/v1/tasks` 会建的那一行（同一个
-//! `Task::goal_row` 构造、同一个 id）。于是流上报的状态与 HTTP 面读到的状态是
-//! 同一行，不存在第二套「A2A 视图里的任务」——一个平台里两套任务状态，迟早各自
-//! 漂。goal 分解出来的那张 DAG 是实现细节，不属于 A2A 任务。
-//!
-//! 状态只是这条流的一半。对端在另一个进程里，读不到本平台的任务表：流若只报
-//! 「完成」，它能知道的只有跑完了，不知道做成了什么。所以终态那一帧同时带上这一行
-//! 的 `result` 与 `error`，各占一件产物——合成一件之后，「跑完了但没有产出」与
-//! 「没跑完」在客户端读成同一个形状。
+//! `message/send` 与 `message/stream` 在到达落下后回一条 Message 回执并收口，任务
+//! 由分诊产生，再用 `tasks/get`、`tasks/resubscribe` 或 `ListTasks` 随访。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -237,7 +225,7 @@ fn card_v03(base: &str) -> Value {
     json!({
         "protocolVersion": "0.3",
         "name": "cogneva",
-        "description": "Cogneva autonomous multi-agent collaboration platform. Every message becomes a goal that is decomposed into work; a goal may be a question, and it is still filed as work — this endpoint has no separate conversation channel.",
+        "description": "Cogneva autonomous multi-agent collaboration platform. Every message is recorded as an arrival and triaged as talk or task; only a task creates a goal decomposed into work. A question may stay talk instead of becoming work.",
         "url": format!("{base}{A2A_RPC}"),
         "version": env!("CARGO_PKG_VERSION"),
         "capabilities": capabilities_wire(),
@@ -258,7 +246,7 @@ fn card_v10(base: &str) -> Value {
     let endpoint = format!("{base}{A2A_RPC}");
     json!({
         "name": "cogneva",
-        "description": "Cogneva autonomous multi-agent collaboration platform. Every message becomes a goal that is decomposed into work; a goal may be a question, and it is still filed as work — this endpoint has no separate conversation channel.",
+        "description": "Cogneva autonomous multi-agent collaboration platform. Every message is recorded as an arrival and triaged as talk or task; only a task creates a goal decomposed into work. A question may stay talk instead of becoming work.",
         "supportedInterfaces": [
             {"url": endpoint, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
             {"url": endpoint, "protocolBinding": "JSONRPC", "protocolVersion": "0.3"},
@@ -441,44 +429,6 @@ impl GoalReader for Arc<dyn OrchestratorControl> {
     }
 }
 
-/// 两个受理入口要的那一个口：把这一行递进去，再把它读回来。
-///
-/// 与 [`GoalReader`] 分开一层，是为了让「受理」这件事本身有一个能测的接线。
-/// 判据 [`accepted`] 只判回执；处理函数用没用它、读回来的那一行是不是库里
-/// 那一行，都在这一层才看得见——而直接对 `OrchestratorControl` 写测试要么桩
-/// 五十个方法，要么什么也没钉住。
-#[async_trait::async_trait]
-pub trait GoalSink: GoalReader {
-    async fn submit(&self, goal: &str, row: Task) -> cog_core::SFResult<Vec<String>>;
-}
-
-#[async_trait::async_trait]
-impl GoalSink for Arc<dyn OrchestratorControl> {
-    async fn submit(&self, goal: &str, row: Task) -> cog_core::SFResult<Vec<String>> {
-        cog_core::submit_to_graph(self.as_ref(), goal, vec![row]).await
-    }
-}
-
-/// 受理一条 goal：递进去、只认图回执、再把库里那一行读回来。
-///
-/// 三步是一件事的三个必要条件，所以收在一个函数里而不是留给每条入口各写一遍：
-/// 递进去不算收下（批量写入会跳过已在册的行，返回的是它收下的那些），收下不算
-/// 读得回来（读的是库里的当前行，不是递进去的那一份副本）。
-async fn accept_goal(sink: &dyn GoalSink, goal: &str, row: Task) -> Result<Task, String> {
-    let goal_id = row.id.clone();
-    let submitted = sink.submit(goal, row).await;
-    accepted(&goal_id, submitted)?;
-    match sink.goal(&goal_id).await {
-        Ok(Some(task)) => Ok(task),
-        Ok(None) => Err(format!(
-            "the goal '{goal_id}' was submitted but cannot be read back"
-        )),
-        Err(e) => Err(format!(
-            "the goal '{goal_id}' was submitted but the graph could not answer: {e}"
-        )),
-    }
-}
-
 // ─── 状态映射 ─────────────────────────────────────────────────────────────
 
 /// cogneva 调度器那一套状态 → A2A 线上那一套。
@@ -519,8 +469,8 @@ struct StreamRequest {
     rpc_id: Value,
     /// 拿 message 的文本 part 拼成的 goal。
     goal: String,
-    /// 对端给这条消息的 id（两版都叫 `messageId`）。它决定重发能不能落到同一行
-    /// 上：见 [`goal_id_for`]。
+    /// 对端给这条消息的 id（两版都叫 `messageId`）。它成为到达的幂等键，
+    /// 决定重发能不能落到同一行上。
     message_id: Option<String>,
 }
 
@@ -581,31 +531,6 @@ fn parse_message_stream(body: &Value) -> Result<StreamRequest, String> {
         goal,
         message_id,
     })
-}
-
-/// 这一条消息该落到哪一行上。
-///
-/// 对端重发是通信面上的常态，不是例外：它自己的超时比我们的分解短、连接在
-/// 半路断了、代理重试了一次——这些都会把同一条 message 再发一遍。每次新开一
-/// 条 goal 意味着同一件事被分解、执行、计费两遍，两份结果还各自回流，对端最终
-/// 拿到哪一份取决于它问的是哪个 id。
-///
-/// 所以 id 由 message 自己的 `messageId` 现算，而不是每次现抽一个：同一个
-/// `messageId` 派生出同一个 id，于是「这一行已经在库里」就是重发的全部证据——
-/// 读得到就返回它，读不到才受理。不查表、不新增存储，重启之后依然成立，因为
-/// 映射不是被记住的，是被算出来的。
-///
-/// 没有 `messageId` 的请求仍然是每次新抽一个：没有幂等键就没有幂等的依据，
-/// 替它编一个（比如按文本哈希）会把两个不同对端说的同一句话并成一个任务。
-fn goal_id_for(message_id: Option<&str>) -> String {
-    match message_id.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(id) => {
-            let digest = Sha256::digest(id.as_bytes());
-            let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
-            format!("message-{hex}")
-        }
-        None => uuid::Uuid::new_v4().to_string(),
-    }
 }
 
 // ─── SSE 帧 ───────────────────────────────────────────────────────────────
@@ -1086,9 +1011,8 @@ fn goal_stream(state: StreamState) -> impl Stream<Item = Result<Bytes, std::io::
 
 /// `POST /api/v1/protocol/a2a/message/stream`
 ///
-/// 立即回 `200` + `text/event-stream`，不等任务跑完：流本身就是「慢」的表达方式，
-/// 一个先把活儿干完再开流的实现，等于把长任务又塞回一次请求-响应里，客户端该读
-/// 到的中间态全丢了。
+/// 落一条到达后回 `200` + `text/event-stream`，流里一帧到达回执；在语义分诊判成
+/// task 之前没有任务可追。
 pub async fn message_stream_handler(
     State(state): State<Arc<GatewayState>>,
     headers: HeaderMap,
@@ -1130,130 +1054,66 @@ async fn message_stream_for(
                 .into_response();
         }
     };
-
-    // goal id 由这里生成并回给客户端，而不是等编排器分配：客户端要拿它去订阅、
-    // 去查，而这个 id 只有在第一帧之前就定下来，才可能出现在第一帧里。
-    let goal_id = goal_id_for(request.message_id.as_deref());
-
-    // 与 HTTP 面同一个受理路径（同一行构造、同一次 spawn）：两条路各自写一遍
-    // 提交逻辑，就会出现「经 A2A 提的 goal 少了某个字段」这类只在一条路上
-    // 存在的缺陷。重发的判据也与 `message/send` 同一个：这一行已经在，就订阅
-    // 它，不再分解一次。
-    let already = if request.message_id.is_some() {
-        // 这条消息是不是已经受理过，只能由图来答；图读不出来时既不当作「没受理过」
-        // 再去提交一份，也不当作「受理过」去订阅——两句话都是关于那一行的断言（CC20）。
-        match GoalReader::goal(&state.orchestrator, &goal_id).await {
-            Ok(row) => row,
-            Err(e) => {
-                tracing::error!(goal_id = %goal_id, error = %e,
-                    "a2a message/stream cannot tell whether this message was already accepted");
-                let frame = sse_frame(&json!({
-                    "jsonrpc": "2.0",
-                    "id": request.rpc_id,
-                    "error": {
-                        "code": -32603,
-                        "message": format!("the graph could not be read: {e}"),
-                    },
-                }));
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "text/event-stream")
-                    .header(header::CACHE_CONTROL, "no-cache")
-                    .header("x-accel-buffering", "no")
-                    .body(Body::from(frame))
-                    .unwrap_or_else(|_| {
-                        (StatusCode::OK, "the graph could not be read").into_response()
-                    });
-            }
-        }
-    } else {
-        None
+    let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
+    let arrival = record_a2a_arrival(
+        state.as_ref(),
+        &request.goal,
+        request.message_id.as_deref(),
+        caller_claims,
+    )
+    .await;
+    let Some(arrival) = arrival else {
+        let frame = sse_frame(&json!({
+            "jsonrpc": "2.0",
+            "id": request.rpc_id,
+            "error": {
+                "code": -32603,
+                "message": "the message could not be recorded as an arrival; triage cannot begin",
+            },
+        }));
+        return single_frame_stream(frame);
     };
-    if already.is_some() {
-        tracing::info!(goal_id = %goal_id, "a2a message/stream repeated a message already accepted");
-    } else {
-        let mut goal_row = Task::goal_row(goal_id.clone(), &request.goal);
-        goal_row.workspace_id = None;
-        goal_row.input["origin"] = a2a_origin(
-            caller.as_ref().map(|Extension(claims)| claims),
-            request.message_id.as_deref(),
-        );
-        let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
-        let arrival = record_a2a_arrival(state.as_ref(), &request.goal, caller_claims).await;
-        let triage_actor = caller_claims
-            .map(|claims| claims.sub.as_str())
-            .filter(|sub| !sub.is_empty())
-            .unwrap_or("a2a");
-        let delivers = goal_row.deliverable().as_str();
-        let mut prepared = cog_core::prepare_triage_with_delivers(
-            state.intent_events.as_ref(),
-            arrival.as_deref(),
-            &goal_id,
-            triage_actor,
-            "explicit a2a task submission",
-            delivers,
-        );
-        if let Some((triage_id, _)) = prepared.as_ref() {
-            goal_row.input["intent_id"] = json!(triage_id);
-        } else if let Some(id) = &arrival {
-            goal_row.input["intent_id"] = json!(id);
-        }
-        // 提交在开流之前等它落地，理由与 `message/send` 是同一个：这一行要读不回来，
-        // 流能给出的只有「这一行从没出现过」——而那与「提交被拒」是两件事，对端要等
-        // 满一个截止时间才能听到前者。拒了就当场报一帧，理由照实说。
-        let accepted = match accept_goal(&state.orchestrator, &request.goal, goal_row).await {
-            Ok(_row) => {
-                cog_core::commit_prepared_triage(
-                    state.intent_events.as_ref(),
-                    prepared.take().map(|(_, event)| event),
-                )
-                .await;
-                Ok(())
-            }
-            Err(reason) => Err(reason),
-        };
-        if let Err(reason) = accepted {
-            // 同一个 `messageId` 的两份请求可以同时到：先到的插了行，后到的在批量
-            // 注入里被跳过。库里有这一行就照样订阅，不把一次已受理读成拒收。
-            // 读失败在这里按「没看到那一行」算：这一支本来要答的就是「没受理」，
-            // 读不出来只是让这个答案少了那一半的旁证，不会据此多提交一份。
-            let raced = request.message_id.is_some()
-                && matches!(
-                    GoalReader::goal(&state.orchestrator, &goal_id).await,
-                    Ok(Some(_))
-                );
-            if !raced {
-                tracing::error!(goal_id = %goal_id, reason = %reason, "a2a message/stream was not accepted");
-                let frame = sse_frame(&json!({
-                    "jsonrpc": "2.0",
-                    "id": request.rpc_id,
-                    "error": {"code": -32603, "message": reason},
-                }));
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "text/event-stream")
-                    .header(header::CACHE_CONTROL, "no-cache")
-                    .header("x-accel-buffering", "no")
-                    .body(Body::from(frame))
-                    .unwrap_or_else(|_| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({"error": "stream_unavailable"})),
-                        )
-                            .into_response()
-                    });
-            }
-            cog_core::commit_prepared_triage(
-                state.intent_events.as_ref(),
-                prepared.take().map(|(_, event)| event),
-            )
-            .await;
-            tracing::info!(goal_id = %goal_id, "a2a message/stream lost the race to the same message and subscribes to the row it found");
-        }
-        tracing::info!(goal_id = %goal_id, "a2a message/stream goal accepted");
-    }
+    tracing::info!(arrival = %arrival, "a2a message/stream recorded an arrival for triage");
+    single_frame_stream(sse_frame(&arrival_frame(
+        &request.rpc_id,
+        version,
+        &arrival,
+    )))
+}
 
-    goal_stream_response(&state, goal_id, request.rpc_id, version)
+/// 一条 SSE 帧组成的流：到达一经落下就没有任务可追，流在回执之后收口。
+fn single_frame_stream(frame: Bytes) -> Response {
+    let stream = futures::stream::once(async move { Ok::<Bytes, std::io::Error>(frame) });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "stream_unavailable"})),
+            )
+                .into_response()
+        })
+}
+
+/// 到达回执的 JSON-RPC 结果：0.3 直接是一条 Message，1.0 包在 `message` 成员里。
+fn arrival_frame(rpc_id: &Value, version: A2aVersion, arrival: &str) -> Value {
+    let message = TaskMessage {
+        message_id: arrival.to_string(),
+        role: "agent".into(),
+        parts: vec![MessagePart::Text {
+            text: "Received. The message is recorded as an arrival and will be triaged as talk or task."
+                .into(),
+        }],
+    };
+    let result = match version {
+        A2aVersion::V03 => message.to_wire(version),
+        A2aVersion::V10 => json!({"message": message.to_wire(version)}),
+    };
+    jsonrpc_result(rpc_id, result)
 }
 
 /// 按版本把一行任务跟到底的 SSE 响应。
@@ -1407,20 +1267,6 @@ pub async fn rpc_handler(
     }
 }
 
-/// 1.0 的 `SendMessage` 回 `SendMessageResponse`，它是 `{task}|{message}` 的
-/// oneof：ProtoJSON 把 oneof 渲染成「成员名 → 值」。0.3 的 `message/send` 直接
-/// 回 Task 本身。这层包装只差一个键，但少了它，1.0 的客户端解出来的是一份没有
-/// `task` 字段的响应——和「服务端回了个它不认识的类型」同形。
-///
-/// 只有这一条方法有这个包装：1.0 的 `GetTask`/`CancelTask` 直接回 `Task`。
-fn send_message_result(version: A2aVersion, task: &A2aTask) -> Value {
-    let body = task.to_wire(version);
-    match version {
-        A2aVersion::V03 => body,
-        A2aVersion::V10 => json!({"task": body}),
-    }
-}
-
 /// `tasks/get` 与 `tasks/cancel` 共用的 id 取法。
 fn rpc_task_id(body: &Value) -> Option<&str> {
     let params = body.get("params")?;
@@ -1430,22 +1276,6 @@ fn rpc_task_id(body: &Value) -> Option<&str> {
         .get("id")
         .or_else(|| params.get("taskId"))
         .and_then(Value::as_str)
-}
-
-/// 受理的判据：图把它收下了，而且收下的就是这张 id。
-///
-/// `submit_goal_auto` 返回的是**图真正收下的 id**，不是递进去的那些：批量插入会
-/// 跳过已经在册的行，于是「递进去了」与「被收下了」是两件事。拿递进去的那份当
-/// 回执，对端会拿到一个它以后读不回来的 id——而「没有这个任务」与「你抄错了 id」
-/// 在它那里逐字同形。
-fn accepted(goal_id: &str, submitted: cog_core::SFResult<Vec<String>>) -> Result<(), String> {
-    match submitted {
-        Ok(ids) if ids.iter().any(|id| id == goal_id) => Ok(()),
-        Ok(ids) => Err(format!(
-            "the goal was not taken: the graph returned {ids:?}, not '{goal_id}'"
-        )),
-        Err(e) => Err(format!("the goal could not be submitted: {e}")),
-    }
 }
 
 /// `message/send`：受理一条 message，回**从库里读回来的**那一行。
@@ -1480,62 +1310,31 @@ fn accepted(goal_id: &str, submitted: cog_core::SFResult<Vec<String>>) -> Result
 /// `Authorization`——两处各验一次，第二次的结果没人保证与第一次相同。
 /// `addressed_to` 今天在 A2A 请求里没有显式目标（名片就是平台），写空串并在
 /// 字段说明里讲清；不拿 `messageId` 冒充「说给谁」。
-/// A2A 到达后：先记意图到达，再在任务受理后记接手事实（到达→任务）。任务门的
-/// 同一条谱系：`task.defined` 读 `input.intent_id` 追到 `intent_received`，而
-/// `intent_triaged` 说明这条到达被判成了 task。
+/// A2A 到达：只落一条意图到达，不判断是否成任务，也不直接建根任务。
+///
+/// 同一 `messageId` 的重投由到达的幂等键归并到同一行；原话不改写。talk/task
+/// 的判定留给唯一的语义分诊，判定为 task 时才由那一步建任务。
+fn a2a_intent_row(
+    text: &str,
+    message_id: Option<&str>,
+    caller: Option<&Claims>,
+) -> cog_core::IntentRow {
+    let said_by = caller.map(|claims| claims.sub.clone()).unwrap_or_default();
+    let mut intent = cog_core::IntentRow::new("a2a", said_by, "", text, None);
+    if let Some(id) = message_id.map(str::trim).filter(|id| !id.is_empty()) {
+        intent.idempotency_key = Some(format!("a2a:{id}"));
+    }
+    intent
+}
+
 async fn record_a2a_arrival(
     state: &GatewayState,
     text: &str,
+    message_id: Option<&str>,
     caller: Option<&Claims>,
 ) -> Option<String> {
-    let said_by = caller.map(|claims| claims.sub.clone()).unwrap_or_default();
-    let intent = cog_core::IntentRow::new("a2a", said_by, "", text, None);
+    let intent = a2a_intent_row(text, message_id, caller);
     crate::intent::record(state.intent_events.as_ref(), intent, None).await
-}
-
-#[cfg(test)]
-async fn record_a2a_triage(
-    events: Option<&Arc<dyn cog_core::EventStore>>,
-    arrival: Option<&String>,
-    task_id: &str,
-    actor: &str,
-) {
-    let (Some(events), Some(arrival)) = (events, arrival) else {
-        return;
-    };
-    for event in cog_core::intent_triaged_events(
-        std::slice::from_ref(arrival),
-        "task",
-        "explicit a2a task submission",
-        task_id,
-        actor,
-        chrono::Utc::now(),
-    ) {
-        if let Err(error) = events.append(event).await {
-            tracing::warn!(error = %error, task_id, "a2a triage fact did not land");
-            break;
-        }
-    }
-}
-
-pub fn a2a_origin(caller: Option<&Claims>, message_id: Option<&str>) -> serde_json::Value {
-    let (said_by, said_by_name) = match caller {
-        Some(claims) => (claims.sub.clone(), Some(claims.preferred_username.clone())),
-        // 没有令牌：这条连接没有身份。空串是「没有身份的那条连接」，不是「匿名用户」。
-        None => (String::new(), None),
-    };
-    let mut origin = json!({
-        "source": "a2a",
-        "said_by": said_by,
-        "addressed_to": "",
-    });
-    if let Some(name) = said_by_name {
-        origin["said_by_name"] = Value::String(name);
-    }
-    if let Some(id) = message_id {
-        origin["message_id"] = Value::String(id.to_string());
-    }
-    origin
 }
 
 /// 可选的风格差异，是同一份请求在两版里承诺不同的东西：0.3 的 `message/send` 回的是
@@ -1554,219 +1353,32 @@ async fn rpc_message_send(
             return (StatusCode::OK, Json(rpc_error(rpc_id, -32602, message))).into_response()
         }
     };
-
-    // 与 `POST /api/v1/tasks` 和 `message/stream` 走同一条受理路径：三条路各自
-    // 写一遍提交逻辑，就会出现「经某一条路提的 goal 少了某个字段」这种只在一条
-    // 路上存在的缺陷。
-    let goal_id = goal_id_for(request.message_id.as_deref());
-    let orchestrator = state.orchestrator.clone();
-
-    // 重发先读、后提交：提交会经过分解，那是一次要花配额的上游调用——先读一行
-    // 比再分解一次便宜得多，而这一行在，就说明这条消息已经被受理过。
-    if request.message_id.is_some() {
-        match GoalReader::goal(&orchestrator, &goal_id).await {
-            Ok(Some(existing)) => {
-                tracing::info!(goal_id = %goal_id, "a2a message/send repeated a message already accepted");
-                return send_result(rpc_id, version, &orchestrator, &goal_id, existing, body).await;
-            }
-            Ok(None) => {}
-            // 读不到就既不能答「重发」也不能再提交一份：那一行可能就在图里，
-            // 再交一次就是同一条消息的两份分解（CC20）。
-            Err(e) => {
-                tracing::error!(goal_id = %goal_id, error = %e,
-                    "a2a message/send cannot tell whether this message was already accepted");
-                return (
-                    StatusCode::OK,
-                    Json(rpc_error(
-                        rpc_id,
-                        -32603,
-                        format!("the graph could not be read: {e}"),
-                    )),
-                )
-                    .into_response();
-            }
-        }
-    }
-
-    let mut goal_row = Task::goal_row(goal_id.clone(), &request.goal);
-    goal_row.workspace_id = None;
-    goal_row.input["origin"] = a2a_origin(
-        caller.as_ref().map(|Extension(claims)| claims),
-        request.message_id.as_deref(),
-    );
     let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
-    let arrival = record_a2a_arrival(state.as_ref(), &request.goal, caller_claims).await;
-    let triage_actor = caller_claims
-        .map(|claims| claims.sub.as_str())
-        .filter(|sub| !sub.is_empty())
-        .unwrap_or("a2a");
-    let delivers = goal_row.deliverable().as_str();
-    let mut prepared = cog_core::prepare_triage_with_delivers(
-        state.intent_events.as_ref(),
-        arrival.as_deref(),
-        &goal_id,
-        triage_actor,
-        "explicit a2a task submission",
-        delivers,
-    );
-    if let Some((triage_id, _)) = prepared.as_ref() {
-        goal_row.input["intent_id"] = json!(triage_id);
-    } else if let Some(id) = &arrival {
-        goal_row.input["intent_id"] = json!(id);
-    }
-    // 回执读的是库里的那一行，不是本地构造的这一份：受理之后状态可能已经被派工
-    // 改过，对端要的是它现在是什么样。
-    let row = match accept_goal(&orchestrator, &request.goal, goal_row).await {
-        Ok(row) => {
-            cog_core::commit_prepared_triage(
-                state.intent_events.as_ref(),
-                prepared.take().map(|(_, event)| event),
-            )
-            .await;
-            row
-        }
-        // 同一个 `messageId` 的两份请求可以同时到：两份都没读到行，先到的那份
-        // 把行插进去，后到的那份在批量注入里按 id 被跳过、回执里没有这个 id。
-        // 这不等于「没受理」——库里有这一行就是受理了，回它。
-        Err(reason) => match GoalReader::goal(&orchestrator, &goal_id).await {
-            Ok(Some(existing)) if request.message_id.is_some() => {
-                cog_core::commit_prepared_triage(
-                    state.intent_events.as_ref(),
-                    prepared.take().map(|(_, event)| event),
-                )
-                .await;
-                tracing::info!(
-                    goal_id = %goal_id,
-                    "a2a message/send lost the race to the same message and answers the row it found"
-                );
-                return send_result(rpc_id, version, &orchestrator, &goal_id, existing, body).await;
-            }
-            Ok(_) => {
-                tracing::error!(goal_id = %goal_id, reason = %reason, "a2a message/send was not accepted");
-                return (StatusCode::OK, Json(rpc_error(rpc_id, -32603, reason))).into_response();
-            }
-            // 提交被拒、图又读不出来：两句一起说，否则对端会以为「只是没受理」，
-            // 而真正的原因可能是那一行其实已经在了（CC20）。
-            Err(e) => {
-                tracing::error!(goal_id = %goal_id, reason = %reason, error = %e,
-                    "a2a message/send was not accepted and the graph could not be read");
-                return (
-                    StatusCode::OK,
-                    Json(rpc_error(
-                        rpc_id,
-                        -32603,
-                        format!("{reason}; the graph could not be read either: {e}"),
-                    )),
-                )
-                    .into_response();
-            }
-        },
+    let arrival = record_a2a_arrival(
+        state.as_ref(),
+        &request.goal,
+        request.message_id.as_deref(),
+        caller_claims,
+    )
+    .await;
+    let Some(arrival) = arrival else {
+        tracing::error!(rpc_id = ?rpc_id, "a2a message/send could not record an arrival");
+        return (
+            StatusCode::OK,
+            Json(rpc_error(
+                rpc_id,
+                -32603,
+                "the message could not be recorded as an arrival; triage cannot begin",
+            )),
+        )
+            .into_response();
     };
-    tracing::info!(goal_id = %goal_id, "a2a message/send goal accepted");
-
-    send_result(rpc_id, version, &orchestrator, &goal_id, row, body).await
-}
-
-/// 把一行任务按对端要的版本与形状答回去（必要时先等到终态）。
-///
-/// 受理成功与「这条消息已经受理过、直接答」两条路要答的是同一件事，所以收在
-/// 一处：两份写法迟早会有一份忘了按版本渲染，或者忘了读 `historyLength`。
-async fn send_result(
-    rpc_id: &Value,
-    version: A2aVersion,
-    orchestrator: &Arc<dyn OrchestratorControl>,
-    goal_id: &str,
-    row: Task,
-    body: &Value,
-) -> Response {
-    let row = if blocks_until_done(body, version) {
-        match wait_until_done(orchestrator, goal_id, &row).await {
-            Ok(row) => row,
-            // 等的过程里读不出来：答「读不到」，不拿等待前那一刻的旧行当终局递回去
-            // ——那会让对端把一次读故障读成「任务还在这一步」（CC20）。
-            Err(e) => {
-                return (StatusCode::OK, Json(rpc_error(rpc_id, -32603, e))).into_response();
-            }
-        }
-    } else {
-        row
-    };
-
+    tracing::info!(arrival = %arrival, "a2a message/send recorded an arrival for triage");
     (
         StatusCode::OK,
-        Json(jsonrpc_result(
-            rpc_id,
-            send_message_result(
-                version,
-                &a2a_task_with_history(&row, requested_history(body)),
-            ),
-        )),
+        Json(arrival_frame(rpc_id, version, &arrival)),
     )
         .into_response()
-}
-
-/// 这一次 `SendMessage` 要不要阻塞到任务结束。
-///
-/// 只看 1.0：0.3 没有 `configuration.returnImmediately` 这个字段，它的
-/// `message/send` 语义就是先回受理。缺省值是 `false`（阻塞）——规范把
-/// 「不回就等」定为默认，读成「默认不等」会让对端以为拿到的是结果。
-fn blocks_until_done(body: &Value, version: A2aVersion) -> bool {
-    if version != A2aVersion::V10 {
-        return false;
-    }
-    !body
-        .get("params")
-        .and_then(|params| params.get("configuration"))
-        .and_then(|config| config.get("returnImmediately"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// 等到这一行进入终态（或被打断），等不到就回当前这一行。
-///
-/// 上限与流用同一个旋钮：两者承载的是同一类长任务，给两套上限只会让「流挂得住、
-/// 阻塞请求挂不住」这种差别出现在没有理由的地方。到点仍没结束不是错误——回一行
-/// 仍在跑的、带 id 的任务，对端可以接着 `tasks/get`；比回一个「超时」错误有用，
-/// 因为那会把「还在跑」说成「失败了」。
-async fn wait_until_done(
-    orchestrator: &Arc<dyn OrchestratorControl>,
-    goal_id: &str,
-    first: &Task,
-) -> Result<Task, String> {
-    let deadline = tokio::time::Instant::now() + max_stream();
-    let mut current = first.clone();
-    // 停止点是「终态，或被打断」：规范把 `INPUT_REQUIRED`/`AUTH_REQUIRED` 也算作
-    // 「可以回来了」。本平台今天没有产出这两档的来源，写在这里是为了让判据跟着
-    // 规范走——哪天接上问人/Auth 的流程，这一行不用回来改。
-    let stopped = |state: A2aTaskStatus| {
-        state.is_terminal()
-            || matches!(
-                state,
-                A2aTaskStatus::InputRequired | A2aTaskStatus::AuthRequired
-            )
-    };
-    while !stopped(a2a_state(current.status)) {
-        if tokio::time::Instant::now() >= deadline {
-            tracing::warn!(
-                goal_id,
-                "a blocking SendMessage hit its wait ceiling; answering with the row as it stands"
-            );
-            return Ok(current);
-        }
-        tokio::time::sleep(poll_interval()).await;
-        match orchestrator.get_task_checked(goal_id).await {
-            Ok(Some(row)) => current = row,
-            // 读到了「没有这一行」：等不到终局了，回手里的那一行。
-            Ok(None) => return Ok(current),
-            // 读不到不是「它没了」，也不是「它还在动」：交给上面的读口作答。
-            Err(e) => {
-                return Err(format!(
-                    "the task '{goal_id}' could not be read while waiting for it to end: {e}"
-                ));
-            }
-        }
-    }
-    Ok(current)
 }
 
 /// `tasks/get`：按 id 读一行，带上它已有的结果与失败原因。
@@ -2054,76 +1666,56 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn an_accepted_a2a_goal_records_a_task_triage_linked_to_its_arrival() {
-        struct Rec(std::sync::Mutex<Vec<cog_core::FactEvent>>);
-        #[async_trait::async_trait]
-        impl cog_core::EventStore for Rec {
-            fn writer(&self) -> &str {
-                "test"
-            }
-            fn next_event_id(&self) -> String {
-                format!("01A2A{:021}", self.0.lock().unwrap().len())
-            }
-            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
-                self.0.lock().unwrap().push(event);
-                Ok(())
-            }
-        }
-        let rec = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
-        let sink: Arc<dyn cog_core::EventStore> = rec.clone();
-        record_a2a_triage(Some(&sink), Some(&"01ARRIVAL".to_string()), "goal-9", "u-1").await;
-        let rows = rec.0.lock().unwrap();
-        assert_eq!(rows.len(), 1);
-        match &rows[0].payload {
-            cog_core::EventPayload::IntentTriaged(fact) => {
-                assert_eq!(fact.decision, "task");
-                assert_eq!(fact.task_id, "goal-9");
-                assert_eq!(fact.causation.as_deref(), Some("01ARRIVAL"));
-                assert_eq!(fact.actor, "u-1");
-            }
-            other => panic!("{}", other.kind()),
-        }
-    }
-
-    /// A2A 的身份形状与统一写入口同形：同一条消息重投是同一行，原文不改写。
+    /// 到达的形状与统一写入口同形：同一 `messageId` 是同一幂等键，原话不改写；
+    /// 到达本身不写 `intent_triaged`，talk/task 留给唯一语义分诊判。
     #[test]
-    fn an_a2a_message_lands_as_one_intent_row() {
-        let row = cog_core::IntentRow::new("a2a", "u-1", "", "刷新接口未区分访问令牌", None);
+    fn an_a2a_message_lands_as_one_intent_row_for_triage() {
+        let row = a2a_intent_row(
+            "刷新接口未区分访问令牌",
+            Some("msg-7"),
+            Some(&claims("u-1", "owner")),
+        );
+        assert_eq!(row.source, "a2a");
         assert_eq!(row.text, "刷新接口未区分访问令牌");
         assert_eq!(row.said_by, "u-1");
         assert!(row.addressed_to.is_empty());
+        assert_eq!(row.idempotency_key.as_deref(), Some("a2a:msg-7"));
         // 一句话没有独立身份：它的键由写口在落地时发。
         assert!(row.event_id.is_empty());
+
+        let anonymous = a2a_intent_row("hello", None, None);
+        assert_eq!(anonymous.said_by, "");
+        assert!(anonymous.idempotency_key.is_none());
+
+        let blank = a2a_intent_row("hello", Some("   "), None);
+        assert!(blank.idempotency_key.is_none());
     }
 
-    /// 契约写在对端读得到的那张名片上：每一条 message 都落成一条 goal（问题也是
-    /// 一条要回答的活），这里没有单独的对话通道。对端据此决定要不要在这里「聊」。
+    /// 契约写在对端读得到的那张名片上：每条 message 是到达，由分诊定为 talk 或
+    /// task，只有 task 才建 goal。对端据此知道问句不必被迫变成一件活。
     #[test]
     fn the_card_says_what_an_a2a_message_becomes() {
         for card in [card_v03("http://x"), card_v10("http://x")] {
             let text = card["description"].as_str().expect("a description");
-            assert!(text.contains("no separate conversation channel"), "{text}");
-            assert!(text.contains("decomposed into work"), "{text}");
+            assert!(text.contains("triaged as talk or task"), "{text}");
+            assert!(text.contains("only a task creates a goal"), "{text}");
         }
     }
 
-    /// 归属写在 goal 行的 input 里：谁提的、说给谁、哪一条消息。空串是「这条连接
-    /// 没有身份」，不是编一个匿名用户；`addressed_to` 没有显式目标时就是空串，
-    /// 不拿 messageId 冒充。
+    /// 到达回执在 0.3 直接是 `message`，1.0 包在 `message` 成员里；两版都带
+    /// 到达事件 id 作为 messageId，对端据此关联重投。
     #[test]
-    fn an_a2a_goal_carries_who_asked() {
-        let named = a2a_origin(Some(&claims("u-1", "owner")), Some("msg-7"));
-        assert_eq!(named["source"], "a2a");
-        assert_eq!(named["said_by"], "u-1");
-        assert_eq!(named["said_by_name"], "owner");
-        assert_eq!(named["addressed_to"], "");
-        assert_eq!(named["message_id"], "msg-7");
+    fn an_arrival_ack_is_a_message_in_both_versions() {
+        let v03 = arrival_frame(&json!(1), A2aVersion::V03, "01ARRIVAL");
+        assert_eq!(v03["result"]["kind"], json!("message"));
+        assert_eq!(v03["result"]["messageId"], json!("01ARRIVAL"));
+        assert_eq!(v03["result"]["role"], json!("agent"));
+        assert!(v03["result"].get("task").is_none());
 
-        let anonymous = a2a_origin(None, None);
-        assert_eq!(anonymous["said_by"], "");
-        assert!(anonymous.get("message_id").is_none());
-        assert!(anonymous.get("said_by_name").is_none());
+        let v10 = arrival_frame(&json!(2), A2aVersion::V10, "01ARRIVAL");
+        assert_eq!(v10["result"]["message"]["messageId"], json!("01ARRIVAL"));
+        assert_eq!(v10["result"]["message"]["role"], json!("ROLE_AGENT"));
+        assert!(v10["result"].get("kind").is_none());
     }
 
     use axum::http::HeaderValue;
@@ -2490,118 +2082,6 @@ mod tests {
         assert_eq!(group[1]["result"]["status"]["state"], json!("failed"));
     }
 
-    /// 受理只认图回执里那一个 id。
-    ///
-    /// `submit_goal_auto` 返回的是图收下的 id，可能不含递进去的那个（批量插入会
-    /// 跳过在册的行）。拿递进去的那份当回执，对端会拿到一个永远读不回来的 id，
-    /// 而「没有这个任务」与「你抄错了 id」在它那里同形。
-    #[test]
-    fn acceptance_is_the_id_the_graph_handed_back_not_the_one_we_offered() {
-        assert!(
-            accepted("g-1", Ok(vec!["g-1".into()])).is_ok(),
-            "the graph took exactly the row we offered"
-        );
-
-        let refused = accepted("g-1", Ok(vec!["g-2".into()]))
-            .expect_err("a different id is not our row: the peer would read it as never existing");
-        assert!(
-            refused.contains("g-2") && refused.contains("g-1"),
-            "the refusal has to name both ids: {refused}"
-        );
-
-        let failed = accepted("g-1", Err(cog_core::SFError::Agent("store is down".into())))
-            .expect_err("a submission that failed is not an acceptance");
-        assert!(
-            failed.contains("store is down"),
-            "the peer's answer has to carry the reason the platform had: {failed}"
-        );
-    }
-
-    /// 图什么都不收（空回执）也算没受理——不是「受理了一条没有任务可跑的 goal」。
-    #[test]
-    fn an_empty_receipt_is_not_an_acceptance() {
-        assert!(accepted("g-1", Ok(Vec::new())).is_err());
-    }
-
-    /// 受理这一步自己要走完三步：递进去、只认回执、把库里那一行读回来。
-    ///
-    /// 这钉的是**接线**，不是判据：把 `accept_goal` 换回「spawn 之后回本地构造
-    /// 的那一行」，判据函数仍全绿，这里会红在「读回来的不是库里那一行」。
-    enum Receipt {
-        Takes,
-        TakesAnother(String),
-        Empty,
-        Fails(String),
-    }
-
-    struct ScriptedSink {
-        receipt: Receipt,
-        row: Option<Task>,
-    }
-
-    #[async_trait::async_trait]
-    impl GoalReader for ScriptedSink {
-        async fn goal(&self, _goal_id: &str) -> cog_core::SFResult<Option<Task>> {
-            Ok(self.row.clone())
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl GoalSink for ScriptedSink {
-        async fn submit(&self, _goal: &str, row: Task) -> cog_core::SFResult<Vec<String>> {
-            match &self.receipt {
-                Receipt::Takes => Ok(vec![row.id]),
-                Receipt::TakesAnother(other) => Ok(vec![other.clone()]),
-                Receipt::Empty => Ok(Vec::new()),
-                Receipt::Fails(reason) => Err(cog_core::SFError::Agent(reason.clone())),
-            }
-        }
-    }
-
-    fn offered() -> Task {
-        let mut row = Task::goal_row("g-1".to_string(), "a goal");
-        row.workspace_id = None;
-        row
-    }
-
-    #[tokio::test]
-    async fn a_submission_the_graph_refuses_is_refused_before_any_row_is_promised() {
-        for (label, receipt) in [
-            ("another id", Receipt::TakesAnother("g-2".into())),
-            ("nothing", Receipt::Empty),
-            ("store down", Receipt::Fails("store is down".into())),
-        ] {
-            let sink = ScriptedSink {
-                receipt,
-                // A row that is readable must not rescue a submission the graph
-                // did not take: the promise is about this id, not about the store.
-                row: Some(offered()),
-            };
-            let refused = accept_goal(&sink, "a goal", offered())
-                .await
-                .expect_err(&format!("{label} is not an acceptance"));
-            assert!(!refused.is_empty(), "{label}: the refusal has to say why");
-        }
-    }
-
-    #[tokio::test]
-    async fn an_accepted_goal_answers_with_the_row_the_store_holds_now() {
-        let mut current = offered();
-        current.status = TaskStatus::Running;
-        let sink = ScriptedSink {
-            receipt: Receipt::Takes,
-            row: Some(current),
-        };
-        let row = accept_goal(&sink, "a goal", offered())
-            .await
-            .expect("the graph took this id and the store can read it back");
-        assert_eq!(
-            row.status,
-            TaskStatus::Running,
-            "the answer is the row read back from the store, not the copy we offered"
-        );
-    }
-
     // ─── 版本 ─────────────────────────────────────────────────────────────
 
     fn negotiation() -> (HeaderMap, Uri) {
@@ -2750,55 +2230,6 @@ mod tests {
             requested_history(&json!({"params": {"id": "g", "historyLength": "3"}})),
             0,
             "a string is not a count"
-        );
-    }
-
-    /// 同一个 `messageId` 必须派生出同一个 goal id，否则「重发读到同一行」这条
-    /// 判据根本无从成立：id 每次都不一样，读的永远是空。
-    #[test]
-    fn the_same_message_id_always_derives_the_same_goal_id() {
-        let first = goal_id_for(Some("7c9e6679-7425-40de-944b-e07fc1f90ae7"));
-        let again = goal_id_for(Some("7c9e6679-7425-40de-944b-e07fc1f90ae7"));
-        assert_eq!(first, again);
-        assert_ne!(first, goal_id_for(Some("another-message")));
-        assert!(
-            first.starts_with("message-"),
-            "a derived id says where it came from: {first}"
-        );
-
-        // 没有幂等键的请求不是「所有无键请求都是同一条」，而是每次都是新的：
-        // 按文本之类的代理键合并，会把两个对端说的同一句话并成一个任务。
-        let anon = goal_id_for(None);
-        assert_ne!(anon, goal_id_for(None));
-        assert_eq!(anon.len(), 36, "still one id shape for a task row: {anon}");
-        let blank_a = goal_id_for(Some("   "));
-        let blank_b = goal_id_for(Some("   "));
-        assert_eq!(
-            blank_a.len(),
-            36,
-            "a blank messageId is no key at all: {blank_a}"
-        );
-        assert_ne!(
-            blank_a, blank_b,
-            "with no key every send is a new goal, not one shared one"
-        );
-    }
-
-    /// 1.0 的 `SendMessage` 回 `SendMessageResponse`，任务包在 `task` 键里；
-    /// 0.3 直接回任务本身。
-    #[test]
-    fn send_message_wraps_the_task_only_in_1_0() {
-        let row = Task::goal_row(String::from("g-1"), "a goal");
-        let task = a2a_task(&row);
-        let v03 = send_message_result(A2aVersion::V03, &task);
-        assert_eq!(v03["id"], json!("g-1"));
-        assert!(v03.get("task").is_none());
-
-        let v10 = send_message_result(A2aVersion::V10, &task);
-        assert_eq!(v10["task"]["id"], json!("g-1"));
-        assert_eq!(
-            v10["task"]["status"]["state"],
-            json!("TASK_STATE_SUBMITTED")
         );
     }
 
@@ -2962,18 +2393,6 @@ mod tests {
         let echoed_empty_token =
             parse_list_query(&json!({"params": {"pageToken": ""}})).expect("our own empty token");
         assert_eq!(echoed_empty_token.offset, 0);
-    }
-
-    #[tokio::test]
-    async fn an_accepted_goal_that_cannot_be_read_back_is_not_an_acceptance() {
-        let sink = ScriptedSink {
-            receipt: Receipt::Takes,
-            row: None,
-        };
-        let refused = accept_goal(&sink, "a goal", offered())
-            .await
-            .expect_err("an id that reads back as nothing is the never-existing case again");
-        assert!(refused.contains("read back"), "{refused}");
     }
 
     /// principle: feedback_adapter_reshapes_spelling_not_meaning
