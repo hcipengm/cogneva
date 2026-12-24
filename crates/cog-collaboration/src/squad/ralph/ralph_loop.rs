@@ -1627,6 +1627,7 @@ impl RalphLoop {
         }
     }
 
+    #[cfg(test)]
     async fn record_completion_review(&self, result: &PgePipelineResult, passed: bool) {
         self.record_completion_review_with(
             result,
