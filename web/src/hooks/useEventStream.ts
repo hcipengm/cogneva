@@ -66,6 +66,15 @@ export interface UseEventStreamOptions {
   onFactSubscribed?: (info: import('@/transport/websocket').FactSubscribedInfo) => void;
   onState?: (frame: { projection: string; cursor: string | null; rows: unknown[]; count: number }) => void;
   onReadings?: (frame: { source: string; readings: unknown[]; as_of: string }) => void;
+  onBlob?: (frame: {
+    key: string;
+    namespace: string;
+    id: string;
+    content_type: string;
+    size: number;
+    encoding: string;
+    payload: string;
+  }) => void;
   onOpError?: (code: string, message: string) => void;
 }
 
@@ -96,6 +105,8 @@ export function useEventStream(options: UseEventStreamOptions = {}): {
   stateHandler.current = options.onState;
   const readingsHandler = useRef(options.onReadings);
   readingsHandler.current = options.onReadings;
+  const blobHandler = useRef(options.onBlob);
+  blobHandler.current = options.onBlob;
   const opErrorHandler = useRef(options.onOpError);
   opErrorHandler.current = options.onOpError;
   // 频道列表按内容比，不按数组身份比。调用方写的是字面量 `['agent:*', …]`，
@@ -473,6 +484,7 @@ export function useEventStream(options: UseEventStreamOptions = {}): {
           onFactSubscribed: (info) => factSubscribedHandler.current?.(info),
           onState: (frame) => stateHandler.current?.(frame),
           onReadings: (frame) => readingsHandler.current?.(frame),
+          onBlob: (frame) => blobHandler.current?.(frame),
           onOpError: (code, message) => opErrorHandler.current?.(code, message),
           onEvent: handleEvent,
           onChatFrame: ingestChatFrame,

@@ -1,17 +1,15 @@
 // census-keep: shapes=clocks — 界面上的提示计时（复制成功、提示消失之类）：只影响提示停留多久，不参与任何决定；删掉只是提示不自动消失或一直不消失
 import { useEffect, useState } from 'react';
-import { useServices } from '@/shell/context';
+import { useServices, useWorkspace } from '@/shell/context';
 import { useStorageStore } from '@/store/storageStore';
+import { useBlobStore, type BlobFrame } from '@/store/blobStore';
 import {
-  getMemoryRawContent,
   searchMemory,
   type MemoryMetrics,
   type MemorySearchHit,
-  type RawContent,
   type RawLogEntry,
   type RawMetadata,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { Button, Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
@@ -27,19 +25,37 @@ function bytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
+/** base64 正文按 UTF-8 能否读出文本分两种编码显示，与旧读面同一判法。 */
+function decodeBlob(frame: BlobFrame): { encoding: 'utf8' | 'base64'; payload: string } {
+  try {
+    const binary = atob(frame.payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return { encoding: 'utf8', payload: text };
+  } catch {
+    return { encoding: 'base64', payload: frame.payload };
+  }
+}
+
 /**
- * 一份原始来源的字节，点开才取。
- *
- * 列表只带长度不带字节，正是为了这个决定：先看见有多大，再决定拉不拉。这里也只
- * 画前一段——把几十兆的工具输出整段塞进 DOM，页面会先卡死，读者也就读不到它。
+ * 一份原始来源的字节，点开才取：走固定 op `blob`，按 `artifact://<namespace>/<id>`
+ * 指针取，不解析语义。画前一段——把几十兆的工具输出整段塞进 DOM，页面会先卡死，
+ * 读者也就读不到它。
  */
 function RawPreview({ item, onClose }: { item: RawMetadata; onClose: () => void }) {
-  const content = useResource<RawContent>(
-    `原始来源 ${item.id}`,
-    () => getMemoryRawContent(item.id),
-    300_000
-  );
-  const data = content.data;
+  const { clientRef } = useServices();
+  const workspace = useWorkspace() ?? 'default';
+  const key = `artifact://${workspace}/${item.id}`;
+  const entry = useBlobStore((s) => s.blobs[key]);
+  useEffect(() => {
+    if (entry) return;
+    useBlobStore.getState().begin(key);
+    clientRef.current?.requestBlob(key);
+  }, [clientRef, entry, key]);
+  const data = entry?.data ?? null;
+  const error = entry?.error ?? null;
+  const decoded = data ? decodeBlob(data) : null;
 
   return (
     <section className="border-b border-[var(--line)]">
@@ -57,21 +73,24 @@ function RawPreview({ item, onClose }: { item: RawMetadata; onClose: () => void 
           收起
         </button>
       </div>
-      {content.error ? (
-        <ReadError what="原始来源" error={content.error} onRetry={content.refresh} />
-      ) : !data && content.loading ? (
+      {error ? (
+        <ReadError what="原始来源" error={error} onRetry={() => {
+          useBlobStore.getState().begin(key);
+          clientRef.current?.requestBlob(key);
+        }} />
+      ) : !data ? (
         <Loading what="原始来源" />
-      ) : data ? (
+      ) : decoded ? (
         <>
           <div className="px-4 pb-2 text-[11px] text-[var(--muted)]">
-            命名空间 <span className="mono text-[var(--paper-dim)]">{data.namespace}</span> · 编码{' '}
-            <span className="mono text-[var(--paper-dim)]">{data.encoding}</span> · 存于{' '}
-            <Moment iso={data.created_at} />
+            命名空间 <span className="mono text-[var(--paper-dim)]">{data.namespace || workspace}</span> · 编码{' '}
+            <span className="mono text-[var(--paper-dim)]">{decoded.encoding}</span> · 存于{' '}
+            <Moment iso={item.created_at} />
           </div>
           <pre className="mono mx-4 mb-3 max-h-64 overflow-auto border border-[var(--line)] p-2 text-[11px] text-[var(--paper-dim)]">
-            {data.payload.length > PREVIEW_CHARS
-              ? `${data.payload.slice(0, PREVIEW_CHARS)}\n… 只显示前 ${PREVIEW_CHARS} 个字符`
-              : data.payload}
+            {decoded.payload.length > PREVIEW_CHARS
+              ? `${decoded.payload.slice(0, PREVIEW_CHARS)}\n… 只显示前 ${PREVIEW_CHARS} 个字符`
+              : decoded.payload}
           </pre>
         </>
       ) : null}

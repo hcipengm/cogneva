@@ -52,6 +52,7 @@ export class MockEventStreamClient {
 
   /** 演示流不连网关：派生投影帧没有来源，不编一份。 */
   requestProjection(_projection: string, _limit?: number, _hours?: number, _params?: Record<string, unknown>): void {}
+  requestBlob(_key: string): void {}
 
   send(message: unknown): void {
     const type = (message as { type?: string | null } | null)?.type;
