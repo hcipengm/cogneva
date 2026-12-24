@@ -1663,6 +1663,7 @@ mod tests {
             workspace_ids: Vec::new(),
             permissions: Vec::new(),
             roles: Vec::new(),
+            doc_write_paths: Vec::new(),
         }
     }
 

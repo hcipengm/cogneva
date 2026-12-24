@@ -23,5 +23,6 @@ pub(crate) fn claims(workspaces: &[&str]) -> cog_core::Claims {
         workspace_ids: workspaces.iter().map(|w| w.to_string()).collect(),
         permissions: Vec::new(),
         roles: Vec::new(),
+        doc_write_paths: Vec::new(),
     }
 }
