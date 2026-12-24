@@ -196,15 +196,17 @@ async fn project_contract_the_board_returns_the_cards_it_counts() {
     assert_eq!(status, StatusCode::CREATED, "body: {child}");
     let child_id = child["id"].as_str().expect("id").to_string();
 
-    let (status, board) = call(
-        &app,
-        "GET",
-        &format!("/api/v1/projects/{project}/board"),
-        &token,
-        None,
+    let caller = cog_gateway::fact_ops::Caller {
+        user_id: "",
+        workspaces: &[],
+        admin: true,
+    };
+    let board = serde_json::to_value(
+        cog_gateway::projects::read_project_board(&state, caller, &project)
+            .await
+            .expect("the board projection reads"),
     )
-    .await;
-    assert_eq!(status, StatusCode::OK, "body: {board}");
+    .expect("board serializes");
 
     let column = |name: &str| -> serde_json::Value {
         board["columns"]
@@ -241,15 +243,12 @@ async fn project_contract_the_board_returns_the_cards_it_counts() {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {moved}");
 
-    let (status, after) = call(
-        &app,
-        "GET",
-        &format!("/api/v1/projects/{project}/board"),
-        &token,
-        None,
+    let after = serde_json::to_value(
+        cog_gateway::projects::read_project_board(&state, caller, &project)
+            .await
+            .expect("the board projection reads after the move"),
     )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    .expect("board serializes");
     let scheduled = after["columns"]
         .as_array()
         .expect("columns")
@@ -365,16 +364,35 @@ async fn project_contract_reading_an_unknown_project_is_not_found() {
     let app = app(&state);
     let token = router_state::admin_bearer(&state, "project-contract").await;
 
-    for path in [
+    let (status, body) = call(
+        &app,
+        "GET",
         "/api/v1/projects/no-such-project/wbs",
-        "/api/v1/projects/no-such-project/board",
-        "/api/v1/projects/no-such-project/gantt",
-        "/api/v1/projects/no-such-project/evm",
-    ] {
-        let (status, body) = call(&app, "GET", path, &token, None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
-        assert_eq!(body["error"], "NotFound", "{path}: {body}");
-        assert_eq!(body["code"], "not_found", "{path}: {body}");
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "wbs: {body}");
+    assert_eq!(body["error"], "NotFound", "wbs: {body}");
+    assert_eq!(body["code"], "not_found", "wbs: {body}");
+
+    let caller = cog_gateway::fact_ops::Caller {
+        user_id: "",
+        workspaces: &[],
+        admin: true,
+    };
+    let board = cog_gateway::projects::read_project_board(&state, caller, "no-such-project")
+        .await
+        .expect_err("board");
+    let gantt = cog_gateway::projects::read_project_gantt(&state, caller, "no-such-project")
+        .await
+        .expect_err("gantt");
+    let evm = cog_gateway::projects::read_project_evm(&state, caller, "no-such-project")
+        .await
+        .expect_err("evm");
+    for (view, error) in [("board", board), ("gantt", gantt), ("evm", evm)] {
+        assert_eq!(error.error, "NotFound", "{view}: {}", error.message);
+        assert_eq!(error.code, "not_found", "{view}: {}", error.message);
     }
 }
 
@@ -436,16 +454,65 @@ async fn project_contract_workspace_isolation() {
         "平台运营方仍然看得到全部——fail-closed 关的是租户，不是平台: {operator_view}"
     );
 
-    for view in ["wbs", "board", "gantt", "evm"] {
-        let path = format!("/api/v1/projects/{beta}/{view}");
-        let (status, body) = call(&app, "GET", &path, &tenant, None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
-        assert_eq!(body["code"], "not_found", "{path}: {body}");
+    let (status, body) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/projects/{beta}/wbs"),
+        &tenant,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "beta wbs: {body}");
+    assert_eq!(body["code"], "not_found", "beta wbs: {body}");
 
-        let own = format!("/api/v1/projects/{alpha}/{view}");
-        let (status, body) = call(&app, "GET", &own, &tenant, None).await;
-        assert_eq!(status, StatusCode::OK, "{own}: {body}");
-    }
+    let (status, body) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/projects/{alpha}/wbs"),
+        &tenant,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "alpha wbs: {body}");
+
+    let owned = vec!["alpha".to_string()];
+    let caller = cog_gateway::fact_ops::Caller {
+        user_id: "tenant-alpha",
+        workspaces: &owned,
+        admin: false,
+    };
+    let error = cog_gateway::projects::read_project_board(&state, caller, &beta)
+        .await
+        .expect_err("board beta");
+    assert_eq!(error.code, "not_found", "board: {}", error.message);
+    assert!(
+        cog_gateway::projects::read_project_board(&state, caller, &alpha)
+            .await
+            .is_ok(),
+        "board: own project must read"
+    );
+
+    let error = cog_gateway::projects::read_project_gantt(&state, caller, &beta)
+        .await
+        .expect_err("gantt beta");
+    assert_eq!(error.code, "not_found", "gantt: {}", error.message);
+    assert!(
+        cog_gateway::projects::read_project_gantt(&state, caller, &alpha)
+            .await
+            .is_ok(),
+        "gantt: own project must read"
+    );
+
+    let error = cog_gateway::projects::read_project_evm(&state, caller, &beta)
+        .await
+        .expect_err("evm beta");
+    assert_eq!(error.code, "not_found", "evm: {}", error.message);
+    assert!(
+        cog_gateway::projects::read_project_evm(&state, caller, &alpha)
+            .await
+            .is_ok(),
+        "evm: own project must read"
+    );
 }
 
 /// One tenant's own writes leave a trail that can be read back by project.

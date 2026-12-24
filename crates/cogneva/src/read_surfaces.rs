@@ -156,11 +156,6 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "state.evolution_admin.as_ref(",
     },
     ReadSurface {
-        function: "get_file_handler",
-        path: "crates/cog-gateway/src/files.rs",
-        delegates: "backend.exists(",
-    },
-    ReadSurface {
         function: "read_change_timeline",
         path: "crates/cog-gateway/src/governance.rs",
         delegates: "events(",

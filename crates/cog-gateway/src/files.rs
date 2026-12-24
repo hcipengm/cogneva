@@ -147,67 +147,6 @@ pub async fn upload_file_handler(
     }
 }
 
-pub async fn get_file_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(file_id): Path<String>,
-) -> Response {
-    let backend = match state.object_backend {
-        Some(ref b) => b.clone(),
-        None => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "code": crate::error::simple_code::SERVICE_UNAVAILABLE,
-                    "error": "object_backend_not_configured",
-                    "message": "File storage backend is not available"
-                })),
-            )
-                .into_response();
-        }
-    };
-
-    let key = format!("files/{}", file_id);
-
-    match backend.exists(&key).await {
-        Ok(true) => {
-            // We can't get metadata directly from ObjectBackend, so return what we have
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "code": crate::error::simple_code::OK,
-                    "data": {
-                        "file_id": file_id,
-                        "key": key,
-                        "status": "available",
-                    }
-                })),
-            )
-                .into_response()
-        }
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "code": crate::error::simple_code::NOT_FOUND,
-                "error": "file_not_found",
-                "file_id": file_id,
-            })),
-        )
-            .into_response(),
-        Err(e) => {
-            tracing::warn!("ObjectBackend exists failed: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "code": crate::error::simple_code::INTERNAL_ERROR,
-                    "error": "check_failed",
-                    "message": e.to_string()
-                })),
-            )
-                .into_response()
-        }
-    }
-}
-
 pub async fn delete_file_handler(
     State(state): State<Arc<GatewayState>>,
     Path(file_id): Path<String>,
