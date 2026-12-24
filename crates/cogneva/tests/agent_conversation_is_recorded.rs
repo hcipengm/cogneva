@@ -470,9 +470,9 @@ async fn the_conversation_route_returns_what_the_send_route_wrote() {
     )
     .await;
 
-    let (status, body) = call(&app, "GET", &token, ROUTE, None).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let page: serde_json::Value = serde_json::from_str(&body).expect("the body is JSON");
+    let page = cog_gateway::agents::read_agent_conversation(&state, AGENT, None)
+        .await
+        .expect("the projection read answers");
     assert_eq!(page["agent_id"], serde_json::json!(AGENT));
     let messages = page["messages"]
         .as_array()
@@ -480,13 +480,13 @@ async fn the_conversation_route_returns_what_the_send_route_wrote() {
     assert_eq!(
         messages.len(),
         1,
-        "the reader sees the line that was written: {body}"
+        "the reader sees the line that was written: {page}"
     );
     assert_eq!(messages[0]["outcome"], serde_json::json!("queued"));
     assert!(
         messages[0]["body"]
             .as_str()
             .is_some_and(|b| b.contains("say something quiet")),
-        "{body}"
+        "{page}"
     );
 }

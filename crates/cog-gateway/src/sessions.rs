@@ -1,28 +1,9 @@
-//! These endpoints expose the **conversation session** concept (a continuous
-//! AI chat thread) to mobile / web clients. Persistent storage and message
-//! history will be wired up once the `sf-session` adapter lands; for now
-//! these handlers validate auth, accept the documented request shapes, and
-//! return canned responses so the client SDKs can develop against the real
-//! routing surface.
-//! Routes wired in [`crate::create_router`]:
-//! - `GET    /api/v1/sessions`                 — list sessions
-//! - `POST   /api/v1/sessions`                 — create session
-//! - `GET    /api/v1/sessions/{id}`            — get session detail
-//! - `PUT    /api/v1/sessions/{id}`            — update session
-//! - `DELETE /api/v1/sessions/{id}`            — delete (soft) session
-//! - `GET    /api/v1/sessions/{id}/messages`   — fetch message history
-//! - `POST   /api/v1/sessions/{id}/messages`   — send message (stream task)
-//! - `POST   /api/v1/sessions/{id}/messages/{message_id}/regenerate`
+//! 一段对话的读取面与归属判据：名单、记录与说话权限。
 //!
-//! Session management handlers.
+//! 读的内容由同源派生投影 `chat_sessions` / `chat_messages` 经 WebSocket 给出，
+//! 这里只留两者共用的读法（`read_session_list`、`read_session_transcript`）与
+//! 说话、停止、续流共用的一把归属尺子。
 
-use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    Json,
-};
-use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -95,47 +76,6 @@ pub async fn speaks_here(
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CreateSessionPayload {
-    #[serde(default)]
-    pub title: Option<String>,
-    pub workspace_id: String,
-    #[serde(default)]
-    pub agent_id: Option<String>,
-    #[serde(default)]
-    pub context: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateSessionPayload {
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub status: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SendMessagePayload {
-    pub content: String,
-    #[serde(default)]
-    pub attachments: Vec<String>,
-    #[serde(default)]
-    pub options: Option<serde_json::Value>,
-}
-
-/// One person's conversations, newest activity first.
-///
-/// This used to answer `items: []` unconditionally while the transcript held
-/// every session the platform had ever recorded: the one endpoint named "list
-/// sessions" could not name a single one, so a page that lost its dock (a new
-/// browser, cleared storage) had no way back to a conversation -- the record was
-/// kept and unreachable.
-///
-/// The listing is scoped to the caller. The transcript holds every person's
-/// conversations, so an unscoped list would be a list of other people's
-/// questions; a caller with no established identity gets a refusal instead of an
-/// empty page, because "you have no conversations" and "we do not know who you
-/// are" are different answers and only one of them is true.
 /// 读这段之前先在两类读者之间说了什么：`Err` 的三种话各有各的状态码。
 pub enum TranscriptReadError {
     Unauthenticated,
@@ -249,119 +189,6 @@ pub async fn read_session_transcript(
         "next_cursor": null,
         "has_more": false,
     }))
-}
-
-pub async fn create_session_handler(
-    State(_state): State<Arc<GatewayState>>,
-    Json(payload): Json<CreateSessionPayload>,
-) -> Response {
-    let session_id = uuid::Uuid::new_v4().to_string();
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "code": crate::error::simple_code::OK,
-            "data": {
-                "session_id": session_id,
-                "title": payload.title.unwrap_or_else(|| "新对话".to_string()),
-                "workspace_id": payload.workspace_id,
-                "agent_id": payload.agent_id,
-                "created_at": chrono::Utc::now(),
-            }
-        })),
-    )
-        .into_response()
-}
-
-pub async fn update_session_handler(
-    State(_state): State<Arc<GatewayState>>,
-    Path(session_id): Path<String>,
-    Json(payload): Json<UpdateSessionPayload>,
-) -> Response {
-    (
-        StatusCode::OK,
-        Json(json!({
-            "code": crate::error::simple_code::OK,
-            "data": {
-                "session_id": session_id,
-                "title": payload.title,
-                "status": payload.status,
-                "updated_at": chrono::Utc::now(),
-            }
-        })),
-    )
-        .into_response()
-}
-
-pub async fn delete_session_handler(
-    State(_state): State<Arc<GatewayState>>,
-    Path(session_id): Path<String>,
-) -> Response {
-    (
-        StatusCode::OK,
-        Json(json!({
-            "code": crate::error::simple_code::OK,
-            "data": {
-                "session_id": session_id,
-                "deleted_at": chrono::Utc::now(),
-            }
-        })),
-    )
-        .into_response()
-}
-
-/// The lines of one conversation, oldest first.
-///
-/// This used to answer `items: []` unconditionally while the chat socket was
-/// happily streaming deltas: the transcript existed in `chat_turns` and the one
-/// endpoint named "message history" could not see it. A reopened page showed an
-/// empty conversation and the platform looked like it had forgotten what it was
-/// told. The rows are read here instead of answered from a canned body.
-///
-/// `failure` rides on the row rather than being folded into `content`: a turn
-/// whose answer never arrived is still a turn, and a reader that cannot tell
-/// "no answer yet" from "no answer ever" re-asks a question that already failed.
-pub async fn send_message_handler(
-    State(_state): State<Arc<GatewayState>>,
-    Path(session_id): Path<String>,
-    Json(payload): Json<SendMessagePayload>,
-) -> Response {
-    let message_id = format!("msg-{}", uuid::Uuid::new_v4());
-    let task_id = format!("task-{}", uuid::Uuid::new_v4());
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({
-            "code": crate::error::simple_code::OK,
-            "data": {
-                "message_id": message_id,
-                "session_id": session_id,
-                "role": "user",
-                "content": payload.content,
-                "task_id": task_id,
-                "timestamp": chrono::Utc::now(),
-            }
-        })),
-    )
-        .into_response()
-}
-
-pub async fn regenerate_message_handler(
-    State(_state): State<Arc<GatewayState>>,
-    Path((session_id, message_id)): Path<(String, String)>,
-) -> Response {
-    let task_id = format!("task-{}", uuid::Uuid::new_v4());
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({
-            "code": crate::error::simple_code::OK,
-            "data": {
-                "session_id": session_id,
-                "source_message_id": message_id,
-                "task_id": task_id,
-                "timestamp": chrono::Utc::now(),
-            }
-        })),
-    )
-        .into_response()
 }
 
 #[cfg(test)]

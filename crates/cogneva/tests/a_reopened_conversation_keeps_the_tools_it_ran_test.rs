@@ -174,10 +174,7 @@ fn the_history_endpoint_hands_the_calls_and_the_answerer_back() {
     let Some((_, after)) = sessions.split_once("pub async fn read_session_transcript(") else {
         panic!("{SESSIONS} 里找不到 read_session_transcript：这条判据读的函数改了名字或搬了家");
     };
-    let body = after
-        .split("pub async fn create_session_handler(")
-        .next()
-        .unwrap_or(after);
+    let body = after;
     assert!(
         body.contains("\"tool_calls\": turn.tool_calls"),
         "{SESSIONS} 不把这一轮的调用交回去：页面上那张待办面板重开后画不出来"

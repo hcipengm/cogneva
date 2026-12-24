@@ -5,12 +5,11 @@
 //! - `POST /api/v1/notifications/read-all`         — mark all as read
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 

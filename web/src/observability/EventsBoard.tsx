@@ -48,7 +48,7 @@ export function EventsBoard() {
     <>
       <Readings
         from={page}
-        source="GET /api/v1/events（窗口：最近 24 小时，最多 1000 条）"
+        source="同源派生投影 event_history（窗口：最近 24 小时，最多 1000 条）"
         caveat={
           truncated
             ? '读满了 1000 条：窗口被截断了，这里的条数不是这段时间的总数。'

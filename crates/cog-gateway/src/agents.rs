@@ -750,32 +750,6 @@ pub async fn deregister_handler(
     }
 }
 
-pub async fn get_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(agent_id): Path<String>,
-) -> Response {
-    let Some(registry) = state.agent_registry.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"error": "agent_registry not configured"})),
-        )
-            .into_response();
-    };
-    match registry.get(&agent_id).await {
-        Ok(Some(reg)) => (StatusCode::OK, Json(reg)).into_response(),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "agent not registered"})),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
-}
-
 /// Put one command on a named agent's inbox.
 ///
 /// The inbox subscription and the command semantics existed, but nothing in
@@ -1127,53 +1101,6 @@ pub async fn read_agent_conversation(
         .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
     let lines: Vec<MessageView> = messages.iter().map(MessageView::from).collect();
     Ok(serde_json::json!({ "agent_id": agent_id, "messages": lines }))
-}
-
-pub async fn conversation_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(agent_id): Path<String>,
-    Query(query): Query<ConversationQuery>,
-) -> Response {
-    let Some(store) = state.agent_messages.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "no database is configured for agent conversations: this \
-                          deployment keeps no transcript",
-                "agent_id": agent_id,
-            })),
-        )
-            .into_response();
-    };
-    let limit = query
-        .limit
-        .unwrap_or(CONVERSATION_DEFAULT_LIMIT)
-        .min(cog_core::ROWS_KEPT_PER_PEER as usize);
-    match store.conversation(&agent_id, limit).await {
-        Ok(messages) => {
-            let lines: Vec<MessageView> = messages.iter().map(MessageView::from).collect();
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({ "agent_id": agent_id, "messages": lines })),
-            )
-                .into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string(), "agent_id": agent_id})),
-        )
-            .into_response(),
-    }
-}
-
-/// What a reader may ask a conversation for.
-#[derive(Debug, Deserialize, Default)]
-pub struct ConversationQuery {
-    /// How many lines, newest window first, returned oldest first. Absent means
-    /// the default; above the store's bound is clamped to the bound, because
-    /// asking for more than is kept is not an error -- it is the whole window.
-    #[serde(default)]
-    pub limit: Option<usize>,
 }
 
 /// One line of a conversation as the reader gets it.
@@ -2434,13 +2361,6 @@ pub async fn read_roster_page(
         "people": people_rows,
         "seats_without_a_person": seats_without_a_person,
     }))
-}
-
-pub async fn list_handler(State(state): State<Arc<GatewayState>>) -> Response {
-    match read_roster_page(&state).await {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(e) => e.into_response(),
-    }
 }
 
 // ─── Agent Lifecycle Control Commands ───

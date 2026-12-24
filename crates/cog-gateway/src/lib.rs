@@ -1231,17 +1231,13 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         // 这两面看余量与版本。
         // 招人：属主与成员都能在工作台上添一个员工。这是名单上的加法，不是
         // 对已有员工的处置，所以它与读名单同组；杀掉、重启仍在管理员组。
-        .route(
-            "/api/v1/agents",
-            get(agents::list_handler).post(agents::create_handler),
-        )
-        .route("/api/v1/agents/{id}", get(agents::get_handler))
+        .route("/api/v1/agents", post(agents::create_handler))
         // 同事之间说话不需要管理员：平台上的人与智能体是平的，属主和成员都要能
         // 对任何一个在岗的智能体开口。注册、杀掉、重启这些改变在岗名单的动作仍
         // 留在管理员组；这一条只递一句话进去，并在库里留下是谁说的。
         .route(
             "/api/v1/agents/{id}/messages",
-            post(agents::send_message_handler).get(agents::conversation_handler),
+            post(agents::send_message_handler),
         )
         .route(
             "/api/v1/memory/search",
@@ -1343,11 +1339,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/tasks/{id}/logs",
             get(observability::task_logs_handler),
         )
-        .route("/api/v1/events", get(observability::events_handler))
-        .route(
-            "/api/v1/events/live",
-            get(observability::events_live_handler),
-        )
         .route("/api/v1/search", get(observability::search_handler))
         .route(
             "/api/v1/tasks/{id}/checkpoint",
@@ -1368,16 +1359,8 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/raw_logs/index",
             get(observability::raw_log_index_handler),
         )
-        .route(
-            "/api/v1/audit/events",
-            get(audit::list_audit_events_handler),
-        )
         // 另一本账：平台自己做过的事（配额拒绝、授权、变更、上游池改成了什么样）。
         // 上面那一本记的是 hook 归档，两本各回答一种问题。
-        .route(
-            "/api/v1/audit/stream",
-            get(audit::list_audit_stream_handler),
-        )
         .route(
             "/api/v1/audit/events/{id}",
             get(audit::replay_audit_event_handler),
@@ -1440,23 +1423,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             post(wiki::doc_sync_principle_writeback_handler),
         )
         .route("/api/v1/knowledge/search", post(knowledge::search_handler))
-        .route("/api/v1/sessions", post(sessions::create_session_handler))
-        .route(
-            "/api/v1/sessions/{id}",
-            axum::routing::put(sessions::update_session_handler),
-        )
-        .route(
-            "/api/v1/sessions/{id}",
-            axum::routing::delete(sessions::delete_session_handler),
-        )
-        .route(
-            "/api/v1/sessions/{id}/messages",
-            post(sessions::send_message_handler),
-        )
-        .route(
-            "/api/v1/sessions/{id}/messages/{message_id}/regenerate",
-            post(sessions::regenerate_message_handler),
-        )
         .route(
             "/api/v1/workspaces",
             get(workspaces::list_workspaces_handler),
