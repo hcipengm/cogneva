@@ -10008,9 +10008,33 @@ impl MainlineDeployer {
                         .kubectl(&["get", "pods", "-l", &selector, "-o", "json"])
                         .await
                         .unwrap_or_default();
-                    if serde_json::from_str::<serde_json::Value>(&pods_text)
-                        .ok()
-                        .is_some_and(|pods| crate::site_image_supply::pod_is_unschedulable(&pods))
+                    let pods = match serde_json::from_str::<serde_json::Value>(&pods_text) {
+                        Ok(pods) => Some(pods),
+                        Err(error) => {
+                            warn!(site = %site, rev = %rev12(rev), job = %job, %error, "site image supply: cannot parse the job pod list");
+                            None
+                        }
+                    };
+                    let no_pod = pods
+                        .as_ref()
+                        .and_then(|pods| pods.get("items"))
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|items| items.is_empty());
+                    if no_pod {
+                        warn!(
+                            site = %site,
+                            rev = %rev12(rev),
+                            job = %job,
+                            "site image supply: job has no pod (admission/quota refused creation); removing the job and retrying with fresh live readings"
+                        );
+                        let _ = self
+                            .kubectl(&["delete", "job", &job, "--ignore-not-found"])
+                            .await;
+                        return Ok(false);
+                    }
+                    if pods
+                        .as_ref()
+                        .is_some_and(|pods| crate::site_image_supply::pod_is_unschedulable(pods))
                     {
                         warn!(
                             site = %site,
