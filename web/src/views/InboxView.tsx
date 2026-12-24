@@ -59,7 +59,7 @@ export function InboxView() {
         <>
           <Readings
             from={{ what: notifications.what, at: notifications.at }}
-            source="GET /api/v1/notifications"
+            source="同源派生投影 notifications"
             caveat="列表这一份按 60 秒重读，推送进来的增量不等轮询；这一格的时刻是列表那一次读的，不是最后一条到达的时刻。"
           >
           <div className="flex flex-wrap border-b border-[var(--line)] py-2">

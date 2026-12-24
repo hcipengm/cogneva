@@ -435,6 +435,7 @@ pub const PROJECTIONS: &[&str] = &[
     "project_audit",
     "chat_sessions",
     "chat_messages",
+    "notifications",
 ];
 
 /// 投影名必须在登记闭集里，不认的就拒。
@@ -1225,6 +1226,7 @@ mod tests {
         assert!(validate_projection("storage_console").is_ok());
         assert!(validate_projection("chat_sessions").is_ok());
         assert!(validate_projection("chat_messages").is_ok());
+        assert!(validate_projection("notifications").is_ok());
         assert_eq!(
             validate_projection("nope").unwrap_err().code,
             "unknown_projection"

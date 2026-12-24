@@ -12,7 +12,8 @@
 #   2. 面板整块消失。取数函数还在 `client.ts` 里，没人渲染它，也不会有任何东西失败。
 #
 # 判据（每一条都问「从入口可达」，不是问文件里有没有某个串）：
-#   1. 三条路由的路径由 `web/src/api/client.ts` 声明，且导出取它们的函数。
+#   1. 两条写面路由的路径由 `web/src/api/client.ts` 声明并导出函数；列表走同源派生
+#      投影 `notifications`（`requestProjection('notifications')` 在可达源码里）。
 #   2. 从入口 `web/src/main.tsx` 沿 import 图可达的文件里，每个函数至少有一处调用。
 #   3. 列表的调用点必须被一格**渲染出来的组件**用到（可达图里出现它的 JSX 标签）。
 #   4. 传输层里 `message.type === 'notification'` 那一支必须调 `onNotification`
@@ -36,7 +37,8 @@ WEB = os.path.join(ROOT, "web/src")
 CLIENT = "api/client.ts"
 ENTRY = "main.tsx"
 ROUTE = "/api/v1/notifications"
-FETCHERS = ("listNotifications", "markNotificationRead", "markAllNotificationsRead")
+LIST_PROJECTION = "notifications"
+FETCHERS = ("markNotificationRead", "markAllNotificationsRead")
 TRANSPORT = "transport/websocket.ts"
 STREAM_HOOK = "hooks/useEventStream.ts"
 BRANCH = re.compile(r"message\.type\s*===\s*'notification'")
@@ -105,7 +107,7 @@ for fn in FETCHERS:
         )
     callers[fn] = found
 
-# ── 3. 列表那一屏必须被渲染出来 ──
+# ── 3. 列表投影与那一屏必须被渲染出来 ──
 def direct_imports(rel):
     out = set()
     for spec in IMPORT.findall(read(rel)):
@@ -138,12 +140,23 @@ screens = [
     if any(re.search(rf"<{name}[\s/>]", read(other)) for other in graph)
 ]
 
+projection_callers = [
+    rel
+    for rel in sorted(graph)
+    if rel != CLIENT
+    and re.search(rf"requestProjection\(\s*['\"]{LIST_PROJECTION}['\"]", read(rel))
+]
+if not projection_callers:
+    sys.exit(
+        f"可达源码里没有任何一处 requestProjection('{LIST_PROJECTION}')：通知列表没有读法"
+    )
+
 rendered = []
-for rel in callers["listNotifications"]:
+for rel in projection_callers:
     readers = [s for s in screens if imported_by(s[0], rel)]
     if not readers:
         sys.exit(
-            f"{rel}: 调用了 listNotifications，但可达图里没有一格渲染出来的组件"
+            f"{rel}: 请求了投影 {LIST_PROJECTION}，但可达图里没有一格渲染出来的组件"
             "用到它（只有 import、没有渲染不算读者）"
         )
     # 取到的列表与未读数还必须**递进一个被渲染的组件**：hooks 取数、App 持有状态、
@@ -207,5 +220,5 @@ if not wired:
     )
 
 shown = ", ".join(f"{rel} ← {name}" for rel, name in sorted(set(rendered)))
-print(f"ok：三条通知路由各有可达调用点，渲染在 {shown}，推送接到 {', '.join(wired)}")
+print(f"ok：两条写面路由与列表投影各有可达调用点，渲染在 {shown}，推送接到 {', '.join(wired)}")
 PYEOF

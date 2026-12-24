@@ -25,14 +25,17 @@ mk_tree() { # <dir>
     cat >"${dir}/web/src/api/client.ts" <<'TS'
 const ROUTE = "/api/v1/notifications";
 
-export async function listNotifications() {
-  return [];
-}
 export async function markNotificationRead(id: string) {
   return id;
 }
 export async function markAllNotificationsRead() {
   return true;
+}
+TS
+    cat >"${dir}/web/src/hooks/useNotifications.ts" <<'TS'
+export function useNotifications(client: { requestProjection: (p: string) => void }) {
+  client.requestProjection('notifications');
+  return { items: [] as unknown[], unreadCount: 0 };
 }
 TS
     cat >"${dir}/web/src/main.tsx" <<'TSX'
@@ -55,12 +58,12 @@ export function App() {
 }
 TSX
     cat >"${dir}/web/src/views/NotificationsView.tsx" <<'TSX'
-import { listNotifications, markAllNotificationsRead, markNotificationRead } from '@/api/client';
+import { markAllNotificationsRead, markNotificationRead } from '@/api/client';
+import { useNotifications } from '../hooks/useNotifications';
 import { NotificationsPanel } from './NotificationsPanel';
 
 export function NotificationsView() {
-  const items = useResource(() => listNotifications());
-  const unreadCount = items.filter((n) => !n.read).length;
+  const { items, unreadCount } = useNotifications({ requestProjection: () => {} });
   return (
     <NotificationsPanel
       items={items}

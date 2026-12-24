@@ -156,11 +156,6 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "state.memory_backend.as_ref(",
     },
     ReadSurface {
-        function: "list_notifications_handler",
-        path: "crates/cog-gateway/src/notifications.rs",
-        delegates: "state.config.read(",
-    },
-    ReadSurface {
         function: "read",
         path: "crates/cog-gateway/src/output.rs",
         delegates: "state.evolution_admin.as_ref(",
