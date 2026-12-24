@@ -375,8 +375,9 @@ impl EventLog for EventLogStore {
     }
 }
 
-// cap: fixed — 协议约定：一页事实的条数上限（订阅者不指定 limit 时的默认页，也是单次读取的上界）
-const FACT_PAGE_MAX: i64 = 1000;
+// cap: fixed — 协议约定：单页事实的条数固定为 1000（订阅者不指定 limit 时的默认页，也是单次读取的上界）
+// keep: 删掉后单页大小退回调用方给多少读多少，一次订阅就可能把整条流拉进内存；由「协议约定的一页」兜住
+const FACT_PAGE_SIZE: i64 = 1000;
 
 /// [`cog_core::FactStream`] 的库侧实现：读的是同一条流、同一份列清单。
 ///
@@ -451,8 +452,8 @@ impl cog_core::FactStream for EventLogStore {
     async fn read_facts(&self, query: cog_core::FactQuery) -> SFResult<Vec<EnvelopeFields>> {
         let limit = query
             .limit
-            .map(|n| (n.max(1) as i64).min(FACT_PAGE_MAX))
-            .unwrap_or(FACT_PAGE_MAX);
+            .map(|n| (n.max(1) as i64).min(FACT_PAGE_SIZE))
+            .unwrap_or(FACT_PAGE_SIZE);
         let mut since_seq: Option<i64> = None;
         let mut cursor_in_cold = false;
         if let Some(cursor) = query.since.as_deref() {

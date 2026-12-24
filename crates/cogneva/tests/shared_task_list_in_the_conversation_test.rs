@@ -90,35 +90,30 @@ fn the_whole_list_is_one_frame_before_the_turn_closes() {
     );
 }
 
-/// 读面：同一张表，只读点名的几行。
+/// 读面：任务状态来自事件流折叠态，不再按 id 读 REST 列表。
 #[test]
 fn the_list_reads_the_same_graph_the_workbench_reads() {
-    let tasks = read_repo(TASKS);
-    for (needle, why) in [
-        (
-            "pub ids: Option<String>",
-            "读口不收 id 一组：列表只能读整张表再自己截",
-        ),
-        ("fn in_ids(", "id 这一组没有判据"),
-    ] {
-        assert!(tasks.contains(needle), "{TASKS} 缺 {needle:?}：{why}");
-    }
-    // 同一张表：id 过滤挂在 `matches_query` 里，而它服务的还是 `get_all_tasks`。
-    let filter = tasks
-        .split("fn matches_query(")
-        .nth(1)
-        .expect("matches_query 改了形状");
+    let pane = read_repo(WEB_PANE);
     assert!(
-        filter
-            .split("\n}\n")
-            .next()
-            .unwrap_or(filter)
-            .contains("in_ids("),
-        "{TASKS} 的 id 过滤没有挂进读口的判据：`?ids=` 会被静默忽略"
+        pane.contains("useTaskFoldStore"),
+        "{WEB_PANE} 不读任务折叠态：对话里的列表与工作台成了两份账"
+    );
+    assert!(
+        pane.contains("fold.rows[row.taskId]"),
+        "{WEB_PANE} 不按任务 id 从折叠态取行状态：这一格的去向与工作台不是同一份"
+    );
+    assert!(
+        !pane.contains("/api/v1/tasks/list"),
+        "{WEB_PANE} 又按 ids 轮询任务 REST 列表：同一张表又有了第二份读法"
+    );
+    let tasks = read_repo(TASKS);
+    assert!(
+        !tasks.contains("fn matches_query("),
+        "{TASKS} 还留着旧 REST 列表的查询判据：路由已删，判据是死代码"
     );
     assert!(
         tasks.contains("state.orchestrator.get_all_tasks_checked().await"),
-        "{TASKS} 换了一条读源：对话里的列表与工作台从此不是同一份账"
+        "{TASKS} 换了一条读源：工作台与投影从此不是同一份账"
     );
 }
 

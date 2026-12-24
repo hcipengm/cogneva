@@ -54,7 +54,7 @@ const CONSTRUCTION_CALLS: [(&str, usize); 4] = [
 /// 读法：多一处，说明同一进程里又有了第二份超时／连接池／代理；少一处，说明这里的
 /// 理由已经不成立——要么那个客户端被删了却没删这一行，要么它改走了工厂。两种都要
 /// 重新决定，改哪一边都行，就是不许留着一条替不存在的构造说话。
-const DECLARED: [(&str, &str); 13] = [
+const DECLARED: &[(&str, &str)] = &[
     (
         "crates/bootstrap/src/discovery.rs",
         "发现与入群跑在全新节点上，那时 `http_client` 段还不存在（也正是这一步去取的值）：\
@@ -65,11 +65,6 @@ const DECLARED: [(&str, &str); 13] = [
         "唯一的手工构造地：超时、连接池、代理、user-agent 都在这里从 `http_client` 段读一次，\
          `build_client` 加总超时、`build_streaming_client` 只丢那一个——别处再建就是把这一组数字\
          抄第二份",
-    ),
-    (
-        "crates/bootstrap/src/apt.rs",
-        "装机器是独立二进制，跑在 `http_client` 段落盘之前（那一节正是它装出来的），进程里没有\
-         装配层；镜像探活自带 `MIRROR_PROBE_TIMEOUT`，它挑的是镜像站，不是业务出口",
     ),
     (
         "crates/bootstrap/src/download.rs",
@@ -248,7 +243,7 @@ fn the_only_hand_built_outbound_clients_are_the_declared_ones() {
          没有走到 crates/*/src，两张表比对下去全是绿的"
     );
 
-    let declared: BTreeMap<&str, &str> = DECLARED.into_iter().collect();
+    let declared: BTreeMap<&str, &str> = DECLARED.iter().copied().collect();
 
     let mut extra = Vec::new();
     for (file, lines) in &found {

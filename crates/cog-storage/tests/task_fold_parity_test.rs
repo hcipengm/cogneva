@@ -37,7 +37,7 @@ fn comparable(row: &serde_json::Value) -> serde_json::Value {
 #[tokio::test]
 #[ignore = "needs COGNEVA_TEST_DATABASE_URL and node --experimental-strip-types"]
 async fn task_facts_fold_identically_on_server_and_client() {
-    let url = std::env::var("COGNEVA_TEST_DATABASE_URL").expect("test database url");
+    let url = cog_test_support::database_url();
     let pool = PgPool::connect(&url).await.expect("connect to test db");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create task schema");
@@ -93,8 +93,9 @@ async fn task_facts_fold_identically_on_server_and_client() {
     .expect("read facts");
     let facts_json = format!("[{}]", facts.join(","));
 
-    let fold_path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/store/eventFold.ts");
+    const EVENT_FOLD_TS: &str = include_str!("../../../web/src/store/eventFold.ts");
+    let fold_path = std::env::temp_dir().join(format!("fold-parity-{}.ts", std::process::id()));
+    std::fs::write(&fold_path, EVENT_FOLD_TS).unwrap();
     let script = std::env::temp_dir().join(format!("fold-parity-{}.mjs", std::process::id()));
     std::fs::write(
         &script,
@@ -121,6 +122,7 @@ async fn task_facts_fold_identically_on_server_and_client() {
         .unwrap();
     let out = child.wait_with_output().unwrap();
     let _ = std::fs::remove_file(&script);
+    let _ = std::fs::remove_file(&fold_path);
     assert!(
         out.status.success(),
         "node fold failed: {}",
