@@ -188,6 +188,16 @@ impl PgePipeline {
         self
     }
 
+    /// The registered observation adapters this pipeline judges surfaces with.
+    ///
+    /// The pre-batch criterion review uses the same registry as completion
+    /// judgement, so a custom adapter cannot pass one gate and fail the other.
+    pub fn surface_adapters(
+        &self,
+    ) -> &cog_core::contract::observable_surface::SurfaceAdapterRegistry {
+        &self.surface_adapters
+    }
+
     /// Write every stage product to `store` the moment it is produced.
     ///
     /// `task_id` is the task the run is on behalf of, which is not the id of
@@ -472,6 +482,23 @@ impl PgePipeline {
                 &sub_task.input,
             ));
         }
+        if surfaces.is_empty()
+            && matches!(
+                task.deliverable(),
+                cog_core::Deliverable::Change | cog_core::Deliverable::WorkProduct
+            )
+        {
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: format!(
+                    "unmeasured: a {} deliverable needs an observable surface declaration",
+                    task.deliverable().as_str()
+                ),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
+        }
         if let Some(reason) = registry.unmeasured_reason(&surfaces) {
             return EvaluationResult {
                 verdict: Verdict::Fail,
@@ -582,16 +609,8 @@ impl PgePipeline {
                 details: None,
             };
         }
-        let mut change_input = String::new();
-        for artifact in &generation.artifacts {
-            if artifact.is_change() {
-                change_input.push_str(&artifact.content);
-            }
-        }
         let change_fingerprint = if !surfaces.is_empty() {
             Some(cog_core::contract::observable_surface::combined_fingerprint(&observations))
-        } else if !change_input.is_empty() {
-            Some(cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input))
         } else {
             None
         };
@@ -1312,6 +1331,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_change_without_an_observable_surface_fails_as_unmeasured() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!(PANIC_ON_PROMPT),
+        }));
+        let task = cog_core::Task::new(
+            "undeclared-surface-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "goal": "change crates",
+                "delivers": "change",
+            }),
+        );
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+            design_doc_draft: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("done"),
+            artifacts: vec![crate::squad::pge::types::Artifact {
+                name: "change.diff".into(),
+                content:
+                    "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n"
+                        .into(),
+                artifact_type: "change".into(),
+            }],
+        };
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change crates",
+            &plan,
+            &task,
+            &generation,
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict.feedback.starts_with("unmeasured:"),
+            "a change without a declared surface must not fall back to the diff: {}",
+            verdict.feedback
+        );
+    }
+
+    #[tokio::test]
     async fn a_change_outside_the_declared_surface_fails_before_the_evaluator() {
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!(PANIC_ON_PROMPT),
@@ -1370,13 +1439,42 @@ mod tests {
             response: serde_json::json!(PANIC_ON_PROMPT),
         }));
         let diff = "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
-        let fingerprint = cog_core::contract::observable_surface::normalized_diff_fingerprint(diff);
+        let surface = serde_json::from_value(serde_json::json!({
+            "kind": "code_tree",
+            "selector": "crates",
+            "adapter": "git_diff"
+        }))
+        .unwrap();
+        let artifacts = vec![(
+            "change.diff".to_string(),
+            "change".to_string(),
+            diff.to_string(),
+        )];
+        let world = cog_core::contract::observable_surface::SurfaceWorld {
+            artifacts: &artifacts,
+            before: None,
+            after: None,
+            root: None,
+            task_input: &serde_json::json!({}),
+        };
+        let fingerprint = cog_core::contract::observable_surface::observation_fingerprint(
+            &[surface],
+            &world,
+            &cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+        )
+        .unwrap()
+        .unwrap();
         let task = cog_core::Task::new(
             "cached-task",
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({
                 "goal": "change crates",
                 "delivers": "change",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates",
+                    "adapter": "git_diff"
+                }],
             }),
         )
         .with_cells("the world holds the change", "old world", "missing");
@@ -1447,6 +1545,11 @@ mod tests {
             serde_json::json!({
                 "goal": "change crates",
                 "delivers": "change",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates",
+                    "adapter": "git_diff"
+                }],
             }),
         )
         .with_cells("the world holds the change", "old world", "missing");
@@ -1660,7 +1763,31 @@ mod tests {
             }),
         }));
         let diff = "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
-        let fingerprint = cog_core::contract::observable_surface::normalized_diff_fingerprint(diff);
+        let surface = serde_json::from_value(serde_json::json!({
+            "kind": "code_tree",
+            "selector": "crates",
+            "adapter": "git_diff"
+        }))
+        .unwrap();
+        let artifacts = vec![(
+            "change.diff".to_string(),
+            "change".to_string(),
+            diff.to_string(),
+        )];
+        let world = cog_core::contract::observable_surface::SurfaceWorld {
+            artifacts: &artifacts,
+            before: None,
+            after: None,
+            root: None,
+            task_input: &serde_json::json!({}),
+        };
+        let fingerprint = cog_core::contract::observable_surface::observation_fingerprint(
+            &[surface],
+            &world,
+            &cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+        )
+        .unwrap()
+        .unwrap();
         let task = cog_core::Task::new(
             "cached-baseline-task",
             cog_core::TaskType::Custom("test".into()),
@@ -1668,6 +1795,11 @@ mod tests {
                 "goal": "change crates",
                 "delivers": "change",
                 "scope": "crates/x",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates/x",
+                    "adapter": "git_diff"
+                }],
             }),
         )
         .with_cells("the world holds the change", "old world", "missing");

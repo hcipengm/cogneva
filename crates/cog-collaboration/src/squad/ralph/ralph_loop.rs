@@ -1104,10 +1104,43 @@ impl RalphLoop {
         // 审不过的处理是**把那条挡在批外**，不是整批退回：一条描述写坏不该让其余
         // 各条一起停下。被挡的那几条带着判词留在这里、条目开着——它们的差距从此写着
         // 「终态不成立：哪一问」。只有一条都审不过时，才带着判词去问属主。
+        let requires_observable_surface = request
+            .get("delivers")
+            .and_then(serde_json::Value::as_str)
+            .and_then(cog_core::Deliverable::from_word)
+            .is_some_and(|deliverable| {
+                matches!(
+                    deliverable,
+                    cog_core::Deliverable::Change | cog_core::Deliverable::WorkProduct
+                )
+            })
+            || request
+                .get("declares_change")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        let missing_surface_findings =
+            |items: &[cog_core::contract::task_cells::TaskCells],
+             surfaces: &[cog_core::contract::observable_surface::ObservableSurface]|
+             -> Option<Vec<crate::squad::pge::types::CriterionVerdict>> {
+                if !requires_observable_surface || !surfaces.is_empty() || items.is_empty() {
+                    return None;
+                }
+                let reason = "unmeasured: a change or work_product deliverable needs an observable_surfaces declaration (kind/selector/adapter) in sub_tasks[].input.observable_surfaces with a measurable expected_literal".to_string();
+                Some(
+                    items
+                        .iter()
+                        .map(|item| crate::squad::pge::types::CriterionVerdict {
+                            id: item.id.clone(),
+                            ok: false,
+                            reason: reason.clone(),
+                            design_docs_read: Vec::new(),
+                        })
+                        .collect(),
+                )
+            };
         let planned_once = match (planner_for_review, planned_once) {
             (Some(planner), Some(plan)) => {
-                let surface_registry =
-                    cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
+                let surface_registry = pipeline.surface_adapters().clone();
                 let mut surfaces =
                     cog_core::contract::observable_surface::surfaces_from_input(&request);
                 for sub_task in &plan.sub_tasks {
@@ -1115,16 +1148,21 @@ impl RalphLoop {
                         &sub_task.input,
                     ));
                 }
-                let mut findings = evaluator
-                    .review_criteria_with_surfaces(
-                        goal,
-                        &plan.items,
-                        plan.definition.as_deref(),
-                        &surfaces,
-                        &surface_registry,
-                        &planned_design_docs,
-                    )
-                    .await;
+                let mut findings = match missing_surface_findings(&plan.items, &surfaces) {
+                    Some(findings) => findings,
+                    None => {
+                        evaluator
+                            .review_criteria_with_surfaces(
+                                goal,
+                                &plan.items,
+                                plan.definition.as_deref(),
+                                &surfaces,
+                                &surface_registry,
+                                &planned_design_docs,
+                            )
+                            .await
+                    }
+                };
                 if findings.iter().any(|f| !f.ok) {
                     // 退回 planner 改一次：把不成立的那几条作为反馈问一次。
                     let feedback = findings
@@ -1156,16 +1194,21 @@ impl RalphLoop {
                             ),
                         );
                     }
-                    findings = evaluator
-                        .review_criteria_with_surfaces(
-                            goal,
-                            &revised.items,
-                            revised.definition.as_deref(),
-                            &revised_surfaces,
-                            &surface_registry,
-                            &planned_design_docs,
-                        )
-                        .await;
+                    findings = match missing_surface_findings(&revised.items, &revised_surfaces) {
+                        Some(findings) => findings,
+                        None => {
+                            evaluator
+                                .review_criteria_with_surfaces(
+                                    goal,
+                                    &revised.items,
+                                    revised.definition.as_deref(),
+                                    &revised_surfaces,
+                                    &surface_registry,
+                                    &planned_design_docs,
+                                )
+                                .await
+                        }
+                    };
                     self.sync_criterion_review_refusals(&findings).await;
                     if findings.iter().any(|f| !f.ok) {
                         let refused: Vec<String> = findings
@@ -1665,12 +1708,6 @@ impl RalphLoop {
             };
             object.insert("items".into(), serde_json::Value::Array(items));
         }
-        let mut change_input = String::new();
-        for artifact in &result.final_generation.artifacts {
-            if artifact.is_change() {
-                change_input.push_str(&artifact.content);
-            }
-        }
         let mut surfaces = task.observable_surfaces();
         for sub_task in &result.final_plan.sub_tasks {
             surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
@@ -1699,9 +1736,7 @@ impl RalphLoop {
         let registry =
             cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
         let fingerprint = if surfaces.is_empty() {
-            (!change_input.is_empty()).then(|| {
-                cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input)
-            })
+            None
         } else {
             match cog_core::contract::observable_surface::observation_fingerprint(
                 &surfaces, &world, &registry,
