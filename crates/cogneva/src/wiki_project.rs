@@ -275,12 +275,11 @@ fn record_writeback_failure_at(
     failure.count = failure.count.saturating_add(1);
     failure.at = chrono::Utc::now().to_rfc3339();
     failure.reason = reason.to_string();
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = format!("{path}.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&failure)?)?;
-    std::fs::rename(&tmp, path)?;
+    cog_core::atomic_write::write_bytes(
+        std::path::Path::new(path),
+        &serde_json::to_vec(&failure)?,
+        cog_core::atomic_write::Durability::SameKernel,
+    )?;
     Ok(failure)
 }
 
