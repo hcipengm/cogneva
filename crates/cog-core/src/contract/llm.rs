@@ -905,6 +905,7 @@ fn trailing_integer(text: &str) -> Option<u64> {
         .filter(|n: &u64| *n > 0)
 }
 
+#[allow(clippy::items_after_test_module)] // LlmClient trait follows this module by file layout
 #[cfg(test)]
 mod context_limit_tests {
     use super::*;
