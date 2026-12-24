@@ -117,13 +117,15 @@ if "c.cards.map" not in view:
     die("ProjectsView.tsx 没有渲染 c.cards：卡片带回来了，屏上还是没有")
 
 # ── 6. 服务端路由 ──
-for route in (
+routes = [
     '"/api/v1/projects"',
     '"/api/v1/projects/{id}/tasks"',
     '"/api/v1/tasks/{id}/plan"',
     '"/api/v1/tasks/{id}/move"',
-    '"/api/v1/projects/{id}/audit"',
-):
+]
+if not re.search(r"\buseProjectAudit\b", write):
+    routes.append('"/api/v1/projects/{id}/audit"')
+for route in routes:
     path = route.strip('"')
     # 按「整条路径字面量」判，不按裸子串判：`/tasks/{id}/move` 是
     # `/tasks/{id}/moveX` 的子串，子串判据在路由被改名那一刻仍然是绿的。

@@ -1078,7 +1078,8 @@ function animateValue(el, to) {
 
 async function loadMetrics() {
   try {
-    const m = await api('/api/v1/evolution/metrics');
+    const page = await wsProjection('changes_console');
+    const m = (page && page.metrics) || {};
     animateValue($('m-events'), m.events_total);
     animateValue($('m-events-failed'), m.events_failed);
     animateValue($('m-applied'), m.changes_applied);
@@ -1235,7 +1236,8 @@ function upsertChange(row) {
 
 async function loadChanges() {
   try {
-    const { changes } = await api('/api/v1/evolution/changes');
+    const page = await wsProjection('changes_console');
+    const changes = (page && page.queue && page.queue.changes) || [];
     changeRows.clear();
     for (const p of changes) changeRows.set(p.id, p);
     renderChanges(null);
@@ -1296,7 +1298,8 @@ function renderEvents(el, items, fmt) {
 
 async function loadEvents() {
   try {
-    const { events } = await api('/api/v1/evolution/events?limit=50');
+    const page = await wsProjection('changes_console');
+    const events = (page && page.events && page.events.events) || [];
     renderEvents($('events'), events, (e) =>
       `[${e.kind || e.event || 'event'}] ${e.id || ''} ${e.message || e.detail || JSON.stringify(e)}`);
   } catch (e) { $('events').innerHTML = `<li class="muted">${t('loadFailed')}${e.message}</li>`; }
@@ -1356,7 +1359,8 @@ function renderPromoSwitch() {
 
 async function loadPromotionSwitch() {
   try {
-    promoState = await api('/api/v1/evolution/promotion/switch');
+    const page = await wsProjection('changes_console');
+    promoState = (page && page.promo_switch) || null;
   } catch {
     promoState = null;
   }
@@ -1377,7 +1381,8 @@ function setGate(enabled) {
       const deadline = Date.now() + 3 * 60 * 1000;
       const timer = setInterval(async () => {
         try {
-          const s = await api('/api/v1/evolution/promotion/switch');
+          const page = await wsProjection('changes_console');
+          const s = (page && page.promo_switch) || {};
           if (s.config_enabled === enabled) {
             clearInterval(timer);
             promoState = s;
@@ -1424,7 +1429,8 @@ function promoStatusPill(s) {
 
 async function loadPromotions() {
   try {
-    const { promotions } = await api('/api/v1/evolution/promotions?limit=100');
+    const page = await wsProjection('changes_console');
+    const promotions = (page && page.promotions && page.promotions.promotions) || [];
     const tb = $('promotions');
     tb.innerHTML = '';
     if (!promotions.length) {
@@ -1479,7 +1485,8 @@ async function loadPromotions() {
 
 async function loadTrend() {
   try {
-    const report = await api('/api/v1/evolution/promotion/trend');
+    const page = await wsProjection('changes_console');
+    const report = (page && page.trend) || {};
     const alertBox = $('trendAlert');
     if (report.alert) {
       alertBox.textContent = '⚠ ' + report.alert;
