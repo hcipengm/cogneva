@@ -1115,7 +1115,7 @@ impl RalphLoop {
                 )
             })
             || request
-                .get("declares_change")
+                .get(cog_core::types::task::INPUT_DECLARES_CHANGE)
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
         let missing_surface_findings =
