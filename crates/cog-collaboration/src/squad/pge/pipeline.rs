@@ -607,11 +607,21 @@ impl PgePipeline {
                 })
                 .unwrap_or_default();
             if let Some(cached) = context.get("cached_completion_review") {
+                let cache_task_id = context
+                    .get("_completion_task_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or(&task.id);
+                let cache_terminal = context
+                    .get("_completion_terminal")
+                    .and_then(|v| v.as_str())
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or(&task.terminal);
                 let same_identity =
                     cog_core::contract::observable_surface::cached_completion_review_matches(
                         cached,
-                        &task.id,
-                        &task.terminal,
+                        cache_task_id,
+                        cache_terminal,
                         &fingerprint,
                     );
                 let baseline_untouched =

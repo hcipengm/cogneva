@@ -91,4 +91,22 @@ async fn a_verified_edit_completion_writes_definition_verdict_and_transition_tog
         attributes.contains("completion_review") || attributes.contains("terminal_sha256"),
         "the transition detail carries the verdict evidence: {attributes}"
     );
+
+    let verdict_attributes: String = sqlx::query_scalar(
+        "SELECT attributes FROM cogneva_event \
+          WHERE task_id = 'done-task' AND kind = 'task.completion_reviewed' \
+          ORDER BY seq DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the completion review fact exists");
+    let fact: serde_json::Value = serde_json::from_str(&verdict_attributes).expect("json");
+    assert_eq!(fact["ok"], true);
+    assert_eq!(fact["verdict"], verdict);
+    assert_eq!(fact["terminal_sha256"].as_str().map(str::len), Some(64));
+    let cached = backend
+        .latest_completion_review(WORKSPACE, "done-task")
+        .await
+        .expect("completion review fact is readable");
+    assert_eq!(cached, Some(verdict));
 }

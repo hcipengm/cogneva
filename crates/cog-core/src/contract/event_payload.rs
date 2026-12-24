@@ -226,6 +226,22 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         fields: &[("rev", "第几版"), ("task", "整条定义")],
     },
     PayloadField {
+        kind: "task.completion_reviewed",
+        step: "reviewed",
+        version: 1,
+        fields: &[
+            ("ok", "终态在编辑后的世界上是否成立"),
+            ("reason", "判词的理由；不成立时就是缺什么"),
+            ("terminal_sha256", "判词所对的终态原文哈希"),
+            (
+                "change_fingerprint",
+                "这一份可观察变更的内容指纹；null 是没有算到",
+            ),
+            ("items", "逐条 {id, ok, reason} 证据"),
+            ("verdict", "evaluator 的完整判词 JSON"),
+        ],
+    },
+    PayloadField {
         kind: "task.attempted",
         step: "started",
         version: 1,

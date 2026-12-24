@@ -47,6 +47,8 @@ pub enum EventPayload {
     TaskTransition(crate::types::task::TaskTransitionFact),
     /// 一次任务尝试的开始或结束。
     TaskAttempted(crate::types::task::TaskAttemptedFact),
+    /// 一次编辑改完验证的作品判词，绑定任务、终态哈希与变更内容指纹。
+    TaskCompletionReviewed(crate::types::task::CompletionReviewedFact),
     /// 一条任务的租约发出去／换到另一个员工手上。
     ///
     /// 续租（同一个 owner、只是到期时刻往后挪）不写这一条：租约的到期时刻是读数，
@@ -148,6 +150,7 @@ impl EventPayload {
             | Self::TaskDefined(..)
             | Self::TaskTransition(..)
             | Self::TaskAttempted(..)
+            | Self::TaskCompletionReviewed(..)
             | Self::TaskLeased(..)
             | Self::EmployeeRegistered(..)
             | Self::RoundOpened { .. }
@@ -212,6 +215,7 @@ impl EventPayload {
             EventPayload::TaskDefined(..) => "task.defined",
             EventPayload::TaskTransition(..) => "task.transitioned",
             EventPayload::TaskAttempted(..) => "task.attempted",
+            EventPayload::TaskCompletionReviewed(..) => "task.completion_reviewed",
             // 聚合词：`step` 说这一步是什么。
             EventPayload::TaskLeased(..) => "task.leased",
             EventPayload::EmployeeRegistered(..) => "employee",
@@ -439,6 +443,16 @@ impl EventPayload {
                 workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("TaskAttemptedFact is serializable")
+                    .to_string(),
+            },
+            EventPayload::TaskCompletionReviewed(fact) => Parts {
+                step: "reviewed".into(),
+                agent_id: fact.actor.clone(),
+                task_id: Some(fact.task_id.clone()),
+                idempotency_key: fact.idempotency_key(),
+                workspace: Some(fact.workspace_id.clone()).filter(|w| !w.trim().is_empty()),
+                attributes: serde_json::to_value(fact)
+                    .expect("CompletionReviewedFact is serializable")
                     .to_string(),
             },
             EventPayload::TaskLeased(fact) => Parts {
@@ -1123,6 +1137,11 @@ mod tests {
             "f27d83385a9ce6c28073be370fc2aee136a2082a1a2dd9b224b4bb7633142514",
         ),
         (
+            "task.completion_reviewed",
+            "reviewed",
+            "366e940e0fb3157992461b62e32a0cafd9c36ea1b08844c822b6b6d2dca46d11",
+        ),
+        (
             "task.defined",
             "defined",
             "70d8794529f961a26e8a3daf66c8de24c7b56e8f890cb20fbb37589171c46371",
@@ -1217,6 +1236,27 @@ mod tests {
                 role: Some("generator".into()),
                 person: Some("employee:7".into()),
                 task_id: "t-1".into(),
+            }),
+            EventPayload::TaskCompletionReviewed(crate::types::task::CompletionReviewedFact {
+                ok: false,
+                reason: "the tree does not show the terminal yet".into(),
+                terminal_sha256: "terminal-hash".into(),
+                change_fingerprint: Some("change-fp".into()),
+                items: vec![crate::types::task::CompletionReviewItem {
+                    id: "i1".into(),
+                    ok: false,
+                    reason: "the tree does not show the terminal yet".into(),
+                }],
+                verdict: serde_json::json!({
+                    "ok": false,
+                    "reason": "the tree does not show the terminal yet",
+                    "terminal_sha256": "terminal-hash",
+                    "change_fingerprint": "change-fp",
+                    "items": [{"id": "i1", "ok": false, "reason": "the tree does not show the terminal yet"}]
+                }),
+                task_id: "t-1".into(),
+                workspace_id: "ws-1".into(),
+                actor: "evaluator".into(),
             }),
             EventPayload::TaskLeased(crate::types::task::TaskLeasedFact {
                 task_id: "t-1".into(),

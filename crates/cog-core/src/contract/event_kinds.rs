@@ -48,6 +48,7 @@ pub const KIND_FAMILIES: &[KindFamily] = &[
             "task.defined",
             "task.transitioned",
             "task.attempted",
+            "task.completion_reviewed",
             "task.leased",
             "task.terminal_revised",
         ],
@@ -196,6 +197,12 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         kind: "task.attempted",
         writer: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
         reader: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
+        why: "",
+    },
+    EventClassRow {
+        kind: "task.completion_reviewed",
+        writer: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
+        reader: Some("crates/cog-storage/src/postgres/state_backend.rs"),
         why: "",
     },
     EventClassRow {
@@ -381,6 +388,7 @@ mod tests {
                     "task.defined",
                     "task.transitioned",
                     "task.attempted",
+                    "task.completion_reviewed",
                     "task.leased",
                     "task.terminal_revised",
                 ]
