@@ -218,7 +218,7 @@ fn the_census_is_wide_enough_to_mean_something() {
         imported.len()
     );
 
-    for known in ["getClusterOverview", "getSessionMessages", "login"] {
+    for known in ["getNavigation", "createProject", "login"] {
         assert!(
             exported.contains(&known.to_string()),
             "{known} is no longer an exported function of {CLIENT}; this gate reads the module \

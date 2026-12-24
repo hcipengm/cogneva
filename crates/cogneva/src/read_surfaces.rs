@@ -186,21 +186,6 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "store.query(",
     },
     ReadSurface {
-        function: "list_sessions_handler",
-        path: "crates/cog-gateway/src/sessions.rs",
-        delegates: "state.chat_turns.as_ref(",
-    },
-    ReadSurface {
-        function: "get_session_handler",
-        path: "crates/cog-gateway/src/sessions.rs",
-        delegates: "none",
-    },
-    ReadSurface {
-        function: "list_messages_handler",
-        path: "crates/cog-gateway/src/sessions.rs",
-        delegates: "state.chat_turns.as_ref(",
-    },
-    ReadSurface {
         function: "get_task_handler",
         path: "crates/cog-gateway/src/tasks.rs",
         delegates: "state.orchestrator.get_task_checked(",

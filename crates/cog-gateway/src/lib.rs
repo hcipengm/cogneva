@@ -1440,9 +1440,7 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             post(wiki::doc_sync_principle_writeback_handler),
         )
         .route("/api/v1/knowledge/search", post(knowledge::search_handler))
-        .route("/api/v1/sessions", get(sessions::list_sessions_handler))
         .route("/api/v1/sessions", post(sessions::create_session_handler))
-        .route("/api/v1/sessions/{id}", get(sessions::get_session_handler))
         .route(
             "/api/v1/sessions/{id}",
             axum::routing::put(sessions::update_session_handler),
@@ -1450,10 +1448,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route(
             "/api/v1/sessions/{id}",
             axum::routing::delete(sessions::delete_session_handler),
-        )
-        .route(
-            "/api/v1/sessions/{id}/messages",
-            get(sessions::list_messages_handler),
         )
         .route(
             "/api/v1/sessions/{id}/messages",

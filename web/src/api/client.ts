@@ -383,51 +383,12 @@ export interface ChatAttachmentInfo {
   mime_type: string;
 }
 
-/**
- * 读回一段对话说过的话。
- *
- * 这是「关掉页面再打开，那段对话还在」的那条腿。不带 `failure` 的那个选择
- * 会让没答上来的那一轮凭空消失——读者会以为那句话从没说过。
- */
-export async function getSessionMessages(
-  sessionId: string
-): Promise<ChatTranscriptLine[]> {
-  const res = await api.get<{
-    code: string;
-    data?: { items?: ChatTranscriptLine[] };
-    message?: string;
-  }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`);
-  return res.data?.items ?? [];
-}
-
 /** 名单上的一段会话：哪一个、开头说了什么、最后一次说话在什么时候。 */
 export interface ChatSessionSummary {
   session_id: string;
   title: string;
   last_activity_at: string;
   turns: number;
-}
-
-/**
- * 这个人的会话名单，最近说话的在前。
- *
- * 关掉页面、换一台机器、清掉浏览器存储之后，这是唯一还能找回那段对话的路：
- * 本地那份开着的名单已经没了，而记录还在服务端。名单只含自己的会话，搜索是
- * 字面匹配——搜索框里打进来的字是用户在找的字，不是通配符。
- */
-export async function listChatSessions(
-  search?: string
-): Promise<ChatSessionSummary[]> {
-  const query = search?.trim();
-  const path = query
-    ? `/api/v1/sessions?search=${encodeURIComponent(query)}`
-    : '/api/v1/sessions';
-  const res = await api.get<{
-    code: string;
-    data?: { items?: ChatSessionSummary[] };
-    message?: string;
-  }>(path);
-  return res.data?.items ?? [];
 }
 
 export interface LlmBackend {

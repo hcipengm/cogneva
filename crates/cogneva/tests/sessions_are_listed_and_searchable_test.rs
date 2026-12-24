@@ -17,6 +17,7 @@
 use crate::common::routes::read_repo;
 
 const ROUTES: &str = "crates/cog-gateway/src/lib.rs";
+const FACT_OPS: &str = "crates/cog-gateway/src/fact_ops.rs";
 const SESSIONS: &str = "crates/cog-gateway/src/sessions.rs";
 const CHAT: &str = "crates/cog-gateway/src/chat.rs";
 const SOCKET: &str = "crates/cog-gateway/src/websocket.rs";
@@ -28,46 +29,39 @@ const STORE_TS: &str = "web/src/store/chatStore.ts";
 const PANEL: &str = "web/src/conversation/SessionHistory.tsx";
 const DOCK: &str = "web/src/conversation/SessionDock.tsx";
 
-/// `list_sessions_handler` 的函数体：签名之后到下一个 handler 之前。
+/// `read_session_list` 的函数体：签名之后到下一个读法之前。
 fn the_handler_body(source: &str) -> &str {
-    let Some((_, after)) = source.split_once("pub async fn list_sessions_handler(") else {
-        panic!("{SESSIONS} 里找不到 list_sessions_handler：这条判据读的函数改了名字或搬了家");
+    let Some((_, after)) = source.split_once("pub async fn read_session_list(") else {
+        panic!("{SESSIONS} 里找不到 read_session_list：这条判据读的函数改了名字或搬了家");
     };
     let after = after
-        .split("pub async fn create_session_handler(")
+        .split("pub async fn read_session_transcript(")
         .next()
         .unwrap_or(after);
     after
 }
 
-/// 名单这条路在登录之后，而且真的读记录。
+/// 名单走同源派生投影，登录之后才给，而且真的读记录。
 #[test]
 fn the_listing_is_served_behind_the_login_and_reads_the_transcript() {
     let routes = read_repo(ROUTES);
     assert!(
-        routes.contains(".route(\"/api/v1/sessions\", get(sessions::list_sessions_handler))"),
-        "{ROUTES} 没有登记名单的入口：页面没有地方问「我有哪些会话」"
+        !routes.contains("get(sessions::list_sessions_handler)"),
+        "{ROUTES} 还挂着旧的会话名单 REST 读路由：这一面已经切到投影了"
     );
-
-    // 这条路由必须落在挂了鉴权的那个分块里。挪到公开路由上，名单就变成了一份
-    // 谁都能读的名单——而它是按人过滤的，过滤所依据的身份根本不会到达 handler。
-    let block_at = routes
-        .find("let viewer_routes")
-        .unwrap_or_else(|| panic!("{ROUTES} 里找不到 viewer_routes：这一块改了名字"));
-    let block = &routes[block_at..];
-    let guard_at = block
-        .find("require_role(")
-        .unwrap_or_else(|| panic!("{ROUTES} 的 viewer_routes 不再挂 require_role：名单没有门槛"));
-    let listing_at = block
-        .find("sessions::list_sessions_handler")
-        .expect("名单的路由不在 viewer_routes 里");
+    let socket = read_repo(SOCKET);
     assert!(
-        listing_at < guard_at,
-        "{ROUTES} 把名单挂到了鉴权之外：handler 读不到 Claims，名单只能退回「谁都不是」"
+        socket.contains("\"chat_sessions\" =>"),
+        "{SOCKET} 没有处理 chat_sessions 投影：页面没有地方问「我有哪些会话」"
     );
     assert!(
-        block[guard_at..].contains(".layer(auth_layer.clone())"),
-        "{ROUTES} 的 viewer_routes 不再挂 auth_layer：Claims 不会被注入，名单会一律 401"
+        socket.contains("crate::sessions::read_session_list(&state, owner"),
+        "{SOCKET} 的 chat_sessions 投影不走共享读法：名单与投影会各说各话"
+    );
+    let facts = read_repo(FACT_OPS);
+    assert!(
+        facts.contains("\"chat_sessions\""),
+        "{FACT_OPS} 没有登记 chat_sessions 投影"
     );
 
     let sessions = read_repo(SESSIONS);
@@ -77,7 +71,7 @@ fn the_listing_is_served_behind_the_login_and_reads_the_transcript() {
         "{SESSIONS} 的名单不读聊天记录库：它只会答出一张空名单，而记录一直留着"
     );
     assert!(
-        body.contains("store.sessions(owner, limit, q.search.as_deref())"),
+        body.contains(".sessions(owner, limit, search)"),
         "{SESSIONS} 不把这个人、上限与搜索词交给存储面：名单、排序、搜索三者只剩一处是空的"
     );
     // 空名单那一句只能出现在「这套部署没有记录库」的分支里。放在读存储之前，
@@ -94,23 +88,26 @@ fn the_listing_is_served_behind_the_login_and_reads_the_transcript() {
 /// 名单按人过滤；没有身份就拒绝，不给一张空名单。
 #[test]
 fn only_my_own_conversations_are_listed_and_no_identity_is_refused() {
-    let sessions = read_repo(SESSIONS);
-    let body = the_handler_body(&sessions);
+    let socket = read_repo(SOCKET);
+    let arm = socket
+        .split_once("\"chat_sessions\" =>")
+        .unwrap_or_else(|| panic!("{SOCKET} 里没有 chat_sessions 这一支"))
+        .1;
+    let arm = arm.split("\"chat_messages\" =>").next().unwrap_or(arm);
     assert!(
-        body.contains("c.sub.trim()"),
-        "{SESSIONS} 不从 Claims 的 sub 取人：名单没有可以过滤的身份"
+        arm.contains("caller.user_id.trim()"),
+        "{SOCKET} 不从连接身份取人：名单没有可以过滤的身份"
     );
     assert!(
-        body.contains("StatusCode::UNAUTHORIZED"),
-        "{SESSIONS} 没有身份时答的不是拒绝：一张空名单在说「你没有会话」，而实话是「不知道你是谁」"
+        arm.contains("owner.is_empty()") || arm.contains("is_empty()"),
+        "{SOCKET} 没有身份时不拒绝：一张空名单在说「你没有会话」，而实话是「不知道你是谁」"
     );
     assert!(
-        body.contains("simple_code::UNAUTHORIZED"),
-        "{SESSIONS} 的拒绝没有带上那个码：客户端只能按 401 去猜是哪一种没身份"
+        arm.contains("unauthorized"),
+        "{SOCKET} 的拒绝没有带上稳定的 code：客户端只能按 HTTP 状态去猜是哪一种没身份"
     );
 
     // 记录那一侧：写入时带上「属于谁」，名单才分得开谁是谁的。
-    let socket = read_repo(SOCKET);
     assert!(
         socket.contains("let owner = conn.user_id.to_string()"),
         "{SOCKET} 不把握手认定的人带进这一轮：记录里没有可以写下的身份"
@@ -195,31 +192,24 @@ fn the_owner_is_a_column_on_the_transcript_in_both_dialects() {
 fn the_page_lists_the_conversations_and_reopens_the_one_that_was_picked() {
     let client = read_repo(CLIENT);
     assert!(
-        client.contains("listChatSessions"),
-        "{CLIENT} 没有读名单的办法"
-    );
-    assert!(
-        client.contains("'/api/v1/sessions'") && client.contains("/api/v1/sessions?search="),
-        "{CLIENT} 名单请求的路径与网关的登记对不上"
+        !client.contains("listChatSessions"),
+        "{CLIENT} 还留着旧的名单 REST 函数：这一面已经走投影了"
     );
 
     let store = read_repo(STORE_TS);
     assert!(
-        store.contains("listSessions:"),
-        "{STORE_TS} 不把名单放进状态：面板没有东西可画"
-    );
-    assert!(
-        store.contains("historyError"),
-        "{STORE_TS} 把读失败画成空名单：人会把「读不到」当成「我没有别的会话」"
+        store.contains("requestChatSessions(") && store.contains("historyError"),
+        "{STORE_TS} 不把名单放进状态，或把读失败画成空名单：人会把「读不到」当成「我没有别的会话」"
     );
 
     let panel = read_repo(PANEL);
     assert!(
-        panel.contains("void listSessions(query)"),
-        "{PANEL} 的搜索框不发出去：按回车与点「找」都只改本地状态"
+        panel.contains("requestChatSessions(clientRef.current, query)"),
+        "{PANEL} 的搜索框不把查询发出去：按回车与点「找」都只改本地状态"
     );
     assert!(
-        panel.contains("openSession(id)") && panel.contains("hydrate(id)"),
+        panel.contains("openSession(id)")
+            && panel.contains("requestChatTranscript(clientRef.current, id)"),
         "{PANEL} 点开时不用名单给的那个会话号：新开的是一段同名的空对话"
     );
     let dock = read_repo(DOCK);

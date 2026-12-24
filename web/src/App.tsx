@@ -12,6 +12,7 @@ import { USE_MOCK } from '@/runtime';
 import { AuthOverlay } from '@/overlay/AuthOverlay';
 import { ShellServicesProvider, type ShellServices } from '@/shell/context';
 import { TASK_FACT_KINDS, persistedTaskCursor, useTaskFoldStore } from '@/store/taskFoldStore';
+import { useChatStore } from '@/store/chatStore';
 import { useReadingsStore } from '@/store/readingsStore';
 import { useWorkbenchStore } from '@/store/workbenchStore';
 import { useFlowStore } from '@/store/flowStore';
@@ -259,6 +260,32 @@ export default function App() {
           useAuditConsoleStore
             .getState()
             .applyStream(page.data ?? null, page.error ?? null, at);
+        }
+        return;
+      }
+      if (frame.projection === 'chat_sessions') {
+        const page = frame.rows[0] as
+          | { data?: { items?: never[] } | null; error?: string | null }
+          | undefined;
+        if (page) {
+          useChatStore
+            .getState()
+            .applySessionList(page.data?.items ?? [], page.error ?? null);
+        }
+        return;
+      }
+      if (frame.projection === 'chat_messages') {
+        const page = frame.rows[0] as
+          | { session_id?: string; data?: { items?: never[] } | null; error?: string | null }
+          | undefined;
+        if (page?.session_id) {
+          useChatStore
+            .getState()
+            .applyTranscript(
+              page.session_id,
+              page.data?.items ?? null,
+              page.error ?? null
+            );
         }
         return;
       }
