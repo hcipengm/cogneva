@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::{Extension, Json};
@@ -809,17 +809,6 @@ pub async fn read_projects_for_caller(
     Ok(projects_response(&tasks, plans.as_ref(), page))
 }
 
-pub async fn list_projects_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<Extension<cog_core::Claims>>,
-    axum::extract::Query(page): axum::extract::Query<ListProjectsQuery>,
-) -> Result<Json<ProjectsResponse>, ApiError> {
-    let claims = claims.as_ref().map(|Extension(c)| c);
-    let tasks = visible_tasks(&state, claims).await?;
-    let plans = readable_plans(&state.orchestrator).await;
-    Ok(Json(projects_response(&tasks, plans.as_ref(), &page)))
-}
-
 fn tasks_of_project<'a>(tasks: &'a [Task], id: &str) -> Vec<&'a Task> {
     tasks.iter().filter(|t| project_key(t) == id).collect()
 }
@@ -1587,18 +1576,18 @@ fn build_subtree<'a>(
     node
 }
 
-pub async fn project_wbs_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<Extension<cog_core::Claims>>,
-    Path(id): Path<String>,
-) -> Result<Json<WbsResponse>, ApiError> {
-    let claims = claims.as_ref().map(|Extension(c)| c);
-    let tasks = visible_tasks(&state, claims).await?;
-    let rows = tasks_of_project(&tasks, &id);
+/// 项目范围树的同源读法（投影与测试共用）：按调用方可见任务建树。
+pub async fn read_project_wbs(
+    state: &Arc<GatewayState>,
+    caller: crate::fact_ops::Caller<'_>,
+    id: &str,
+) -> Result<WbsResponse, ApiError> {
+    let tasks = visible_tasks_for_caller(state, caller).await?;
+    let rows = tasks_of_project(&tasks, id);
     if rows.is_empty() && id != UNGROUPED {
         return Err(ApiError::not_found(format!("project {id}")));
     }
-    Ok(Json(build_wbs_tree(id, &rows)))
+    Ok(build_wbs_tree(id.to_string(), &rows))
 }
 
 /// 一个项目的改动时间线：谁、何时、改前改后，最近的在前。
@@ -1656,21 +1645,6 @@ pub async fn read_project_audit_for_caller(
 ) -> Result<serde_json::Value, ApiError> {
     let tasks = visible_tasks_for_caller(state, caller).await?;
     project_audit_response(state, &tasks, id, limit).await
-}
-
-pub async fn project_audit_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<Extension<cog_core::Claims>>,
-    Path(id): Path<String>,
-    Query(q): Query<ProjectAuditQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let claims = claims.as_ref().map(|Extension(c)| c);
-    // 看不到的项目不给时间线：告诉一个租户「这个项目存在但你没权限」，
-    // 与告诉它「不存在」是不同的信息泄漏。
-    let tasks = visible_tasks(&state, claims).await?;
-    Ok(Json(
-        project_audit_response(&state, &tasks, &id, q.limit).await?,
-    ))
 }
 
 /// 新建一个项目：它就是一整棵 goal 树的根。
