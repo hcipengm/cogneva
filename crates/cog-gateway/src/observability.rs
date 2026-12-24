@@ -300,37 +300,7 @@ async fn llm_pool_view(state: &GatewayState) -> Option<LlmPoolView> {
 
 // ─── Squad State ───
 
-pub async fn squad_state_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(squad_id): Path<String>,
-) -> Result<Json<cog_core::observability::SquadState>, ApiError> {
-    let gateway = state
-        .observability_gateway
-        .as_ref()
-        .ok_or_else(|| ApiError::internal("observability gateway not configured"))?;
-    let squad = gateway
-        .get_squad_state(&squad_id)
-        .await
-        .map_err(|e| ApiError::internal(format!("failed to get squad state: {e}")))?;
-    Ok(Json(squad))
-}
-
 // ─── Agent State ───
-
-pub async fn agent_state_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(agent_id): Path<String>,
-) -> Result<Json<cog_core::AgentState>, ApiError> {
-    let gateway = state
-        .observability_gateway
-        .as_ref()
-        .ok_or_else(|| ApiError::internal("observability gateway not configured"))?;
-    let agent_state = gateway
-        .get_agent_state(&agent_id)
-        .await
-        .map_err(|e| ApiError::internal(format!("failed to get agent state: {e}")))?;
-    Ok(Json(agent_state))
-}
 
 // ─── Token spend by actor (durable rollup) ───
 
@@ -1451,26 +1421,6 @@ async fn handle_events_live_ws(
 }
 
 // ─── Task Checkpoint ───
-
-pub async fn task_checkpoint_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(task_id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let gateway = state
-        .observability_gateway
-        .as_ref()
-        .ok_or_else(|| ApiError::internal("observability gateway not configured"))?;
-    let checkpoint = gateway
-        .get_task_checkpoint(&task_id)
-        .await
-        .map_err(|e| ApiError::internal(format!("failed to get task checkpoint: {e}")))?;
-    match checkpoint {
-        Some(cp) => Ok(Json(serde_json::json!(cp))),
-        None => Ok(Json(
-            serde_json::json!({"task_id": task_id, "checkpoint": null}),
-        )),
-    }
-}
 
 // ─── Snapshot URL ───
 

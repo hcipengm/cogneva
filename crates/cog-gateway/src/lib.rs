@@ -1234,14 +1234,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             get(observability::cluster_overview_handler),
         )
         .route(
-            "/api/v1/squads/{id}",
-            get(observability::squad_state_handler),
-        )
-        .route(
-            "/api/v1/agents/{id}/state",
-            get(observability::agent_state_handler),
-        )
-        .route(
             "/api/v1/tasks/{id}/metrics",
             get(observability::task_metrics_handler),
         )
@@ -1277,10 +1269,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         )
         .route("/api/v1/search", get(observability::search_handler))
         .route(
-            "/api/v1/tasks/{id}/checkpoint",
-            get(observability::task_checkpoint_handler),
-        )
-        .route(
             "/api/v1/snapshots/{id}",
             get(observability::snapshot_url_handler),
         )
@@ -1301,16 +1289,7 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/supervisor/gate/resume",
             post(supervisor_gate_resume_handler),
         )
-        .route(
-            "/api/v1/supervisor/control_plane",
-            get(supervisor_control_plane_handler),
-        )
         .route("/api/v1/dlq/retry", post(dlq_retry_handler))
-        .route("/api/v1/tasks/{id}/timeline", get(task_timeline_handler))
-        .route(
-            "/api/v1/agents/{id}/heartbeats",
-            get(agent_heartbeats_handler),
-        )
         .route("/api/v1/alerts/{id}/ack", post(alerts_ack_handler))
         .layer(auth::middleware::require_role(
             cog_core::RoleRequirement::Operator,
@@ -3328,26 +3307,6 @@ async fn supervisor_gate_resume_handler(State(state): State<Arc<GatewayState>>) 
 
 // ─── Supervisor Control Plane Handler ───
 
-async fn supervisor_control_plane_handler(State(state): State<Arc<GatewayState>>) -> Response {
-    match state.supervisor {
-        Some(ref supervisor) => {
-            let url = supervisor.control_plane_url();
-            let status = supervisor_control::ControlPlaneStatus {
-                enabled: url.is_some(),
-                last_report: None,
-                last_success: None,
-                endpoint: url,
-            };
-            (StatusCode::OK, Json(status)).into_response()
-        }
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "supervisor not configured"})),
-        )
-            .into_response(),
-    }
-}
-
 // ─── DLQ Retry Handler ───
 
 #[derive(Debug, serde::Deserialize)]
@@ -3408,96 +3367,7 @@ async fn backends_health_handler(State(state): State<Arc<GatewayState>>) -> Resp
 
 // ─── Task Timeline Handler ───
 
-async fn task_timeline_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(task_id): Path<String>,
-) -> Result<Response, ApiError> {
-    let Some(task) =
-        crate::tasks::task_from_reading(state.orchestrator.get_task_checked(&task_id).await)?
-    else {
-        return Ok((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "task_not_found", "task_id": task_id})),
-        )
-            .into_response());
-    };
-
-    let mut milestones = Vec::new();
-
-    milestones.push(json!({
-        "event": "created",
-        "timestamp": task.created_at.to_rfc3339(),
-        "details": { "task_type": task.task_type }
-    }));
-
-    if let Some(started) = task.started_at {
-        milestones.push(json!({
-            "event": "started",
-            "timestamp": started.to_rfc3339(),
-            "details": {}
-        }));
-    }
-
-    milestones.push(json!({
-        "event": "status_changed",
-        "timestamp": task.updated_at.to_rfc3339(),
-        "details": { "status": task.status.as_str() }
-    }));
-
-    if let Some(ref error) = task.error {
-        milestones.push(json!({
-            "event": "failed",
-            "timestamp": task.updated_at.to_rfc3339(),
-            "details": { "error": error }
-        }));
-    }
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "task_id": task_id,
-            "milestones": milestones,
-        })),
-    )
-        .into_response())
-}
-
 // ─── Agent Heartbeats Handler ───
-
-async fn agent_heartbeats_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(agent_id): Path<String>,
-) -> Response {
-    match state.heartbeat_history {
-        Some(ref registry) => {
-            let history: Vec<heartbeat_history::HeartbeatHistoryEntry> = registry
-                .get_heartbeat_history(&agent_id)
-                .into_iter()
-                .map(|record| heartbeat_history::HeartbeatHistoryEntry {
-                    agent_id: record.agent_id,
-                    timestamp: record.timestamp.to_rfc3339(),
-                    status: record.status.as_str().to_string(),
-                    load_score: record.load_score,
-                    task_count: record.task_count,
-                })
-                .collect();
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "agent_id": agent_id,
-                    "count": history.len(),
-                    "heartbeats": history,
-                })),
-            )
-                .into_response()
-        }
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "heartbeat_history source not configured"})),
-        )
-            .into_response(),
-    }
-}
 
 // ─── Alerts Active Handler ───
 

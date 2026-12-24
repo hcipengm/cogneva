@@ -65,7 +65,6 @@ const NOT_A_FACE: &[(&str, &str)] = &[
     ("attach", "容器/会话附着代理，调用方是终端客户端"),
     ("takeover", "接管请求：由外部操作者发起的会话接管，不经页面"),
     ("dlq", "只有 POST /api/v1/dlq/retry：死信重投是动作，没有可供列出的队列接口"),
-    ("squads", "编队状态由观测面的编队行读出，没有独立的列表接口"),
     (
         "datasets",
         "写与校验动作面：/api/v1/datasets/verify 校验对象目录；版本清单与详情走同源读法/投影，不再由页面经 REST 读",
