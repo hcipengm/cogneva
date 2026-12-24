@@ -466,21 +466,6 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "state.llm_usage.as_ref(",
     },
     ReadSurface {
-        function: "get_workspace_handler",
-        path: "crates/cog-gateway/src/workspaces.rs",
-        delegates: "store.read(",
-    },
-    ReadSurface {
-        function: "list_workspace_members_handler",
-        path: "crates/cog-gateway/src/workspaces.rs",
-        delegates: "store.read(",
-    },
-    ReadSurface {
-        function: "list_workspaces_handler",
-        path: "crates/cog-gateway/src/workspaces.rs",
-        delegates: "store.read(",
-    },
-    ReadSurface {
         function: "list_promoted",
         path: "crates/cog-reflection/src/baseline_port.rs",
         delegates: "out.lines(",

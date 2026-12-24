@@ -74,6 +74,30 @@ const NOT_A_FACE: &[(&str, &str)] = &[
         "dashboard",
         "WebUI 自身的入口页（SPA 的 index.html）：人打开的就是它，不是被页面读取的接口。它没有「界面读者」是因为它本身就是界面",
     ),
+    (
+        "health",
+        "探针：kubelet 与负载均衡读 /health、/health/live、/health/ready，读者是编排器不是页面",
+    ),
+    (
+        "capabilities",
+        "能力面已由同源投影 capabilities 供给页面；REST 读路由保留给契约测试与外部调用方",
+    ),
+    (
+        "output",
+        "产出面已由同源投影 output 供给页面；REST 读路由保留给契约测试",
+    ),
+    (
+        "governance",
+        "治理读面已由同源投影 governance_* 供给页面；REST 读路由保留给契约测试与导入写面",
+    ),
+    (
+        "raw_logs",
+        "运维日志流：e2e 夹具与运维直读原始日志索引；页面存储面走同源投影",
+    ),
+    (
+        "traces",
+        "评测桥 cogneva eval_platform 与内部调用方经 HTTP 读任务轨迹；页面轨迹面走同源投影",
+    ),
 ];
 
 /// Prefixes with no reader anywhere, kept as counted debt.
