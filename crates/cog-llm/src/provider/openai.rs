@@ -313,6 +313,19 @@ impl OpenAIProvider {
                         .collect::<Vec<_>>()
                         .join("");
                     let mut m = json!({"role": "assistant", "content": text});
+                    // OpenAI-compatible reasoning models require the thinking
+                    // text of a historical assistant message (especially one
+                    // that carried tool_calls) to be passed back verbatim as
+                    // `reasoning_content`; without it the upstream rejects the
+                    // next request with 400.
+                    let reasoning: String = content
+                        .iter()
+                        .filter_map(|b| b.as_thinking())
+                        .collect::<Vec<_>>()
+                        .join("");
+                    if !reasoning.is_empty() {
+                        m["reasoning_content"] = json!(reasoning);
+                    }
                     // Tool calls must accompany the assistant message on the wire:
                     // strict providers (Kimi/OpenAI) reject any later role:"tool"
                     // message whose tool_call_id was never declared here.
@@ -1311,6 +1324,36 @@ mod tests {
         );
         assert_eq!(msgs[2]["role"], "tool");
         assert_eq!(msgs[2]["tool_call_id"], "call_123");
+    }
+
+    #[test]
+    fn assistant_thinking_is_passed_back_as_reasoning_content() {
+        let provider = OpenAIProvider::new(test_model(), "key");
+        let assistant = Message::assistant(vec![
+            ContentBlock::thinking("先想一下："),
+            ContentBlock::thinking("调用 http_request"),
+            ContentBlock::text("我来请求一下"),
+            ContentBlock::tool_call(
+                "call_123",
+                "http_request",
+                json!({"url": "https://example.com"}),
+            ),
+        ]);
+        let tool_result = Message::tool_result_text("call_123", "http_request", "{\"status\":200}");
+        let messages = vec![Message::system("sys"), assistant, tool_result];
+
+        let body = provider.build_request_body(&messages, &ChatOptions::default());
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs[1]["reasoning_content"], "先想一下：调用 http_request");
+        assert_eq!(msgs[1]["content"], "我来请求一下");
+        let wire_calls = msgs[1]["tool_calls"].as_array().unwrap();
+        assert_eq!(wire_calls.len(), 1);
+        assert_eq!(wire_calls[0]["id"], "call_123");
+        assert_eq!(wire_calls[0]["function"]["name"], "http_request");
+        assert_eq!(
+            wire_calls[0]["function"]["arguments"],
+            serde_json::Value::String("{\"url\":\"https://example.com\"}".into())
+        );
     }
 
     #[test]
