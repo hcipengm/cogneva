@@ -95,20 +95,6 @@ pub async fn speaks_here(
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct ListSessionsQuery {
-    #[serde(default)]
-    pub limit: Option<u32>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub workspace_id: Option<String>,
-    /// 只在某一段话里找过某几个字时给。给的是字面，不是通配符：搜索框里打的
-    /// `%` 是用户在找 `%`，不是「什么都算」。
-    #[serde(default)]
-    pub search: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 pub struct CreateSessionPayload {
     #[serde(default)]
@@ -126,16 +112,6 @@ pub struct UpdateSessionPayload {
     pub title: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct ListMessagesQuery {
-    #[serde(default)]
-    pub limit: Option<u32>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub direction: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,76 +136,119 @@ pub struct SendMessagePayload {
 /// questions; a caller with no established identity gets a refusal instead of an
 /// empty page, because "you have no conversations" and "we do not know who you
 /// are" are different answers and only one of them is true.
-pub async fn list_sessions_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-    Query(q): Query<ListSessionsQuery>,
-) -> Response {
-    let Some(owner) = claims
-        .as_ref()
-        .map(|axum::Extension(c)| c.sub.trim())
-        .filter(|sub| !sub.is_empty())
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "code": crate::error::simple_code::UNAUTHORIZED,
-                "error": "需要先登录才能列出自己的会话",
-            })),
-        )
-            .into_response();
-    };
-    let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
+/// 读这段之前先在两类读者之间说了什么：`Err` 的三种话各有各的状态码。
+pub enum TranscriptReadError {
+    Unauthenticated,
+    NotFound,
+    Unavailable(String),
+}
+
+/// 这个人的会话名单：REST 读面与同源派生投影 `chat_sessions` 共用这一份读法。
+pub async fn read_session_list(
+    state: &Arc<GatewayState>,
+    owner: &str,
+    search: Option<&str>,
+    limit: usize,
+) -> Result<serde_json::Value, String> {
     let Some(store) = state.chat_turns.as_ref() else {
         // 这套部署没有聊天记录库：空名单是真话，与 `list_messages` 同一种答法。
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "code": crate::error::simple_code::OK,
-                "data": {
-                    "items": [],
-                    "next_cursor": null,
-                    "has_more": false,
-                }
-            })),
-        )
-            .into_response();
+        return Ok(json!({
+            "items": [],
+            "next_cursor": null,
+            "has_more": false,
+        }));
     };
-    match store.sessions(owner, limit, q.search.as_deref()).await {
-        Ok(sessions) => {
-            let items: Vec<serde_json::Value> = sessions
-                .into_iter()
-                .map(|session| {
-                    json!({
-                        "session_id": session.session_id,
-                        "title": session.title,
-                        "last_activity_at": session.last_activity_at,
-                        "turns": session.turns,
-                    })
-                })
-                .collect();
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "code": crate::error::simple_code::OK,
-                    "data": {
-                        "items": items,
-                        "next_cursor": null,
-                        "has_more": false,
-                    }
-                })),
-            )
-                .into_response()
-        }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "code": "error",
-                "message": format!("读不到会话名单：{e}"),
-            })),
-        )
-            .into_response(),
+    let sessions = store
+        .sessions(owner, limit, search)
+        .await
+        .map_err(|e| format!("读不到会话名单：{e}"))?;
+    let items: Vec<serde_json::Value> = sessions
+        .into_iter()
+        .map(|session| {
+            json!({
+                "session_id": session.session_id,
+                "title": session.title,
+                "last_activity_at": session.last_activity_at,
+                "turns": session.turns,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "items": items,
+        "next_cursor": null,
+        "has_more": false,
+    }))
+}
+
+/// 一段对话的记录：REST 读面与同源派生投影 `chat_messages` 共用这一份读法。
+pub async fn read_session_transcript(
+    state: &Arc<GatewayState>,
+    caller: &str,
+    session_id: &str,
+    limit: usize,
+) -> Result<serde_json::Value, TranscriptReadError> {
+    let caller = caller.trim();
+    if caller.is_empty() {
+        return Err(TranscriptReadError::Unauthenticated);
     }
+    let Some(store) = state.chat_turns.as_ref() else {
+        // No transcript store in this deployment: an empty list is the truthful
+        // answer, and the client still has the live socket.
+        return Ok(json!({
+            "session_id": session_id,
+            "shared": true,
+            "items": [],
+            "next_cursor": null,
+            "has_more": false,
+        }));
+    };
+    let access = store
+        .owner_of(session_id)
+        .await
+        .map(|owner| access(owner.as_deref(), caller))
+        .map_err(|e| TranscriptReadError::Unavailable(format!("判不了这一段对话属于谁：{e}")))?;
+    if access == SessionAccess::SomebodyElses {
+        return Err(TranscriptReadError::NotFound);
+    }
+    let turns = store
+        .transcript(session_id, limit)
+        .await
+        .map_err(|e| TranscriptReadError::Unavailable(format!("读不到这段对话的记录：{e}")))?;
+    let items: Vec<serde_json::Value> = turns
+        .into_iter()
+        .map(|turn| {
+            json!({
+                "id": format!("turn-{}", turn.id),
+                "role": turn.role.as_str(),
+                "content": turn.content,
+                "failure": turn.failure,
+                // 交出去的这一轮带着目标身份回来：重新打开这段对话时，
+                // 「这条是能关掉的问答，还是一条还在服务器上跑的目标」
+                // 只能从这一格读——实时流在页面关掉时就断了。
+                "goal_id": turn.goal,
+                // 名字与类型，不带字节：重开页面要能把「这条话说过一张图」
+                // 画出来，而那张图本身不在这一趟返回里——它随记录落库，
+                // 由下一轮装进提示词。把 base64 也发给浏览器，是让每一次
+                // 重开都把整段对话的附件重新下载一遍。
+                "attachments": turn.attachments,
+                // 这一轮调过什么、谁答的。实时帧只活在连接里，页面关掉
+                // 之后「这一段对话的待办清单」与「回答是谁写的」都只剩这一
+                // 格还写着；不带回去，重开就是一段只剩一问一答的对话。
+                "tool_calls": turn.tool_calls,
+                "agent_id": turn.agent,
+                "created_at": turn.created_at,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "session_id": session_id,
+        // 共享场所单独标出来：这一段没有属主，谁都读得到它，而
+        // 读的人有权知道这一点。
+        "shared": shared_marking(access),
+        "items": items,
+        "next_cursor": null,
+        "has_more": false,
+    }))
 }
 
 pub async fn create_session_handler(
@@ -248,21 +267,6 @@ pub async fn create_session_handler(
                 "agent_id": payload.agent_id,
                 "created_at": chrono::Utc::now(),
             }
-        })),
-    )
-        .into_response()
-}
-
-pub async fn get_session_handler(
-    State(_state): State<Arc<GatewayState>>,
-    Path(session_id): Path<String>,
-) -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({
-            "code": crate::error::simple_code::NOT_FOUND,
-            "error": "session_not_found",
-            "session_id": session_id,
         })),
     )
         .into_response()
@@ -316,135 +320,6 @@ pub async fn delete_session_handler(
 /// `failure` rides on the row rather than being folded into `content`: a turn
 /// whose answer never arrived is still a turn, and a reader that cannot tell
 /// "no answer yet" from "no answer ever" re-asks a question that already failed.
-pub async fn list_messages_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-    Path(session_id): Path<String>,
-    Query(q): Query<ListMessagesQuery>,
-) -> Response {
-    // 读的人是谁先定下来，再去看那一段记下的是谁。没有身份就没有「只属于你」
-    // 这回事可判：一张空记录在说「这一段没有说过话」，而实话是「不知道你是谁」。
-    let Some(caller) = claims
-        .as_ref()
-        .map(|axum::Extension(c)| c.sub.trim())
-        .filter(|sub| !sub.is_empty())
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "code": crate::error::simple_code::UNAUTHORIZED,
-                "error": "需要先登录才能读一段对话的记录",
-            })),
-        )
-            .into_response();
-    };
-    let limit = q.limit.unwrap_or(200).clamp(1, 500) as usize;
-    let Some(store) = state.chat_turns.as_ref() else {
-        // No transcript store in this deployment: an empty list is the truthful
-        // answer, and the client still has the live socket.
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "code": crate::error::simple_code::OK,
-                "data": {
-                    "session_id": session_id,
-                    "shared": true,
-                    "items": [],
-                    "next_cursor": null,
-                    "has_more": false,
-                }
-            })),
-        )
-            .into_response();
-    };
-
-    // 这一段属于谁。判不了就拒（503）：把「判不了」画成「没有主人」等于在存储
-    // 抖一下的时候把别人的对话交给猜中号的人。
-    let access = match store.owner_of(&session_id).await {
-        Ok(owner) => access(owner.as_deref(), caller),
-        Err(e) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "code": "error",
-                    "message": format!("判不了这一段对话属于谁：{e}"),
-                })),
-            )
-                .into_response()
-        }
-    };
-    // 别人的对话只有一句 `session_not_found`：另起一种文案（「存在，但不是你的」）
-    // 就是给猜会话号的人一条「这一段有人在写」的读数。一个谁都没写过字的名字不走
-    // 这一支——它的属主是空的（公共场所），下面按共享读回一张空记录；新开一段会话时
-    // 页面读的就是那条路。
-    if access == SessionAccess::SomebodyElses {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "code": crate::error::simple_code::NOT_FOUND,
-                "error": "session_not_found",
-                "session_id": session_id,
-            })),
-        )
-            .into_response();
-    }
-
-    match store.transcript(&session_id, limit).await {
-        Ok(turns) => {
-            let items: Vec<serde_json::Value> = turns
-                .into_iter()
-                .map(|turn| {
-                    json!({
-                        "id": format!("turn-{}", turn.id),
-                        "role": turn.role.as_str(),
-                        "content": turn.content,
-                        "failure": turn.failure,
-                        // 交出去的这一轮带着目标身份回来：重新打开这段对话时，
-                        // 「这条是能关掉的问答，还是一条还在服务器上跑的目标」
-                        // 只能从这一格读——实时流在页面关掉时就断了。
-                        "goal_id": turn.goal,
-                        // 名字与类型，不带字节：重开页面要能把「这条话说过一张图」
-                        // 画出来，而那张图本身不在这一趟返回里——它随记录落库，
-                        // 由下一轮装进提示词。把 base64 也发给浏览器，是让每一次
-                        // 重开都把整段对话的附件重新下载一遍。
-                        "attachments": turn.attachments,
-                        // 这一轮调过什么、谁答的。实时帧只活在连接里，页面关掉
-                        // 之后「这一段对话的待办清单」与「回答是谁写的」都只剩这一
-                        // 格还写着；不带回去，重开就是一段只剩一问一答的对话。
-                        "tool_calls": turn.tool_calls,
-                        "agent_id": turn.agent,
-                        "created_at": turn.created_at,
-                    })
-                })
-                .collect();
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "code": crate::error::simple_code::OK,
-                    "data": {
-                        "session_id": session_id,
-                        // 共享场所单独标出来：这一段没有属主，谁都读得到它，而
-                        // 读的人有权知道这一点。
-                        "shared": shared_marking(access),
-                        "items": items,
-                        "next_cursor": null,
-                        "has_more": false,
-                    }
-                })),
-            )
-                .into_response()
-        }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "code": "error",
-                "message": format!("读不到这段对话的记录：{e}"),
-            })),
-        )
-            .into_response(),
-    }
-}
-
 pub async fn send_message_handler(
     State(_state): State<Arc<GatewayState>>,
     Path(session_id): Path<String>,

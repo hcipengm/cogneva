@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useChatStore } from '@/store/chatStore';
+import type { StreamClient } from '@/hooks/useEventStream';
+import { requestChatSessions, requestChatTranscript, useChatStore } from '@/store/chatStore';
 import { Note } from '@/ui/Note';
 
 /**
@@ -13,21 +14,25 @@ import { Note } from '@/ui/Note';
  * 别的会话」，后者是「这一页不知道你有没有」，把后者画成前者，人就会以为自己
  * 丢了东西。
  */
-export function SessionHistory({ onClose }: { onClose: () => void }) {
+export function SessionHistory({
+  onClose,
+  clientRef,
+}: {
+  onClose: () => void;
+  clientRef: React.RefObject<StreamClient | null>;
+}) {
   const history = useChatStore((s) => s.history);
   const loading = useChatStore((s) => s.historyLoading);
   const error = useChatStore((s) => s.historyError);
-  const listSessions = useChatStore((s) => s.listSessions);
   const openSession = useChatStore((s) => s.openSession);
   const renameSession = useChatStore((s) => s.renameSession);
-  const hydrate = useChatStore((s) => s.hydrate);
   const [query, setQuery] = useState('');
 
   const open = (id: string, title: string) => {
     openSession(id);
     // 拨号条上这一格的名字：名单知道它开头说了什么，新开的那一格不知道。
     if (title) renameSession(id, title);
-    void hydrate(id);
+    requestChatTranscript(clientRef.current, id);
     onClose();
   };
 
@@ -47,7 +52,7 @@ export function SessionHistory({ onClose }: { onClose: () => void }) {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter') void listSessions(query);
+            if (event.key === 'Enter') requestChatSessions(clientRef.current, query);
           }}
           placeholder="在自己的会话里找…"
           aria-label="在自己的会话里找"
@@ -55,7 +60,7 @@ export function SessionHistory({ onClose }: { onClose: () => void }) {
         />
         <button
           type="button"
-          onClick={() => void listSessions(query)}
+          onClick={() => requestChatSessions(clientRef.current, query)}
           className="mono shrink-0 px-1.5 text-[11px] text-[var(--muted)] transition-colors hover:text-[var(--brass)]"
         >
           找

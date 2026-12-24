@@ -1679,6 +1679,95 @@ async fn subscribe_facts(
                     })],
                 }
             }
+            "chat_sessions" => {
+                let caller = conn.caller();
+                let owner = caller.user_id.trim();
+                if owner.is_empty() {
+                    send_op_error(socket, "unauthorized", "需要先登录才能列出自己的会话").await?;
+                    return Ok(());
+                }
+                let search = params
+                    .as_ref()
+                    .and_then(|p| p.get("search"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let limit = params
+                    .as_ref()
+                    .and_then(|p| p.get("limit"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| (n as usize).clamp(1, 200))
+                    .unwrap_or(50);
+                match crate::sessions::read_session_list(&state, owner, search.as_deref(), limit)
+                    .await
+                {
+                    Ok(data) => vec![serde_json::json!({ "data": data, "error": null })],
+                    Err(message) => {
+                        vec![serde_json::json!({ "data": null, "error": message })]
+                    }
+                }
+            }
+            "chat_messages" => {
+                let session_id = params
+                    .as_ref()
+                    .and_then(|p| p.get("session_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let Some(session_id) = session_id else {
+                    send_op_error(
+                        socket,
+                        "invalid_params",
+                        "chat_messages needs params.session_id",
+                    )
+                    .await?;
+                    return Ok(());
+                };
+                let limit = params
+                    .as_ref()
+                    .and_then(|p| p.get("limit"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| (n as usize).clamp(1, 500))
+                    .unwrap_or(200);
+                let caller = conn.caller();
+                match crate::sessions::read_session_transcript(
+                    &state,
+                    caller.user_id,
+                    &session_id,
+                    limit,
+                )
+                .await
+                {
+                    Ok(data) => vec![serde_json::json!({
+                        "session_id": session_id,
+                        "data": data,
+                        "error": null,
+                    })],
+                    Err(crate::sessions::TranscriptReadError::Unauthenticated) => {
+                        vec![serde_json::json!({
+                            "session_id": session_id,
+                            "data": null,
+                            "error": "需要先登录才能读一段对话的记录",
+                        })]
+                    }
+                    Err(crate::sessions::TranscriptReadError::NotFound) => {
+                        vec![serde_json::json!({
+                            "session_id": session_id,
+                            "data": null,
+                            "error": "session_not_found",
+                        })]
+                    }
+                    Err(crate::sessions::TranscriptReadError::Unavailable(message)) => {
+                        vec![serde_json::json!({
+                            "session_id": session_id,
+                            "data": null,
+                            "error": message,
+                        })]
+                    }
+                }
+            }
             "storage_console" => {
                 let ns = conn
                     .workspaces

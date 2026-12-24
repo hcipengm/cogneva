@@ -12,7 +12,7 @@ import { Markdown } from '@/conversation/Markdown';
 import { TodoPanel, todoListsIn } from '@/conversation/TodoPanel';
 import { diffForPreview, toolDiff, type ToolDiff } from '@/conversation/toolDiff';
 import type { StreamClient } from '@/hooks/useEventStream';
-import { sessionKind, useChatStore, type ChatMessage, type ChatSession } from '@/store/chatStore';
+import { sessionKind, useChatStore, type ChatMessage, type ChatSession, requestChatTranscript } from '@/store/chatStore';
 import { useStreamStore, type ToolCallRecord } from '@/store/streamStore';
 import {
   DEFAULT_PERMISSION_MODE,
@@ -1027,7 +1027,6 @@ export function ConversationPane({
 }: ConversationPaneProps) {
   const session = useChatStore((s) => s.sessions[sessionId]);
   const appendUserTurn = useChatStore((s) => s.appendUserTurn);
-  const hydrate = useChatStore((s) => s.hydrate);
   /** 把账上的某一行打开。这一面只知道身份，落到哪一行由账那一面决定。 */
   const focusRecord = useShell((s) => s.focusRecord);
   const [draft, setDraft] = useState('');
@@ -1393,8 +1392,8 @@ export function ConversationPane({
 
   // 打开就先把历史读回来。读过的不再读：重读会把刚流出来的这一段冲掉。
   useEffect(() => {
-    if (historyEnabled) void hydrate(sessionId);
-  }, [hydrate, historyEnabled, sessionId]);
+    if (historyEnabled) requestChatTranscript(clientRef.current, sessionId);
+  }, [clientRef, historyEnabled, sessionId]);
 
   // 只在读者本来就贴着底的时候跟着滚。正在往回翻的时候被拽回底部，是对话界面
   // 最容易被骂的一个动作。

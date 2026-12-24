@@ -1,7 +1,6 @@
 import { create } from 'zustand';
-import { getSessionMessages, listChatSessions } from '@/api/client';
 import { useStreamStore } from '@/store/streamStore';
-import type { ChatSessionSummary } from '@/api/client';
+import type { ChatSessionSummary, ChatTranscriptLine } from '@/api/client';
 import type {
   BackgroundCard,
   ChatAttachment,
@@ -380,10 +379,18 @@ interface ChatState {
   applyBoundary: (sessionId: string, boundary: SandboxBoundaryState) => void;
   /** 断开时清掉：上一条连接读到的边界不该留在屏幕上冒充现状。 */
   forgetBoundaries: () => void;
-  /** 从服务端读回历史。已读过时直接返回。 */
-  hydrate: (sessionId: string) => Promise<void>;
-  /** 读服务端那份会话名单，可带一个搜索词。 */
-  listSessions: (search?: string) => Promise<void>;
+  /** 开始从同源派生投影 `chat_messages` 读回一段对话的记录。 */
+  beginHydrate: (sessionId: string) => void;
+  /** 投影帧带回的一段对话记录：读到了就把历史接上，读失败就留下原因。 */
+  applyTranscript: (
+    sessionId: string,
+    lines: ChatTranscriptLine[] | null,
+    error: string | null
+  ) => void;
+  /** 开始从同源派生投影 `chat_sessions` 读这个人的会话名单。 */
+  beginSessionList: () => void;
+  /** 投影帧带回的会话名单：空名单与读失败分开落。 */
+  applySessionList: (items: ChatSessionSummary[], error: string | null) => void;
 }
 
 /**
@@ -528,19 +535,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
    * 读名单。空结果与读失败分开：空名单是「你确实没有别的会话」，读失败是
    * 「这一页不知道你有没有」，把后者画成前者，人就会以为自己丢了东西。
    */
-  listSessions: async (search) => {
+  beginSessionList: () => {
     set({ historyLoading: true, historyError: null });
-    try {
-      const items = await listChatSessions(search);
-      set({ history: items, historyLoading: false });
-    } catch (error) {
-      set({
-        history: [],
-        historyLoading: false,
-        historyError:
-          (error as { message?: string })?.message ?? '读不到会话名单',
-      });
-    }
+  },
+
+  applySessionList: (items, error) => {
+    set({
+      history: error ? [] : items,
+      historyLoading: false,
+      historyError: error,
+    });
   },
 
   createSession: (title) => {
@@ -1028,109 +1032,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ boundaries: {} });
   },
 
-  hydrate: async (sessionId) => {
+  beginHydrate: (sessionId) => {
     const existing = get().sessions[sessionId];
     if (!existing || existing.hydrated || existing.hydrating) return;
-
     set((state) =>
       withSession(state, sessionId, (session) => ({ ...session, hydrating: true }))
     );
+  },
 
-    try {
-      const lines = await getSessionMessages(sessionId);
-      // 这一轮调过的工具放回同一本账：待办面板是从这本账里折出来的，而实时
-      // 帧在页面关掉那一刻就断了。不放回去，重开之后这段对话只剩一问一答，
-      // 它刚才做过的那些事一件都看不见。
-      //
-      // 每一笔都带着会话号：实时帧按 `agent_id` 归人，而记录读回来时我们正好
-      // 知道自己在读哪一段——回答者没被记下的老轮也能靠这一格放回正确的位置。
-      //
-      // 放在 `set` 外面：往另一本账里写是这一趟读回来的副作用，不是这一段
-      // 状态的一部分，塞进 updater 会让「算新状态」这件事顺带改了别处。
-      const replay = useStreamStore.getState().noteToolCall;
-      const rememberedAgent =
-        lines.map((line) => line.agent_id).find((id) => typeof id === 'string' && id) ?? null;
-      for (const line of lines) {
-        for (const call of line.tool_calls ?? []) {
-          replay({
-            id: call.tool_call_id,
-            agent: line.agent_id ?? rememberedAgent ?? null,
-            session: sessionId,
-            name: call.tool_name,
-            args: call.args || undefined,
-            result: call.result ?? undefined,
-            status: call.status,
-            at: call.finished_at ?? call.started_at,
-            startedAt: call.started_at,
-          });
-        }
-      }
-      set((state) =>
-        withSession(state, sessionId, (session) => {
-          const remote: ChatMessage[] = lines.map((line) => ({
-            id: line.id,
-            role: line.role,
-            text: line.content,
-            thinking: '',
-            status: line.failure ? 'failed' : 'done',
-            failure: line.failure,
-            // 落库的只有正文：这一次读回来的花销没有存放处，于是空着。
-            usage: null,
-            // 记录里不存这一格：压缩是那一轮发生的事，不是这条消息的属性。
-            compaction: null,
-            // 读回的历史里也没有这一格：约定是那一轮开头读的，不是这条消息的属性。
-            memory: null,
-            // 外部服务那一格同理：它说的是那一轮开头问了什么，不是这句话的属性。
-            mcp: null,
-            hooks: null,
-            // 读回的历史里也没有这一格：同事消息属于那一轮，不在记录的列里。
-            colleagues: null,
-            tasks: null,
-            background: null,
-            // 记录里没有附件那一格；长消息由界面按正文长度画成同一种附件。
-            attachment: null,
-            // 记录里有名字与类型：刷新之后仍认得出这句话说过一张图。字节数
-            // 只在发出去那一刻量过，这里没有，于是留空而不是记成 0。
-            files: (line.attachments ?? []).map((file, index) => ({
-              name: file.name ?? `附件 ${index + 1}`,
-              mimeType: file.mime_type,
-              bytes: null,
-            })),
-            at: line.created_at,
-          }));
-          // 读回的历史排在前，本地还没落定的排在后面。已经落定、且历史里
-          // 也有的本地那一条要去掉：同一句话不该出现两遍。
-          const settled = new Set(remote.map((m) => `${m.role}\u0000${m.text}`));
-          const live = session.messages.filter(
-            (m) => m.status !== 'done' || !settled.has(`${m.role}\u0000${m.text}`)
-          );
-          // 回答者从记录里补回来：`agent.identity` 帧只在连接里出现过一次，
-          // 页面重开时它不会重发。少了这一格，下面那段「谁答的」与工具调用
-          // 的归属都认不出来。
-          const agentId = session.agentId ?? rememberedAgent;
-          // 交出去的目标从记录里读回来，不从内存里读：刷新之后，这段对话是
-          // 「能关掉的问答」还是「还在服务器上跑的目标」，答案只有历史里有。
-          // 本地已经收到的那些排后面去重，同一道目标不重复记。
-          const goals = [...session.goals];
-          for (const line of lines) {
-            if (!line.goal_id) continue;
-            if (goals.some((goal) => goal.id === line.goal_id)) continue;
-            goals.push({ id: line.goal_id, at: line.created_at });
-          }
-          return {
-            ...session,
-            agentId,
-            goals,
-            messages: [...remote, ...live],
-            hydrated: true,
-            hydrating: false,
-            hydrateError: null,
-          };
-        })
-      );
-    } catch (error) {
-      const message =
-        (error as { message?: string })?.message ?? '读不到这段对话的记录';
+  applyTranscript: (sessionId, lines, error) => {
+    if (!lines) {
+      const message = error ?? '读不到这段对话的记录';
       set((state) =>
         withSession(state, sessionId, (session) => ({
           ...session,
@@ -1140,6 +1052,147 @@ export const useChatStore = create<ChatState>((set, get) => ({
           hydrateError: message,
         }))
       );
+      return;
     }
+    // 这一轮调过的工具放回同一本账：待办面板是从这本账里折出来的，而实时
+    // 帧在页面关掉那一刻就断了。不放回去，重开之后这段对话只剩一问一答，
+    // 它刚才做过的那些事一件都看不见。
+    //
+    // 每一笔都带着会话号：实时帧按 `agent_id` 归人，而记录读回来时我们正好
+    // 知道自己在读哪一段——回答者没被记下的老轮也能靠这一格放回正确的位置。
+    //
+    // 放在 `set` 外面：往另一本账里写是这一趟读回来的副作用，不是这一段
+    // 状态的一部分，塞进 updater 会让「算新状态」这件事顺带改了别处。
+    const replay = useStreamStore.getState().noteToolCall;
+    const rememberedAgent =
+      lines.map((line) => line.agent_id).find((id) => typeof id === 'string' && id) ?? null;
+    for (const line of lines) {
+      for (const call of line.tool_calls ?? []) {
+        replay({
+          id: call.tool_call_id,
+          agent: line.agent_id ?? rememberedAgent ?? null,
+          session: sessionId,
+          name: call.tool_name,
+          args: call.args || undefined,
+          result: call.result ?? undefined,
+          status: call.status,
+          at: call.finished_at ?? call.started_at,
+          startedAt: call.started_at,
+        });
+      }
+    }
+    set((state) =>
+      withSession(state, sessionId, (session) => {
+        const remote: ChatMessage[] = lines.map((line) => ({
+          id: line.id,
+          role: line.role,
+          text: line.content,
+          thinking: '',
+          status: line.failure ? 'failed' : 'done',
+          failure: line.failure,
+          // 落库的只有正文：这一次读回来的花销没有存放处，于是空着。
+          usage: null,
+          // 记录里不存这一格：压缩是那一轮发生的事，不是这条消息的属性。
+          compaction: null,
+          // 读回的历史里也没有这一格：约定是那一轮开头读的，不是这条消息的属性。
+          memory: null,
+          // 外部服务那一格同理：它说的是那一轮开头问了什么，不是这句话的属性。
+          mcp: null,
+          hooks: null,
+          // 读回的历史里也没有这一格：同事消息属于那一轮，不在记录的列里。
+          colleagues: null,
+          tasks: null,
+          background: null,
+          // 记录里没有附件那一格；长消息由界面按正文长度画成同一种附件。
+          attachment: null,
+          // 记录里有名字与类型：刷新之后仍认得出这句话说过一张图。字节数
+          // 只在发出去那一刻量过，这里没有，于是留空而不是记成 0。
+          files: (line.attachments ?? []).map((file, index) => ({
+            name: file.name ?? `附件 ${index + 1}`,
+            mimeType: file.mime_type,
+            bytes: null,
+          })),
+          at: line.created_at,
+        }));
+        // 读回的历史排在前，本地还没落定的排在后面。已经落定、且历史里
+        // 也有的本地那一条要去掉：同一句话不该出现两遍。
+        const settled = new Set(remote.map((m) => `${m.role}\u0000${m.text}`));
+        const live = session.messages.filter(
+          (m) => m.status !== 'done' || !settled.has(`${m.role}\u0000${m.text}`)
+        );
+        // 回答者从记录里补回来：`agent.identity` 帧只在连接里出现过一次，
+        // 页面重开时它不会重发。少了这一格，下面那段「谁答的」与工具调用
+        // 的归属都认不出来。
+        const agentId = session.agentId ?? rememberedAgent;
+        // 交出去的目标从记录里读回来，不从内存里读：刷新之后，这段对话是
+        // 「能关掉的问答」还是「还在服务器上跑的目标」，答案只有历史里有。
+        // 本地已经收到的那些排后面去重，同一道目标不重复记。
+        const goals = [...session.goals];
+        for (const line of lines) {
+          if (!line.goal_id) continue;
+          if (goals.some((goal) => goal.id === line.goal_id)) continue;
+          goals.push({ id: line.goal_id, at: line.created_at });
+        }
+        return {
+          ...session,
+          agentId,
+          goals,
+          messages: [...remote, ...live],
+          hydrated: true,
+          hydrating: false,
+          hydrateError: null,
+        };
+      })
+    );
   },
 }));
+
+
+/** 请求一页同源派生投影的那一面；只要这一个方法，不把传输层整个拉进 store。 */
+export interface ProjectionRequester {
+  requestProjection(
+    projection: string,
+    limit?: number,
+    hours?: number,
+    params?: Record<string, unknown>
+  ): void;
+}
+
+/** 请求 `chat_sessions` 投影：会话名单只含自己的会话，搜索按字面匹配。 */
+export function requestChatSessions(
+  client: ProjectionRequester | null,
+  search?: string
+): void {
+  const state = useChatStore.getState();
+  if (!client) {
+    state.applySessionList([], '读不到会话名单');
+    return;
+  }
+  state.beginSessionList();
+  const query = search?.trim();
+  client.requestProjection('chat_sessions', undefined, undefined, {
+    // not-a-bound: 界面订阅的一页会话条数；与服务端名单读法同源，不是可调界
+    limit: 50,
+    ...(query ? { search: query } : {}),
+  });
+}
+
+/** 请求 `chat_messages` 投影：读回一段对话的整段记录（含工具调用）。 */
+export function requestChatTranscript(
+  client: ProjectionRequester | null,
+  sessionId: string
+): void {
+  const state = useChatStore.getState();
+  const existing = state.sessions[sessionId];
+  if (!existing || existing.hydrated || existing.hydrating) return;
+  state.beginHydrate(sessionId);
+  if (!client) {
+    state.applyTranscript(sessionId, null, '读不到这段对话的记录');
+    return;
+  }
+  client.requestProjection('chat_messages', undefined, undefined, {
+    session_id: sessionId,
+    // not-a-bound: 界面订阅的一页会话条数；与服务端会话读法同源，不是可调界
+    limit: 200,
+  });
+}

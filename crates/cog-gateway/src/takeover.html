@@ -1538,10 +1538,45 @@ function healthPill(h) {
   return `<span class="pill ${cls}">${h}</span>`;
 }
 
+/** 读一份同源派生投影（`state@cursor` 帧），与服务端事件流同一条协议。 */
+function wsProjection(projection, params) {
+  return new Promise((resolve, reject) => {
+    const token = $('token').value.trim();
+    if (!token) { reject(new Error('no token')); return; }
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}&platform=web`);
+    const timer = setTimeout(() => {
+      try { ws.close(); } catch (e) {}
+      reject(new Error('projection timeout'));
+    }, 15000);
+    ws.onopen = () => ws.send(JSON.stringify({
+      type: 'subscribe',
+      kinds: [],
+      projection,
+      ...(params ? { params } : {}),
+      timestamp: new Date().toISOString(),
+    }));
+    ws.onerror = () => { clearTimeout(timer); reject(new Error('projection connection failed')); };
+    ws.onmessage = (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.type === 'state' && m.projection === projection) {
+        clearTimeout(timer);
+        ws.close();
+        resolve((m.rows && m.rows[0]) || null);
+      } else if (m.type === 'op_error') {
+        clearTimeout(timer);
+        ws.close();
+        reject(new Error(m.message || m.code || 'projection refused'));
+      }
+    };
+  });
+}
+
 async function loadProcess() {
   if (!$('token').value.trim()) return;
   try {
-    const p = await api('/api/v1/processes');
+    const p = await wsProjection('processes');
     animateValue($('p-healthy'), p.health.healthy);
     animateValue($('p-suspect'), p.health.suspect);
     animateValue($('p-stuck'), p.health.stuck);
@@ -3026,7 +3061,7 @@ checkLlmStatus();
     }
   }
 
-  // ── real cluster state: /api/v1/processes + /api/v1/cluster/components ──
+  // ── real cluster state: 同源派生投影 processes + cluster_console ──
   // Topology: three fixed deployment nodes (main app, security gateway,
   // evolution sandbox) from the components endpoint, plus dynamic agent
   // nodes from the processes poll, with bus state_change events updating
@@ -3054,11 +3089,9 @@ checkLlmStatus();
     const token = $('token').value.trim();
     if (!token) return;
     try {
-      const r = await fetch('/api/v1/cluster/components', { headers: { Authorization: 'Bearer ' + token } });
-      if (r.status === 401) { reauth(); return; }
-      if (!r.ok) return;
-      const data = await r.json();
-      for (const c of data.components || []) liveComponents[c.id] = c.status;
+      const page = await wsProjection('cluster_console');
+      const data = page && page.components && page.components.data;
+      for (const c of (data && data.components) || []) liveComponents[c.id] = c.status;
       renderPanels();
     } catch (e) { /* keep last known component state */ }
   }
@@ -3066,10 +3099,7 @@ checkLlmStatus();
     const token = $('token').value.trim();
     if (!token) return;
     try {
-      const r = await fetch('/api/v1/processes', { headers: { Authorization: 'Bearer ' + token } });
-      if (r.status === 401) { reauth(); return; }
-      if (!r.ok) return;
-      const data = await r.json();
+      const data = await wsProjection('processes') || {};
       const seen = new Set();
       (data.agents || []).forEach((a) => {
         seen.add(a.agent_id);

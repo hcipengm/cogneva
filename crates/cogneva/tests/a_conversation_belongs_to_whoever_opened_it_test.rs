@@ -23,13 +23,11 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::body::{to_bytes, Body};
-use axum::http::{Request, StatusCode};
-use tower::ServiceExt;
+use axum::http::StatusCode;
 
 use cog_core::{ChatTurn, ChatTurnRecord, ChatTurnRole, ChatTurnStore, SFResult};
 use cog_gateway::sessions::SessionAccess;
-use cog_gateway::{create_router, GatewayState};
+use cog_gateway::GatewayState;
 
 use crate::common::routes::read_repo;
 use crate::router_state;
@@ -190,28 +188,27 @@ fn subject_of(token: &str) -> String {
     claims["sub"].as_str().expect("登录令牌里有 sub").into()
 }
 
-/// GET 一段对话的记录，带上（或带上一个空）Bearer。
+/// 读一段对话的记录（同源派生投影 `chat_messages` 与 REST 共用的那份读法）。
 async fn read(
     state: &Arc<GatewayState>,
     session: &str,
     token: Option<&str>,
 ) -> (StatusCode, serde_json::Value) {
-    let mut request = Request::builder()
-        .method("GET")
-        .uri(format!("/api/v1/sessions/{session}/messages"));
-    if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
+    let caller = token.map(subject_of).unwrap_or_default();
+    match cog_gateway::sessions::read_session_transcript(state, &caller, session, 200).await {
+        Ok(data) => (StatusCode::OK, serde_json::json!({ "data": data })),
+        Err(cog_gateway::sessions::TranscriptReadError::NotFound) => (
+            StatusCode::NOT_FOUND,
+            serde_json::json!({ "error": "session_not_found", "session_id": session }),
+        ),
+        Err(cog_gateway::sessions::TranscriptReadError::Unauthenticated) => {
+            (StatusCode::UNAUTHORIZED, serde_json::json!({}))
+        }
+        Err(cog_gateway::sessions::TranscriptReadError::Unavailable(message)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({ "message": message }),
+        ),
     }
-    let response = create_router(state.clone())
-        .oneshot(request.body(Body::empty()).expect("well formed"))
-        .await
-        .expect("the router answers");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("the body reads");
-    let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
-    (status, body)
 }
 
 /// 自己的那一段读得到，而且返回里不冒充「共享」。
@@ -439,14 +436,14 @@ fn who_may_read_is_decided_by_the_name_on_the_row() {
 fn every_way_into_a_conversation_checks_the_owner_first() {
     let sessions = read_repo(SESSIONS);
     let handler = sessions
-        .split_once("pub async fn list_messages_handler(")
-        .unwrap_or_else(|| panic!("{SESSIONS} 里找不到 list_messages_handler"))
+        .split_once("pub async fn read_session_transcript(")
+        .unwrap_or_else(|| panic!("{SESSIONS} 里找不到 read_session_transcript"))
         .1;
     let owned = handler
-        .find("store.owner_of(&session_id)")
+        .find(".owner_of(session_id)")
         .unwrap_or_else(|| panic!("读面没有问「这一段属于谁」就把记录交出去了"));
     let reads = handler
-        .find("store.transcript(&session_id, limit)")
+        .find(".transcript(session_id, limit)")
         .unwrap_or_else(|| panic!("{SESSIONS} 的读面没读记录"));
     assert!(owned < reads, "先判归属，再读记录");
     assert!(

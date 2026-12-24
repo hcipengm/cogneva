@@ -171,11 +171,11 @@ fn the_frames_become_one_entry_each_in_the_journal() {
 #[test]
 fn the_history_endpoint_hands_the_calls_and_the_answerer_back() {
     let sessions = read_repo(SESSIONS);
-    let Some((_, after)) = sessions.split_once("pub async fn list_messages_handler(") else {
-        panic!("{SESSIONS} 里找不到 list_messages_handler：这条判据读的函数改了名字或搬了家");
+    let Some((_, after)) = sessions.split_once("pub async fn read_session_transcript(") else {
+        panic!("{SESSIONS} 里找不到 read_session_transcript：这条判据读的函数改了名字或搬了家");
     };
     let body = after
-        .split("pub async fn send_message_handler(")
+        .split("pub async fn create_session_handler(")
         .next()
         .unwrap_or(after);
     assert!(
