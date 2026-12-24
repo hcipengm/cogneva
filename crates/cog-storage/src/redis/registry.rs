@@ -196,19 +196,26 @@ impl RedisAgentRegistry {
     ///
     /// 返回「这一次是不是新发了号」与号本身：发号是一条事实，写事件的那一侧
     /// 要知道这一次到底发没发，而不是每条注册都写一条。
-    async fn touch_employee(&self, registration: &AgentRegistration) -> Option<(bool, u32)> {
+    async fn touch_employee(
+        &self,
+        registration: &AgentRegistration,
+    ) -> Option<(bool, u32, Option<String>)> {
         // 座位不是员工：它的行是注册表里那条「此刻叫得到」，名册上不建行。
         // 谁坐在上面是任务行上的负责人，名册不回答这个问题。
         let _person = cog_core::person_id_for(&registration.agent_id)?;
         let mut conn = self.connection.clone();
         let now = Utc::now().to_rfc3339();
         let declared = cog_core::employee_number_of(&registration.agent_id);
+        // 旧名随这一次写入一起带出来：同一个人以新名字回来是一条更名事实，
+        // 只有写名册的这一段同时看得见「之前叫什么」与「现在叫什么」。
         let script = redis::Script::new(
             "local cur = redis.call('HGET', KEYS[1], ARGV[1]) \
              local row \
              local allocated = 0 \
+             local prev_name = '' \
              if cur then \
                  row = cjson.decode(cur) \
+                 if row.hostname ~= nil and row.hostname ~= cjson.null then prev_name = row.hostname end \
              else \
                  row = { first_seen = ARGV[2] } \
              end \
@@ -226,8 +233,9 @@ impl RedisAgentRegistry {
              row.agent_id = ARGV[1] \
              row.last_seen = ARGV[2] \
              row.retired_at = nil \
+             if ARGV[5] ~= '' then row.hostname = ARGV[5] end \
              redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(row)) \
-             return {allocated, row.number or 0}",
+             return {allocated, row.number or 0, prev_name}",
         );
         // 名册写失败不能挡住注册：注册是「这个进程现在能不能被叫到」，名册是
         // 「这个人在不在册」。前者失败是停摆，后者失败是一行读数的缺口，两件
@@ -239,10 +247,15 @@ impl RedisAgentRegistry {
             .arg(&now)
             .arg("1")
             .arg(declared.unwrap_or(0))
-            .invoke_async::<(i64, i64)>(&mut conn)
+            .arg(&registration.hostname)
+            .invoke_async::<(i64, i64, String)>(&mut conn)
             .await
         {
-            Ok((allocated, number)) if number > 0 => Some((allocated == 1, number as u32)),
+            Ok((allocated, number, previous)) if number > 0 => Some((
+                allocated == 1,
+                number as u32,
+                (!previous.is_empty()).then_some(previous),
+            )),
             Ok(_) => None,
             Err(e) => {
                 tracing::warn!(
@@ -259,30 +272,60 @@ impl RedisAgentRegistry {
     ///
     /// 没有行就什么都不做——对从没注册过的名字写一行，等于凭空造出一个人，
     /// 而名册最贵的错误之一就是「有名字、没人」。
-    async fn tombstone_employee(&self, agent_id: &str) {
+    ///
+    /// 只有「从在职到离场」这一次翻转才追加一条 `employee_retired` 事实：对一
+    /// 个已经盖过墓碑的人再调一次不是又一次离场。返回答的是这一次翻转有没有
+    /// 发生。
+    async fn tombstone_employee(&self, agent_id: &str) -> bool {
         let mut conn = self.connection.clone();
         let now = Utc::now().to_rfc3339();
         let script = redis::Script::new(
             "local cur = redis.call('HGET', KEYS[1], ARGV[1]) \
              if not cur then return 0 end \
              local row = cjson.decode(cur) \
+             if row.retired_at ~= nil and row.retired_at ~= cjson.null then return 1 end \
              row.retired_at = ARGV[2] \
              row.last_seen = ARGV[2] \
              redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(row)) \
-             return 1",
+             return 2",
         );
-        if let Err(e) = script
+        match script
             .key(EMPLOYEES_KEY)
             .arg(agent_id)
             .arg(&now)
             .invoke_async::<i64>(&mut conn)
             .await
         {
-            tracing::warn!(
-                agent_id = %agent_id,
-                error = %e,
-                "the retirement could not be written to the roster; this person stays on it as active"
-            );
+            Ok(2) => {
+                if let Some(events) = self.events.as_ref() {
+                    let at = Utc::now();
+                    let mut event =
+                        cog_core::FactEvent::new(cog_core::EventPayload::EmployeeRetired(
+                            cog_core::contract::event_employee::EmployeeRetiredFact {
+                                at,
+                                agent_id: agent_id.to_string(),
+                            },
+                        ));
+                    event.at = Some(at);
+                    if let Err(e) = events.append(event).await {
+                        tracing::warn!(
+                            agent_id = %agent_id,
+                            error = %e,
+                            "the retirement was written to the roster but its fact was not written to the stream"
+                        );
+                    }
+                }
+                true
+            }
+            Ok(_) => false,
+            Err(e) => {
+                tracing::warn!(
+                    agent_id = %agent_id,
+                    error = %e,
+                    "the retirement could not be written to the roster; this person stays on it as active"
+                );
+                false
+            }
         }
     }
 
@@ -324,9 +367,9 @@ impl AgentRegistry for RedisAgentRegistry {
         // 「谁在册上」与「谁会注册」在这里是同一件事，不可能只做对一半。
         // 只有人才上名册；座位不进名册，谁坐在上面是任务行上的事实。
         // 发号也并进这一条：第一次注册时把号一起写下来，不再另写一条事实。
-        let number = match self.touch_employee(registration).await {
-            Some((true, number)) => Some(number),
-            _ => None,
+        let (number, previous_name) = match self.touch_employee(registration).await {
+            Some((allocated, number, previous)) => (allocated.then_some(number), previous),
+            None => (None, None),
         };
         // 注册也是一条事实：谁、什么岗位、在哪一台、几号。「注册过」于是不必只从
         // Redis 那个会过期的键去猜——键过期说明进程不在了，不说明这个人从未来过。
@@ -347,6 +390,34 @@ impl AgentRegistry for RedisAgentRegistry {
                     error = %e,
                     "the registration was accepted but its fact was not written to the stream"
                 );
+            }
+            // 同一个人以新名字回来：这不是又一个新人，是这个人换了名字。旧名
+            // 已经在流里（上一次注册那一条），更名只追加一条旧名→新名的事实，
+            // 名册回答「现在叫什么」，历史回答「曾经叫什么」。
+            if let Some(previous) = previous_name {
+                if cog_core::contract::employee_events::renamed_is_well_formed(
+                    &previous,
+                    &registration.hostname,
+                ) {
+                    let at = Utc::now();
+                    let mut rename =
+                        cog_core::FactEvent::new(cog_core::EventPayload::EmployeeRenamed(
+                            cog_core::contract::employee_events::EmployeeRenamedFact {
+                                at,
+                                agent_id: registration.agent_id.clone(),
+                                previous_name: previous,
+                                next_name: registration.hostname.clone(),
+                            },
+                        ));
+                    rename.at = Some(at);
+                    if let Err(e) = events.append(rename).await {
+                        tracing::warn!(
+                            agent_id = %registration.agent_id,
+                            error = %e,
+                            "the rename was accepted on the roster but its fact was not written to the stream"
+                        );
+                    }
+                }
             }
         }
         Ok(())
@@ -646,6 +717,8 @@ pub fn fold_roster(
             }
             // 聚合词 `employee`：注册这一条也立行，工号随它一起来（第一次注册
             // 有值）。旧行只有 `employee_number_allocated` 立行，读侧两种都认。
+            // 更名是同一个聚合词的一步：只换名字（旧名留在流里），工号与
+            // 在离场状态都不动——一个人改名不是一次新的加入。
             "employee" => {
                 let mut row = rows
                     .remove(&id)
@@ -653,14 +726,18 @@ pub fn fold_roster(
                 if let Some(object) = row.as_object_mut() {
                     object.insert("agent_id".into(), serde_json::json!(id));
                     object.insert("last_seen".into(), serde_json::json!(at.to_rfc3339()));
-                    if let Some(number) = attributes.get("number") {
-                        object.insert("number".into(), number.clone());
-                    } else if !object.contains_key("number") {
-                        object.insert("number".into(), serde_json::Value::Null);
-                    }
-                    for key in ["role", "hostname", "workspace_id"] {
-                        if let Some(value) = attributes.get(key) {
-                            object.insert(key.into(), value.clone());
+                    if let Some(next) = attributes.get("next_name").and_then(|v| v.as_str()) {
+                        object.insert("hostname".into(), serde_json::json!(next));
+                    } else {
+                        if let Some(number) = attributes.get("number") {
+                            object.insert("number".into(), number.clone());
+                        } else if !object.contains_key("number") {
+                            object.insert("number".into(), serde_json::Value::Null);
+                        }
+                        for key in ["role", "hostname", "workspace_id"] {
+                            if let Some(value) = attributes.get(key) {
+                                object.insert(key.into(), value.clone());
+                            }
                         }
                     }
                     if !object.contains_key("retired_at") {
@@ -715,6 +792,29 @@ mod roster_projection_tests {
         let t = DateTime::from_timestamp(100, 0).unwrap();
         let retired = serde_json::json!({"agent_id": "nobody"});
         assert!(roster_from_events(&[(t, "employee_retired", retired)]).is_empty());
+    }
+
+    /// 更名只换这一行的名字：工号、在册状态都不动，旧名留在流里。
+    #[test]
+    fn a_rename_updates_the_rows_name_and_keeps_its_number() {
+        let t1 = DateTime::from_timestamp(100, 0).unwrap();
+        let t2 = DateTime::from_timestamp(200, 0).unwrap();
+        let registered = serde_json::json!({
+            "agent_id": "employee:7",
+            "number": 7,
+            "hostname": "pod-a",
+            "role": "worker"
+        });
+        let renamed = serde_json::json!({
+            "agent_id": "employee:7",
+            "previous_name": "pod-a",
+            "next_name": "pod-b"
+        });
+        let rows = roster_from_events(&[(t1, "employee", registered), (t2, "employee", renamed)]);
+        let row = rows.get("employee:7").expect("这一行该在名册上");
+        assert_eq!(row["hostname"], "pod-b");
+        assert_eq!(row["number"], 7);
+        assert!(row["retired_at"].is_null(), "改名不是一次新的加入或离场");
     }
 }
 
