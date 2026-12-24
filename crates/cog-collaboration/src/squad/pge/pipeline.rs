@@ -844,8 +844,8 @@ impl PgePipeline {
                             attempt,
                             plan,
                             generation,
-                            Some(format!(
-                                "environment_error: design doc writeback failed: {error}"
+                            Some(cog_core::contract::outcome::environment_error_content(
+                                format!("design doc writeback failed: {error}"),
                             )),
                             history,
                         );
