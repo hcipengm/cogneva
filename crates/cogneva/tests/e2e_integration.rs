@@ -1068,7 +1068,7 @@ async fn e2e_trace_context_propagation() {
     // excluded from the request log, so /health would echo the headers but
     // leave nothing behind to inspect.
     let res = client
-        .get(format!("http://{}/api/v1/tasks/ledger", app.addr))
+        .get(format!("http://{}/api/v1/navigation", app.addr))
         .header("Authorization", app.bearer_token().await)
         .header("x-trace-id", injected_trace_id)
         .header("x-span-id", injected_span_id)

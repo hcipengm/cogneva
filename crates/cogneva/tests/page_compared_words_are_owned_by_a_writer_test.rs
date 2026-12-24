@@ -227,6 +227,13 @@ const OWNED: &[Owned] = &[
         words: &["k", "r", "Enter", "https:"],
         source: Source::PageOnly("键盘按键与 `location.protocol`，浏览器写的"),
     },
+    Owned {
+        words: &["state", "op_error"],
+        source: Source::Writer(
+            "crates/cog-gateway/src/websocket_protocol.rs",
+            "rename = \"op_error\"",
+        ),
+    },
 ];
 
 /// 紧跟着的一个带引号单词（引号可以是 ' / " / `），跳过前导空白。
