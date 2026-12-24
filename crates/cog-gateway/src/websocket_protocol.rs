@@ -269,6 +269,18 @@ pub enum ClientMessage {
         #[serde(default)]
         timestamp: Option<String>,
     },
+    /// 固定 op：初次加载一份投影快照（与之后折叠出的结构同形，并带 as_of）。
+    #[serde(rename = "snapshot")]
+    Snapshot {
+        /// 哪一份投影；不指定取 `tasks`。
+        #[serde(default)]
+        projection: Option<String>,
+        /// 限在哪个工作区；不带时按调用方的 workspace 归属过滤。
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        timestamp: Option<String>,
+    },
 }
 
 /// Server → Client WebSocket messages.
@@ -451,6 +463,15 @@ pub enum ServerMessage {
     /// 这条连接上的事实订阅已经结束。
     #[serde(rename = "unsubscribed")]
     Unsubscribed { server_time: String },
+    /// 一份投影快照：`as_of` 是这份读数的时刻，`rows` 与折叠出来的结构同形。
+    #[serde(rename = "snapshot")]
+    Snapshot {
+        projection: String,
+        as_of: String,
+        rows: Vec<serde_json::Value>,
+        count: usize,
+        server_time: String,
+    },
 }
 
 /// Per-connection state.

@@ -135,6 +135,46 @@ pub fn fact_visible(caller: Caller<'_>, kinds: &[String], fact: &EnvelopeFields)
     may_read_workspace(caller, fact.workspace.as_deref())
 }
 
+/// 当前已有投影的快照名。新增一份投影时在这里登记，不新增 endpoint。
+pub const SNAPSHOT_PROJECTIONS: &[&str] = &["tasks"];
+
+/// 一次 `snapshot` 请求的规格与工作区范围：投影名（缺省 `tasks`）与调用方能读的工作区。
+pub fn snapshot_scope(
+    caller: Caller<'_>,
+    projection: Option<&str>,
+    workspace: Option<&str>,
+) -> Result<(String, Option<Vec<String>>), OpError> {
+    let name = projection.unwrap_or("tasks");
+    if !SNAPSHOT_PROJECTIONS.contains(&name) {
+        return Err(OpError::new(
+            "unknown_projection",
+            format!("unknown snapshot projection: {name}"),
+        ));
+    }
+    let workspaces = match workspace {
+        Some(ws) => {
+            if !may_read_workspace(caller, Some(ws)) {
+                return Err(OpError::new(
+                    "workspace_forbidden",
+                    format!("not a member of workspace: {ws}"),
+                ));
+            }
+            Some(vec![ws.to_string()])
+        }
+        None if caller.admin => None,
+        None => Some(caller.workspaces.to_vec()),
+    };
+    Ok((name.to_string(), workspaces))
+}
+
+/// 一行投影落不落在这次快照的范围里：没有工作区归属的行只给不限定范围的读（管理员）。
+pub fn in_workspace_scope(row_workspace: Option<&str>, workspaces: &Option<Vec<String>>) -> bool {
+    match workspaces {
+        None => true,
+        Some(list) => row_workspace.is_some_and(|ws| list.iter().any(|owned| owned == ws)),
+    }
+}
+
 /// 拼信封并过边界：身份、kind 白名单、工作区归属、载荷形状。
 /// 幂等键没给就用事件 id（等于不去重）。
 pub fn build_envelope(
@@ -531,5 +571,43 @@ mod tests {
             }
             other => panic!("parsed as another message: {other:?}"),
         }
+    }
+
+    #[test]
+    fn snapshot_scope_defaults_to_tasks_and_enforces_the_workspace_boundary() {
+        let all = vec!["ws-a".to_string()];
+        let admin = Caller {
+            user_id: "u-admin",
+            workspaces: &all,
+            admin: true,
+        };
+        let member = Caller {
+            user_id: "u-a",
+            workspaces: &all,
+            admin: false,
+        };
+        assert_eq!(
+            snapshot_scope(admin, None, None).unwrap(),
+            ("tasks".to_string(), None),
+            "an admin sees every workspace"
+        );
+        assert_eq!(
+            snapshot_scope(member, None, None).unwrap().1,
+            Some(all.clone()),
+            "a member is restricted to its own workspaces"
+        );
+        let refused = snapshot_scope(member, Some("tasks"), Some("ws-b")).unwrap_err();
+        assert_eq!(refused.code, "workspace_forbidden");
+        let unknown = snapshot_scope(admin, Some("no_such_projection"), None).unwrap_err();
+        assert_eq!(unknown.code, "unknown_projection");
+    }
+
+    #[test]
+    fn a_snapshot_row_without_a_workspace_is_only_visible_to_an_unrestricted_reader() {
+        let restricted = Some(vec!["ws-a".to_string()]);
+        assert!(in_workspace_scope(Some("ws-a"), &restricted));
+        assert!(!in_workspace_scope(Some("ws-b"), &restricted));
+        assert!(!in_workspace_scope(None, &restricted));
+        assert!(in_workspace_scope(None, &None));
     }
 }
