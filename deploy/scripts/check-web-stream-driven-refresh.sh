@@ -146,9 +146,14 @@ for pattern, why in (
 # 最后一次成功在何时），而这三样恰好是一件活刚跑完才变的。它若只靠 30 秒的兜底，
 # 屏幕上就会出现「账往前走了一笔、额度窗还停在上一笔」——同一屏两份事实。
 token = read("views/TokenView.tsx")
+if not re.search(r"requestProjection\(\s*['\"]token_console['\"]", token):
+    sys.exit(
+        "views/TokenView.tsx 没有 requestProjection('token_console')："
+        "花销这一屏不再从同源派生投影取数"
+    )
 if not re.search(
     r"useKindTickedRefresh\(\s*\[\s*'usage', resourceKey\('observability'\)\s*\],\s*"
-    r"\[series\.refresh, usage\.refresh, outcomes\.refresh, account\.refresh, overview\.refresh\]",
+    r"\[reload,\s*overview\.refresh\]",
     token,
     re.S,
 ):
@@ -157,16 +162,17 @@ if not re.search(
         "额度窗会落在上一笔账上，和下面三块各说一个时刻"
     )
 
-# 任务面：行由帧改写，计数与图来自快照。三份都交出去，缺一份就是同一屏上两份事实。
+# 任务面：行、计数与图都由同一条事件流折叠态现算，不能再退回 REST 轮询。
 tasks = read("views/TasksView.tsx")
-if not re.search(
-    r"useKindTickedRefresh\(\s*\[\s*'tasks', resourceKey\('tasks'\), resourceKey\('projects'\)\s*\],\s*\[summary\.refresh, list\.refresh, graph\.refresh\]\s*\)",
-    tasks,
-    re.S,
-):
+if "useTaskFoldStore" not in tasks or "taskRowsOf" not in tasks:
     sys.exit(
-        "views/TasksView.tsx 没把汇总、列表、图一起交给同一族帧：行会跟着帧改，表头的"
-        "「运行 N」和图上那条还连着，最久要等下一拍 15 秒才对上——同一屏两份事实"
+        "views/TasksView.tsx 没有读 useTaskFoldStore / taskRowsOf："
+        "任务面必须从事件流折叠态现算，不能另有一份快照形状"
+    )
+if "useResource(" in tasks:
+    sys.exit(
+        "views/TasksView.tsx 又用 useResource 轮询任务快照："
+        "同一屏两份事实，行跟着帧改、计数和图上却停在旧快照"
     )
 
 # 通信面：比快照新的边单独列着，等重读把它们并进图。重读没人触发，这块就是常驻。

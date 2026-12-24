@@ -61,24 +61,6 @@ const FOLDED: &[&str] = &[
 const SURFACES: &[(&str, &str, &str, &str)] = &[
     (
         TASKS,
-        "pub async fn list_tasks_handler",
-        "get_all_tasks_checked",
-        "工作台画出一页零条任务",
-    ),
-    (
-        TASKS,
-        "pub async fn get_ready_tasks_handler",
-        "get_ready_tasks_checked",
-        "待办队列答成「没有可派的话」",
-    ),
-    (
-        TASKS,
-        "pub async fn task_summary_handler",
-        "get_all_tasks_checked",
-        "汇总把每一格都读成 0",
-    ),
-    (
-        TASKS,
         "pub async fn purge_tasks_handler",
         "get_all_tasks_checked",
         "清理按一张空名单一样删不掉任何东西，还答成功",
@@ -103,27 +85,9 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         TASKS,
-        "pub async fn get_task_dependents_handler",
-        "get_dependents_checked",
-        "依赖答成「这个任务谁也不等它」",
-    ),
-    (
-        TASKS,
-        "pub async fn get_task_dependencies_handler",
-        "get_dependencies_checked",
-        "前置答成「这个任务没有前置」",
-    ),
-    (
-        TASKS,
         "pub async fn get_task_handler",
         "get_task_checked",
         "一条还在跑的活被答成「已经被删了」",
-    ),
-    (
-        TASKS,
-        "pub async fn get_task_graph_handler",
-        "get_graph_checked",
-        "任务图画成一张空图",
     ),
     (
         TASK_LEDGER,

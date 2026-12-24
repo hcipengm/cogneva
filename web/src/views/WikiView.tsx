@@ -1,14 +1,12 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  getWikiDocument,
-  getWikiInfo,
-  listWikiDocuments,
   searchWiki,
   type WikiDocument,
   type WikiSearchResponse,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useServices } from '@/shell/context';
+import { useWikiConsoleStore } from '@/store/wikiConsoleStore';
 import { resourceKey } from '@/store/frameTick';
 import { useShell } from '@/shell/store';
 import { Button, Empty, Loading, Moment, ReadError, Table, ViewFrame } from '@/ui/primitives';
@@ -28,18 +26,57 @@ import { Note } from '@/ui/Note';
  * 条形图没有意义；列表的排序已经按更新时间给出。
  */
 export function WikiView() {
-  const page = useResource('知识文档', () => listWikiDocuments(), 60_000);
-  const info = useResource('知识库适配器', getWikiInfo, 60_000);
+  const { clientRef } = useServices();
+  const stored = useWikiConsoleStore();
+  const reload = useCallback(() => {
+    clientRef.current?.requestProjection('wiki_console');
+  }, [clientRef]);
+  useEffect(() => {
+    reload();
+  }, [reload]);
+  const page = {
+    data: stored.page?.documents.data ?? null,
+    error: stored.page?.documents.error ?? null,
+    loading: stored.page === null,
+    refresh: reload,
+    what: '知识文档（同源派生投影）',
+    at: stored.at,
+    pollMs: 0,
+  };
+  const info = {
+    data: stored.page?.info.data ?? null,
+    error: stored.page?.info.error ?? null,
+    loading: stored.page === null,
+    refresh: reload,
+    what: '知识库适配器（同源派生投影）',
+    at: stored.at,
+    pollMs: 0,
+  };
   // 文档由 `/api/v1/wiki` 下的写进来（草拟、收录），一次成功写就报一次这个前缀。
   useKindTickedRefresh([resourceKey('wiki')], [page.refresh, info.refresh]);
   const appendOutput = useShell((s) => s.appendOutput);
 
   const [open, setOpen] = useState<string | null>(null);
-  const doc = useResource(
-    open === null ? '未选择文档' : `文档 ${open}`,
-    async () => (open === null ? null : getWikiDocument(open)),
-    0
-  );
+  const storedDoc = open === null ? undefined : stored.docs[open];
+  const reloadDoc = useCallback(() => {
+    if (open !== null) {
+      clientRef.current?.requestProjection('wiki_document', undefined, undefined, {
+        path: open,
+      });
+    }
+  }, [clientRef, open]);
+  useEffect(() => {
+    reloadDoc();
+  }, [reloadDoc]);
+  const doc = {
+    data: storedDoc?.data ?? null,
+    error: storedDoc?.error ?? null,
+    loading: open !== null && storedDoc === undefined,
+    refresh: reloadDoc,
+    what: open === null ? '未选择文档' : `文档 ${open}（同源派生投影）`,
+    at: storedDoc?.at ?? null,
+    pollMs: 0,
+  };
 
   const [query, setQuery] = useState('');
   const [hit, setHit] = useState<WikiSearchResponse | null>(null);

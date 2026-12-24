@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { ActivityBar } from '@/shell/ActivityBar';
+import { CustomerShell } from '@/shell/CustomerShell';
 import { ExplainDrawer } from '@/shell/ExplainDrawer';
 import { useServices } from '@/shell/context';
 import { Palette } from '@/shell/Palette';
@@ -29,7 +30,7 @@ export function Shell() {
   const setPalette = useShell((s) => s.setPalette);
   const toggleSidebar = useShell((s) => s.toggleSidebar);
   const togglePanel = useShell((s) => s.togglePanel);
-  const { llm, overlays } = useServices();
+  const { llm, overlays, navigation } = useServices();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -54,6 +55,11 @@ export function Shell() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [palette, setPalette, toggleSidebar, togglePanel]);
+
+  // 两类读者两套壳：客户工作台用自己的入口与导航清单，共用同一套组件与事件流。
+  if (navigation.data?.shell === 'customer') {
+    return <CustomerShell />;
+  }
 
   const llmReady = !!llm.status?.configured;
   const showLlmWizard = !!llm.status && (!llmReady || overlays.llmSetup);

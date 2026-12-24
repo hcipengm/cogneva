@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
-import { acknowledgeAlert, getActiveAlerts, type ActiveAlerts } from '@/api/client';
+import { acknowledgeAlert, type ActiveAlerts } from '@/api/client';
+import { useAlertsStore } from '@/store/alertsStore';
 
 /** 一次确认的结局。界面要把它写进输出格，而不是只留一个可能看不见的横幅。 */
 export interface AckOutcome {
@@ -16,7 +17,11 @@ export interface AckOutcome {
  * 只剩进程内那一半。把错误吞掉，面板会显示成「一切正常」，而它恰恰是
  * 出问题时才有人打开的那一面。
  */
-export function useActiveAlerts(enabled: boolean, pollMs = 30_000) {
+export function useActiveAlerts(
+  enabled: boolean,
+  pollMs = 30_000,
+  clientRef?: React.RefObject<import('@/hooks/useEventStream').StreamClient | null>
+) {
   const [alerts, setAlerts] = useState<ActiveAlerts | null>(null);
   /** 最近一次读成功的时刻。界面上的数因此能说清「这是什么时候的那个数」。 */
   const [at, setAt] = useState<string | null>(null);
@@ -25,20 +30,23 @@ export function useActiveAlerts(enabled: boolean, pollMs = 30_000) {
   const [ackError, setAckError] = useState<string | null>(null);
   const [pendingAck, setPendingAck] = useState<Record<string, true>>({});
 
+  // 活跃告警走网关同源派生投影帧 `state@cursor(active_alerts)`，不再轮询 REST。
+  const storePage = useAlertsStore((s) => s.page);
+  const storeAt = useAlertsStore((s) => s.at);
+  useEffect(() => {
+    if (!storePage) return;
+    setAlerts(storePage);
+    setAt(storeAt);
+    setLoading(false);
+    setError(null);
+  }, [storePage, storeAt]);
+
   const refresh = useCallback(async () => {
+    if (!clientRef?.current) return;
     setLoading(true);
     setError(null);
-    try {
-      setAlerts(await getActiveAlerts());
-      setAt(new Date().toISOString());
-    } catch (e) {
-      const err = e as { status?: number; message?: string };
-      setAlerts(null);
-      setError(err?.message?.trim() || `读不到告警（HTTP ${err?.status ?? '?'}）`);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    clientRef.current.requestProjection('active_alerts');
+  }, [clientRef]);
 
   /**
    * 确认一条告警。

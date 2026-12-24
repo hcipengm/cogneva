@@ -741,6 +741,44 @@ impl TaskStatus {
         )
     }
 
+    /// 合法状态机边：一条任务转移事实的 from->to 必须落在这张表里。
+    ///
+    /// 终态不再向外出（修订终态走 `task.terminal_revised`，不是一次状态转移）；
+    /// 失败与运行中的重试允许回到待办/排期再过调度，而不是直接跳成完成。
+    pub fn can_transition_to(&self, to: TaskStatus) -> bool {
+        if *self == to {
+            return true;
+        }
+        match self {
+            TaskStatus::Pending => {
+                matches!(
+                    to,
+                    TaskStatus::Scheduled | TaskStatus::Running | TaskStatus::Cancelled
+                )
+            }
+            TaskStatus::Scheduled => matches!(
+                to,
+                TaskStatus::Pending | TaskStatus::Running | TaskStatus::Cancelled
+            ),
+            TaskStatus::Running => matches!(
+                to,
+                TaskStatus::Completed
+                    | TaskStatus::Failed
+                    | TaskStatus::Scheduled
+                    | TaskStatus::Pending
+                    | TaskStatus::Cancelled
+            ),
+            TaskStatus::Failed => matches!(
+                to,
+                TaskStatus::Pending
+                    | TaskStatus::Scheduled
+                    | TaskStatus::Running
+                    | TaskStatus::Cancelled
+            ),
+            TaskStatus::Completed | TaskStatus::Cancelled => false,
+        }
+    }
+
     /// Whether a row in this state can still change a dispatch decision.
     ///
     /// A ready scan reads the whole graph to answer three questions: what may

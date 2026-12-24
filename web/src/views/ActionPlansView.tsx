@@ -2,13 +2,14 @@ import { useState } from 'react';
 import {
   createActionPlan,
   deleteActionPlan,
-  getActionPlan,
-  listActionPlans,
   type ActionPlanTaskView,
   type StoredActionPlanView,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useActionPlansStore } from '@/store/actionPlansStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useActionPlanDetail } from '@/hooks/useOpsConsole';
 import { resourceKey } from '@/store/frameTick';
 import { useShell } from '@/shell/store';
 import { Button, Empty, Loading, Moment, ReadError, Table, ViewFrame } from '@/ui/primitives';
@@ -37,7 +38,22 @@ function edgeText(edge: [string, string]): string {
 }
 
 export function ActionPlansView() {
-  const page = useResource('动作计划', listActionPlans, 30_000);
+  const { clientRef } = useServices();
+  const planRows = useActionPlansStore((s) => s.plans);
+  const reload = () => clientRef.current?.requestProjection('action_plans');
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  const page = {
+    data: planRows,
+    error: null as string | null,
+    loading: planRows === null,
+    refresh: reload,
+    what: '动作计划（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
   const appendOutput = useShell((s) => s.appendOutput);
   const [selected, setSelected] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -50,15 +66,10 @@ export function ActionPlansView() {
 
   const plans = page.data ?? [];
   const chosen = plans.find((p) => p.id === selected) ?? plans[0] ?? null;
-  const detail = useResource<StoredActionPlanView | null>(
-    `动作计划 ${chosen?.id ?? ''}`,
-    () => (chosen ? getActionPlan(chosen.id) : Promise.resolve(null)),
-    30_000,
-    Boolean(chosen)
-  );
+  const detail = useActionPlanDetail(chosen?.id ?? null, `动作计划 ${chosen?.id ?? ''}`);
   // 计划的提交、删除都落在 `/api/v1/action-plan` 这一前缀下，一次成功的写就报一次
   // 这个键：列表与选中那份的详情一起重读，免得刚提交的图停在上一份。
-  useKindTickedRefresh([resourceKey('action-plan')], [page.refresh, detail.refresh]);
+  useKindTickedRefresh([resourceKey('action-plan')], [reload, detail.refresh]);
 
   const submit = async () => {
     if (!goal.trim()) {

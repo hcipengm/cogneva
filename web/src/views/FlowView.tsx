@@ -1,10 +1,11 @@
 import { useMemo } from 'react';
-import { getProcessOverview, type GoalGroup, type ProcessTask } from '@/api/client';
+import type { GoalGroup, ProcessTask } from '@/api/client';
 import { FlowGraph } from '@/views/FlowGraph';
 import { Strip } from '@/ui/plots';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useFlowStore } from '@/store/flowStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
-import { resourceKey } from '@/store/frameTick';
 import { frameIsNewer, liveIndex, useStreamStore } from '@/store/streamStore';
 import { Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
 
@@ -19,13 +20,25 @@ import { Note } from '@/ui/Note';
  * 会让一段没有读数的格子看起来像「这一段没活干」。
  */
 export function FlowView() {
-  const processes = useResource('流程总览', getProcessOverview, 10_000);
-  // 这一段一段的计数是从任务行折出来的：任务换态、执行者换态、有人认领，都会让
-  // 某一段的格数变。三件事都在总线上，所以不必等 10 秒那一拍。
-  useKindTickedRefresh(
-    ['tasks', 'agents', 'comms', resourceKey('processes')],
-    processes.refresh
-  );
+  const { clientRef } = useServices();
+  const overviewPage = useFlowStore((s) => s.page);
+  // 流程总览是同一份任务行现算的同源派生投影：挂载取一帧 state@cursor(processes)，
+  // 任务/执行者/通信事实帧到就重取这一帧，不再定时轮询 REST。
+  const refresh = () => clientRef.current?.requestProjection('processes');
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  useKindTickedRefresh(['tasks', 'agents', 'comms'], [refresh]);
+  const processes = {
+    data: overviewPage,
+    error: null as string | null,
+    loading: overviewPage === null,
+    refresh,
+    what: '流程总览（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
 
   const overview = processes.data;
 
@@ -66,7 +79,7 @@ export function FlowView() {
             </h2>
             <Readings
               from={processes}
-              source="GET /api/v1/processes：每一段由 goals[].tasks[] 的状态算出来"
+              source="网关同源派生投影 processes（state@cursor）：每一段由 goals[].tasks[] 的状态算出来"
               caveat="分段计数用的是这份快照加上比它新的帧；快照的采集时刻在标题上。"
             >
             <div className="flex flex-wrap items-stretch py-2">

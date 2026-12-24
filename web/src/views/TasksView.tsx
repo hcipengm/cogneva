@@ -3,9 +3,6 @@ import {
   cancelTask,
   deleteTask,
   failTask,
-  getTaskGraph,
-  getTaskSummary,
-  listTasks,
   retryTask,
   retryFromDlq,
   startTask,
@@ -15,15 +12,13 @@ import {
   type TaskRow,
 } from '@/api/client';
 import { useShell } from '@/shell/store';
-import { useResource } from '@/hooks/useResource';
-import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
-import { resourceKey } from '@/store/frameTick';
 import {
-  effectiveStatus,
-  liveIndex,
-  useStreamStore,
-  type LiveTaskStatus,
-} from '@/store/streamStore';
+  countsOf,
+  filteredTasks,
+  taskGraphOf,
+  taskRowsOf,
+  useTaskFoldStore,
+} from '@/store/taskFoldStore';
 import { EmployeeAvatar } from '@/components/EmployeeAvatar';
 import { Button, Empty, Loading, Moment, ReadError, Reading, Readings, Status, Table, ViewFrame } from '@/ui/primitives';
 import { Strip } from '@/ui/plots';
@@ -61,41 +56,28 @@ export function TasksView() {
   const [selected, setSelected] = useState<string | null>(null);
   const [purging, setPurging] = useState(false);
 
-  // 过滤词进 `what`：这个 hook 按 `what` 重开读取，而过滤词写在闭包里时它看不见
-  // 变化——点了「失败」，屏上还是上一次那批行，标题却已经是新的过滤词，最久要等
-  // 一次轮询才对上。
-  const summary = useResource('任务汇总', getTaskSummary, 15_000);
-  const list = useResource(
-    filter === '全部' ? '任务列表' : `任务列表（${filter}）`,
-    () =>
-      listTasks(filter === '全部' ? { limit: LIST_PAGE } : { status: filter, limit: LIST_PAGE }),
-    15_000
-  );
-  const graph = useResource(
-    filter === '全部' ? '任务图' : `任务图（${filter}）`,
-    () => getTaskGraph(filter === '全部' ? {} : { status: filter }),
-    15_000,
-    mode === 'graph'
-  );
-  // 帧在这里不是补丁，是**重读的由头**：列表里那一行的状态由帧直接改写，而表头
-  // 的计数和图上的节点来自各自那份快照。少了这一句，一次 `task_status_change`
-  // 之后画面上会同时存在两份事实——行说跑完了，表头还数在「运行」里，图上那条
-  // 也还连着。等到下一拍 15 秒，两半才对上。三份都重读，是因为它们必须是同一
-  // 时刻的那一份；只刷列表，表头只会更久地站在错的那一边。
-  useKindTickedRefresh(
-    ['tasks', resourceKey('tasks'), resourceKey('projects')],
-    [summary.refresh, list.refresh, graph.refresh]
-  );
+  // 这一面的数据源是事实流：快照（带水位）落地后，每一帧任务事实由客户端折叠
+  // 进来。表头、列表、图是同一份折叠态现算出来的三个切法，不再各自定时重读 REST。
+  const fold = useTaskFoldStore();
+  const allRows = useMemo(() => taskRowsOf(fold), [fold]);
+  const counts = useMemo(() => countsOf(allRows), [allRows]);
+  const filtered = useMemo(() => filteredTasks(allRows, filter), [allRows, filter]);
+  const tasks = useMemo(() => filtered.slice(0, LIST_PAGE), [filtered]);
+  const nodes = filtered;
+  const graphData = useMemo(() => taskGraphOf(filtered), [filtered]);
+  const meta = {
+    loading: !fold.streamReady,
+    error: fold.error,
+    refresh: () => {},
+    what: '任务（事件流）',
+    at: fold.at,
+    pollMs: 0,
+  };
+  const summary = { ...meta, data: fold.streamReady ? counts : null };
+  const list = { ...meta, data: fold.streamReady ? tasks : null };
+  const graph = { ...meta, data: fold.streamReady ? graphData : null };
 
-  const tasks = list.data ?? [];
-  const nodes = graph.data?.nodes ?? [];
-  const counts = summary.data;
-
-  // 帧是轮询快照之间的补丁：`task_status_change` 一到，这一行就不必再等下一次
-  // 轮询。没有它，画面上最久会停在十几秒前的状态上——而总线上的状态早就变了。
-  const liveTasks = useStreamStore((s) => s.liveTasks);
-  const live = useMemo(() => liveIndex(liveTasks), [liveTasks]);
-  const fromFrame = tasks.filter((t) => effectiveStatus(t, live).fromFrame).length;
+  // 一行的状态只来自折叠态：事实流是唯一正本，这里不再叠第二份「帧里更新过」的补丁。
   const picked = useMemo(
     () => tasks.find((t) => t.id === selected) ?? nodes.find((t) => t.id === selected) ?? null,
     [tasks, nodes, selected]
@@ -109,7 +91,7 @@ export function TasksView() {
           ? `共 ${counts.total} · 运行 ${counts.running} · 就绪 ${counts.ready} · 失败 ${counts.failed}${
               tasks.length >= LIST_PAGE ? ` · 表里是最新 ${LIST_PAGE} 条` : ''
             }`
-          : '按 15 秒重读'
+          : '等待事件流追平…'
       }
       actions={
         <div className="flex items-center gap-3">
@@ -161,7 +143,7 @@ export function TasksView() {
       {counts && (
         <Readings
           from={summary}
-          source="GET /api/v1/tasks/summary"
+          source="事件流 task.*（快照＋事实折叠）"
           caveat="五个数是服务端在那一时刻数的全部任务，不随下面的过滤词变。"
         >
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">
@@ -170,20 +152,6 @@ export function TasksView() {
           <Reading label="就绪待领" value={counts.ready} tone={counts.ready > 0 ? 'warn' : 'plain'} />
           <Reading label="已完成" value={counts.completed} />
           <Reading label="失败" value={counts.failed} tone={counts.failed > 0 ? 'danger' : 'plain'} />
-          <Reading
-            label="帧里更新过"
-            value={fromFrame}
-            from={list}
-            source="这一页任务行与总线上 task_status_change 取新的那个"
-            caveat="只算这一页列出来的任务，且只算比这次轮询新的帧；它数的是差，不是总量。"
-            frames={liveTasks.slice(0, 20).map((t) => ({
-              at: t.at,
-              type: 'task_status_change',
-              summary: `任务 ${t.taskId} → ${t.status}`,
-            }))}
-            tone={fromFrame > 0 ? 'warn' : 'plain'}
-            note="比这次轮询新"
-          />
         </div>
         </Readings>
       )}
@@ -193,7 +161,7 @@ export function TasksView() {
         <div className="border-b border-[var(--line)]">
           <Strip
             label="全部任务各处在什么状态"
-            note="数的是 GET /api/v1/tasks/summary 那一刻的全部任务，不随下面的过滤词变"
+            note="数的是事件流折叠出来的全部任务，不随下面的过滤词变"
             segments={[
               { label: '运行中', value: counts.running, tone: 'ok' },
               { label: '就绪待领', value: counts.ready, tone: 'warn' },
@@ -223,7 +191,7 @@ export function TasksView() {
                 </button>
               ) },
               { key: 'type', title: '类型', width: '130px', render: (t) => t.task_type },
-              { key: 'status', title: '状态', width: '130px', render: (t) => <LiveStatus row={t} live={live} /> },
+              { key: 'status', title: '状态', width: '130px', render: (t) => <Status value={t.status} /> },
               { key: 'owner', title: '谁在做', width: '170px', render: (t) => {
                 const who = t.owner_unit ?? t.agent_id;
                 if (!who) {
@@ -288,7 +256,6 @@ export function TasksView() {
         <TaskGraphPanel
           nodes={nodes}
           selected={selected}
-          live={live}
           onSelect={(id) => setSelected(id === selected ? null : id)}
         />
       )}
@@ -296,7 +263,6 @@ export function TasksView() {
       {picked && (
         <TaskDetail
           task={picked}
-          live={live}
           onSelect={setSelected}
           onClose={() => setSelected(null)}
           onChanged={() => {
@@ -326,12 +292,10 @@ const PAD = 18;
 function TaskGraphPanel({
   nodes,
   selected,
-  live,
   onSelect,
 }: {
   nodes: TaskRow[];
   selected: string | null;
-  live: Record<string, LiveTaskStatus>;
   onSelect: (id: string) => void;
 }) {
   const layout = useMemo(() => computeLayout(nodes), [nodes]);
@@ -387,8 +351,7 @@ function TaskGraphPanel({
             const at = position.get(task.id);
             if (!at) return null;
             const active = task.id === selected;
-            const eff = effectiveStatus(task, live);
-            const color = statusColor(eff.status);
+            const color = statusColor(task.status);
             return (
               <g key={task.id} onClick={() => onSelect(task.id)} style={{ cursor: 'pointer' }}>
                 <rect
@@ -410,8 +373,7 @@ function TaskGraphPanel({
                 <text x={at.x + 12} y={at.y + 49} fontSize={10} fill="var(--muted)">
                   {task.owner_unit ?? task.agent_id ?? '未归属'}
                   {' · '}
-                  {eff.status}
-                  {eff.fromFrame ? '（帧）' : ''}
+                  {task.status}
                   {task.face_id ? ` · ${task.face_id}` : ''}
                 </text>
               </g>
@@ -430,13 +392,11 @@ function TaskGraphPanel({
 /** 一条任务的全貌。字段分组按读者的问题排：它是什么、谁负责、等谁、为什么失败、执行到哪。 */
 function TaskDetail({
   task,
-  live,
   onSelect,
   onClose,
   onChanged,
 }: {
   task: TaskRow;
-  live: Record<string, LiveTaskStatus>;
   onSelect: (id: string) => void;
   onClose: () => void;
   /** 一次状态迁移发出之后，让外面那三份读数（表头、列表、图）一起重读。 */
@@ -449,7 +409,7 @@ function TaskDetail({
     <section className="border-t border-[var(--line)]">
       <div className="flex items-center px-4 py-2">
         <span className="mono text-[11px] text-[var(--paper-dim)]">{task.id}</span>
-        <LiveStatus row={task} live={live} />
+        <Status value={task.status} />
         <button onClick={onClose} className="ml-auto text-[11px] text-[var(--muted)] hover:text-[var(--paper)]">
           收起
         </button>
@@ -848,32 +808,6 @@ function Json({ value }: { value: Record<string, unknown> }) {
 
 function fmt(iso: string): string {
   return new Date(iso).toLocaleString('zh-CN');
-}
-
-/**
- * 状态：快照与帧取新的那个，并标出它是从哪儿读来的。
- *
- * 标记不是装饰：读者要能分清「这是刚才那帧说的」与「这是十几秒前那次轮询说的」，
- * 否则一个比快照新的值会被当成快照的一部分，下一帧把它改掉时看着像读数在跳。
- */
-function LiveStatus({
-  row,
-  live,
-}: {
-  row: { id: string; status: string; updated_at: string };
-  live: Record<string, LiveTaskStatus>;
-}) {
-  const eff = effectiveStatus(row, live);
-  return (
-    <span className="inline-flex items-baseline gap-1.5">
-      <Status value={eff.status} />
-      {eff.fromFrame && (
-        <Note className="mono text-[10px] text-[var(--brass)]" text="比这次轮询读到的更新">
-          帧
-        </Note>
-      )}
-    </span>
-  );
 }
 
 function statusColor(status: string): string {

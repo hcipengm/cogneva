@@ -383,6 +383,69 @@ pub async fn get_document_handler(
     }
 }
 
+/// 知识库读面（同源派生投影 `wiki_console` / `wiki_document` 与 REST 共用同一份读法）。
+///
+/// 知识库适配器是外置存储，不是本平台事实流；但它仍按固定 op 的投影帧交付，
+/// 调用方不各自轮询 REST。工作区前缀与 REST 一样按调用方第一个 workspace 收口。
+pub async fn read_wiki_console(
+    state: &Arc<GatewayState>,
+    workspace: Option<&str>,
+) -> serde_json::Value {
+    let prefix = workspace.map(|ws| format!("{ws}/"));
+    let Some(adapter) = state.wiki_adapter.as_ref() else {
+        return json!({
+            "documents": { "data": null, "error": "wiki adapter disabled" },
+            "info": { "data": null, "error": "wiki adapter disabled" },
+        });
+    };
+    let documents = match adapter.list_documents().await {
+        Ok(mut docs) => {
+            if let Some(p) = prefix.as_ref() {
+                docs.retain(|d| d.path.starts_with(p.as_str()));
+                for d in docs.iter_mut() {
+                    strip_ns(&prefix, d);
+                }
+            }
+            json!({ "data": { "documents": docs }, "error": null })
+        }
+        Err(e) => json!({ "data": null, "error": format!("list failed: {e}") }),
+    };
+    let info = json!({
+        "data": {
+            "provider": adapter.provider_name(),
+            "healthy": adapter.health_check().await,
+        },
+        "error": null,
+    });
+    json!({ "documents": documents, "info": info })
+}
+
+pub async fn read_wiki_document(
+    state: &Arc<GatewayState>,
+    workspace: Option<&str>,
+    path: &str,
+) -> Result<Option<cog_core::WikiDocument>, String> {
+    let prefix = workspace.map(|ws| format!("{ws}/"));
+    let Some(adapter) = state.wiki_adapter.as_ref() else {
+        return Err("wiki adapter disabled".to_string());
+    };
+    if path.is_empty() || path.contains("..") || path.starts_with('/') {
+        return Err("path must be a relative wiki path".to_string());
+    }
+    let full_path = prefixed_path(&prefix, path);
+    let docs = adapter
+        .list_documents()
+        .await
+        .map_err(|e| format!("read failed: {e}"))?;
+    Ok(docs
+        .into_iter()
+        .find(|d| d.path == full_path)
+        .map(|mut doc| {
+            strip_ns(&prefix, &mut doc);
+            doc
+        }))
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)

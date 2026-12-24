@@ -443,21 +443,29 @@ pub struct TokenUsageResponse {
 
 /// Token spend per actor × upstream × protocol over the trailing window, read
 /// from the durable rollup rather than the per-call ledger.
-pub async fn token_usage_by_actor_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(q): Query<TokenUsageQuery>,
-) -> Result<Json<TokenUsageResponse>, ApiError> {
+/// 按执行者合并的花销同源派生投影读法（REST 与 WS `token_console` 共用）。
+pub async fn read_token_usage(
+    state: &GatewayState,
+    hours: i64,
+) -> Result<TokenUsageResponse, ApiError> {
     let reader = state
         .llm_usage_reader
         .as_ref()
         .ok_or_else(|| ApiError::internal("token usage reader not configured"))?;
     let until = chrono::Utc::now();
-    let since = usage_since(q.hours, until);
+    let since = usage_since(hours, until);
     let rolled = reader
         .usage_by_actor_rolled(since, until)
         .await
         .map_err(|e| ApiError::internal(format!("failed to read token usage: {e}")))?;
-    Ok(Json(token_usage_response(rolled)))
+    Ok(token_usage_response(rolled))
+}
+
+pub async fn token_usage_by_actor_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<TokenUsageQuery>,
+) -> Result<Json<TokenUsageResponse>, ApiError> {
+    Ok(Json(read_token_usage(&state, q.hours).await?))
 }
 
 /// Project a rolled read onto the response face.
@@ -496,21 +504,29 @@ pub struct TokenSeriesResponse {
 
 /// Token spend per window per actor × upstream × protocol over the trailing
 /// window, read from the durable rollup rather than the per-call ledger.
-pub async fn token_series_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(q): Query<TokenSeriesQuery>,
-) -> Result<Json<TokenSeriesResponse>, ApiError> {
+/// 逐窗口花销同源派生投影读法。
+pub async fn read_token_series(
+    state: &GatewayState,
+    hours: i64,
+) -> Result<TokenSeriesResponse, ApiError> {
     let reader = state
         .llm_usage_reader
         .as_ref()
         .ok_or_else(|| ApiError::internal("token usage reader not configured"))?;
     let until = chrono::Utc::now();
-    let since = series_since(q.hours, until);
+    let since = series_since(hours, until);
     let series = reader
         .usage_series(since, until)
         .await
         .map_err(|e| ApiError::internal(format!("failed to read usage series: {e}")))?;
-    Ok(Json(token_series_response(series)))
+    Ok(token_series_response(series))
+}
+
+pub async fn token_series_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<TokenSeriesQuery>,
+) -> Result<Json<TokenSeriesResponse>, ApiError> {
+    Ok(Json(read_token_series(&state, q.hours).await?))
 }
 
 /// Project a series read onto the response face.
@@ -694,21 +710,31 @@ fn book_currency(book: &str) -> String {
 }
 
 /// What the calls in a caller-chosen range cost, read from the per-call ledger.
-pub async fn token_spend_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(q): Query<TokenSpendQuery>,
-) -> Result<Json<TokenSpendResponse>, ApiError> {
+///
+/// 同源派生投影 `token_spend` 与 REST 共用这一份读法：区间校验、账本缺失、价目
+/// 折算只有一处，两个入口不会给出两个金额。
+pub async fn read_token_spend(
+    state: &Arc<GatewayState>,
+    q: &TokenSpendQuery,
+) -> Result<TokenSpendResponse, ApiError> {
     let ledger = state
         .llm_usage
         .as_ref()
         .ok_or_else(|| ApiError::internal("token usage ledger not configured"))?;
     let now = chrono::Utc::now();
-    let (since, until) = spend_range(&q, now)?;
+    let (since, until) = spend_range(q, now)?;
     let spend = ledger
         .priced_spend_between(since, until)
         .await
         .map_err(|e| ApiError::internal(format!("failed to read the spend ledger: {e}")))?;
-    Ok(Json(spend_response(since, until, spend)))
+    Ok(spend_response(since, until, spend))
+}
+
+pub async fn token_spend_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<TokenSpendQuery>,
+) -> Result<Json<TokenSpendResponse>, ApiError> {
+    Ok(Json(read_token_spend(&state, &q).await?))
 }
 
 /// Sum a spend read into money per currency, plus the calls that carried none.
@@ -846,16 +872,17 @@ pub struct TokenOutcomesResponse {
 }
 
 /// How the calls in the trailing window ended, per `(result, refusal_kind)`.
-pub async fn token_outcomes_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(q): Query<TokenOutcomesQuery>,
-) -> Result<Json<TokenOutcomesResponse>, ApiError> {
+/// 调用结局同源派生投影读法。
+pub async fn read_token_outcomes(
+    state: &GatewayState,
+    hours: i64,
+) -> Result<TokenOutcomesResponse, ApiError> {
     let ledger = state
         .llm_usage
         .as_ref()
         .ok_or_else(|| ApiError::internal("token usage ledger not configured"))?;
     let until = chrono::Utc::now();
-    let since = usage_since(q.hours, until);
+    let since = usage_since(hours, until);
     let outcomes = ledger
         .outcomes_between(since, until)
         .await
@@ -867,7 +894,14 @@ pub async fn token_outcomes_handler(
         .metering_between(since, until)
         .await
         .map_err(|e| ApiError::internal(format!("failed to read metering outcomes: {e}")))?;
-    Ok(Json(outcomes_response(since, until, outcomes, metering)))
+    Ok(outcomes_response(since, until, outcomes, metering))
+}
+
+pub async fn token_outcomes_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<TokenOutcomesQuery>,
+) -> Result<Json<TokenOutcomesResponse>, ApiError> {
+    Ok(Json(read_token_outcomes(&state, q.hours).await?))
 }
 
 /// Project the verdict breakdown onto the response face.
@@ -952,16 +986,17 @@ pub struct TokenAccountResponse {
 
 /// What the platform recorded deciding not to spend, and how its windows were
 /// judged, over the trailing window.
-pub async fn token_account_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(q): Query<TokenAccountQuery>,
-) -> Result<Json<TokenAccountResponse>, ApiError> {
+/// 决定不花账同源派生投影读法。
+pub async fn read_token_account(
+    state: &GatewayState,
+    hours: i64,
+) -> Result<TokenAccountResponse, ApiError> {
     let ledger = state
         .llm_usage
         .as_ref()
         .ok_or_else(|| ApiError::internal("token usage ledger not configured"))?;
     let until = chrono::Utc::now();
-    let since = usage_since(q.hours, until);
+    let since = usage_since(hours, until);
     // A read that fails is a failure, not an empty list. Both halves answer with
     // "no line" for a state that has a meaning -- nothing was saved, or no
     // window was judged -- and those meanings are exactly what this face exists
@@ -976,7 +1011,14 @@ pub async fn token_account_handler(
         .verdicts_between(since, until)
         .await
         .map_err(|e| ApiError::internal(format!("failed to read the window verdicts: {e}")))?;
-    Ok(Json(account_response(since, until, skips, verdicts)))
+    Ok(account_response(since, until, skips, verdicts))
+}
+
+pub async fn token_account_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<TokenAccountQuery>,
+) -> Result<Json<TokenAccountResponse>, ApiError> {
+    Ok(Json(read_token_account(&state, q.hours).await?))
 }
 
 /// Project the savings and the verdicts onto the response face.

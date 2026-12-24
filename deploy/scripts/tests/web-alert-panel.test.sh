@@ -42,20 +42,20 @@ import { useAlerts } from './hooks/useAlerts';
 import { Panel } from './overlay/Panel';
 
 export default function App() {
-  const alerts = useAlerts();
+  const alerts = useAlerts(client);
   return <Panel alerts={alerts.alerts} acknowledge={alerts.acknowledge} />;
 }
 EOF
   cat >"${work}/root/web/src/hooks/useAlerts.ts" <<'EOF'
-import { acknowledgeAlert, getActiveAlerts } from '@/api/client';
+import { acknowledgeAlert } from '@/api/client';
 
-export function useAlerts() {
+export function useAlerts(client: { requestProjection: (name: string) => void }) {
+  client.requestProjection('active_alerts');
   const ack = async (id: string) => {
     const recorded = await acknowledgeAlert(id);
     return recorded.acknowledged_at;
   };
-  const load = () => getActiveAlerts();
-  return { acknowledge: ack, alerts: load() };
+  return { acknowledge: ack, alerts: [] };
 }
 EOF
   cat >"${work}/root/web/src/overlay/Panel.tsx" <<'EOF'
@@ -74,9 +74,6 @@ export interface ActiveAlert {
   id: string;
   acknowledged_at: string | null;
   acknowledged_by: string | null;
-}
-export async function getActiveAlerts(): Promise<ActiveAlert[]> {
-  return api.get('/api/v1/alerts/active');
 }
 export async function acknowledgeAlert(id: string): Promise<{ acknowledged_at: string }> {
   return api.post(`/api/v1/alerts/${encodeURIComponent(id)}/ack`, {});

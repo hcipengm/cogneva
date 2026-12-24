@@ -206,31 +206,6 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "state.orchestrator.get_task_checked(",
     },
     ReadSurface {
-        function: "list_tasks_handler",
-        path: "crates/cog-gateway/src/tasks.rs",
-        delegates: "state.orchestrator.get_all_tasks_checked(",
-    },
-    ReadSurface {
-        function: "get_ready_tasks_handler",
-        path: "crates/cog-gateway/src/tasks.rs",
-        delegates: "state.orchestrator.get_ready_tasks_checked(",
-    },
-    ReadSurface {
-        function: "get_task_dependents_handler",
-        path: "crates/cog-gateway/src/tasks.rs",
-        delegates: "state.orchestrator.get_dependents_checked(",
-    },
-    ReadSurface {
-        function: "get_task_dependencies_handler",
-        path: "crates/cog-gateway/src/tasks.rs",
-        delegates: "state.orchestrator.get_dependencies_checked(",
-    },
-    ReadSurface {
-        function: "get_task_graph_handler",
-        path: "crates/cog-gateway/src/tasks.rs",
-        delegates: "state.orchestrator.get_graph_checked(",
-    },
-    ReadSurface {
         function: "list_connections",
         path: "crates/cog-gateway/src/websocket_protocol.rs",
         delegates: "self.connections.read(",

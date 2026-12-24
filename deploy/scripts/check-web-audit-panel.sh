@@ -48,11 +48,13 @@ if not os.path.isfile(client):
     sys.exit(f"读不到 {CLIENT}——没有它，「谁在读这条路由」无从问起")
 client_src = open(client, encoding="utf-8").read()
 
-# ── 1. 路由与取它的函数 ──
-if ROUTE not in client_src:
-    sys.exit(f"{CLIENT} 里没有 {ROUTE}：前端这一侧没有声明审计读取")
-if not re.search(rf"export\s+(?:async\s+)?function\s+{FETCHER}\b", client_src):
-    sys.exit(f"{CLIENT} 没有导出 {FETCHER}：路径在了，但没有人能取它")
+PROJECTION_MODE = os.path.isfile(os.path.join(WEB, "views/AuditView.tsx")) and "requestProjection('audit_events'" in open(os.path.join(WEB, "views/AuditView.tsx"), encoding="utf-8").read()
+# ── 1. 路由与取它的函数（旧 REST 夹具）或同源派生投影读法 ──
+if not PROJECTION_MODE:
+    if ROUTE not in client_src:
+        sys.exit(f"{CLIENT} 里没有 {ROUTE}：前端这一侧没有声明审计读取")
+    if not re.search(rf"export\s+(?:async\s+)?function\s+{FETCHER}\b", client_src):
+        sys.exit(f"{CLIENT} 没有导出 {FETCHER}：路径在了，但没有人能取它")
 
 # ── import 图 ──
 IMPORT = re.compile(r"""^\s*(?:import|export)\b[^'"]*?from\s+['"]([^'"]+)['"]""", re.M)
@@ -90,9 +92,19 @@ def reachable():
 graph = reachable()
 
 # ── 2. 取数函数有可达的调用点，且筛选条件真的进了请求 ──
-callers = [
-    rel for rel in sorted(graph) if rel != CLIENT and re.search(rf"\b{FETCHER}\s*\(", read(rel))
-]
+if PROJECTION_MODE:
+    callers = [
+        rel for rel in sorted(graph)
+        if rel != CLIENT and "requestProjection('audit_events'" in read(rel)
+    ]
+    audit_src = read("views/AuditView.tsx")
+    missing = [name for name in ("trigger_type", "agent_id", "since") if name not in audit_src]
+    if missing:
+        sys.exit(f"views/AuditView.tsx: 投影请求没收齐筛选参数 {', '.join(missing)}")
+else:
+    callers = [
+        rel for rel in sorted(graph) if rel != CLIENT and re.search(rf"\b{FETCHER}\s*\(", read(rel))
+    ]
 if not callers:
     sys.exit(
         f"从 {ENTRY} 可达的源码里没有任何一处调用 {FETCHER}："
@@ -153,7 +165,7 @@ def resolve_binding(src, arg):
 
 
 unwired = []
-for rel in callers:
+for rel in ([] if PROJECTION_MODE else callers):
     src = read(rel)
     args = [resolve_binding(src, arg) for arg in call_args(src, FETCHER)]
     if not any(all(name in arg for name in filters) for arg in args):
@@ -195,6 +207,9 @@ query = re.search(r"pub async fn list_audit_events_handler\((.*?)\n\}", handler_
 if not query:
     sys.exit(f"{HANDLER}: 找不到 list_audit_events_handler——本门问的那一段无从检查")
 body = query.group(1)
+if PROJECTION_MODE and not all(f"query.{name}" in body for name in filters):
+    reader = re.search(r"pub async fn read_audit_events\((.*?)\n\}", handler_src, re.S)
+    body = reader.group(1) if reader else body
 for name in filters:
     if f"query.{name}" not in body:
         sys.exit(

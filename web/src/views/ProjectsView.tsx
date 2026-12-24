@@ -1,11 +1,6 @@
 // census-keep: shapes=spaces — 界面取数的默认页大小：与服务端分页契约一致，删掉会一次拉全部行；由服务端的 LIMIT 契约兜住
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  getProjectBoard,
-  getProjectEvm,
-  getProjectGantt,
-  getProjects,
-  getTaskGraph,
   type BehindRow,
   type EvmReading,
   type GanttRow,
@@ -24,7 +19,10 @@ import {
   PlanButton,
   ReparentControl,
 } from '@/projects/projectWrite';
-import { useResource } from '@/hooks/useResource';
+import { useServices } from '@/shell/context';
+import { useProjectConsoleStore, type ProjectConsolePage } from '@/store/projectConsoleStore';
+import { useProjectsListStore } from '@/store/projectsListStore';
+import { taskRowsOf, useTaskFoldStore } from '@/store/taskFoldStore';
 import { useFrameDrivenRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey, ticksFor } from '@/store/frameTick';
 import { useFrameTickStore } from '@/store/frameTickStore';
@@ -92,83 +90,61 @@ const MODES: { id: Mode; label: string }[] = [
  * 而按钮看起来按了、列表一动不动。
  */
 function useProjectPages() {
-  const [rows, setRows] = useState<ProjectRow[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [totalProjects, setTotalProjects] = useState(0);
-  const [totalTasks, setTotalTasks] = useState(0);
-  const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [revision, setRevision] = useState(0);
+  const { clientRef } = useServices();
+  const pages = useProjectsListStore((s) => s.pages);
+  const [cursors, setCursors] = useState<string[]>(['']);
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
 
-  // 首屏：重读总是从第一页开始，否则刷新之后会把新的一页接到旧的那一串后面。
+  const refresh = useCallback(() => {
+    setCursors(['']);
+    setPendingKey('');
+    clientRef.current?.requestProjection('projects_list', undefined, undefined, { limit: 1000 });
+  }, [clientRef]);
+
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    getProjects({ limit: 1000 })
-      .then((page) => {
-        if (cancelled) return;
-        setRows(page.projects);
-        setNextCursor(page.next_cursor);
-        setTotalProjects(page.total_projects);
-        setTotalTasks(page.total_tasks);
-        setLoaded(true);
-        setError(null);
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setError((e as { message?: string }).message ?? '读项目清单失败');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [revision]);
+    refresh();
+  }, [refresh]);
 
-  // 定时那一拍是兜底：连接断了、帧丢了，读数仍然追得上，只是慢一拍。
-  //
-  // 只在「已经读全了」的时候定时重读。读到一半还有下一页时，重读是从第一页开始的，
-  // 定时器一响就把用户刚点出来的那几页丢掉——看起来像列表自己往回缩。
-  // 那种情况下让读者自己按刷新，比一个会吃掉他操作的定时器好。
-  const hasMoreRef = useRef(false);
-  hasMoreRef.current = nextCursor !== null;
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!hasMoreRef.current) setRevision((r) => r + 1);
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const refresh = useCallback(() => setRevision((r) => r + 1), []);
+    if (pendingKey !== null && pages[pendingKey]) setPendingKey(null);
+  }, [pages, pendingKey]);
 
   const loadMore = useCallback(() => {
-    if (!nextCursor || loading) return;
-    setLoading(true);
-    getProjects({ limit: 1000, cursor: nextCursor })
-      .then((page) => {
-        // 按 id 去重：分页是位置游标，两次读之间顺序可能变，同一个项目会出现在
-        // 相邻两页上。重复一行会让 React 的 key 撞车，也会让计数多出来。
-        setRows((prev) => {
-          const seen = new Set(prev.map((r) => r.id));
-          return [...prev, ...page.projects.filter((r) => !seen.has(r.id))];
-        });
-        setNextCursor(page.next_cursor);
-        setTotalProjects(page.total_projects);
-        setTotalTasks(page.total_tasks);
-        setError(null);
-      })
-      .catch((e: unknown) => {
-        setError((e as { message?: string }).message ?? '读下一页失败');
-      })
-      .finally(() => setLoading(false));
-  }, [nextCursor, loading]);
+    const lastKey = cursors[cursors.length - 1] ?? '';
+    const next = pages[lastKey]?.data?.next_cursor;
+    if (!next || pendingKey !== null || cursors.includes(next)) return;
+    setPendingKey(next);
+    setCursors((prev) => [...prev, next]);
+    clientRef.current?.requestProjection('projects_list', undefined, undefined, {
+      limit: 1000,
+      cursor: next,
+    });
+  }, [clientRef, cursors, pages, pendingKey]);
 
+  const rows = useMemo(() => {
+    const seen = new Set<string>();
+    const out: ProjectRow[] = [];
+    for (const key of cursors) {
+      for (const row of pages[key]?.data?.projects ?? []) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        out.push(row);
+      }
+    }
+    return out;
+  }, [cursors, pages]);
+
+  const lastKey = cursors[cursors.length - 1] ?? '';
+  const first = pages['']?.data ?? null;
+  const last = pages[lastKey]?.data ?? null;
+  const error = pages['']?.error ?? (lastKey ? pages[lastKey]?.error : null) ?? null;
+  const loaded = Boolean(first);
+  const loading = pendingKey !== null || (!first && !error);
   return {
     rows,
-    nextCursor,
-    totalProjects,
-    totalTasks,
+    nextCursor: last?.next_cursor ?? null,
+    totalProjects: first?.total_projects ?? last?.total_projects ?? 0,
+    totalTasks: first?.total_tasks ?? last?.total_tasks ?? 0,
     loaded,
     loading,
     error,
@@ -212,7 +188,7 @@ export function ProjectsView() {
         projects.loaded
           ? `共 ${totalProjects} 个项目 · ${projects.totalTasks} 条任务` +
             (projects.nextCursor ? `（这一屏列了 ${rows.length} 个）` : '')
-          : '按 30 秒重读'
+          : '项目清单（同源派生投影）'
       }
       actions={
         <div className="flex items-center gap-2">
@@ -268,14 +244,7 @@ export function ProjectsView() {
   );
 }
 
-/**
- * 项目一览。条数、可执行数、积压分开写：混成一个数读者读不出「有没有活可干」。
- *
- * 默认只铺前几行：goal 与任务在这里常常是一比一（实测 3831 条任务上有 3726 个
- * goal），全铺出来就是几万像素的一墙 UUID，而下面的范围、看板、甘特、挣值四张屏
- * 正好被推到墙后面——视图全在，读者却停在第一屏。剩下多少没列出由数字说清楚，
- * 过滤与展开都由读者决定。
- */
+
 function ProjectStrip({
   rows,
   selected,
@@ -464,11 +433,30 @@ function FreshNodeChanges({ rows, what }: { rows: LiveTaskRow[]; what: string })
  */
 function ScopePanel({ project }: { project: ProjectRow }) {
   const ungrouped = project.kind === 'ungrouped';
-  const graph = useResource(
-    ungrouped ? '未分组的任务' : `范围树 WBS（${project.id}）`,
-    () => getTaskGraph(ungrouped ? {} : { goal_id: project.id }),
-    15_000
-  );
+  // 范围树来自事件流折叠出来的任务行，按项目/未分组桶现切，不再轮询 REST 任务图。
+  const fold = useTaskFoldStore();
+  const allFoldRows = useMemo(() => taskRowsOf(fold), [fold]);
+  const graph = useMemo(() => {
+    const rows = ungrouped
+      ? allFoldRows.filter((row) => !row.goal_id)
+      : allFoldRows.filter((row) => row.goal_id === project.id);
+    const ids = new Set(rows.map((row) => row.id));
+    const edges: [string, string][] = [];
+    for (const row of rows) {
+      for (const dep of row.blocked_by ?? []) {
+        if (ids.has(dep)) edges.push([dep, row.id]);
+      }
+    }
+    return {
+      data: fold.streamReady ? { nodes: rows, edges } : null,
+      error: fold.error,
+      loading: !fold.streamReady,
+      refresh: () => {},
+      what: ungrouped ? '未分组的任务' : `范围树 WBS（${project.id}）`,
+      at: fold.at,
+      pollMs: 0,
+    };
+  }, [allFoldRows, fold, project.id, ungrouped]);
   // 正在给哪一片新建子任务：`null` 是没开，`''` 是新建顶层，其余是父任务 id。
   // 一次只开一个——同时开三段输入，读者会分不清哪一段是要提交的那一段。
   const [composing, setComposing] = useState<string | null>(null);
@@ -503,7 +491,7 @@ function ScopePanel({ project }: { project: ProjectRow }) {
     <>
       <Readings
         from={graph}
-        source={ungrouped ? 'GET /api/v1/tasks/graph' : 'GET /api/v1/tasks/graph?goal_id=' + project.id}
+        source="事件流任务折叠态（项目范围树）"
         caveat="树按 parent_task_id 现拼，没有父指针的行按根画；父指针指向图外的那一行会被标出来。"
       >
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">
@@ -667,9 +655,38 @@ function titleOf(t: TaskRow): string {
   return t.id;
 }
 
+/** 项目三读面（看板/甘特/挣值）走同源派生投影 `project_console`，按 project_id 取。 */
+function useProjectConsole<T>(
+  projectId: string,
+  what: string,
+  pick: (page: ProjectConsolePage) => T
+) {
+  const { clientRef } = useServices();
+  const entry = useProjectConsoleStore((s) => s.pages[projectId]);
+  const reload = () => {
+    clientRef.current?.requestProjection('project_console', undefined, undefined, {
+      project_id: projectId,
+    });
+  };
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef, projectId]);
+  const data = entry ? pick(entry.page) : null;
+  return {
+    data,
+    error: null as string | null,
+    loading: entry === undefined,
+    refresh: reload,
+    what,
+    at: entry?.at ?? null,
+    pollMs: 0,
+  };
+}
+
 /** 看板：六个状态各堆了多少，以及每一列的上限拦没拦住新活。 */
 function BoardPanel({ project }: { project: ProjectRow }) {
-  const board = useResource(`看板（${project.id}）`, () => getProjectBoard(project.id), 15_000);
+  const board = useProjectConsole(project.id, '看板（同源派生投影）', (page) => page.board);
   const fresh = useFrameFedFace(project, board.at, board.refresh);
 
   if (board.error) {
@@ -683,7 +700,7 @@ function BoardPanel({ project }: { project: ProjectRow }) {
     <>
       <Readings
         from={board}
-        source={`GET /api/v1/projects/${project.id}/board`}
+        source="同源派生投影 state@cursor(project_console).board"
         caveat="六列是同一批任务按状态分组的结果，加起来等于总数；上限来自部署配置，没配的列写「没配上限」而不是 0。"
       >
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">
@@ -776,7 +793,7 @@ const GANTT_LIMIT = 200;
 
 /** 甘特：计划与实际情况各画一条；缺计划基线的那一行留空，不画成零长度。 */
 function GanttPanel({ project }: { project: ProjectRow }) {
-  const gantt = useResource(`甘特（${project.id}）`, () => getProjectGantt(project.id), 15_000);
+  const gantt = useProjectConsole(project.id, '甘特（同源派生投影）', (page) => page.gantt);
   const fresh = useFrameFedFace(project, gantt.at, gantt.refresh);
   const live = useMemo(() => new Map(fresh.map((r) => [r.taskId, r])), [fresh]);
 
@@ -795,7 +812,7 @@ function GanttPanel({ project }: { project: ProjectRow }) {
     <>
       <Readings
         from={gantt}
-        source={`GET /api/v1/projects/${project.id}/gantt`}
+        source="同源派生投影 state@cursor(project_console).gantt"
         caveat="时间轴取这批任务里最早的 created_at 到最晚的 updated_at；条是实际起止，不是计划。"
       >
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">
@@ -977,7 +994,7 @@ function EarnedValuePanel({
 }: {
   project: ProjectRow;
 }) {
-  const evm = useResource(`挣值（${project.id}）`, () => getProjectEvm(project.id), 15_000);
+  const evm = useProjectConsole(project.id, '挣值（同源派生投影）', (page) => page.evm);
   const fresh = useFrameFedFace(project, evm.at, evm.refresh);
 
   if (evm.error) {
@@ -997,7 +1014,7 @@ function EarnedValuePanel({
     <>
       <Readings
         from={evm}
-        source={`GET /api/v1/projects/${project.id}/evm`}
+        source="同源派生投影 state@cursor(project_console).evm"
         caveat={data.assumption}
       >
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">

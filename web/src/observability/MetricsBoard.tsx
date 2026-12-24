@@ -1,5 +1,8 @@
-import { getEvolutionMetrics } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useServices } from '@/shell/context';
+import { resourceKey } from '@/store/frameTick';
+import { useChangesConsoleStore } from '@/store/changesConsoleStore';
 import { Loading, ReadError, Reading, Readings } from '@/ui/primitives';
 import { Meter } from '@/ui/plots';
 
@@ -11,8 +14,27 @@ import { Meter } from '@/ui/plots';
  * 而一条编出来的线比一格诚实的数更让人当真。
  */
 export function MetricsBoard() {
-  const metrics = useResource('演化指标', getEvolutionMetrics, 30_000);
-  const m = metrics.data;
+  const { clientRef } = useServices();
+  const stored = useChangesConsoleStore();
+  const reload = () => clientRef.current?.requestProjection('changes_console');
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  useKindTickedRefresh(
+    ['tasks', resourceKey('governance'), resourceKey('evolution')],
+    [reload]
+  );
+  const m = stored.page?.metrics ?? null;
+  const metrics = {
+    error: null as string | null,
+    data: m,
+    loading: stored.page === null,
+    refresh: reload,
+    what: '演化指标（同源派生投影）',
+    at: stored.at,
+    pollMs: 0,
+  };
 
   if (metrics.error) {
     return <ReadError what="演化指标" error={metrics.error} onRetry={metrics.refresh} />;
@@ -28,7 +50,7 @@ export function MetricsBoard() {
     <>
       <Readings
         from={metrics}
-        source="GET /api/v1/evolution/metrics"
+        source="同源派生投影 state@cursor(changes_console).metrics"
         caveat="累计值来自演化进程内存，重启清零；它不是「历史上发生过多少」的存量。"
       >
         <div className="flex flex-wrap py-2">

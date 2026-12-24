@@ -1758,40 +1758,70 @@ fn percent_encode(raw: &str) -> String {
     out
 }
 
-/// Every reading, with its verdict. Queries run concurrently: six serial round
-/// trips at a 5s timeout each would let one slow series blank the whole board.
-pub async fn observability_readings_handler() -> axum::response::Response {
-    use axum::response::IntoResponse;
-    use axum::Json;
+/// 读数面取不到答案的三种原因：各要改的东西不同，不能合成一句「取不到读数」。
+#[derive(Debug)]
+pub enum ReadingsError {
+    PrometheusNotConfigured(String),
+    HttpClientNotWired(String),
+    UnknownReadings(Vec<String>),
+}
 
-    let base = match prometheus_base() {
-        Ok(base) => base,
-        Err(e) => {
-            // 地址没声明与 Prometheus 不可达是两件事：一个要改清单，一个要查
-            // 那台 Prometheus。混成一句「取不到读数」，运维会去查一台根本没被
-            // 指到的机器。
-            return (
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({"error": "prometheus_not_configured", "message": e})),
-            )
-                .into_response();
+impl ReadingsError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            ReadingsError::PrometheusNotConfigured(_) => "prometheus_not_configured",
+            ReadingsError::HttpClientNotWired(_) => "http_client_not_wired",
+            ReadingsError::UnknownReadings(_) => "unknown_reading",
         }
-    };
-    let client = match query_client() {
-        Ok(c) => c,
-        Err(e) => {
-            // 装配层没交进客户端：说出来，而不是临时造一个让「漏了装配」看起来像
-            // 「装配好了」。
-            return (
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({"error": "http_client_not_wired", "message": e})),
-            )
-                .into_response();
-        }
-    };
+    }
 
-    let mut handles = Vec::with_capacity(READINGS.len());
-    for spec in READINGS {
+    pub fn message(&self) -> String {
+        match self {
+            ReadingsError::PrometheusNotConfigured(m) | ReadingsError::HttpClientNotWired(m) => {
+                m.clone()
+            }
+            ReadingsError::UnknownReadings(ids) => {
+                format!("unknown readings: {}", ids.join(", "))
+            }
+        }
+    }
+}
+
+/// 选中的读数清单：不点名就是全量；点名里有不认识的 id 就整单拒绝，不静默少几行。
+pub fn select_readings(ids: Option<&[String]>) -> Result<Vec<&'static ReadingSpec>, ReadingsError> {
+    let Some(ids) = ids else {
+        return Ok(READINGS.to_vec());
+    };
+    let mut unknown: Vec<String> = ids
+        .iter()
+        .filter(|id| !READINGS.iter().any(|spec| spec.id == id.as_str()))
+        .cloned()
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+    if !unknown.is_empty() {
+        return Err(ReadingsError::UnknownReadings(unknown));
+    }
+    Ok(READINGS
+        .iter()
+        .copied()
+        .filter(|spec| ids.iter().any(|id| id == spec.id))
+        .collect())
+}
+
+/// 一次读数读取的结果：Prometheus 地址 + 每一行的值、判词与来路。
+pub struct ReadingsPage {
+    pub prometheus: String,
+    pub readings: Vec<Reading>,
+}
+
+/// 读一组读数（不点名读全量）。HTTP 读数面与 WebSocket 固定 op `readings` 共用这一份。
+pub async fn read_readings(ids: Option<&[String]>) -> Result<ReadingsPage, ReadingsError> {
+    let selected = select_readings(ids)?;
+    let base = prometheus_base().map_err(ReadingsError::PrometheusNotConfigured)?;
+    let client = query_client().map_err(ReadingsError::HttpClientNotWired)?;
+    let mut handles = Vec::with_capacity(selected.len());
+    for spec in selected.iter().copied() {
         let client = client.clone();
         let base = base.clone();
         handles.push(tokio::spawn(async move {
@@ -1799,14 +1829,13 @@ pub async fn observability_readings_handler() -> axum::response::Response {
         }));
     }
     let mut by_id: HashMap<&'static str, Result<Option<f64>, String>> = HashMap::new();
-    for (spec, handle) in READINGS.iter().zip(handles) {
+    for (spec, handle) in selected.iter().copied().zip(handles) {
         let outcome = handle
             .await
             .unwrap_or_else(|e| Err(format!("query task failed: {e}")));
         by_id.insert(spec.id, outcome);
     }
-
-    let readings: Vec<Reading> = READINGS
+    let readings = selected
         .iter()
         .enumerate()
         .map(|(cell, spec)| {
@@ -1834,17 +1863,13 @@ pub async fn observability_readings_handler() -> axum::response::Response {
             }
         })
         .collect();
-
-    (
-        axum::http::StatusCode::OK,
-        Json(serde_json::json!({
-            "prometheus": base,
-            "readings": readings,
-        })),
-    )
-        .into_response()
+    Ok(ReadingsPage {
+        prometheus: base,
+        readings,
+    })
 }
 
+/// Every reading, with its verdict. Queries run concurrently: six serial round
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2024,5 +2049,22 @@ mod tests {
             assert!(!spec.produced_by.is_empty(), "{} has no producer", spec.id);
             assert!(!spec.query.is_empty(), "{} has no query", spec.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn select_readings_takes_everything_by_default_and_refuses_unknown_ids() {
+        let all = select_readings(None).expect("no filter selects the whole registry");
+        assert_eq!(all.len(), READINGS.len());
+        let only = select_readings(Some(&[DISK_FREE.id.to_string()])).unwrap();
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].id, DISK_FREE.id);
+        let err = select_readings(Some(&["no_such_reading".to_string()])).unwrap_err();
+        assert_eq!(err.code(), "unknown_reading");
+        assert!(err.message().contains("no_such_reading"));
     }
 }

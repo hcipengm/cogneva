@@ -1,10 +1,9 @@
 import {
   type FaceDriftReading,
-  getGovernanceDrift,
-  getGovernanceFaces,
-  getGovernancePrinciples,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useGovernanceStore } from '@/store/governanceStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { Note } from '@/ui/Note';
@@ -30,15 +29,29 @@ const OWNER_SOURCE_WORD: Record<OwnerSourceWord, string> = {
 };
 
 export function GovernanceView() {
-  const faces = useResource('面的清单', getGovernanceFaces, 60_000);
-  const drift = useResource('面的漂移', getGovernanceDrift, 60_000);
-  const principles = useResource('原则语料', getGovernancePrinciples, 120_000);
-  // 「谁在守」这件事由别处的写改动：认领、交还、名册订正都落在 governance 前缀下。
-  // 派活与收尾改动的是任务面，而这一面的漂移读的正是任务账。三份一起重读。
-  useKindTickedRefresh(
-    ['tasks', resourceKey('governance')],
-    [faces.refresh, drift.refresh, principles.refresh]
-  );
+  const { clientRef } = useServices();
+  const loaded = useGovernanceStore();
+  const reload = () => {
+    clientRef.current?.requestProjection('governance_faces');
+    clientRef.current?.requestProjection('governance_drift');
+    clientRef.current?.requestProjection('governance_principles');
+  };
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 三份读数是同一事件流上的同源派生投影：帧到就一起重取，不靠定时轮询。
+  useKindTickedRefresh(['tasks', resourceKey('governance')], [reload]);
+  const meta = {
+    error: null as string | null,
+    loading: false,
+    refresh: reload,
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const faces = { ...meta, data: loaded.faces, loading: loaded.faces === null, what: '面的清单（同源派生投影）' };
+  const drift = { ...meta, data: loaded.drift, loading: loaded.drift === null, what: '面的漂移（同源派生投影）' };
+  const principles = { ...meta, data: loaded.principles, loading: loaded.principles === null, what: '原则语料（同源派生投影）' };
 
   const census = faces.data?.census;
   const readings = drift.data?.readings ?? [];
@@ -78,7 +91,7 @@ export function GovernanceView() {
       meta={census ? `${census.faces} 个面 · ${census.cross} 条横切 · 无人守 ${census.unstaffed} · 过期 ${census.expired}` : '按 60 秒重读'}
     >
       {census && (
-        <Readings from={faces} source="GET /api/v1/governance/faces 的 census 一栏">
+        <Readings from={faces} source="同源派生投影 state@cursor(governance_faces) 的 census 一栏">
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">
           <Reading label="面" value={census.faces} />
           <Reading label="横切线" value={census.cross} />
@@ -89,16 +102,16 @@ export function GovernanceView() {
               <Reading
                 label="原则已强制"
                 from={principles}
-                source="GET /api/v1/governance/principles 的 census 一栏"
+                source="同源派生投影 state@cursor(governance_principles) 的 census 一栏"
                 caveat="三个数是语料自己数的：强制、未强制、从未判读，相加是语料条数，不是面数。"
                 value={principles.data.census.enforced}
                 tone="ok"
               />
-              <Reading label="未强制" from={principles} source="GET /api/v1/governance/principles 的 census 一栏" value={principles.data.census.unenforced} />
+              <Reading label="未强制" from={principles} source="同源派生投影 state@cursor(governance_principles) 的 census 一栏" value={principles.data.census.unenforced} />
               <Reading
                 label="从未判读"
                 from={principles}
-                source="GET /api/v1/governance/principles 的 census 一栏"
+                source="同源派生投影 state@cursor(governance_principles) 的 census 一栏"
                 value={principles.data.census.unmeasured}
                 tone={principles.data.census.unmeasured ? 'warn' : 'plain'}
               />
@@ -111,7 +124,7 @@ export function GovernanceView() {
         <div className="border-b border-[var(--line)]">
           <Strip
             label={`这 ${readings.length} 个面现在各判成什么`}
-            note="判词来自 GET /api/v1/governance/drift；「没读到」是这一轮没人读这一面，不是它没问题"
+            note="判词来自同源派生投影 governance_drift；「没读到」是这一轮没人读这一面，不是它没问题"
             segments={[...byState.values()].sort((a, b) => b.value - a.value)}
           />
           <BarList

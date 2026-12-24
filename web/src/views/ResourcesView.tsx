@@ -1,11 +1,13 @@
 import {
-  getClusterTopology,
-  getResourceReport,
   type ClusterTopology as ClusterTopologyData,
   type TopologyClaim,
   type TopologyCluster,
 } from '@/api/client';
-import { useResource, type Resource } from '@/hooks/useResource';
+import { type Resource } from '@/hooks/useResource';
+import {
+  useClusterConsoleLoader,
+  useClusterConsoleSection,
+} from '@/hooks/useOpsConsole';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { ClusterTopology } from '@/topology/ClusterTopology';
@@ -25,14 +27,21 @@ import { BarList } from '@/ui/plots';
  * 这一面只补拓扑没有的三格——准入前的配额、调度时的余量、盘上真实的占用。
  */
 export function ResourcesView() {
-  const topology = useResource('集群读数', getClusterTopology, 15_000);
-  const quota = useResource('配额与限额', getResourceReport, 30_000);
+  useClusterConsoleLoader();
+  const topology = useClusterConsoleSection(
+    '集群读数（同源派生投影）',
+    (page) => page.topology
+  );
+  const quota = useClusterConsoleSection(
+    '配额与限额（同源派生投影）',
+    (page) => page.quota
+  );
   // 这一面的两半都跟着执行者与任务走：一次派发起一批 Pod，一个 agent 收工放掉它
   // 占的额度。总线把这两件事都说出来了（`agent_start` / `agent_end` / 告警越线），
   // 这里只在「说有变化」时重读一次，数仍由服务端从集群现算——帧里没有配额。
   useKindTickedRefresh(
     ['alerts', 'agents', resourceKey('cluster'), resourceKey('quota')],
-    [topology.refresh, quota.refresh]
+    [topology.refresh]
   );
 
   // 每个集群各算各的账。以前这里写死 `clusters[0]`：多集群时第二、第三个集群的
@@ -226,7 +235,7 @@ function NodeBudget({
         <>
           <Readings
             from={source}
-            source="GET /api/v1/cluster/topology（与观测面共用的同一份集群读数）"
+            source="同源派生投影 state@cursor(cluster_console).topology（与观测面共用）"
             caveat="「用量来源」说的是实际用量从哪儿来：没有 metrics-server 时只有申报量，实际用量是空的，不是 0。"
           >
             <div className="flex flex-wrap py-2">
@@ -250,7 +259,7 @@ function NodeBudget({
               量算成百分比排开，谁快满了是第一眼的事。 */}
           <BarList
             label="每台节点已申报的 CPU 占可分配量的比例"
-            note="申报量 ÷ 可分配量（GET /api/v1/cluster/topology）；没有可分配量的节点不画长度"
+            note="申报量 ÷ 可分配量（同源派生投影 cluster_console）；没有可分配量的节点不画长度"
             max={100}
             rows={cluster.nodes.map((n) => ({
               id: n.name,

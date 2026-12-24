@@ -27,11 +27,12 @@
  * 过」。
  */
 import {
-  getCapabilities,
   type CapabilityRunsIn,
   type CapabilitySource,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useCapabilitiesStore } from '@/store/capabilitiesStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { Note } from '@/ui/Note';
@@ -61,8 +62,23 @@ const SOURCE_NOTE: Record<CapabilitySource, string> = {
 };
 
 export function CapabilitiesView() {
-  const inv = useResource('能力清单', getCapabilities, 30_000);
-  useKindTickedRefresh([resourceKey('capabilities')], inv.refresh);
+  const { clientRef } = useServices();
+  const page = useCapabilitiesStore((s) => s.page);
+  const refresh = () => clientRef.current?.requestProjection('capabilities');
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  useKindTickedRefresh([resourceKey('capabilities')], [refresh]);
+  const inv = {
+    data: page,
+    error: null as string | null,
+    loading: page === null,
+    refresh,
+    what: '能力清单（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
 
   const data = inv.data;
   const sources = data?.sources ?? [];
@@ -103,8 +119,8 @@ export function CapabilitiesView() {
         data
           ? `${callable} 项能调${
               declaredOnly > 0 ? ` · ${declaredOnly} 项只有声明` : ''
-            } · 按 30 秒重读`
-          : '这个系统此刻做得到的动作 · 按 30 秒重读'
+            }`
+          : '这个系统此刻做得到的动作'
       }
     >
       <section className="border-b border-[var(--line)]">
@@ -138,7 +154,7 @@ export function CapabilitiesView() {
                         : `；这一层声明了 ${reading.entries} 项，其中 ${reading.callable} 项有调用点`)
                     : reading.because
                 }
-                source={`GET /api/v1/capabilities · ${source}`}
+                source={`网关同源派生投影 capabilities · ${source}`}
               />
             ))}
           </div>
@@ -149,7 +165,7 @@ export function CapabilitiesView() {
         <BarList
           label="每一层各供了多少项动作"
           note={
-            '来源：GET /api/v1/capabilities · 一条一行，长度按本组最大值归一'
+            '来源：网关同源派生投影 capabilities · 一条一行，长度按本组最大值归一'
             + (silent.length > 0 ? `；没有读数的层不画长度：${silent.join('、')}` : '')
           }
           empty={<span>三层都没有报读数：这一幅没有长度可画，不等于零项能力。</span>}

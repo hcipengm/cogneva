@@ -21,17 +21,13 @@
 
 use std::collections::BTreeMap;
 
-use axum::{
-    extract::State,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    Extension, Json,
-};
+#[cfg(test)]
+use axum::{http::StatusCode, response::IntoResponse};
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
+#[cfg(test)]
 use crate::tasks::visible_to_claims;
-use crate::GatewayState;
 
 /// 板子上常驻的三栏：memory 抽取、wiki 蒸馏、评测。
 ///
@@ -162,26 +158,12 @@ fn written_bytes(result: Option<&serde_json::Value>) -> u64 {
     }
 }
 
-/// `GET /api/v1/venues` —— 三个场地读数。
-pub async fn venues_handler(
-    State(state): State<std::sync::Arc<GatewayState>>,
-    claims: Option<Extension<cog_core::Claims>>,
-) -> Response {
-    match board_from_reading(
-        state.orchestrator.get_venue_tasks_checked().await,
-        claims.as_ref().map(|Extension(c)| c),
-        Utc::now(),
-    ) {
-        Ok(board) => (StatusCode::OK, Json(board)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
 /// 一张看板要么是从图里读出来的，要么交回拒绝。
 ///
 /// 空板是一个真实状态（没有行带标签），所以读失败不能折成它：一块三栏全零的
 /// 看板会让读者以为「哪儿都没有活」，而实际是这一页根本没读到图。两种形状在
 /// 这里分开，读失败答 `503`，理由带原始错误。
+#[cfg(test)]
 fn board_from_reading(
     reading: cog_core::SFResult<Vec<cog_core::Task>>,
     claims: Option<&cog_core::Claims>,

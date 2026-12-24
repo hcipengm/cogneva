@@ -2,15 +2,15 @@ import { useState } from 'react';
 import {
   createHook,
   deleteHook,
-  getHooksHealth,
   HOOK_ACTIONS,
   HOOK_TRIGGERS,
-  listHooks,
   type HookActionName,
   type HookDefView,
   type HookTriggerName,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useHooksStore } from '@/store/hooksStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { useShell } from '@/shell/store';
@@ -81,11 +81,38 @@ function actionSummary(action: HookDefView['action']): string {
 }
 
 export function HooksView() {
-  const page = useResource('钩子', listHooks, 30_000);
-  const health = useResource('钩子引擎', getHooksHealth, 60_000);
-  // 钩子的增删都落在 `/api/v1/hooks` 前缀下；引擎健康也跟着这条面走——登记成功
-  // 之后读者要立刻看见它是不是真的被引擎收下了。
-  useKindTickedRefresh([resourceKey('hooks')], [page.refresh, health.refresh]);
+  const { clientRef } = useServices();
+  const hookRows = useHooksStore((s) => s.hooks);
+  const healthPage = useHooksStore((s) => s.health);
+  const reload = () => {
+    clientRef.current?.requestProjection('hooks');
+    clientRef.current?.requestProjection('hooks_health');
+  };
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 钩子的增删都落在 `/api/v1/hooks` 前缀下；引擎健康也跟着这条面走——每次帧到
+  // 就重取同源投影，不靠定时轮询。
+  useKindTickedRefresh([resourceKey('hooks')], [reload]);
+  const page = {
+    data: hookRows ? { hooks: hookRows } : null,
+    error: null as string | null,
+    loading: hookRows === null,
+    refresh: reload,
+    what: '钩子（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const health = {
+    data: healthPage,
+    error: null as string | null,
+    loading: healthPage === null,
+    refresh: reload,
+    what: '钩子引擎（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
   const appendOutput = useShell((s) => s.appendOutput);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -353,7 +380,7 @@ export function HooksView() {
       {health.data && (
         <Readings
           from={health}
-          source="GET /api/v1/hooks/health"
+          source="网关同源派生投影 hooks_health"
           caveat="overall 反映的是引擎有没有装配，不是一次活的探测；redis 那一档的 status 恒为 unknown。"
         >
           <div className="flex flex-wrap border-b border-[var(--line)] py-2">

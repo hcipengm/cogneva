@@ -54,6 +54,11 @@ export function TitleBar() {
         <span className="text-[11px] text-[var(--muted)]">
           {navigation.data?.shell === 'customer' ? '客户工作台' : '控制台'}
         </span>
+        {navigation.data?.workspaces?.[0] && (
+          <span className="mono text-[10px] text-[var(--muted)]">
+            {navigation.data.workspaces[0]}
+          </span>
+        )}
       </div>
 
       <Note

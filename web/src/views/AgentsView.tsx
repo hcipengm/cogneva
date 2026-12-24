@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
-import { getAgentRoster, type AgentSummary } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect, useMemo } from 'react';
+import type { AgentSummary } from '@/api/client';
+import { useServices } from '@/shell/context';
+import { useAgentsStore } from '@/store/agentsStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import {
@@ -121,12 +122,25 @@ export function EmployeeRoster({ onPick }: { onPick?: (agentId: string) => void 
   // 按座位展开的表会出现两次同一个人，读的人以为撞了名；而任务一多，座位能长
   // 到几百行，人却没变。收在服务端做一次（`people` / `seats_without_a_person`），
   // 这里不再自己数一遍——两处各数一次，两个数迟早会对不上。
-  const resources = useResource('在岗名单', getAgentRoster, 15_000);
-  // 名单是每 15 秒一拍读回来的快照；谁起来了、谁换态了、谁走了，都在总线上。
-  // 没有这一行，把间隔一调长，这张表就停在上一次读回来的那一刻——而平台早就
-  // 换了一拨人。
-  useKindTickedRefresh(['agents', resourceKey('agents')], resources.refresh);
-  const { data, error, loading, refresh } = resources;
+  const { clientRef } = useServices();
+  const rosterPage = useAgentsStore((s) => s.page);
+  const refresh = () => clientRef.current?.requestProjection('agents');
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 名单是网关同源派生投影：挂载取一帧，执行者事实帧到就重取，不再定时轮询。
+  useKindTickedRefresh(['agents', resourceKey('agents')], [refresh]);
+  const resources = {
+    data: rosterPage,
+    error: null as string | null,
+    loading: rosterPage === null,
+    refresh,
+    what: '在岗名单（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
+  const { data, error, loading } = resources;
   const agents = data?.agents ?? [];
   const people = data?.people ?? [];
   const seatsWithoutAPerson = data?.seats_without_a_person ?? null;
@@ -200,7 +214,7 @@ export function EmployeeRoster({ onPick }: { onPick?: (agentId: string) => void 
         </Empty>
       ) : (
         <>
-          <Readings from={resources} source="GET /api/v1/agents 按人收好的名册" caveat="按人这一列由服务端收好：同一个人占着几个地址也只占一行；座位背后的人只记在名册（cogneva:employees）那一份上，名册读不到时「没派人的座位」这一格是空的，不是 0。">
+          <Readings from={resources} source="同源派生投影 state@cursor(agents) 按人收好的名册" caveat="按人这一列由服务端收好：同一个人占着几个地址也只占一行；座位背后的人只记在名册（cogneva:employees）那一份上，名册读不到时「没派人的座位」这一格是空的，不是 0。">
           <div className="flex flex-wrap border-b border-[var(--line)] py-2">
             <Reading label="人" value={groups.length} />
             <Reading

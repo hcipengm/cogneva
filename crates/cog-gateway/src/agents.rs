@@ -1107,6 +1107,28 @@ pub const EMPLOYEE_ROLE: &str = "employee";
 /// it answered, readable after the response has scrolled away. A deployment
 /// with no database says so rather than answering an empty conversation, which
 /// a reader would take as "nothing was ever said".
+/// 一个员工的消息会话：投影 `agent_conversation` 与 REST 共用这一份读法。
+pub async fn read_agent_conversation(
+    state: &Arc<GatewayState>,
+    agent_id: &str,
+    requested_limit: Option<usize>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(store) = state.agent_messages.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "no database is configured for agent conversations: this deployment keeps no transcript",
+        ));
+    };
+    let limit = requested_limit
+        .unwrap_or(CONVERSATION_DEFAULT_LIMIT)
+        .min(cog_core::ROWS_KEPT_PER_PEER as usize);
+    let messages = store
+        .conversation(agent_id, limit)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    let lines: Vec<MessageView> = messages.iter().map(MessageView::from).collect();
+    Ok(serde_json::json!({ "agent_id": agent_id, "messages": lines }))
+}
+
 pub async fn conversation_handler(
     State(state): State<Arc<GatewayState>>,
     Path(agent_id): Path<String>,
@@ -2356,69 +2378,68 @@ fn seats_without_a_person(roster_read: bool, people_rows: &[serde_json::Value]) 
     )
 }
 
-pub async fn list_handler(State(state): State<Arc<GatewayState>>) -> Response {
+/// 在岗名单的同源派生投影：REST 与 WS `state@cursor(agents)` 共用这一份读法。
+pub async fn read_roster_page(
+    state: &Arc<GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
     let Some(registry) = state.agent_registry.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"error": "agent_registry not configured"})),
-        )
-            .into_response();
+        return Err(crate::error::ApiError::service_unavailable(
+            "agent_registry not configured",
+        ));
     };
-    match registry.list().await {
-        Ok(regs) => {
-            let people = match state.key_value.as_ref() {
-                Some(kv) => read_people(kv).await,
-                None => Vec::new(),
-            };
-            // 雇佣名册读不出来时按空处理：这一份缺了，名单漏掉的是「今天招过谁」，
-            // 不是「谁在说话」，不能因此让整条读面变成 503。
-            let hired = match state.key_value.as_ref() {
-                Some(kv) => read_roster(kv).await.rows,
-                None => Vec::new(),
-            };
-            let people_count = people
-                .iter()
-                .filter(|(id, _)| !regs.iter().any(|reg| &reg.agent_id == id))
-                .count();
-            // 名册读不出来按空处理，理由与雇佣名册那一份相同：它缺了，漏掉的是
-            // 「存在过谁」，而注册表那份仍然会把此刻在岗的人一个不少地交出来。
-            // 整条读面因此不该变成 503——但也不能装作读过：日志要说得出来这次
-            // 名册是空的还是没读到。
-            let (employees, roster_read) = match registry.employees().await {
-                Ok(rows) => (rows, true),
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "the employee roster could not be read; this pass lists only what the live \
-                         registry and the two key-value rosters know about"
-                    );
-                    (Vec::new(), false)
-                }
-            };
-            let agents = roster_with_people(&regs, people, hired, employees);
-            let count = agents.len();
-            let (workers, squads) = roster_split(&regs);
-            let people_rows = people_of(&agents);
-            let seats_without_a_person = seats_without_a_person(roster_read, &people_rows);
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "agents": agents,
-                    "count": count,
-                    "worker_agents": workers,
-                    "squad_agents": squads,
-                    "people_agents": people_count,
-                    "people": people_rows,
-                    "seats_without_a_person": seats_without_a_person,
-                })),
-            )
-                .into_response()
+    let regs = registry
+        .list()
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    let people = match state.key_value.as_ref() {
+        Some(kv) => read_people(kv).await,
+        None => Vec::new(),
+    };
+    // 雇佣名册读不出来时按空处理：这一份缺了，名单漏掉的是「今天招过谁」，
+    // 不是「谁在说话」，不能因此让整条读面变成 503。
+    let hired = match state.key_value.as_ref() {
+        Some(kv) => read_roster(kv).await.rows,
+        None => Vec::new(),
+    };
+    let people_count = people
+        .iter()
+        .filter(|(id, _)| !regs.iter().any(|reg| &reg.agent_id == id))
+        .count();
+    // 名册读不出来按空处理，理由与雇佣名册那一份相同：它缺了，漏掉的是
+    // 「存在过谁」，而注册表那份仍然会把此刻在岗的人一个不少地交出来。
+    // 整条读面因此不该变成 503——但也不能装作读过：日志要说得出来这次
+    // 名册是空的还是没读到。
+    let (employees, roster_read) = match registry.employees().await {
+        Ok(rows) => (rows, true),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "the employee roster could not be read; this pass lists only what the live \
+                 registry and the two key-value rosters know about"
+            );
+            (Vec::new(), false)
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
+    };
+    let agents = roster_with_people(&regs, people, hired, employees);
+    let count = agents.len();
+    let (workers, squads) = roster_split(&regs);
+    let people_rows = people_of(&agents);
+    let seats_without_a_person = seats_without_a_person(roster_read, &people_rows);
+    Ok(serde_json::json!({
+        "agents": agents,
+        "count": count,
+        "worker_agents": workers,
+        "squad_agents": squads,
+        "people_agents": people_count,
+        "people": people_rows,
+        "seats_without_a_person": seats_without_a_person,
+    }))
+}
+
+pub async fn list_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    match read_roster_page(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 

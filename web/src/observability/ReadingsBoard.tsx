@@ -1,5 +1,7 @@
-import { type ObservabilityReading, getObservabilityReadings } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import type { ObservabilityReading } from '@/api/client';
+import { useServices } from '@/shell/context';
+import { useReadingsStore } from '@/store/readingsStore';
 import { deepLink } from '@/observability/deepLink';
 import { Loading, ReadError, Table } from '@/ui/primitives';
 
@@ -70,11 +72,26 @@ function groupLabel(group: string) {
 }
 
 export function ReadingsBoard() {
-  const readings = useResource('观测读数', getObservabilityReadings, 15_000);
-  const data = readings.data;
+  // 外部读数统一走网关固定 op `readings`（带出处与时刻），不再轮询 REST。
+  const { clientRef } = useServices();
+  const store = useReadingsStore();
+  useEffect(() => {
+    clientRef.current?.requestReadings();
+    const timer = window.setInterval(() => clientRef.current?.requestReadings(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [clientRef]);
+  const data = store.readings
+    ? { prometheus: store.source ?? '', readings: store.readings }
+    : null;
 
-  if (readings.error) {
-    return <ReadError what="观测读数" error={readings.error} onRetry={readings.refresh} />;
+  if (store.error) {
+    return (
+      <ReadError
+        what="观测读数"
+        error={store.error}
+        onRetry={() => clientRef.current?.requestReadings()}
+      />
+    );
   }
   if (!data) return <Loading what="观测读数" />;
 

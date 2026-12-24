@@ -1,15 +1,14 @@
 import { useState } from 'react';
 import {
-  getClusterComponents,
-  getClusterOverview,
-  getSupervisorGate,
-  getSupervisorQueueStats,
-  getSupervisorStatus,
   pauseSupervisorGate,
   resumeSupervisorGate,
   type ClusterOverview,
 } from '@/api/client';
-import { useResource, type Resource } from '@/hooks/useResource';
+import { type Resource } from '@/hooks/useResource';
+import {
+  useClusterConsoleLoader,
+  useClusterConsoleSection,
+} from '@/hooks/useOpsConsole';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { EventsBoard } from '@/observability/EventsBoard';
@@ -60,7 +59,11 @@ const BOARDS: { id: BoardId; label: string; what: string }[] = [
 
 export function ObservabilityView() {
   const [board, setBoard] = useState<BoardId>('overview');
-  const overview = useResource('集群概况', getClusterOverview, 20_000);
+  useClusterConsoleLoader();
+  const overview = useClusterConsoleSection(
+    '集群概况（同源派生投影）',
+    (page) => page.overview
+  );
   // 这一面的数（在岗智能体、活动任务、失败数）全是总线上那几种帧算出来的：执行者
   // 一起来、一停，任务一换状态，告警一越线，这里就该变。只靠 20 秒一拍，把间隔
   // 调成十分钟后，屏幕上「在岗 3」会一直是 3，而平台早就换了一拨人。
@@ -128,16 +131,26 @@ export function ObservabilityView() {
  */
 function OverviewBoard({ overview }: { overview: Resource<ClusterOverview> }) {
   const setActivity = useShell((s) => s.setActivity);
-  const supervisor = useResource('监管者状态', getSupervisorStatus, 20_000);
-  const gate = useResource('派发闸门', getSupervisorGate, 20_000);
-  const queue = useResource('监管者队列', getSupervisorQueueStats, 20_000);
-  const components = useResource('工作负载存活', getClusterComponents, 30_000);
+  const supervisor = useClusterConsoleSection(
+    '监管者状态（同源派生投影）',
+    (page) => page.supervisor_status
+  );
+  const gate = useClusterConsoleSection('派发闸门（同源派生投影）', (page) => page.supervisor_gate);
+  const queue = useClusterConsoleSection(
+    '监管者队列（同源派生投影）',
+    (page) => page.supervisor_queue
+  );
+  const components = useClusterConsoleSection(
+    '工作负载存活（同源派生投影）',
+    (page) => page.components
+  );
+  const refreshConsole = supervisor.refresh;
   const appendOutput = useShell((s) => s.appendOutput);
   // 三块并排，变的原因常常是同一件事（一次派发让监管者多了一批要管的、让工作负载
   // 多起一个 Pod），所以一起重读——分两次读，画面会先变一半再变另一半。
   useKindTickedRefresh(
     ['tasks', 'agents', 'alerts', 'usage', resourceKey('cluster'), resourceKey('supervisor')],
-    [supervisor.refresh, gate.refresh, queue.refresh, components.refresh]
+    [refreshConsole]
   );
 
   /**
@@ -180,7 +193,7 @@ function OverviewBoard({ overview }: { overview: Resource<ClusterOverview> }) {
         <Loading what="集群概况" />
       ) : (
         o && (
-          <Readings from={overview} source="GET /api/v1/cluster/overview">
+          <Readings from={overview} source="同源派生投影 state@cursor(cluster_console).overview">
             <div className="flex flex-wrap border-b border-[var(--line)] py-2">
               <Reading label="在岗智能体" value={o.active_agents ?? '—'} note={`共 ${o.total_agents ?? '?'}`} />
               <Reading label="活动任务" value={o.active_tasks ?? '—'} note={`就绪 ${o.queued_tasks ?? '?'} · 失败 ${o.failed_tasks ?? '?'}`} />
@@ -202,7 +215,7 @@ function OverviewBoard({ overview }: { overview: Resource<ClusterOverview> }) {
         {supervisor.error ? (
           <ReadError what="监管者状态" error={supervisor.error} onRetry={supervisor.refresh} />
         ) : s ? (
-          <Readings from={supervisor} source="GET /api/v1/supervisor/status">
+          <Readings from={supervisor} source="同源派生投影 cluster_console.supervisor_status">
             <div className="flex flex-wrap py-2">
               <Reading label="健康" value={s.healthy_agents} tone="ok" />
               <Reading label="失联" value={s.dead_agents} tone={s.dead_agents ? 'danger' : 'plain'} />
@@ -225,7 +238,7 @@ function OverviewBoard({ overview }: { overview: Resource<ClusterOverview> }) {
         {queue.data ? (
           <Readings
             from={queue}
-            source="GET /api/v1/supervisor/queue_stats"
+            source="同源派生投影 cluster_console.supervisor_queue"
             caveat="扩充建议记的是最近一条事件，不是「现在负载高不高」；看它是一秒前还是十分钟前的，要读 decided_at。"
           >
             <div className="flex flex-wrap border-t border-[var(--line)] py-2">
@@ -280,7 +293,7 @@ function OverviewBoard({ overview }: { overview: Resource<ClusterOverview> }) {
         {s && (
           <Strip
             label="这一池执行者各处在什么状态"
-            note="数与上面那七格同一份快照（GET /api/v1/supervisor/status）；卡住的人仍在池子里，所以单独一段"
+            note="数与上面那七格同一份快照（同源派生投影 cluster_console）；卡住的人仍在池子里，所以单独一段"
             segments={[
               { label: '健康', value: s.healthy_agents, tone: 'ok' },
               { label: '可疑', value: s.suspect_agents, tone: 'warn' },
@@ -324,21 +337,27 @@ function OverviewBoard({ overview }: { overview: Resource<ClusterOverview> }) {
         {components.data && (
           <BarList
             label="每个工作负载起了几个副本"
-            note="长度按各自的期望副本算成百分比（GET /api/v1/cluster/components）；红的是没起够的"
+            note="长度按各自的期望副本算成百分比（同源派生投影 cluster_console）；红的是没起够的；没报齐期望/就绪的行在表里写 ?，不画成 0"
             max={100}
-            rows={components.data.components.map((c) => {
-              const want = c.desired_replicas ?? null;
-              const have = c.ready_replicas ?? 0;
-              const short = want !== null && have < want;
-              return {
-                id: c.id,
-                label: c.id,
-                value: want !== null && want > 0 ? Math.round((have / want) * 100) : 0,
-                note: want === null ? `${have} / ?` : `${have} / ${want}`,
-                tone: short ? ('danger' as const) : undefined,
-                detail: want === null ? '这一行没报期望副本数，画不出够不够' : undefined,
-              };
-            })}
+            rows={components.data.components
+              .filter(
+                (c) =>
+                  c.desired_replicas != null &&
+                  c.desired_replicas > 0 &&
+                  c.ready_replicas != null
+              )
+              .map((c) => {
+                const want = c.desired_replicas as number;
+                const have = c.ready_replicas as number;
+                const short = have < want;
+                return {
+                  id: c.id,
+                  label: c.id,
+                  value: Math.round((have / want) * 100),
+                  note: `${have} / ${want}`,
+                  tone: short ? ('danger' as const) : undefined,
+                };
+              })}
           />
         )}
       </section>

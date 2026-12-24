@@ -20,17 +20,26 @@ fn unavailable() -> Response {
         .into_response()
 }
 
-pub async fn list_keys_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
+/// 密钥清单的同源派生投影：REST 处理器与 WS `state@cursor(keys)` 共用这一份读法。
+pub async fn read_keys(
+    state: &Arc<crate::GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
     let Some(keys) = state.security_keys.clone() else {
-        return unavailable();
+        return Err(crate::error::ApiError::service_unavailable(
+            "security keys store is not configured",
+        ));
     };
-    match keys.list().await {
-        Ok(rows) => (StatusCode::OK, Json(json!({ "keys": rows }))).into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": error.to_string() })),
-        )
-            .into_response(),
+    let rows = keys
+        .list()
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    Ok(json!({ "keys": rows }))
+}
+
+pub async fn list_keys_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
+    match read_keys(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 

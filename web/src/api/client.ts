@@ -330,10 +330,6 @@ export function preferredPlatform(): PlatformProvider {
   return 'github';
 }
 
-export async function getClusterOverview(): Promise<ClusterOverview> {
-  return api.get<ClusterOverview>('/api/v1/cluster/overview');
-}
-
 /** 一段对话里的一行，读回来的形状。 */
 export interface ChatTranscriptLine {
   id: string;
@@ -471,19 +467,6 @@ export interface AuditStreamPage {
   /** 符合筛选条件的有几条（这一页只给最近 `limit` 条）。 */
   matched: number;
   items: AuditStreamEvent[];
-}
-
-export async function listAuditStream(params: {
-  action?: string;
-  actor?: string;
-  limit?: number;
-} = {}): Promise<AuditStreamPage> {
-  const q = new URLSearchParams();
-  if (params.action) q.set('action', params.action);
-  if (params.actor) q.set('actor', params.actor);
-  if (params.limit) q.set('limit', String(params.limit));
-  const suffix = q.toString();
-  return api.get<AuditStreamPage>(`/api/v1/audit/stream${suffix ? `?${suffix}` : ''}`);
 }
 
 export interface LlmConfigPayload {
@@ -842,11 +825,6 @@ export interface TokenUsage {
  * 不传 `hours` 用服务端默认；服务端对窗口上限有截断，且回的是**它答出的**
  * 窗口而不是请求的窗口，所以展示以响应的 `covered_*` 为准。
  */
-export async function getTokenUsage(hours?: number): Promise<TokenUsage> {
-  const query = hours === undefined ? '' : `?hours=${hours}`;
-  return api.get<TokenUsage>(`/api/v1/observability/token-usage${query}`);
-}
-
 /**
  * 折叠账的一个窗口里的一行：某个 `(执行者, 来源, 上游, 协议)` 在那个整点
  * 窗口上花了多少。
@@ -895,11 +873,6 @@ export interface UsageSeries {
 }
 
 /** 过去 `hours` 小时按窗口分行的令牌花销。端点语义与 `getTokenUsage` 相同。 */
-export async function getTokenUsageSeries(hours?: number): Promise<UsageSeries> {
-  const query = hours === undefined ? '' : `?hours=${hours}`;
-  return api.get<UsageSeries>(`/api/v1/observability/token-usage/series${query}`);
-}
-
 /** 一次调用是怎么结束的：`ok`／`error`／`refused_by_*`。 */
 export interface OutcomeLine {
   result: string;
@@ -940,11 +913,6 @@ export interface MeteringLine {
 }
 
 /** 过去 `hours` 小时各执行者的调用结局分布；`hours=0` 是整本账。 */
-export async function getTokenOutcomes(hours?: number): Promise<TokenOutcomes> {
-  const query = hours === undefined ? '' : `?hours=${hours}`;
-  return api.get<TokenOutcomes>(`/api/v1/observability/token-usage/outcomes${query}`);
-}
-
 /** 一个阶段省下的调用：它决定不调，并记下了理由。 */
 export interface SkipLine {
   stage: string;
@@ -985,11 +953,6 @@ export interface TokenAccount {
 }
 
 /** 过去 `hours` 小时「决定不花」与「窗口判定」；`hours=0` 是整本账。 */
-export async function getTokenAccount(hours?: number): Promise<TokenAccount> {
-  const query = hours === undefined ? '' : `?hours=${hours}`;
-  return api.get<TokenAccount>(`/api/v1/observability/token-usage/account${query}`);
-}
-
 // ── 花了多少钱（直读逐笔账本，任意区间） ──
 
 /**
@@ -1062,21 +1025,6 @@ export interface TokenSpend {
  * 返回 400——猜出来的另一半会让响应答成另一个区间，而每一列都还是对的。
  * 区间宽于保留期同样 400，错误信息里带着旋钮名。
  */
-export async function getTokenSpend(range: {
-  since?: string;
-  until?: string;
-  hours?: number;
-}): Promise<TokenSpend> {
-  const params = new URLSearchParams();
-  if (range.hours !== undefined) params.set('hours', String(range.hours));
-  if (range.since) params.set('since', range.since);
-  if (range.until) params.set('until', range.until);
-  const query = params.toString();
-  return api.get<TokenSpend>(
-    `/api/v1/observability/token-usage/spend${query ? `?${query}` : ''}`,
-  );
-}
-
 // ── 活跃告警（内存事件 + 耐久表合并） ──
 
 /** 一条正在 firing 的告警。 */
@@ -1122,9 +1070,6 @@ export interface ActiveAlerts {
   durable_alerts_read: boolean | null;
 }
 
-export async function getActiveAlerts(): Promise<ActiveAlerts> {
-  return api.get<ActiveAlerts>('/api/v1/alerts/active');
-}
 
 /**
  * 确认一条正在 firing 的告警已被人看见。
@@ -1273,12 +1218,6 @@ export interface AgentRosterPage {
   seats_without_a_person?: number | null;
 }
 
-export async function getAgentRoster(): Promise<AgentRosterPage> {
-  const page = await api.get<AgentRosterPage>('/api/v1/agents');
-  return { ...page, agents: page.agents ?? [] };
-}
-
-
 /**
  * 在工作台上招一个员工。
  *
@@ -1300,16 +1239,6 @@ export interface AgentConversationLine {
   reply: string | null;
   outcome_detail: string | null;
   created_at: string;
-}
-
-export async function getAgentConversation(
-  agentId: string,
-  limit = 200
-): Promise<AgentConversationLine[]> {
-  const page = await api.get<{ agent_id: string; messages: AgentConversationLine[] }>(
-    `/api/v1/agents/${encodeURIComponent(agentId)}/messages?limit=${limit}`
-  );
-  return page.messages ?? [];
 }
 
 /**
@@ -1435,14 +1364,6 @@ export interface GovernanceDriftPage {
   readings: FaceDriftReading[];
 }
 
-export async function getGovernanceFaces(): Promise<GovernanceFacesPage> {
-  return api.get<GovernanceFacesPage>('/api/v1/governance/faces');
-}
-
-export async function getGovernanceDrift(): Promise<GovernanceDriftPage> {
-  return api.get<GovernanceDriftPage>('/api/v1/governance/drift');
-}
-
 export interface TaskSummaryCounts {
   total: number;
   ready: number;
@@ -1506,13 +1427,6 @@ export interface ProcessOverview {
   dlq_len: number;
 }
 
-export async function getProcessOverview(): Promise<ProcessOverview> {
-  return api.get<ProcessOverview>('/api/v1/processes');
-}
-
-export async function getTaskSummary(): Promise<TaskSummaryCounts> {
-  return api.get<TaskSummaryCounts>('/api/v1/tasks/status');
-}
 
 /** 一个场地最近一条到过终态的任务。判据过没过读的是这一格。 */
 export interface VenueVerdict {
@@ -1547,9 +1461,6 @@ export interface VenuesReading {
   venues: VenueReading[];
 }
 
-export async function getVenues(): Promise<VenuesReading> {
-  return api.get<VenuesReading>('/api/v1/venues');
-}
 
 export interface TaskRow {
   id: string;
@@ -1609,18 +1520,6 @@ export interface TaskGraph {
   edges: [string, string][];
 }
 
-/** 任务图。过滤条件与列表相同；边只连两端都留下来的节点。 */
-export async function getTaskGraph(
-  params: { status?: string; goal_id?: string; agent_id?: string } = {}
-): Promise<TaskGraph> {
-  const query = new URLSearchParams();
-  if (params.status) query.set('status', params.status);
-  if (params.goal_id) query.set('goal_id', params.goal_id);
-  if (params.agent_id) query.set('agent_id', params.agent_id);
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return api.get<TaskGraph>(`/api/v1/tasks/graph${suffix}`);
-}
-
 /** 一份读数从哪来：读的哪张表、哪个读者、哪一刻读的。 */
 export interface ReadingSource {
   table: string;
@@ -1667,17 +1566,6 @@ export interface ProjectsReading {
  * 这是一个分页的读：一个 goal 一行，项目数没有上界。界面必须同时读 `total_projects`
  * 与本页长度——只印本页长度，读者会把「读了 200 个」读成「一共有 200 个」。
  */
-export async function getProjects(params: {
-  limit?: number;
-  cursor?: string | null;
-} = {}): Promise<ProjectsReading> {
-  const query = new URLSearchParams();
-  if (params.limit) query.set('limit', String(params.limit));
-  if (params.cursor) query.set('cursor', params.cursor);
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return api.get<ProjectsReading>(`/api/v1/projects${suffix}`);
-}
-
 export interface BoardCard {
   id: string;
   title: string;
@@ -1731,10 +1619,6 @@ export interface ProjectBoardReading {
   source: ReadingSource;
 }
 
-export async function getProjectBoard(id: string): Promise<ProjectBoardReading> {
-  return api.get<ProjectBoardReading>(`/api/v1/projects/${encodeURIComponent(id)}/board`);
-}
-
 export interface GanttRow {
   id: string;
   title: string;
@@ -1760,10 +1644,6 @@ export interface ProjectGanttReading {
   plan_error: string | null;
   rows: GanttRow[];
   source: ReadingSource;
-}
-
-export async function getProjectGantt(id: string): Promise<ProjectGanttReading> {
-  return api.get<ProjectGanttReading>(`/api/v1/projects/${encodeURIComponent(id)}/gantt`);
 }
 
 /**
@@ -1835,10 +1715,6 @@ export interface ProjectEvmReading {
   /** 算这三个量用的假设，明写在响应里。 */
   assumption: string;
   source: ReadingSource;
-}
-
-export async function getProjectEvm(id: string): Promise<ProjectEvmReading> {
-  return api.get<ProjectEvmReading>(`/api/v1/projects/${encodeURIComponent(id)}/evm`);
 }
 
 // ─── 项目面的写 ───────────────────────────────────────────────────────────
@@ -1977,15 +1853,6 @@ export interface ProjectAuditReading {
   source: ReadingSource;
 }
 
-export async function getProjectAudit(
-  projectId: string,
-  limit = 50
-): Promise<ProjectAuditReading> {
-  return api.get<ProjectAuditReading>(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/audit?limit=${limit}`
-  );
-}
-
 /**
  * 项目面的四个视图。
  *
@@ -2027,23 +1894,6 @@ export async function downloadProjectCsv(
  * ——端点不认这个参数，整张表照发，九千多行、三十八兆收进来再切掉一段，省
  * 下的只是内存里那一截。
  */
-export async function listTasks(params: {
-  status?: string;
-  goal_id?: string;
-  agent_id?: string;
-  /** 只看这几行，逗号分隔。对话里的任务列表带的是这一轮派的那几个 id。 */
-  ids?: string;
-  limit?: number;
-} = {}): Promise<TaskRow[]> {
-  const query = new URLSearchParams();
-  if (params.status) query.set('status', params.status);
-  if (params.goal_id) query.set('goal_id', params.goal_id);
-  if (params.agent_id) query.set('agent_id', params.agent_id);
-  if (params.ids) query.set('ids', params.ids);
-  if (params.limit) query.set('limit', String(params.limit));
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return api.get<TaskRow[]>(`/api/v1/tasks/list${suffix}`);
-}
 
 /** 一条交接边：`source` 的结局引出了 `target`。 */
 export type CollaborationLinkType = 'hand_off' | 'retry' | 'dead_letter' | 'respawn';
@@ -2081,17 +1931,6 @@ export interface TaskCollaboration {
   downstream: CollaborationLink[];
 }
 
-export async function getCollaborationGraph(): Promise<CollaborationGraph> {
-  return api.get<CollaborationGraph>('/api/v1/collaboration/graph');
-}
-
-/** 一个任务的上游与下游。读的是同一张内存图，所以它的空与整图的空是同一件事。 */
-export async function getTaskCollaboration(taskId: string): Promise<TaskCollaboration> {
-  return api.get<TaskCollaboration>(
-    `/api/v1/collaboration/links/${encodeURIComponent(taskId)}`
-  );
-}
-
 /** 一份被采集下来的执行轨迹的元数据。 */
 export interface TraceMeta {
   trace_id: string;
@@ -2100,11 +1939,6 @@ export interface TraceMeta {
   event_count: number;
   created_at: string;
   tier: string;
-}
-
-export async function listTraces(limit = 50): Promise<TraceMeta[]> {
-  const page = await api.get<{ traces: TraceMeta[] }>(`/api/v1/traces?limit=${limit}`);
-  return page.traces ?? [];
 }
 
 /**
@@ -2137,10 +1971,6 @@ export interface AgentTrace {
   tool_calls?: unknown[];
 }
 
-export async function getTrace(traceId: string): Promise<AgentTrace> {
-  return api.get<AgentTrace>(`/api/v1/traces/${encodeURIComponent(traceId)}`);
-}
-
 /**
  * 每一行是一次探测的结论。`status` 是网关 `BackendState` 声明的那几个词，
  * 面板按它选颜色，所以这里是闭集：多写一个 `| string` 就等于说「随便什么词
@@ -2157,10 +1987,6 @@ export interface BackendHealth {
 export interface BackendHealthMatrix {
   overall: 'up' | 'down' | 'degraded' | 'unknown';
   backends: BackendHealth[];
-}
-
-export async function getBackendHealth(): Promise<BackendHealthMatrix> {
-  return api.get<BackendHealthMatrix>('/api/v1/health/backends');
 }
 
 /**
@@ -2198,9 +2024,6 @@ export interface ObservabilityReadings {
   readings: ObservabilityReading[];
 }
 
-export async function getObservabilityReadings(): Promise<ObservabilityReadings> {
-  return api.get<ObservabilityReadings>('/api/v1/observability/readings');
-}
 
 /**
  * 监管者当前一轮健康巡检的结论。
@@ -2221,20 +2044,12 @@ export interface SupervisorStatus {
   timestamp: string;
 }
 
-export async function getSupervisorStatus(): Promise<SupervisorStatus> {
-  return api.get<SupervisorStatus>('/api/v1/supervisor/status');
-}
-
 /** 演化与变更的累计计数，来自平台自己登记的那几个指标。 */
 export interface EvolutionMetrics {
   events_total: number;
   events_failed: number;
   changes_applied: number;
   changes_failed: number;
-}
-
-export async function getEvolutionMetrics(): Promise<EvolutionMetrics> {
-  return api.get<EvolutionMetrics>('/api/v1/evolution/metrics');
 }
 
 /**
@@ -2264,9 +2079,6 @@ export interface BuildRunsView {
   runs: BuildRun[];
 }
 
-export async function getBuildRuns(): Promise<BuildRunsView> {
-  return api.get<BuildRunsView>('/api/v1/evolution/builds');
-}
 
 /**
  * 宿主构建槽的一拍。
@@ -2370,9 +2182,6 @@ export interface BuildGatePressure {
   avg300: string;
 }
 
-export async function getBuildGate(): Promise<BuildGateReport> {
-  return api.get<BuildGateReport>('/api/v1/delivery/build-gate');
-}
 
 /**
  * 共享裸仓库里主线与各工作树分支走到了哪一版。
@@ -2412,9 +2221,6 @@ export interface SourceLineBranch {
   ahead_of_main?: number;
 }
 
-export async function getSourceLine(): Promise<SourceLineReport> {
-  return api.get<SourceLineReport>('/api/v1/delivery/source-line');
-}
 
 
 export interface EvalDatasetInfo {
@@ -2442,19 +2248,6 @@ export interface EvalDatasetList {
   present: boolean;
 }
 
-export async function listEvalDatasets(): Promise<EvalDatasetList> {
-  const page = await api.get<{
-    datasets?: EvalDatasetInfo[];
-    dir?: string;
-    present?: boolean;
-  }>('/api/v1/eval/datasets');
-  return {
-    datasets: page.datasets ?? [],
-    dir: page.dir ?? '',
-    present: page.present ?? true,
-  };
-}
-
 /** 跑一次评测。报告会落到数据目录里，跑完就能在报告列表里读到。 */
 export async function runEval(datasetPath: string): Promise<void> {
   await api.post('/api/v1/eval/run', { dataset_path: datasetPath });
@@ -2479,10 +2272,6 @@ export interface EvalReportSummary {
   size_bytes: number;
 }
 
-export async function listEvalReports(limit?: number): Promise<EvalReportList> {
-  const suffix = limit !== undefined ? `?limit=${limit}` : '';
-  return api.get<EvalReportList>(`/api/v1/eval/reports${suffix}`);
-}
 
 /** 一份报告的两个面：渲染过的 markdown，与原样的 JSON。 */
 export interface EvalReportDetail {
@@ -2490,12 +2279,6 @@ export interface EvalReportDetail {
   dataset_name: string;
   report_markdown: string;
   report_json: string;
-}
-
-export async function getEvalReport(reportId: string): Promise<EvalReportDetail> {
-  return api.get<EvalReportDetail>(
-    `/api/v1/eval/report/${encodeURIComponent(reportId)}`
-  );
 }
 
 /**
@@ -2511,10 +2294,6 @@ export interface MemoryStats {
   schema_searched: number;
   summary_stored: number;
   summary_searched: number;
-}
-
-export async function getMemoryStats(): Promise<MemoryStats> {
-  return api.get<MemoryStats>('/api/v1/memory/stats');
 }
 
 export interface RawMetadata {
@@ -2533,16 +2312,6 @@ export interface RawMetadata {
 export interface RawListing {
   items: RawMetadata[];
   total?: number;
-}
-
-export async function listMemoryRaw(
-  params: { prefix?: string; limit?: number } = {}
-): Promise<RawListing> {
-  const query = new URLSearchParams();
-  if (params.prefix) query.set('prefix', params.prefix);
-  if (params.limit !== undefined) query.set('limit', String(params.limit));
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return api.get<RawListing>(`/api/v1/memory/raw${suffix}`);
 }
 
 /** 一份原始来源的字节。`encoding` 说这是 UTF-8 文本还是 base64。 */
@@ -2570,18 +2339,6 @@ export async function getMemoryRawContent(id: string): Promise<RawContent> {
  * 返回的是变体字段平铺的原始事件（没有 `payload` 这一层，也没有 `id`），交给
  * `normalizeAgentEvent` 归一——与实时流走同一个函数，两条路不会把同一帧说成两件事。
  */
-export async function listEvents(
-  params: { agentId?: string; taskId?: string; squadId?: string; eventTypes?: string[] } = {}
-): Promise<Record<string, unknown>[]> {
-  const query = new URLSearchParams();
-  if (params.agentId) query.set('agent_id', params.agentId);
-  if (params.taskId) query.set('task_id', params.taskId);
-  if (params.squadId) query.set('squad_id', params.squadId);
-  if (params.eventTypes?.length) query.set('event_types', params.eventTypes.join(','));
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return api.get<Record<string, unknown>[]>(`/api/v1/events${suffix}`);
-}
-
 /** 日志归档的一条索引：一天一个流可能有多份文件，`format` 也是键的一部分。 */
 export interface RawLogEntry {
   hour: number;
@@ -2596,17 +2353,6 @@ export interface RawLogEntry {
   start_time: string;
   end_time: string;
   created_at: string;
-}
-
-export async function listRawLogs(
-  params: { stream?: string; tier?: string; limit?: number } = {}
-): Promise<{ count: number; entries: RawLogEntry[] }> {
-  const query = new URLSearchParams();
-  if (params.stream) query.set('stream', params.stream);
-  if (params.tier) query.set('tier', params.tier);
-  if (params.limit !== undefined) query.set('limit', String(params.limit));
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return api.get<{ count: number; entries: RawLogEntry[] }>(`/api/v1/raw_logs${suffix}`);
 }
 
 /** 结构化记忆：schema 与 summary 两层各自的全量列举。 */
@@ -2625,17 +2371,6 @@ export interface SummaryEntry {
   confidence: number;
 }
 
-export async function listMemorySchema(): Promise<SchemaEntry[]> {
-  const page = await api.get<{ results: SchemaEntry[] }>('/api/v1/memory/schema/list');
-  return page.results ?? [];
-}
-
-export async function listMemorySummary(): Promise<SummaryEntry[]> {
-  const page = await api.get<{ results: SummaryEntry[] }>('/api/v1/memory/summary/list');
-  return page.results ?? [];
-}
-
-
 /** 集群里三个固定工作负载各自的存活读数。 */
 export interface ClusterComponent {
   id: string;
@@ -2647,10 +2382,6 @@ export interface ClusterComponent {
 
 export interface ClusterComponentsPage {
   components: ClusterComponent[];
-}
-
-export async function getClusterComponents(): Promise<ClusterComponentsPage> {
-  return api.get<ClusterComponentsPage>('/api/v1/cluster/components');
 }
 
 // ── 原则台账 ──
@@ -2703,10 +2434,6 @@ export interface PrinciplesPage {
   refused: RefusedPrinciple[];
   refused_principles: number;
   refusals_total: number;
-}
-
-export async function getGovernancePrinciples(): Promise<PrinciplesPage> {
-  return api.get<PrinciplesPage>('/api/v1/governance/principles');
 }
 
 // ── 变更账 ──
@@ -2836,19 +2563,6 @@ export interface ChangeCost {
   unreadable: string | null;
 }
 
-export async function getChangeTimeline(
-  identity: { kind: string; scope: string; literal: string },
-  limit = 50
-): Promise<ChangeTimeline> {
-  const query = new URLSearchParams({
-    kind: identity.kind,
-    scope: identity.scope,
-    literal: identity.literal,
-    limit: String(limit),
-  });
-  return api.get<ChangeTimeline>(`/api/v1/governance/changes/events?${query.toString()}`);
-}
-
 /**
  * 变更账的一份读数。
  *
@@ -2870,10 +2584,6 @@ export interface ChangesPage {
   /** 三格按格数出来的行数；不出现表示这一页没有可用快照。 */
   cells_census?: ChangeCellsCensus;
   outstanding: ChangeLedgerRow[];
-}
-
-export async function getGovernanceChanges(): Promise<ChangesPage> {
-  return api.get<ChangesPage>('/api/v1/governance/changes');
 }
 
 /**
@@ -2979,10 +2689,6 @@ export interface ChangeFunnel {
   summary: FunnelSummary;
 }
 
-export async function getChangeFunnel(days = 14): Promise<ChangeFunnel> {
-  return api.get<ChangeFunnel>(`/api/v1/governance/changes/funnel?days=${days}`);
-}
-
 // ── 三本账的一拍进度 ──
 
 /** 一个 unit 还答不答话。三档：`unreadable` 是「这一拍没问出答案」，不是「不在」。 */
@@ -3046,9 +2752,6 @@ export interface ProgressPage {
   principles?: PrincipleProgress | null;
 }
 
-export async function getProgress(): Promise<ProgressPage> {
-  return api.get<ProgressPage>('/api/v1/governance/progress');
-}
 
 // ── 工作台 ──
 
@@ -3135,9 +2838,6 @@ export interface WorkbenchPage {
   lamps: WorkbenchLamp[];
 }
 
-export async function getWorkbench(): Promise<WorkbenchPage> {
-  return api.get<WorkbenchPage>('/api/v1/workbench');
-}
 
 // ── 能力 ──
 
@@ -3220,9 +2920,6 @@ export interface CapabilityInventory {
   unbounded_roles: string[] | null;
 }
 
-export async function getCapabilities(): Promise<CapabilityInventory> {
-  return api.get<CapabilityInventory>('/api/v1/capabilities');
-}
 
 // ── 产出 ──
 
@@ -3294,9 +2991,6 @@ export interface OutputInventory {
   by_project: OutputProject[];
 }
 
-export async function getOutputs(): Promise<OutputInventory> {
-  return api.get<OutputInventory>('/api/v1/output');
-}
 
 // ── 变更队列 ──
 
@@ -3325,10 +3019,6 @@ export interface EvolutionQueueView {
 export interface EvolutionChangesPage {
   changes: EvolutionChange[];
   queue: EvolutionQueueView | null;
-}
-
-export async function getEvolutionChanges(): Promise<EvolutionChangesPage> {
-  return api.get<EvolutionChangesPage>('/api/v1/evolution/changes');
 }
 
 // ── 工作区文件 ──
@@ -3596,10 +3286,6 @@ export interface ClusterTopology {
   collected_at: string;
 }
 
-export async function getClusterTopology(): Promise<ClusterTopology> {
-  return api.get<ClusterTopology>('/api/v1/cluster/topology');
-}
-
 export interface QuotaEntry {
   resource: string;
   /** apiserver 的原始写法（`4`、`500m`、`4Gi`），换算由界面做。 */
@@ -3643,10 +3329,6 @@ export interface ResourceReport {
   collected_at: string;
 }
 
-export async function getResourceReport(): Promise<ResourceReport> {
-  return api.get<ResourceReport>('/api/v1/cluster/quota');
-}
-
 /**
  * 命名空间里的一个工作负载，不分工种。
  *
@@ -3681,9 +3363,6 @@ export interface WorkloadsReport {
   collected_at: string;
 }
 
-export async function getWorkloads(): Promise<WorkloadsReport> {
-  return api.get<WorkloadsReport>('/api/v1/cluster/deployments');
-}
 
 /**
  * 文件面的两个根。
@@ -3923,16 +3602,6 @@ export interface AuditQuery {
  * 这张表只追加：读得少、读错了都不影响它，所以「某一刻总线上去过什么」这件事
  * 事后还能问。不是全部动作都进来——只有 hook 事件在这里留档。
  */
-export async function listAuditEvents(query: AuditQuery = {}): Promise<AuditEvent[]> {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (value === undefined || value === null || value === '') continue;
-    params.set(key, String(value));
-  }
-  const suffix = params.toString();
-  return api.get<AuditEvent[]>(`/api/v1/audit/events${suffix ? `?${suffix}` : ''}`);
-}
-
 export interface QuotaUsage {
   user_id: string;
   /** `null` ＝ 没有任何人给这一格声明过上限，所以没有「还剩多少」可报。 */
@@ -4161,13 +3830,7 @@ export interface CommitOutcome {
 }
 
 /** 工作区的 git 状态。轮询它，源码管理面板与页签上的角标读的是同一份。 */
-export async function getScmStatus(): Promise<ScmStatus> {
-  return api.get<ScmStatus>('/api/v1/ide/git/status');
-}
 
-export async function getScmLog(limit = 20): Promise<ScmLog> {
-  return api.get<ScmLog>(`/api/v1/ide/git/log?limit=${limit}`);
-}
 
 /**
  * 一个文件的差异。行号由服务端算：前后端各算一份必然在某一刻错位，
@@ -4274,24 +3937,6 @@ export interface WikiDocument {
   updated_at?: string;
 }
 
-/**
- * 知识面的文档列表（服务端顺手把正文也带上了）。
- *
- * 只有 `prefix` 一个筛选条件：路由的 `ListQuery` 不认 `limit`，发过去会被 serde
- * 静静丢掉——那会让界面上的「取前 N 条」变成一个不存在的旋钮，所以这里不给它。
- */
-export async function listWikiDocuments(params: { prefix?: string } = {}): Promise<{
-  documents: WikiDocument[];
-}> {
-  const suffix = params.prefix ? `?prefix=${encodeURIComponent(params.prefix)}` : '';
-  return api.get(`/api/v1/wiki${suffix}`);
-}
-
-/** 一份文档的正文，按相对路径取（`path` 不是 `id`）。 */
-export async function getWikiDocument(path: string): Promise<WikiDocument> {
-  return api.get(`/api/v1/wiki/document?path=${encodeURIComponent(path)}`);
-}
-
 /** 知识库检索的一条命中，带高亮片段。 */
 export interface WikiSearchHit {
   document: WikiDocument;
@@ -4311,18 +3956,7 @@ export async function searchWiki(query: string, topK = 20): Promise<WikiSearchRe
   return api.post('/api/v1/wiki/search', { query, top_k: topK });
 }
 
-/** 知识库适配器自报的提供方与健康；没配适配器时这条路由答 503。 */
-export async function getWikiInfo(): Promise<{ provider: string; healthy: boolean }> {
-  return api.get('/api/v1/wiki/info');
-}
-
 /** 任务的快照列表：每条是事件流上的一个可回来的点。 */
-export async function listSnapshots(params: { limit?: number } = {}): Promise<{
-  snapshots: { snapshot_id: string; task_id: string; event_offset: number; timestamp: string }[];
-}> {
-  const suffix = params.limit ? `?limit=${params.limit}` : '';
-  return api.get(`/api/v1/snapshots${suffix}`);
-}
 
 /** 一份快照的取回地址。地址由网关向观测后端现取；它可能过期，不要当永久链接存。 */
 export async function getSnapshotUrl(snapshotId: string): Promise<{ snapshot_id: string; url: string }> {
@@ -4383,9 +4017,6 @@ export interface HookDefView {
   timeout_ms?: number;
 }
 
-export async function listHooks(): Promise<{ hooks: HookDefView[] }> {
-  return api.get('/api/v1/hooks');
-}
 
 export async function createHook(def: HookDefView): Promise<void> {
   await api.post('/api/v1/hooks', def);
@@ -4405,9 +4036,6 @@ export interface PluginSummary {
   signature: string;
 }
 
-export async function listPlugins(): Promise<{ plugins: PluginSummary[] }> {
-  return api.get('/api/v1/plugins');
-}
 
 /**
  * 装载一个插件。
@@ -4445,19 +4073,7 @@ interface WorkspaceEnvelope<T> {
   data: T;
 }
 
-export async function listWorkspaces(): Promise<WorkspaceSummary[]> {
-  const res = await api.get<WorkspaceEnvelope<{ items: WorkspaceSummary[] }>>('/api/v1/workspaces');
-  return res.data?.items ?? [];
-}
 
-export async function getWorkspace(
-  id: string
-): Promise<WorkspaceSummary & { members: WorkspaceMemberView[] }> {
-  const res = await api.get<WorkspaceEnvelope<WorkspaceSummary & { members: WorkspaceMemberView[] }>>(
-    `/api/v1/workspaces/${encodeURIComponent(id)}`
-  );
-  return res.data;
-}
 
 // `/api/v1/workspaces/{id}/members` 没有单独的客户端函数：`getWorkspace` 答的
 // 详情里已经带着 `members`，两处各声明一遍就有两处会漂。
@@ -4492,14 +4108,6 @@ export interface StoredActionPlanView {
   } | null;
 }
 
-export async function listActionPlans(): Promise<StoredActionPlanView[]> {
-  const res = await api.get<{ plans: StoredActionPlanView[] }>('/api/v1/action-plan');
-  return res.plans ?? [];
-}
-
-export async function getActionPlan(id: string): Promise<StoredActionPlanView> {
-  return api.get(`/api/v1/action-plan/${encodeURIComponent(id)}`);
-}
 
 export async function createActionPlan(input: {
   goal: string;
@@ -4654,10 +4262,6 @@ export async function resumeSupervisorGate(): Promise<{ paused: boolean; was_pau
   return api.post('/api/v1/supervisor/gate/resume', {});
 }
 
-export async function getSupervisorGate(): Promise<{ paused: boolean; timestamp: string }> {
-  return api.get('/api/v1/supervisor/gate');
-}
-
 /** 从死信队列取出一个任务并重试。`replayed_from_dlq` 说它是否真在死信里。 */
 export async function retryFromDlq(taskId: string): Promise<{
   task_id: string;
@@ -4764,10 +4368,6 @@ export interface SupervisorQueueStats {
   timestamp: string;
 }
 
-export async function getSupervisorQueueStats(): Promise<SupervisorQueueStats> {
-  return api.get('/api/v1/supervisor/queue_stats');
-}
-
 /**
  * 钩子引擎的健康读数。
  *
@@ -4781,9 +4381,6 @@ export interface HooksHealth {
   timestamp: string;
 }
 
-export async function getHooksHealth(): Promise<HooksHealth> {
-  return api.get('/api/v1/hooks/health');
-}
 
 /** 一个指标样本：时间点、操作名、值。counter 的 value 是一次增量，不是累计。 */
 export interface MetricSampleView {
@@ -4803,10 +4400,6 @@ export interface MetricSampleView {
 export interface MemoryMetrics {
   counters: MetricSampleView[];
   histograms: MetricSampleView[];
-}
-
-export async function getMemoryMetrics(seconds = 60): Promise<MemoryMetrics> {
-  return api.get(`/api/v1/memory/metrics?seconds=${seconds}`);
 }
 
 /** 记忆检索一次命中的两种形状：结构化的 schema 行，或一段摘要。 */
@@ -4834,10 +4427,6 @@ export interface PromotionSwitchInfo {
   note: string;
 }
 
-export async function getPromotionSwitch(): Promise<PromotionSwitchInfo> {
-  return api.get('/api/v1/evolution/promotion/switch');
-}
-
 /** 一键暂停 / 恢复自动晋级；`paused` 立即生效，重启后回落到配置文件值。 */
 export async function setPromotionPaused(paused: boolean, note = ''): Promise<PromotionSwitchInfo> {
   return api.put('/api/v1/evolution/promotion/switch', { paused, note });
@@ -4857,10 +4446,6 @@ export interface PromotionRecord {
   eval_summary: string | null;
   created_at: string;
   updated_at: string;
-}
-
-export async function listPromotions(limit = 100): Promise<{ promotions: PromotionRecord[] }> {
-  return api.get(`/api/v1/evolution/promotions?limit=${limit}`);
 }
 
 /** 单周晋级聚合。`success_rate` 为 null 表示这一周没有完结对局（全在审批中）。 */
@@ -4883,10 +4468,6 @@ export interface PromotionTrendReport {
   alert: string | null;
   /** 停摆告警：连续多个已完成周零晋级。与「系统空闲」不是同一件事。 */
   stall_alert: string | null;
-}
-
-export async function getPromotionTrend(): Promise<PromotionTrendReport> {
-  return api.get('/api/v1/evolution/promotion/trend');
 }
 
 /** 对象存储里的一份文件：上传成功时服务端连同目录行一起写入。 */
@@ -4928,10 +4509,6 @@ export interface SecurityKey {
   revoked_reason?: string | null;
 }
 
-export async function getSecurityKeys(): Promise<SecurityKey[]> {
-  const body = await api.get<{ keys: SecurityKey[] }>('/api/v1/admin/keys');
-  return body.keys ?? [];
-}
 
 export async function issueSecurityKey(payload: {
   key_id: string;

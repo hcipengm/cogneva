@@ -1,5 +1,7 @@
-import { getProgress, type OwnerProgress, type Presence } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import type { OwnerProgress, Presence } from '@/api/client';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useProgressStore } from '@/store/progressStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
@@ -58,13 +60,27 @@ const OWNER_COLUMNS: Column<OwnerProgress>[] = [
  * 的两批，因为它们只有在这里才看得见——按状态数的话，它们与排得好好的活逐字同形。
  */
 export function ProgressView() {
-  const progress = useResource('三本账进度', getProgress, 15_000);
-  // 三本账的写者各在各的频道上，任务换态又是第四件。三件都订上，一次触发一份重读：
-  // 只刷其中一本，同一屏上就会出现三本账各自的时刻。
+  const { clientRef } = useServices();
+  const progressPage = useProgressStore((s) => s.page);
+  // 三本账是同一份事件流上的派生投影：挂载取一帧，任务/治理/演化事实帧到就重取。
+  const refresh = () => clientRef.current?.requestProjection('progress');
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
   useKindTickedRefresh(
     ['tasks', 'projects', resourceKey('governance'), resourceKey('evolution')],
-    progress.refresh
+    [refresh]
   );
+  const progress = {
+    data: progressPage,
+    error: null as string | null,
+    loading: progressPage === null,
+    refresh,
+    what: '三本账进度（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
 
   const page = progress.data;
   const tasks = page?.tasks;
@@ -75,7 +91,7 @@ export function ProgressView() {
       meta={
         page
           ? `这一拍 @ ${new Date(page.generated_at).toLocaleTimeString('zh-CN')}`
-          : '按 15 秒重读'
+          : '等待事件流投影'
       }
     >
       {progress.error ? (
@@ -84,7 +100,7 @@ export function ProgressView() {
         <Loading what="三本账进度" />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <Readings from={progress} source="GET /api/v1/governance/progress（同一个时刻取三本账）">
+          <Readings from={progress} source="网关同源派生投影 progress（同一个时刻取三本账）">
             <div className="flex flex-wrap gap-x-8 gap-y-2 border-b border-[var(--line)] px-4 py-2">
               <Reading
                 label="未结的活"
@@ -150,7 +166,7 @@ export function ProgressView() {
             )}
           </section>
 
-          <Readings from={progress} source="GET /api/v1/governance/progress 的变更与原则两段">
+          <Readings from={progress} source="同源派生投影 state@cursor(progress) 的变更与原则两段">
             <div className="flex flex-wrap gap-x-8 gap-y-2 border-b border-[var(--line)] px-4 py-2">
               {page.changes ? (
                 <>

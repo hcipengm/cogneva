@@ -126,11 +126,15 @@ export function ProbesBoard() {
   return <span>{getBackendHealth.name}</span>;
 }
 EOF
+  mkdir -p "${work}/web/src/transport"
+  cat >"${work}/web/src/transport/websocket.ts" <<'EOF'
+export function requestReadings() { return []; }
+EOF
   cat >"${work}/web/src/observability/ReadingsBoard.tsx" <<'EOF'
-import { getObservabilityReadings } from '@/api/client';
+import { requestReadings } from '@/transport/websocket';
 import { deepLink } from '@/observability/deepLink';
 export function ReadingsBoard() {
-  const readings = getObservabilityReadings();
+  const readings = requestReadings();
   return (
     <ul>
       {readings.map((r) => (
@@ -158,7 +162,6 @@ export async function listRawLogs() { return fetch('/api/v1/raw_logs'); }
 export async function listTraces() { return fetch('/api/v1/traces'); }
 export async function listEvents() { return fetch('/api/v1/events'); }
 export async function getBackendHealth() { return fetch('/api/v1/health/backends'); }
-export async function getObservabilityReadings() { return fetch('/api/v1/observability/readings'); }
 EOF
 }
 

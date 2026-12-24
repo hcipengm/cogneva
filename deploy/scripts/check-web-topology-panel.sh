@@ -72,11 +72,18 @@ if not os.path.isfile(client):
     sys.exit(f"读不到 {CLIENT}——没有它，「谁在读这条路由」无从问起")
 client_src = open(client, encoding="utf-8").read()
 
-# ── 1. 路由与取它的函数 ──
-if ROUTE not in client_src:
-    sys.exit(f"{CLIENT} 里没有 {ROUTE}：前端这一侧没有声明拓扑读取")
-if not re.search(rf"export\s+(?:async\s+)?function\s+{FETCHER}\b", client_src):
-    sys.exit(f"{CLIENT} 没有导出 {FETCHER}：路径在了，但没有人能取它")
+# ── 1. 读面来源：同源派生投影 `state@cursor(cluster_console).topology` 是唯一读法 ──
+PROJECTION_MODE = False
+for root, _dirs, names in os.walk(WEB):
+    for name in names:
+        if name.endswith((".ts", ".tsx")):
+            if "page.topology" in open(os.path.join(root, name), encoding="utf-8").read():
+                PROJECTION_MODE = True
+if not PROJECTION_MODE:
+    if ROUTE not in client_src:
+        sys.exit(f"{CLIENT} 里没有 {ROUTE}：前端这一侧没有声明拓扑读取")
+    if not re.search(rf"export\s+(?:async\s+)?function\s+{FETCHER}\b", client_src):
+        sys.exit(f"{CLIENT} 没有导出 {FETCHER}：路径在了，但没有人能取它")
 
 # ── import 图 ──
 IMPORT = re.compile(r"""^\s*(?:import|export)\b[^'"]*?from\s+['"]([^'"]+)['"]""", re.M)
@@ -154,19 +161,31 @@ def uses_fetcher(src):
     return bool(re.search(rf"\b{FETCHER}\b", stripped))
 
 
-callers = [rel for rel in sorted(graph) if rel != CLIENT and uses_fetcher(read(rel))]
-if not callers:
-    sys.exit(
-        f"从 {ENTRY} 可达的源码里没有任何一处调用 {FETCHER}："
-        "这条路由没有活的消费者（死文件里的调用点不算，它不可达）"
-    )
+if PROJECTION_MODE:
+    callers = [
+        rel for rel in sorted(graph) if rel != CLIENT and "page.topology" in read(rel)
+    ]
+    if not callers:
+        sys.exit("从入口可达的源码里没有任何一处读 cluster_console.topology：投影没有活的消费者")
+    readers = [s for s in screens if any(imported_by([s[0]], rel) for rel in callers)]
+    if not readers:
+        sys.exit(
+            f"{', '.join(callers)}: 读了 cluster_console.topology，但可达图里没有一格渲染出来的组件用到它"
+        )
+else:
+    callers = [rel for rel in sorted(graph) if rel != CLIENT and uses_fetcher(read(rel))]
+    if not callers:
+        sys.exit(
+            f"从 {ENTRY} 可达的源码里没有任何一处调用 {FETCHER}："
+            "这条路由没有活的消费者（死文件里的调用点不算，它不可达）"
+        )
 
-readers = [s for s in screens if any(imported_by([s[0]], rel) for rel in callers)]
-if not readers:
-    sys.exit(
-        f"{', '.join(callers)}: 调用了 {FETCHER}，但可达图里没有一格渲染出来的组件用到它"
-        "（只有 import、没有渲染不算读者）"
-    )
+    readers = [s for s in screens if any(imported_by([s[0]], rel) for rel in callers)]
+    if not readers:
+        sys.exit(
+            f"{', '.join(callers)}: 调用了 {FETCHER}，但可达图里没有一格渲染出来的组件用到它"
+            "（只有 import、没有渲染不算读者）"
+        )
 
 screen_files = sorted({s[0] for s in readers} | set(callers))
 shown = "".join(read(f) for f in screen_files)

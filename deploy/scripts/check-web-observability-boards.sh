@@ -37,15 +37,25 @@ ENTRY = "main.tsx"
 VIEW = "views/ObservabilityView.tsx"
 
 # 板 id → (组件名, 模块, 取数函数, 路由)
+# 兼容旧 REST 夹具与投影新树：若模块里出现对应投影读法，不再要求旧 REST 函数与路径。
 BOARDS = {
     "overview": ("OverviewBoard", "views/ObservabilityView.tsx", "getClusterOverview", "/api/v1/cluster/overview"),
-    "readings": ("ReadingsBoard", "observability/ReadingsBoard.tsx", "getObservabilityReadings", "/api/v1/observability/readings"),
+    "readings": ("ReadingsBoard", "observability/ReadingsBoard.tsx", "requestReadings", ""),
     "topology": ("ClusterTopology", "topology/ClusterTopology.tsx", "getClusterTopology", "/api/v1/cluster/topology"),
     "metrics": ("MetricsBoard", "observability/MetricsBoard.tsx", "getEvolutionMetrics", "/api/v1/evolution/metrics"),
     "logs": ("LogsBoard", "observability/LogsBoard.tsx", "listRawLogs", "/api/v1/raw_logs"),
     "traces": ("TracesBoard", "observability/TracesBoard.tsx", "listTraces", "/api/v1/traces"),
     "events": ("EventsBoard", "observability/EventsBoard.tsx", "listEvents", "/api/v1/events"),
     "probes": ("ProbesBoard", "observability/ProbesBoard.tsx", "getBackendHealth", "/api/v1/health/backends"),
+}
+PROJECTION_MARKERS = {
+    "overview": "page.overview",
+    "topology": "page.topology",
+    "metrics": "useChangesConsoleStore",
+    "logs": "useStorageStore",
+    "traces": "useTracesStore",
+    "events": "useEventHistoryReading",
+    "probes": "useBackendHealthReading",
 }
 
 if not os.path.isdir(WEB):
@@ -111,6 +121,21 @@ for board, (component, _module, _fetcher, _route) in BOARDS.items():
 for board, (component, module, fetcher, route) in BOARDS.items():
     if module not in graph:
         problems.append(f"{module}: 从 {ENTRY} 不可达——{board} 板在屏上不会出现")
+        continue
+    marker = PROJECTION_MARKERS.get(board)
+    if marker and marker in read(module):
+        continue
+    if fetcher == "requestReadings":
+        ws_src = read("transport/websocket.ts")
+        board_src = read(module)
+        if "requestReadings" not in ws_src:
+            problems.append(
+                "transport/websocket.ts: 没有 requestReadings——readings 板取不到 WebSocket 固定 op 的读数"
+            )
+        if not re.search(r"requestReadings\s*\(", board_src):
+            problems.append(
+                f"{module}: 没有调用 requestReadings——{board} 板不在 readings op 上取数"
+            )
         continue
     if not re.search(rf"export\s+(?:async\s+)?function\s+{fetcher}\b", client_src):
         problems.append(f"{CLIENT}: 没有导出 {fetcher}——{board} 板取不到自己的读数")

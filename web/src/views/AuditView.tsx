@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  listAuditEvents,
-  listAuditStream,
-  type AuditEvent,
-  type AuditStreamEvent,
-} from '@/api/client';
+import { type AuditEvent, type AuditStreamEvent } from '@/api/client';
 import { useStreamDrivenRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useServices } from '@/shell/context';
+import { useAuditConsoleStore } from '@/store/auditConsoleStore';
 import { Button, Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
 import { BarList } from '@/ui/plots';
 
@@ -72,25 +69,29 @@ function poolChange(detail: unknown): string {
 }
 
 export function AuditView() {
-  const [events, setEvents] = useState<AuditEvent[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { clientRef } = useServices();
+  const stored = useAuditConsoleStore();
   const [loading, setLoading] = useState(false);
   const [agentId, setAgentId] = useState('');
   const [triggerType, setTriggerType] = useState('');
   const [windowIndex, setWindowIndex] = useState(1);
   const [limit, setLimit] = useState<number>(100);
   const [open, setOpen] = useState<number | null>(null);
-  /** 最近一次读成功的时刻。 */
-  const [at, setAt] = useState<string | null>(null);
-  /**
-   * 屏幕上这几行是哪一次查询带回来的。
-   *
-   * 与输入框分开存：改了筛选却没按「重读」时，框里是新条件、屏上是旧结果。拿框里
-   * 的值去说这批行的来路，会把另一份读数的出处贴在这一份上。
-   */
   const [applied, setApplied] = useState<string | null>(null);
+  const [actionPrefix, setActionPrefix] = useState('');
 
-  const load = useCallback(async () => {
+  const events = stored.events?.data ?? null;
+  const error = stored.events?.error ?? null;
+  const at = stored.events?.at ?? null;
+  const streamRows = stored.stream?.data?.items ?? null;
+  const streamMatched = stored.stream?.data?.matched ?? 0;
+  const streamError = stored.stream?.error ?? null;
+
+  useEffect(() => {
+    if (stored.events) setLoading(false);
+  }, [stored.events]);
+
+  const load = useCallback(() => {
     setLoading(true);
     const query = {
       agent_id: agentId.trim() || undefined,
@@ -98,49 +99,26 @@ export function AuditView() {
       since: sinceIso(WINDOWS[windowIndex].hours),
       limit,
     };
-    try {
-      const rows = await listAuditEvents(query);
-      setEvents(rows);
-      setError(null);
-      setAt(new Date().toISOString());
-      setApplied(sourceOf(query));
-    } catch (e) {
-      setError((e as { message?: string }).message ?? '读取失败');
-      setEvents(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [agentId, triggerType, windowIndex, limit]);
+    const params: Record<string, unknown> = { limit };
+    if (query.agent_id) params.agent_id = query.agent_id;
+    if (query.trigger_type) params.trigger_type = query.trigger_type;
+    if (query.since) params.since = query.since;
+    setApplied(sourceOf(query));
+    clientRef.current?.requestProjection('audit_events', undefined, undefined, params);
+  }, [agentId, triggerType, windowIndex, limit, clientRef]);
 
   useEffect(() => {
-    void load();
+    load();
   }, [load]);
 
-  // ── 平台自己的账（哈希链）──
-  // 与上面那张表不是同一本：上面记"哪个 hook 来过"，这里记"平台做过什么"。上游池
-  // 被谁改成什么样、配额拒了谁，都只在这一本里。
-  const [streamRows, setStreamRows] = useState<AuditStreamEvent[] | null>(null);
-  const [streamMatched, setStreamMatched] = useState(0);
-  const [streamError, setStreamError] = useState<string | null>(null);
-  const [actionPrefix, setActionPrefix] = useState('');
-
-  const loadStream = useCallback(async () => {
-    try {
-      const page = await listAuditStream({
-        action: actionPrefix.trim() || undefined,
-        limit,
-      });
-      setStreamRows(page.items);
-      setStreamMatched(page.matched);
-      setStreamError(null);
-    } catch (e) {
-      setStreamError((e as { message?: string }).message ?? '读取失败');
-      setStreamRows(null);
-    }
-  }, [actionPrefix, limit]);
+  const loadStream = useCallback(() => {
+    const params: Record<string, unknown> = { limit };
+    if (actionPrefix.trim()) params.action = actionPrefix.trim();
+    clientRef.current?.requestProjection('audit_stream', undefined, undefined, params);
+  }, [actionPrefix, limit, clientRef]);
 
   useEffect(() => {
-    void loadStream();
+    loadStream();
   }, [loadStream]);
 
   // 这一面答的是「那一刻总线上到底来过什么」，订的是**全部**帧：审计表里多出来的

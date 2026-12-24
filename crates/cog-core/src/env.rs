@@ -22,6 +22,14 @@
 /// governance commands.
 pub const DATABASE_URL: &str = "COGNEVA_DATABASE_URL";
 
+/// 归档事实对象的前缀（`<prefix>/<YYYY-MM>.ndjson`）。归档命令与读冷段的订阅
+/// 各读一次：两处写法不同就会搬到没人读的键上，续读看起来像「没有更早的事实」。
+pub const FACT_ARCHIVE_PREFIX: &str = "COGNEVA_FACT_ARCHIVE_PREFIX";
+/// 没配置 [`FACT_ARCHIVE_PREFIX`] 时归档落点与读冷段共用的目录。
+// cap: fixed — 归档对象布局约定：`facts/` 目录下按月一份 `YYYY-MM.ndjson`
+// keep: 删掉后写归档与读冷段对不上目录，旧游标续读读不到冷段
+pub const DEFAULT_FACT_ARCHIVE_PREFIX: &str = "facts/";
+
 /// Measured recovery-point objective for backup jobs; shared by the renderer and backup runner.
 pub const BACKUP_RPO_SECONDS: &str = "COGNEVA_BACKUP_RPO_SECONDS";
 

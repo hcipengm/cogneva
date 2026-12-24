@@ -165,6 +165,12 @@ impl cog_core::SystemPlugin for StoragePlugin {
             )
         };
 
+        // 归档冷段的装配槽：事件流先于对象后端发布，读面拿到槽的同一份引用，
+        // 对象后端建好后把冷段来源填进去，旧游标续读就能跨归档月份。
+        let event_log_cold_slot = std::sync::Arc::new(std::sync::OnceLock::<
+            crate::postgres::event_log::ColdFacts,
+        >::new());
+
         // ── PostgreSQL pools ──
         // The ceiling and the source that bound it, kept past the pool block so
         // the metrics backend can publish them once it exists. The value is
@@ -561,7 +567,8 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let event_log_store = std::sync::Arc::new(
                 crate::postgres::event_log::EventLogStore::new(pool.clone(), deployment.clone())
                     // 写一条要多久：`append_pressure` 判词的写入面读数就从这里来。
-                    .with_metrics(Some(metrics_backend.clone())),
+                    .with_metrics(Some(metrics_backend.clone()))
+                    .with_cold_slot(std::sync::Arc::clone(&event_log_cold_slot)),
             );
             let fact_stream: std::sync::Arc<dyn cog_core::FactStream> = event_log_store.clone();
             let event_log: std::sync::Arc<dyn cog_core::EventLog> = event_log_store.clone();
@@ -1544,6 +1551,10 @@ impl cog_core::SystemPlugin for StoragePlugin {
             "StoragePlugin object backend published (provider={})",
             storage_provider_config.provider
         );
+        // 对象后端此刻才建好：把归档冷段接给事件流读面，旧游标跨归档月份续读。
+        let _ = event_log_cold_slot.set(crate::postgres::event_log::ColdFacts::new(
+            object_backend.clone(),
+        ));
         ctx.publish_service(object_backend.clone());
 
         // ── 切换后端时，本地那份对象还在不在 ──

@@ -17,7 +17,6 @@
  * 单位各不相同（钱、条、项、个），画成条形只会把同一个数摊成更占地方的字。
  */
 import {
-  getWorkbench,
   type WorkbenchCell,
   type WorkbenchCellId,
   type WorkbenchLamp,
@@ -28,13 +27,15 @@ import {
   type WorkbenchValue,
 } from '@/api/client';
 import { useBreakpoint, type Breakpoint } from '@/hooks/useBreakpoint';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useWorkbenchStore } from '@/store/workbenchStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { Icon, type IconName } from '@/shell/icons';
 import { useShell, type ActivityId } from '@/shell/store';
+import { useWorkspace } from '@/shell/context';
 import { Button } from '@/ui/primitives';
 import { Note } from '@/ui/Note';
-import { resourceKey } from '@/store/frameTick';
 
 /**
  * 每一格点进去落在哪一面由数据里的 `href` 说，图标反过来是界面自己的事：它是
@@ -213,10 +214,26 @@ function Board({ page }: { page: WorkbenchPage }) {
 }
 
 export function WorkbenchView() {
-  const workbench = useResource('工作台', getWorkbench, 30_000);
-  // 四格全都落在任务图上：任务换态、变更落定都会让某一格变。订这两类帧，剩下的
-  // 靠兜底定时器——花销与插件清单慢，跟着别人的节拍重读只是白读。
-  useKindTickedRefresh(['tasks', 'changes', resourceKey('tasks')], workbench.refresh);
+  const workspace = useWorkspace();
+  const { clientRef } = useServices();
+  const page = useWorkbenchStore((s) => s.page);
+  // 工作台四格由网关同源派生投影 `state@cursor(workbench)` 一次读出；帧到就重取这一帧，
+  // 不再定时轮询 REST。
+  const refresh = () => clientRef.current?.requestProjection('workbench');
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  useKindTickedRefresh(['tasks', 'changes', 'usage'], [refresh]);
+  const workbench = {
+    data: page,
+    error: null as string | null,
+    loading: page === null,
+    refresh,
+    what: '工作台（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
 
   return (
     <div className="flex h-full flex-col overflow-auto">
@@ -224,6 +241,9 @@ export function WorkbenchView() {
         <h1 className="text-[15px] font-medium tracking-tight">工作台</h1>
         <span className="text-[11px] text-[var(--muted)]">
           投入 · 产出 · 能力 · 项目 —— 会话在员工页
+        </span>
+        <span className="text-[11px] text-[var(--muted)]">
+          {workspace ? `工作区 ${workspace}` : '工作区还没读到'}
         </span>
         <div className="ml-auto flex items-center gap-2">
           <Button onClick={workbench.refresh}>重读</Button>

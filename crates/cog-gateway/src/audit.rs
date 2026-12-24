@@ -66,17 +66,17 @@ fn default_limit() -> usize {
     cog_core::config::A2A_LIST_PAGE_SIZE as usize
 }
 
-/// List archived hook events.
-pub async fn list_audit_events_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(query): Query<AuditQuery>,
-) -> Result<Json<Vec<cog_core::HookArchiveEntry>>, ApiError> {
+/// 审计归档读面（REST 与同源派生投影 `audit_events` 共用）。
+pub async fn read_audit_events(
+    state: &Arc<GatewayState>,
+    query: &AuditQuery,
+) -> Result<Vec<cog_core::HookArchiveEntry>, ApiError> {
     let archive = state
         .hook_archive
         .as_ref()
         .ok_or_else(|| ApiError::internal("hook archive not configured"))?;
 
-    let rows = archive
+    archive
         .query(
             query.agent_id.as_deref(),
             query.task_id.as_deref(),
@@ -85,9 +85,15 @@ pub async fn list_audit_events_handler(
             query.limit,
         )
         .await
-        .map_err(|e| ApiError::internal(format!("audit query failed: {e}")))?;
+        .map_err(|e| ApiError::internal(format!("audit query failed: {e}")))
+}
 
-    Ok(Json(rows))
+/// List archived hook events.
+pub async fn list_audit_events_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(query): Query<AuditQuery>,
+) -> Result<Json<Vec<cog_core::HookArchiveEntry>>, ApiError> {
+    Ok(Json(read_audit_events(&state, &query).await?))
 }
 
 /// 平台自己那本账的查询参数（哈希链，不是 hook 归档）。
@@ -112,10 +118,10 @@ pub struct AuditStreamQuery {
 /// 一张"事后追查"的表应有的代价，而不是把它藏起来不让人查。
 ///
 /// 链本身的可校验性不在这里判：`verify()` 要读整链，那是另一个动作、另一份读数。
-pub async fn list_audit_stream_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(query): Query<AuditStreamQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn read_audit_stream(
+    state: &Arc<GatewayState>,
+    query: &AuditStreamQuery,
+) -> Result<serde_json::Value, ApiError> {
     let stream = state
         .audit_stream
         .as_ref()
@@ -136,12 +142,19 @@ pub async fn list_audit_stream_handler(
         .collect();
     let limit = query.limit.clamp(1, 1000);
     let items: Vec<&cog_core::AuditEvent> = matched.iter().rev().take(limit).copied().collect();
-    Ok(Json(serde_json::json!({
+    Ok(serde_json::json!({
         // 匹配到几条与这一页给了几条分开写：只回报回来的那几条，"还有多少没看见"
         // 就读不出来，而"最近的都是这些"与"最近 1000 条都是这些"是两件事。
         "matched": matched.len(),
         "items": items,
-    })))
+    }))
+}
+
+pub async fn list_audit_stream_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(query): Query<AuditStreamQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(read_audit_stream(&state, &query).await?))
 }
 
 /// Replay a specific archived event by its database id.

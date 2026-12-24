@@ -7,7 +7,6 @@ import {
   getQuotaUsage,
   getSearchFallback,
   listBackupPackages,
-  listEvalDatasets,
   startBackupExport,
 } from '@/api/client';
 import { BarList } from '@/ui/plots';
@@ -15,6 +14,7 @@ import { useResource } from '@/hooks/useResource';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { useServices } from '@/shell/context';
+import { useEvalDatasetsStore } from '@/store/evalDatasetsStore';
 import { useShell } from '@/shell/store';
 import { useTheme } from '@/shell/theme';
 import { THEMES } from '@/styles/themes';
@@ -292,9 +292,23 @@ function BackupExportSection() {
  * 会让人以为填了就等于生效，而真正的生效判据是新 Pod 读回来的那份池变了。
  */
 export function SettingsView() {
-  const { llm, overlays, signOut, username } = useServices();
+  const { llm, overlays, signOut, username, clientRef } = useServices();
   const { openLlmSetup, openWebSearch, openCredentials } = overlays;
-  const datasets = useResource('评估集', listEvalDatasets, 120_000);
+  const storedDatasets = useEvalDatasetsStore();
+  const reloadDatasets = () => clientRef.current?.requestProjection('eval_datasets');
+  useEffect(() => {
+    reloadDatasets();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  const datasets = {
+    error: null as string | null,
+    data: storedDatasets.page,
+    loading: storedDatasets.page === null,
+    refresh: reloadDatasets,
+    what: '评估集（同源派生投影）',
+    at: storedDatasets.at,
+    pollMs: 0,
+  };
   const quota = useResource('额度', getQuotaUsage, 60_000);
   const searchFallback = useResource('上网后备', getSearchFallback, 60_000);
   const contribution = useResource('代码平台', getContributionStatus, 60_000);

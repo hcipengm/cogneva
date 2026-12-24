@@ -21,13 +21,14 @@
  * 的可能是「这一拍没量过」。
  */
 import {
-  getOutputs,
   type OutputDelivery,
   type OutputLayer,
   type OutputProject,
   type OutputWork,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useOutputStore } from '@/store/outputStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { BarList, type BarRow } from '@/ui/plots';
@@ -42,8 +43,23 @@ function show<T>(layer: OutputLayer<T>, value: (v: T) => string, note: (v: T) =>
 }
 
 export function OutputView() {
-  const inv = useResource('产出', getOutputs, 30_000);
-  useKindTickedRefresh([resourceKey('output')], inv.refresh);
+  const { clientRef } = useServices();
+  const page = useOutputStore((s) => s.page);
+  const refresh = () => clientRef.current?.requestProjection('output');
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  useKindTickedRefresh([resourceKey('output')], [refresh]);
+  const inv = {
+    data: page,
+    error: null as string | null,
+    loading: page === null,
+    refresh,
+    what: '产出（同源派生投影）',
+    at: null as string | null,
+    pollMs: 0,
+  };
 
   const data = inv.data;
   const work = data?.work;
@@ -117,21 +133,21 @@ export function OutputView() {
               value={workShown?.value ?? '—'}
               tone={workShown?.tone ?? 'warn'}
               note={workShown?.note ?? '这一拍没有读任务图'}
-              source="GET /api/v1/output · work"
+              source="网关同源派生投影 output · work"
             />
             <Reading
               label="构建产物"
               value={buildsShown?.value ?? '—'}
               tone={buildsShown?.tone ?? 'warn'}
               note={buildsShown?.note ?? '这一拍没有读构建跑次'}
-              source="GET /api/v1/output · builds"
+              source="网关同源派生投影 output · builds"
             />
             <Reading
               label="带提交落地的变更"
               value={commitsShown?.value ?? '—'}
               tone={commitsShown?.tone ?? 'warn'}
               note={commitsShown?.note ?? '这一拍没有这一层的读数'}
-              source="GET /api/v1/output · commits"
+              source="网关同源派生投影 output · commits"
             />
           </div>
         )}
@@ -141,7 +157,7 @@ export function OutputView() {
         <BarList
           label="这一窗的活落在哪些项目里"
           note={
-            '来源：GET /api/v1/output · by_project · 一条一行，长度按本组最大值归一' +
+            '来源：网关同源派生投影 output · by_project · 一条一行，长度按本组最大值归一' +
             (work?.state === 'measured' ? '' : '；这一层这一拍没有读数，所以这一幅没有长度可画')
           }
           empty={<span>这一窗没有结束的活：这一幅没有长度可画，不等于系统什么都没做。</span>}

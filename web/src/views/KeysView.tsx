@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import {
-  getSecurityKeys,
   issueSecurityKey,
   revokeSecurityKey,
   rotateSecurityKey,
   type SecurityKey,
 } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect } from 'react';
+import { useServices } from '@/shell/context';
+import { useKeysStore } from '@/store/keysStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { BarList } from '@/ui/plots';
@@ -19,11 +20,25 @@ import { Empty, ReadError, ViewFrame } from '@/ui/primitives';
  * 各写一条事实；「谁、何时、哪把钥、为什么」由事实回答，页面只是它的读数。
  */
 export function KeysView() {
-  const [refresh, setRefresh] = useState(0);
-  const keys = useResource(`签名钥匙（${refresh}）`, getSecurityKeys, 60_000);
-  // 密钥的写入口在 `/api/v1/admin/keys`：网关写完在总线上落一帧，前缀是 `admin`。
-  // 不订帧的话，签发／轮换／吊销之后这一页要等自己那 60 秒定时器才动，看起来像没生效。
-  useKindTickedRefresh([resourceKey('admin')], keys.refresh);
+  const [, setRefresh] = useState(0);
+  const { clientRef } = useServices();
+  const keyRows = useKeysStore((s) => s.keys);
+  const reload = () => clientRef.current?.requestProjection('keys');
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  // 写入口写完在总线上落一帧，前缀是 `admin`；帧到就重取同源投影。
+  useKindTickedRefresh([resourceKey('admin')], [reload]);
+  const keys = {
+    data: keyRows,
+    error: null as string | null,
+    loading: keyRows === null,
+    refresh: reload,
+    what: `签名钥匙（同源派生投影）`,
+    at: null as string | null,
+    pollMs: 0,
+  };
   const [actor, setActor] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const rows: SecurityKey[] = keys.data ?? [];

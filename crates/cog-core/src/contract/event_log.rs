@@ -39,6 +39,15 @@ pub struct AppendOutcome {
     pub created: bool,
 }
 
+/// 事实流的实时尾巴：跨进程写入的事实从正本上被推出来，而不是只推本进程 append 的。
+///
+/// 每个 [`FactStream::tail`] 开一条独立的游离连接（LISTEN），`next` 等一条通知
+/// 再把对应的完整信封从流里读回来；通知只带 `event_id`，它不携带载荷的第二份副本。
+#[async_trait]
+pub trait FactTail: Send {
+    async fn next(&mut self) -> SFResult<EnvelopeFields>;
+}
+
 /// 一条只追加流的读写口（供订阅与投影用）：写是按同一幂等键的去重追加，读是按游标
 /// 的一页。写口与 [`EventLog`] 是同一条 SQL 与同一次信封检查，不另起第二份。
 #[async_trait]
@@ -47,6 +56,17 @@ pub trait FactStream: Send + Sync {
     fn next_event_id(&self) -> String;
     async fn append_fact(&self, fields: EnvelopeFields) -> SFResult<AppendOutcome>;
     async fn read_facts(&self, query: FactQuery) -> SFResult<Vec<EnvelopeFields>>;
+    /// 流此刻的头顶（最新一条的 `event_id`）；空流是 `None`。快照拿它当水位，
+    /// 之后的订阅从这条之后续读，中间不丢不重。
+    async fn head(&self) -> SFResult<Option<String>>;
+    /// 开一条监听这条流新事实的尾巴（跨进程）。
+    async fn tail(&self) -> SFResult<Box<dyn FactTail>>;
+    /// 归属任务存在性：写侧校验「这条任务事实指向的任务确实在流里」。
+    ///
+    /// 默认返回真只为没有任务账本的测试替身；落库实现必须按同一条流/读视图回答。
+    async fn task_exists(&self, _task_id: &str) -> SFResult<bool> {
+        Ok(true)
+    }
 }
 
 /// 一条只追加流的写口。

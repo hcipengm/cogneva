@@ -21,17 +21,24 @@ pub struct ListHooksResponse {
     pub hooks: Vec<HookDef>,
 }
 
-pub async fn list_hooks_handler(State(state): State<Arc<GatewayState>>) -> Response {
+/// 钩子清单的同源派生投影：REST 处理器与 WS `state@cursor(hooks)` 共用这一份读法。
+pub async fn read_hooks(
+    state: &Arc<GatewayState>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
     let Some(engine) = state.hook_engine.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"error": "hook engine not configured"})),
-        )
-            .into_response();
+        return Err(crate::error::ApiError::service_unavailable(
+            "hook engine not configured",
+        ));
     };
-
     let hooks = engine.list_hooks().await;
-    (StatusCode::OK, Json(ListHooksResponse { hooks })).into_response()
+    Ok(serde_json::json!({ "hooks": hooks }))
+}
+
+pub async fn list_hooks_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    match read_hooks(&state).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 pub async fn create_hook_handler(

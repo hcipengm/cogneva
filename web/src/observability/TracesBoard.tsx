@@ -1,6 +1,10 @@
-import { useState } from 'react';
-import { getTrace, listTraces, type AgentTrace, type TraceMeta } from '@/api/client';
-import { useResource } from '@/hooks/useResource';
+import { useEffect, useState } from 'react';
+import { type AgentTrace, type TraceMeta } from '@/api/client';
+import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { useTraceDetail } from '@/hooks/useOpsConsole';
+import { useServices } from '@/shell/context';
+import { resourceKey } from '@/store/frameTick';
+import { useTracesStore } from '@/store/tracesStore';
 import { useShell } from '@/shell/store';
 import { Button, Empty, Loading, Moment, ReadError, Reading, Readings, Table } from '@/ui/primitives';
 
@@ -13,14 +17,26 @@ import { Button, Empty, Loading, Moment, ReadError, Reading, Readings, Table } f
  */
 export function TracesBoard() {
   const setActivity = useShell((s) => s.setActivity);
-  const list = useResource('执行轨迹', () => listTraces(50), 60_000);
+  const { clientRef } = useServices();
+  const rows = useTracesStore((s) => s.rows);
+  const at = useTracesStore((s) => s.at);
+  const reload = () => clientRef.current?.requestProjection('traces', 50);
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientRef]);
+  useKindTickedRefresh(['agents', 'tasks', resourceKey('traces')], [reload]);
+  const list = {
+    error: null as string | null,
+    data: rows,
+    loading: rows === null,
+    refresh: reload,
+    what: '执行轨迹（同源派生投影）',
+    at,
+    pollMs: 0,
+  };
   const [selected, setSelected] = useState<string | null>(null);
-  const trace = useResource(
-    '轨迹内容',
-    () => getTrace(selected as string),
-    300_000,
-    selected != null
-  );
+  const trace = useTraceDetail(selected, '轨迹内容（同源派生投影）');
 
   if (list.error) {
     return <ReadError what="执行轨迹" error={list.error} onRetry={list.refresh} />;
@@ -124,7 +140,7 @@ function TraceShape({
     <section className="border-t border-[var(--line)]">
       <Readings
         from={{ what: `轨迹 ${trace.trace_id}`, at: trace.created_at }}
-        source={`GET /api/v1/traces/${trace.trace_id}`}
+        source={`同源派生投影 state@cursor(trace_detail) · ${trace.trace_id}`}
         caveat="帧按写入顺序排列；时间跨度是首帧与末帧的差，不是这条任务跑了多久。"
       >
         <div className="flex flex-wrap py-2">

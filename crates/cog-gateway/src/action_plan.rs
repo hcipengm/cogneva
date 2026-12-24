@@ -258,31 +258,44 @@ pub async fn create_action_plan_handler(
 }
 
 /// `GET /api/v1/action-plan/:id` — fetch a stored [`ActionPlan`] by ID.
-pub async fn get_action_plan_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(id): Path<String>,
-) -> Result<Json<StoredActionPlan>, ApiError> {
-    match state.action_plan_store.get(&id).await {
-        Ok(Some(plan)) => Ok(Json(plan)),
-        Ok(None) => Err(ApiError::not_found(format!(
-            "action plan '{}' not found",
-            id
-        ))),
+pub async fn read_action_plan(
+    state: &Arc<GatewayState>,
+    id: &str,
+) -> Result<Option<StoredActionPlan>, ApiError> {
+    match state.action_plan_store.get(id).await {
+        Ok(plan) => Ok(plan),
         Err(e) => Err(ApiError::internal(format!(
             "读不到计划存储，所以确认不了这份计划在不在：{e}"
         ))),
     }
 }
 
-/// `GET /api/v1/action-plan` — list all stored plans.
-pub async fn list_action_plans_handler(
+pub async fn get_action_plan_handler(
     State(state): State<Arc<GatewayState>>,
-) -> Result<Json<ListActionPlansResponse>, ApiError> {
+    Path(id): Path<String>,
+) -> Result<Json<StoredActionPlan>, ApiError> {
+    read_action_plan(&state, &id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("action plan '{}' not found", id)))
+}
+
+/// 动作计划清单的同源派生投影读法（REST 与 WS `state@cursor(action_plans)` 共用）。
+pub async fn read_action_plans(
+    state: &Arc<GatewayState>,
+) -> Result<ListActionPlansResponse, ApiError> {
     let plans =
         state.action_plan_store.list().await.map_err(|e| {
             ApiError::internal(format!("读不到计划存储，所以列出来的不是全部：{e}"))
         })?;
-    Ok(Json(ListActionPlansResponse { plans }))
+    Ok(ListActionPlansResponse { plans })
+}
+
+/// `GET /api/v1/action-plan` — list all stored plans.
+pub async fn list_action_plans_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Result<Json<ListActionPlansResponse>, ApiError> {
+    Ok(Json(read_action_plans(&state).await?))
 }
 
 /// `DELETE /api/v1/action-plan/:id` — remove a stored plan.

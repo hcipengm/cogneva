@@ -72,3 +72,28 @@ pub async fn list_raw_logs_handler(
             .into_response(),
     }
 }
+
+/// 原始日志索引同源派生投影读法（REST 与 WS `state@cursor(storage_console)` 共用）。
+pub async fn read_raw_logs(
+    state: &GatewayState,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(store) = state.raw_log_index_store.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "raw_log_index store not configured",
+        ));
+    };
+    let q = RawLogQuery {
+        hour: None,
+        stream: None,
+        start: None,
+        end: None,
+        tier: None,
+        limit,
+    };
+    let entries = store
+        .query(&q)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    Ok(serde_json::json!({ "count": entries.len(), "entries": entries }))
+}

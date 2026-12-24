@@ -59,6 +59,14 @@ export interface UseEventStreamOptions {
   mock?: boolean;
   /** 服务端推来的通知；调用方每次渲染换一个新函数也不会重连（走 ref） */
   onNotification?: (notification: NotificationItem) => void;
+  /** 订阅的事实 kind；设了就连上先要快照、再按水位续订事实流。 */
+  factKinds?: string[];
+  initialFactCursor?: string | null;
+  onFact?: (fact: import('@/store/eventFold').FactEnvelope) => void;
+  onFactSubscribed?: (info: import('@/transport/websocket').FactSubscribedInfo) => void;
+  onState?: (frame: { projection: string; cursor: string | null; rows: unknown[]; count: number }) => void;
+  onReadings?: (frame: { source: string; readings: unknown[]; as_of: string }) => void;
+  onOpError?: (code: string, message: string) => void;
 }
 
 /**
@@ -80,10 +88,21 @@ export function useEventStream(options: UseEventStreamOptions = {}): {
   const clientRef = useRef<StreamClient | null>(null);
   const notificationHandler = useRef(options.onNotification);
   notificationHandler.current = options.onNotification;
+  const factHandler = useRef(options.onFact);
+  factHandler.current = options.onFact;
+  const factSubscribedHandler = useRef(options.onFactSubscribed);
+  factSubscribedHandler.current = options.onFactSubscribed;
+  const stateHandler = useRef(options.onState);
+  stateHandler.current = options.onState;
+  const readingsHandler = useRef(options.onReadings);
+  readingsHandler.current = options.onReadings;
+  const opErrorHandler = useRef(options.onOpError);
+  opErrorHandler.current = options.onOpError;
   // 频道列表按内容比，不按数组身份比。调用方写的是字面量 `['agent:*', …]`，
   // 每次渲染都是一个新数组；把它放进依赖里，任何一次重渲染（告警轮询每十
   // 几秒一次）都会断开重连，实时视图于是每隔一会儿就空一段。
   const channelKey = (options.channels ?? []).join(',');
+  const factKey = (options.factKinds ?? []).join(',');
   const startMessage = useStreamStore((state) => state.startMessage);
   const appendDelta = useStreamStore((state) => state.appendDelta);
   const endMessage = useStreamStore((state) => state.endMessage);
@@ -448,6 +467,13 @@ export function useEventStream(options: UseEventStreamOptions = {}): {
       : new EventStreamClient({
           url: options.url ?? '',
           channels,
+          factKinds: options.factKinds ?? [],
+          initialFactCursor: options.initialFactCursor ?? null,
+          onFact: (fact) => factHandler.current?.(fact),
+          onFactSubscribed: (info) => factSubscribedHandler.current?.(info),
+          onState: (frame) => stateHandler.current?.(frame),
+          onReadings: (frame) => readingsHandler.current?.(frame),
+          onOpError: (code, message) => opErrorHandler.current?.(code, message),
           onEvent: handleEvent,
           onChatFrame: ingestChatFrame,
           onNotification: (notification) =>
@@ -540,6 +566,7 @@ export function useEventStream(options: UseEventStreamOptions = {}): {
     options.mock,
     options.url,
     channelKey,
+    factKey,
     startMessage,
     appendDelta,
     endMessage,

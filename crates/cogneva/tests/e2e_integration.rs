@@ -401,30 +401,24 @@ async fn e2e_task_create_then_list() {
     // short because nothing slow is on this path; a row that has not arrived
     // by then did not arrive.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    let tasks = loop {
-        let (status, body) = req_oneshot(
+    loop {
+        let (status, _) = req_oneshot(
             app.state.clone(),
             "GET",
-            "/api/v1/tasks/list",
+            "/api/v1/tasks/e2e-task-1",
             Body::empty(),
             Some(app.bearer_token().await),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
-        let tasks = body.as_array().expect("tasks array").clone();
-        if tasks.iter().any(|t| t["id"] == "e2e-task-1") {
-            break tasks;
+        if status == StatusCode::OK {
+            break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the accepted task never reached the list: {tasks:?}"
+            "the accepted task never became readable at /api/v1/tasks/e2e-task-1 (status {status})"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    };
-    assert!(
-        tasks.iter().any(|t| t["id"] == "e2e-task-1"),
-        "e2e-task-1 should appear in list"
-    );
+    }
 
     app.shutdown.trigger();
 }
@@ -442,7 +436,7 @@ async fn e2e_raw_logger_records_http_requests() {
     let _ = req_oneshot(
         app.state.clone(),
         "GET",
-        "/api/v1/tasks/list",
+        "/api/v1/tasks/ledger",
         Body::empty(),
         Some(app.bearer_token().await),
     )
@@ -801,7 +795,7 @@ async fn e2e_metrics_endpoint_surfaces_http_and_memory_counters() {
     // empty — and an empty body is what the endpoint reports as "no backend".
     let client = reqwest::Client::new();
     let _ = client
-        .get(format!("http://{}/api/v1/tasks/list", app.addr))
+        .get(format!("http://{}/api/v1/tasks/ledger", app.addr))
         .header("Authorization", app.bearer_token().await)
         .send()
         .await
@@ -1074,7 +1068,7 @@ async fn e2e_trace_context_propagation() {
     // excluded from the request log, so /health would echo the headers but
     // leave nothing behind to inspect.
     let res = client
-        .get(format!("http://{}/api/v1/tasks/list", app.addr))
+        .get(format!("http://{}/api/v1/tasks/ledger", app.addr))
         .header("Authorization", app.bearer_token().await)
         .header("x-trace-id", injected_trace_id)
         .header("x-span-id", injected_span_id)

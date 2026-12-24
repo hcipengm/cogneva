@@ -75,7 +75,7 @@ export function AlertsView() {
         <>
           <Readings
             from={{ what: reader.what, at: reader.at }}
-            source="GET /api/v1/alerts/active"
+            source="同源派生投影 state@cursor(active_alerts)"
             caveat="表里这几格按 30 秒重读，两格之间不会自己变；表上面那一块是总线上来的，会在两拍之间自己变。耐久源读失败时列表只剩进程内事件，那时的数回答的是「这一进程见过什么」。"
           >
           <div className="flex flex-wrap border-b border-[var(--line)] py-2">

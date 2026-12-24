@@ -1351,3 +1351,115 @@ mod tests {
         );
     }
 }
+
+// ── 存储面的同源派生投影读法（REST 与 WS `state@cursor(storage_console)` 共用） ──
+
+pub async fn read_raw_list(
+    state: &GatewayState,
+    ns: &str,
+    prefix: Option<&str>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let backend = state
+        .memory_backend
+        .as_ref()
+        .ok_or_else(|| crate::error::ApiError::service_unavailable("memory backend disabled"))?;
+    let limit = limit.unwrap_or(DEFAULT_RAW_LIST_LIMIT);
+    let listing = backend
+        .list_raw_detailed(ns, prefix, limit)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(format!("list failed: {e}")))?;
+    let truncated = listing.total > listing.items.len();
+    Ok(json!({
+        "items": listing.items,
+        "total": truncated.then_some(listing.total),
+    }))
+}
+
+pub async fn read_stats(state: &GatewayState) -> Result<serde_json::Value, crate::error::ApiError> {
+    let backend = state
+        .memory_backend
+        .as_ref()
+        .ok_or_else(|| crate::error::ApiError::service_unavailable("memory backend disabled"))?;
+    let metrics = backend.metrics();
+    Ok(json!({
+        "raw_archived": metrics.raw_archived,
+        "raw_retrieved": metrics.raw_retrieved,
+        "schema_stored": metrics.schema_stored,
+        "schema_searched": metrics.schema_searched,
+        "summary_stored": metrics.summary_stored,
+        "summary_searched": metrics.summary_searched,
+    }))
+}
+
+pub async fn read_metrics(
+    state: &GatewayState,
+    seconds: u64,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let mb = state
+        .metrics_backend
+        .as_ref()
+        .ok_or_else(|| crate::error::ApiError::service_unavailable("metrics backend disabled"))?;
+    let end = chrono::Utc::now();
+    let start = end - chrono::Duration::seconds(seconds as i64);
+    let counters = mb
+        .query_counter_range("memory_operations_total", start, end)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(format!("query counters failed: {e}")))?;
+    let histograms = mb
+        .query_histogram_range("memory_operation_latency_ms", start, end)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(format!("query histograms failed: {e}")))?;
+    Ok(json!({ "counters": to_views(counters), "histograms": to_views(histograms) }))
+}
+
+pub async fn read_schema(
+    state: &GatewayState,
+    ns: &str,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let backend = state
+        .memory_backend
+        .as_ref()
+        .ok_or_else(|| crate::error::ApiError::service_unavailable("memory backend disabled"))?;
+    let entries = backend
+        .list_schema(ns)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(format!("list failed: {e}")))?;
+    let items: Vec<SchemaResult> = entries
+        .into_iter()
+        .map(|e| SchemaResult {
+            id: e.id,
+            kind: e.kind.as_str().to_string(),
+            name: e.name,
+            key: e.key,
+            confidence: e.confidence,
+        })
+        .collect();
+    Ok(serde_json::to_value(SchemaListResponse { results: items })
+        .unwrap_or(serde_json::Value::Null))
+}
+
+pub async fn read_summary(
+    state: &GatewayState,
+    ns: &str,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let backend = state
+        .memory_backend
+        .as_ref()
+        .ok_or_else(|| crate::error::ApiError::service_unavailable("memory backend disabled"))?;
+    let entries = backend
+        .list_summary(ns)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(format!("list failed: {e}")))?;
+    let items: Vec<SummaryResult> = entries
+        .into_iter()
+        .map(|e| SummaryResult {
+            id: e.id,
+            text: e.text,
+            score: 0.0,
+            confidence: e.confidence,
+        })
+        .collect();
+    Ok(serde_json::to_value(SummaryListResponse { results: items })
+        .unwrap_or(serde_json::Value::Null))
+}

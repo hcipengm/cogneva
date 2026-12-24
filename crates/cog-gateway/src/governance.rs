@@ -48,30 +48,40 @@ fn store(state: &GatewayState) -> Result<&Arc<dyn cog_core::GovernanceStore>, Ap
     })
 }
 
-pub async fn faces_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<FacesResponse>, ApiError> {
-    let store = store(&state)?;
+/// 面的清单同源派生投影读法（REST 与 WS `state@cursor(governance_faces)` 共用）。
+pub async fn read_faces(state: &GatewayState) -> Result<FacesResponse, ApiError> {
+    let store = store(state)?;
     let nodes = store.face_nodes().await?;
     let faces: Vec<cog_core::Face> = nodes.iter().filter_map(cog_core::Face::from_task).collect();
     let now = Utc::now();
-    Ok(Json(FacesResponse {
+    Ok(FacesResponse {
         generated_at: now,
         census: cog_core::census(&faces, now),
         faces,
-    }))
+    })
+}
+
+pub async fn faces_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Result<Json<FacesResponse>, ApiError> {
+    Ok(Json(read_faces(&state).await?))
+}
+
+/// 面的漂移同源派生投影读法。
+pub async fn read_drift(state: &GatewayState) -> Result<DriftResponse, ApiError> {
+    let store = store(state)?;
+    let now = Utc::now();
+    let readings = cog_core::read_drift(&**store, state.agent_registry.as_deref(), now).await?;
+    Ok(DriftResponse {
+        generated_at: now,
+        readings,
+    })
 }
 
 pub async fn drift_handler(
     State(state): State<Arc<GatewayState>>,
 ) -> Result<Json<DriftResponse>, ApiError> {
-    let store = store(&state)?;
-    let now = Utc::now();
-    let readings = cog_core::read_drift(&**store, state.agent_registry.as_deref(), now).await?;
-    Ok(Json(DriftResponse {
-        generated_at: now,
-        readings,
-    }))
+    Ok(Json(read_drift(&state).await?))
 }
 
 /// One row of an import.
@@ -214,10 +224,9 @@ fn principles(state: &GatewayState) -> Result<&Arc<dyn cog_core::PrincipleLedger
     })
 }
 
-pub async fn principles_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<PrinciplesResponse>, ApiError> {
-    let ledger = principles(&state)?;
+/// 原则语料同源派生投影读法。
+pub async fn read_principles(state: &GatewayState) -> Result<PrinciplesResponse, ApiError> {
+    let ledger = principles(state)?;
     let now = Utc::now();
     let census = ledger.census().await?;
     let check_kinds = ledger.check_kind_census().await?;
@@ -235,14 +244,20 @@ pub async fn principles_handler(
     let refusals_total: i64 = refused.iter().map(|row| row.refusals).sum();
     refused.truncate(REFUSED_PAGE);
 
-    Ok(Json(PrinciplesResponse {
+    Ok(PrinciplesResponse {
         generated_at: now,
         census,
         check_kinds,
         refused_principles,
         refusals_total,
         refused,
-    }))
+    })
+}
+
+pub async fn principles_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Result<Json<PrinciplesResponse>, ApiError> {
+    Ok(Json(read_principles(&state).await?))
 }
 
 /// What `GET /api/v1/governance/changes` returns.
@@ -477,10 +492,9 @@ fn changes(state: &GatewayState) -> Result<&Arc<dyn cog_core::ChangeLedgerStore>
     })
 }
 
-pub async fn changes_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<ChangesResponse>, ApiError> {
-    let ledger = changes(&state)?;
+/// 变更账同源派生投影读法（REST 与 WS `state@cursor(changes_console)` 共用）。
+pub async fn read_changes(state: &GatewayState) -> Result<ChangesResponse, ApiError> {
+    let ledger = changes(state)?;
     let now = Utc::now();
     let counted: std::collections::HashMap<cog_core::ChangeState, u64> =
         ledger.census().await?.into_iter().collect();
@@ -548,7 +562,7 @@ pub async fn changes_handler(
         })
         .collect();
 
-    Ok(Json(ChangesResponse {
+    Ok(ChangesResponse {
         generated_at: now,
         total,
         census,
@@ -560,7 +574,13 @@ pub async fn changes_handler(
         live_revision,
         cells_census,
         outstanding,
-    }))
+    })
+}
+
+pub async fn changes_handler(
+    State(state): State<Arc<GatewayState>>,
+) -> Result<Json<ChangesResponse>, ApiError> {
+    Ok(Json(read_changes(&state).await?))
 }
 
 /// What `GET /api/v1/governance/changes/funnel` takes.
@@ -821,14 +841,12 @@ pub struct FunnelDayView {
     pub unpriced_calls: Option<u64>,
 }
 
-pub async fn changes_funnel_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(q): Query<ChangeFunnelQuery>,
-) -> Result<Json<ChangeFunnelResponse>, ApiError> {
-    // Absent store is a failure, not an empty series: an empty series would be
-    // the claim that no day had any activity.
-    let ledger = changes(&state)?;
-    let days = ledger.funnel(q.days).await?;
+pub async fn read_funnel(
+    state: &GatewayState,
+    days: u32,
+) -> Result<ChangeFunnelResponse, ApiError> {
+    let ledger = changes(state)?;
+    let days = ledger.funnel(days).await?;
     let days: Vec<FunnelDayView> = days
         .into_iter()
         .map(|d| FunnelDayView {
@@ -846,7 +864,14 @@ pub async fn changes_funnel_handler(
         })
         .collect();
     let summary = FunnelSummary::of(&days);
-    Ok(Json(ChangeFunnelResponse { days, summary }))
+    Ok(ChangeFunnelResponse { days, summary })
+}
+
+pub async fn changes_funnel_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<ChangeFunnelQuery>,
+) -> Result<Json<ChangeFunnelResponse>, ApiError> {
+    Ok(Json(read_funnel(&state, q.days).await?))
 }
 
 /// What `GET /api/v1/governance/changes/events` takes.
@@ -979,12 +1004,12 @@ fn timeline_limit(asked: Option<usize>) -> usize {
     asked.unwrap_or(TIMELINE_PAGE).clamp(1, TIMELINE_MAX)
 }
 
-pub async fn change_timeline_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(query): Query<ChangeTimelineQuery>,
-) -> Result<Json<ChangeTimelineResponse>, ApiError> {
-    let identity = timeline_identity(&query)?;
-    let ledger = changes(&state)?;
+pub async fn read_change_timeline(
+    state: &Arc<GatewayState>,
+    query: &ChangeTimelineQuery,
+) -> Result<ChangeTimelineResponse, ApiError> {
+    let identity = timeline_identity(query)?;
+    let ledger = changes(state)?;
     let events = ledger
         .events(&identity, timeline_limit(query.limit))
         .await?;
@@ -993,14 +1018,21 @@ pub async fn change_timeline_handler(
         state.orchestrator.change_task_ids(&identity).await,
     )
     .await;
-    Ok(Json(ChangeTimelineResponse {
+    Ok(ChangeTimelineResponse {
         identity: identity.as_key(),
         kind: identity.kind,
         scope: identity.scope,
         literal: identity.literal,
         events,
         cost,
-    }))
+    })
+}
+
+pub async fn change_timeline_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(query): Query<ChangeTimelineQuery>,
+) -> Result<Json<ChangeTimelineResponse>, ApiError> {
+    Ok(Json(read_change_timeline(&state, &query).await?))
 }
 
 #[cfg(test)]
