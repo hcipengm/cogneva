@@ -400,11 +400,13 @@ async fn the_face_roster_is_what_the_store_holds() {
         face("提交门", "变更", FaceKind::Cross),
     ]));
     let state = state(Some(store));
-    let app = create_router(state.clone());
-    let token = bearer(&state).await;
 
-    let (status, body) = ask(&app, "GET", "/api/v1/governance/faces", &token, "{}").await;
-    assert_eq!(status, StatusCode::OK, "the roster route answers: {body}");
+    let body = serde_json::to_value(
+        cog_gateway::governance::read_faces(&state)
+            .await
+            .expect("roster reads"),
+    )
+    .expect("roster serializes");
     assert_eq!(body["census"]["faces"], 1);
     assert_eq!(body["census"]["cross"], 1);
     let ids: Vec<&str> = body["faces"]
@@ -428,11 +430,13 @@ async fn the_drift_reading_is_computed_for_every_face() {
         face("提交门", "变更", FaceKind::Cross),
     ]));
     let state = state(Some(store));
-    let app = create_router(state.clone());
-    let token = bearer(&state).await;
 
-    let (status, body) = ask(&app, "GET", "/api/v1/governance/drift", &token, "{}").await;
-    assert_eq!(status, StatusCode::OK, "the drift route answers: {body}");
+    let body = serde_json::to_value(
+        cog_gateway::governance::read_drift(&state)
+            .await
+            .expect("drift reads"),
+    )
+    .expect("drift serializes");
     assert_eq!(
         body["readings"].as_array().map(|rows| rows.len()),
         Some(2),
@@ -446,11 +450,10 @@ async fn the_drift_reading_is_computed_for_every_face() {
 #[tokio::test]
 async fn a_missing_store_is_unavailable_rather_than_an_empty_roster() {
     let state = state(None);
-    let app = create_router(state.clone());
-    let token = bearer(&state).await;
-
-    let (status, _) = ask(&app, "GET", "/api/v1/governance/faces", &token, "{}").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let error = cog_gateway::governance::read_faces(&state)
+        .await
+        .expect_err("a missing store is unavailable");
+    assert_eq!(error.error, "ServiceUnavailable", "{}", error.message);
 }
 
 /// The capability and output faces answer through the router that ships them.
@@ -841,11 +844,13 @@ async fn the_principle_account_is_what_the_ledger_holds() {
             .collect(),
     };
     let state = state_with(None, Some(Arc::new(ledger)));
-    let app = create_router(state.clone());
-    let token = bearer(&state).await;
 
-    let (status, body) = ask(&app, "GET", "/api/v1/governance/principles", &token, "{}").await;
-    assert_eq!(status, StatusCode::OK, "the account route answers: {body}");
+    let body = serde_json::to_value(
+        cog_gateway::governance::read_principles(&state)
+            .await
+            .expect("principles read answers"),
+    )
+    .expect("principles serialize");
     assert_eq!(body["census"]["enforced"], 574);
     assert_eq!(body["census"]["unenforced"], 1867);
     assert_eq!(body["census"]["unmeasured"], 767);
@@ -879,9 +884,8 @@ async fn the_principle_account_is_what_the_ledger_holds() {
 #[tokio::test]
 async fn a_missing_ledger_is_unavailable_rather_than_an_empty_account() {
     let state = state(None);
-    let app = create_router(state.clone());
-    let token = bearer(&state).await;
-
-    let (status, _) = ask(&app, "GET", "/api/v1/governance/principles", &token, "{}").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let error = cog_gateway::governance::read_principles(&state)
+        .await
+        .expect_err("a missing ledger is unavailable");
+    assert_eq!(error.error, "ServiceUnavailable", "{}", error.message);
 }

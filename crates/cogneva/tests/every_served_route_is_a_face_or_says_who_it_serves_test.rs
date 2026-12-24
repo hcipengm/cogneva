@@ -80,7 +80,7 @@ const NOT_A_FACE: &[(&str, &str)] = &[
     ),
     (
         "governance",
-        "治理读面已由同源投影 governance_* 供给页面；REST 读路由保留给契约测试与导入写面",
+        "导入写面：POST /api/v1/governance/faces 写入面图；页面只读同源投影 governance_*",
     ),
     (
         "raw_logs",
