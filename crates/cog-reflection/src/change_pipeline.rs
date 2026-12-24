@@ -607,9 +607,8 @@ impl VerificationScopes {
 /// 跑出来，改完再用同一条命令跑绿它」。这个断言今天只在题面里写着，没有任何东西
 /// 验它；于是六个修订上可以是同一条红，每一个都交出了本地没跑过的版本。
 ///
-/// 欠复现时，套件按**这条管线配置的那条命令的完整范围**跑，不按改动的包收窄：上游
-/// CI 跑的是整棵树，收窄到这里就等于把「红在别的包里」这半读丢，而那正是本地绿、
-/// 上游红的来路。
+/// 欠复现时，红与绿两半都在同一个便宜范围内跑：改动包按同一条命令去掉改动看红、
+/// 加上改动看绿。全量套件是 GitHub CI 的判据，不在集群重跑。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedReproduction {
     /// 不欠：判据是改完绿。
@@ -2125,32 +2124,18 @@ impl ChangePipeline {
         //
         // The two stages are not confined to the same set. The linter is
         // narrowed to the packages the change edits, because a lint on another
-        // crate's line is not this change's. The suite is narrowed to those
-        // packages *and the assembly*, because the contracts that judge the
-        // whole tree -- a value declared under two names, a number that does
-        // not say where it came from, a role name spelled in two places -- live
-        // in the assembly's suite and read the other crates' sources. Narrowing
-        // them away means every one of them is judged for the first time on
-        // upstream CI, twenty minutes after the revision landed and several
-        // revisions behind the head.
+        // crate's line is not this change's. The suite is narrowed to the
+        // changed packages too: the whole-tree contracts run on GitHub CI,
+        // which is the authoritative full verification and not duplicated here.
         //
         // `None` is the whole workspace, which is what every change was judged
         // by before this scope existed and what a change touching anything
         // outside `crates/<member>/` still is.
-        // 欠复现的变更只收窄 linter，不收窄套件：它要证明的那条红可能就在没被改动
-        // 的包里，而按改动收窄正好把这个包排除在外——本地因此是绿的，上游仍是红的。
-        let scopes = match reproduce {
-            RedReproduction::Required => VerificationScopes {
-                lint: self
-                    .verification_scopes(workdir, &change.content)
-                    .await
-                    .lint,
-                suite: None,
-            },
-            RedReproduction::NotRequired => {
-                self.verification_scopes(workdir, &change.content).await
-            }
-        };
+        // Cluster verification is cheap for every change, including a claimed
+        // CI-red fix: the same scoped command proves the red before and the
+        // green after. Full-workspace tests belong to GitHub CI; widening here
+        // would put the same criterion in two places.
+        let scopes = self.verification_scopes(workdir, &change.content).await;
         match (&scopes.lint, &scopes.suite) {
             (Some(linted), Some(suite)) => info!(
                 change_id = %change.artifact_id,

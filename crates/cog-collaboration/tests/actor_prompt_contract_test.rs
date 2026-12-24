@@ -130,6 +130,119 @@ fn rework_task() -> cog_core::Task {
     )
 }
 
+/// The two evaluator review roles and the fill-readings fallback are model
+/// calls too: their fixed instructions must ride the same stable contract key,
+/// not sit in the varying half ahead of this task's goal and items.
+#[tokio::test]
+async fn review_completion_and_fill_readings_carry_a_stable_contract() {
+    use cog_core::contract::task_cells::{LedgerState, TaskCells};
+
+    let item = |id: &str, now: &str| TaskCells {
+        id: id.into(),
+        terminal: "the world holds it".into(),
+        now: now.into(),
+        gap: "missing".into(),
+        state: LedgerState::Open,
+    };
+
+    let evaluator_agent = Recorder::new(serde_json::json!({"verdicts": []}));
+    let evaluator = EvaluatorActor::new(evaluator_agent.clone());
+    evaluator
+        .review_criteria_with_docs("goal a", &[item("i1", "old")], Some("def a"), &[])
+        .await;
+    evaluator
+        .review_criteria_with_docs("goal b", &[item("i2", "new")], None, &[])
+        .await;
+    let inputs = evaluator_agent.inputs();
+    assert_eq!(inputs.len(), 2, "criterion review makes one call per ask");
+    let first = cog_core::contract::prompt::split_contract(inputs[0].clone());
+    let second = cog_core::contract::prompt::split_contract(inputs[1].clone());
+    let contract = first
+        .0
+        .as_deref()
+        .expect("criterion review sends a stable contract");
+    assert!(contract.contains("Judge against this run's working tree"));
+    assert_eq!(first.0, second.0, "the review contract moved between tasks");
+    assert!(first.1.get("contract").is_none());
+    assert_eq!(first.1["goal"], "goal a");
+    assert!(first.1["items"].is_array());
+
+    let completion_agent = Recorder::new(serde_json::json!({"verdicts": []}));
+    let completion = EvaluatorActor::new(completion_agent.clone());
+    completion
+        .completion_review_with_design_docs("goal a", &[item("i1", "old")], Some("def a"), &[])
+        .await;
+    completion
+        .completion_review_with_design_docs("goal b", &[item("i2", "new")], None, &[])
+        .await;
+    let inputs = completion_agent.inputs();
+    assert_eq!(inputs.len(), 2, "completion review makes one call per ask");
+    let first = cog_core::contract::prompt::split_contract(inputs[0].clone());
+    let second = cog_core::contract::prompt::split_contract(inputs[1].clone());
+    let contract = first
+        .0
+        .as_deref()
+        .expect("completion review sends a stable contract");
+    assert!(contract.contains("Judge whether each terminal description is true"));
+    assert_eq!(
+        first.0, second.0,
+        "the completion contract moved between tasks"
+    );
+    assert!(first.1.get("contract").is_none());
+    assert_eq!(first.1["goal"], "goal a");
+
+    let fill_agent = Recorder::new(serde_json::json!({
+        "summary": "s",
+        "plan": {},
+        "sub_tasks": [],
+        "acceptance_criteria": [],
+        "targets": [],
+        "definition": "what counts as done",
+        "items": [{"id": "i1", "terminal": "the world holds it", "now": "", "gap": ""}]
+    }));
+    PlannerActor::new(fill_agent.clone())
+        .plan(&gate_task(), 1, None, None, None, None)
+        .await;
+    let inputs = fill_agent.inputs();
+    assert_eq!(
+        inputs.len(),
+        2,
+        "a plan missing now/gap buys the one fill_readings fallback"
+    );
+    let fill = cog_core::contract::prompt::split_contract(inputs[1].clone());
+    let contract = fill
+        .0
+        .as_deref()
+        .expect("fill_readings sends a stable contract");
+    assert!(contract.contains("fill `now`"));
+    assert!(fill.1.get("contract").is_none());
+    assert!(fill.1["items"].is_array());
+
+    let judged_agent = Recorder::new(serde_json::json!({
+        "summary": "s",
+        "plan": {},
+        "sub_tasks": [],
+        "acceptance_criteria": [],
+        "targets": [],
+        "definition": "what counts as done",
+        "items": [{"id": "i1", "terminal": "the world holds it", "now": "", "gap": ""}]
+    }));
+    PlannerActor::new(judged_agent.clone())
+        .plan_judged_downstream(&gate_task(), 1, None, None, None, None)
+        .await;
+    let inputs = judged_agent.inputs();
+    assert_eq!(
+        inputs.len(),
+        2,
+        "the judged planner path also buys the fill_readings fallback when cells are missing"
+    );
+    let fill = cog_core::contract::prompt::split_contract(inputs[1].clone());
+    assert!(fill
+        .0
+        .as_deref()
+        .is_some_and(|contract| contract.contains("fill `now`")));
+}
+
 /// Two prompts from every actor that assembles one, the second with a varying
 /// half that differs from the first.
 ///

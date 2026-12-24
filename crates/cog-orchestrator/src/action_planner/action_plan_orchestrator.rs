@@ -593,6 +593,12 @@ impl ActionPlanOrchestrator {
                         "priority": t.priority,
                     }))
                     .collect::<Vec<_>>());
+                if hint_tasks.iter().any(Task::is_chat_intent_batch) {
+                    // Keep the planner on the intent-batch contract: it must read
+                    // the desk, answer `intents`, and write their triage facts.
+                    task_input[cog_core::INPUT_TASK_KIND] =
+                        serde_json::json!(cog_core::CHAT_INTENT_TASK_KIND);
+                }
             }
             let mut task = Task::new(
                 Self::decompose_task_id(goal, hints),
@@ -747,9 +753,13 @@ impl ActionPlanOrchestrator {
         task.gap = at.gap.clone();
         task.blocked_by = at.blocked_by.clone();
         task.blocks = at.blocks.clone();
-        // 验收标准跟着任务行走，不跟着基线行：没有估算的工作包不落基线行，写在
-        // 那里会在入图那一刻丢掉，而重规划正是要读它。
-        task.terminal = at.acceptance.clone().join("\n");
+        // The planner's item cells are the only source of `terminal`; an
+        // acceptance list is a fallback for packages that have no item yet,
+        // never a second writer that can overwrite the terminal the planner
+        // wrote. Acceptance stays on the package for WBS and display.
+        if task.terminal.trim().is_empty() {
+            task.terminal = at.acceptance.clone().join("\n");
+        }
         // 分解说的那一句交给落定那一格：原样的词写进行上，读不成闭集里的词时
         // 入口会记成「读不出来」，而不是在这里换一个座位名去猜。
         if let Some(word) = at
@@ -864,6 +874,12 @@ impl ActionPlanOrchestrator {
     /// `acceptance` 是提交方自己写的「怎样算完」。缺了它直通也跑不起来：派发器只
     /// 开工「说了怎样算完」的行，放行一条没有判据的行等于把它吊在原地，比分解更糟。
     fn states_its_own_work(task: &Task) -> bool {
+        if task.is_chat_intent_batch() {
+            // The batch carries a triage+planning request whose answers are the
+            // sub-tasks it files; it cannot be injected as a single executable
+            // row, or the planner's sub-tasks never reach the graph.
+            return false;
+        }
         task.is_executable
             && task.states_how_it_ends()
             && (task
@@ -3024,6 +3040,31 @@ mod tests {
         assert_eq!(task.task_type, TaskType::Custom("web_search".into()));
     }
 
+    /// The planner's terminal cell is the task's terminal; an acceptance list
+    /// must not overwrite it on the way into the graph.
+    #[test]
+    fn the_planner_item_cells_survive_conversion_to_a_task() {
+        let at = AtomicTask {
+            terminal: "the tree holds the terminal".into(),
+            now: "the tree does not hold it yet".into(),
+            gap: "the change is missing".into(),
+            acceptance: vec!["a checklist item that is not the terminal".into()],
+            ..atomic_task("t")
+        };
+        let task = ActionPlanOrchestrator::atomic_task_to_task(&at);
+        assert_eq!(task.terminal, "the tree holds the terminal");
+        assert_eq!(task.now, "the tree does not hold it yet");
+        assert_eq!(task.gap, "the change is missing");
+
+        // Packages without an item still fall back to their acceptance text.
+        let legacy = AtomicTask {
+            acceptance: vec!["only acceptance".into()],
+            ..atomic_task("legacy")
+        };
+        let converted = ActionPlanOrchestrator::atomic_task_to_task(&legacy);
+        assert_eq!(converted.terminal, "only acceptance");
+    }
+
     /// 分解说的那一句，原样走到任务行的记录上；没说就是「没人说」。
     ///
     /// 这一段是「让平台自己的生产者写声明」的第一处：计划知道每一片交什么，
@@ -4661,6 +4702,59 @@ mod tests {
             error.contains("ghost-parent"),
             "要点出挂到哪儿去了：{error}"
         );
+    }
+
+    /// A chat/A2A/outward intent batch must be decomposed so the planner's
+    /// sub-tasks (the work each message asked for) actually enter the graph;
+    /// and the planner call must stay on the intent-batch contract so it writes
+    /// the per-message triage facts.
+    #[tokio::test]
+    async fn an_intent_batch_is_decomposed_and_keeps_the_intent_contract() {
+        let dag: Arc<dyn cog_core::DagExecutor> =
+            Arc::new(crate::DagExecutor::new("ws-chat-intents".to_string()));
+        let executor = Arc::new(RecordingAtomicExecutor {
+            replies: std::sync::Mutex::new(vec![vec![atomic_task("child-1")]]),
+            seen: std::sync::Mutex::new(Vec::new()),
+        });
+        let planner = ActionPlanOrchestrator::new()
+            .with_task_executor(executor.clone())
+            .with_dag_executor(dag.clone())
+            .with_decomposition_max_attempts(1);
+        let mut batch = Task::new(
+            "self-signal-chat-intent-1",
+            TaskType::Custom(cog_core::CHAT_INTENT_TASK_KIND.into()),
+            serde_json::json!({
+                "goal": "Take up arrived messages",
+                "task_kind": cog_core::CHAT_INTENT_TASK_KIND,
+                "signal": {"kind": cog_core::CHAT_INTENT_TASK_KIND, "intents": []},
+            }),
+        );
+        batch.terminal = "every arrival has a disposition".into();
+        let registry = SkillRegistry::new();
+        planner
+            .process_goal_impl("Take up arrived messages", vec![batch], &registry)
+            .await
+            .unwrap();
+        {
+            let seen = executor.seen.lock().unwrap();
+            assert_eq!(
+                seen.len(),
+                1,
+                "the batch must reach the planner instead of being injected as written"
+            );
+            assert_eq!(
+                seen[0]
+                    .1
+                    .get(cog_core::INPUT_TASK_KIND)
+                    .and_then(|v| v.as_str()),
+                Some(cog_core::CHAT_INTENT_TASK_KIND),
+                "the planner must keep the intent-batch contract so it writes triage facts"
+            );
+        }
+        assert!(dag
+            .get_task("self-signal-chat-intent-1/child-1")
+            .await
+            .is_some());
     }
 
     /// 合规的分解：计划内部的父子关系原样映射到任务图上。以前所有子任务一律挂在

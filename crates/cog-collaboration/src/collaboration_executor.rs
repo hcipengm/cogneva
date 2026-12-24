@@ -1868,6 +1868,17 @@ impl CollaborationExecutor {
         if acceptance.is_empty() {
             return None;
         }
+        let join_cells = |pick: fn(&cog_core::contract::task_cells::TaskCells) -> &str| {
+            items
+                .iter()
+                .map(|item| pick(item).trim())
+                .filter(|cell| !cell.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let terminal = acceptance.join("\n");
+        let now = join_cells(|item| &item.now);
+        let gap = join_cells(|item| &item.gap);
         Some(AtomicTask {
             id: "whole".into(),
             name: goal.to_string(),
@@ -1882,9 +1893,9 @@ impl CollaborationExecutor {
                 "definition": definition,
                 "items": items,
             }),
-            terminal: String::new(),
-            now: String::new(),
-            gap: String::new(),
+            terminal,
+            now,
+            gap,
             output_entities: Vec::new(),
             // not-a-bound: 0 是「还没估过」的哨兵，不是时长界
             estimated_seconds: 0,
@@ -2320,6 +2331,9 @@ mod tests {
         let whole = CollaborationExecutor::whole_atomic_task(&plan, "把三处收进一处")
             .expect("a definition with one judged item must yield a whole task");
         assert_eq!(whole.acceptance, vec!["只剩一处".to_string()]);
+        assert_eq!(whole.terminal, "只剩一处");
+        assert_eq!(whole.now, "三处");
+        assert_eq!(whole.gap, "两处");
         assert_eq!(whole.input["definition"], definition);
         assert_eq!(whole.input["items"].as_array().map(Vec::len), Some(1));
         assert_eq!(whole.skill_id.as_deref(), Some(cog_core::roles::GENERATOR));

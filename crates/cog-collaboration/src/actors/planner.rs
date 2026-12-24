@@ -73,9 +73,13 @@ fn cell_definitions() -> serde_json::Value {
 /// planner 的请求里是否还有条目缺「现在」或「差距」。三格已在同一次回答里
 /// 写齐时不再另调一次补读——那是同一份输入的第二次调用，只多花一次钱。
 fn readings_missing(items: &[cog_core::contract::task_cells::TaskCells]) -> bool {
+    let missing = |cell: &str| {
+        let trimmed = cell.trim();
+        trimmed.is_empty() || trimmed.starts_with("信息不足")
+    };
     items
         .iter()
-        .any(|item| item.now.trim().is_empty() || item.gap.trim().is_empty())
+        .any(|item| missing(&item.now) || missing(&item.gap))
 }
 
 fn built_in_plan_contract() -> serde_json::Value {
@@ -449,16 +453,21 @@ impl PlannerActor {
         if output.items.is_empty() {
             return;
         }
-        let payload = serde_json::json!({
-            "definition": output.definition,
-            "items": output.items.iter().map(|item| serde_json::json!({
-                "id": item.id,
-                "terminal": item.terminal,
-                "now": item.now,
-                "gap": item.gap,
-            })).collect::<Vec<_>>(),
+        let contract = serde_json::json!({
             "instructions": "Read the working tree for each item and fill `now` (what the tree shows about that terminal right now, in the same language as the terminal) and `gap` (the terminal minus now, as exactly what is missing; empty only when the terminal already holds). Do not change `terminal` and do not add or drop items. Answer one JSON object: {\"items\": [{\"id\": \"...\", \"now\": \"...\", \"gap\": \"...\"}]}.",
         });
+        let payload = crate::actors::with_contract(
+            serde_json::json!({
+                "definition": output.definition,
+                "items": output.items.iter().map(|item| serde_json::json!({
+                    "id": item.id,
+                    "terminal": item.terminal,
+                    "now": item.now,
+                    "gap": item.gap,
+                })).collect::<Vec<_>>(),
+            }),
+            contract,
+        );
         let fill_task = Task::new(
             task.id.clone(),
             cog_core::TaskType::Custom("reading_fill".into()),
@@ -513,18 +522,25 @@ impl PlannerActor {
         previous_generation: Option<&serde_json::Value>,
         context_board: Option<&serde_json::Value>,
     ) -> PlannerOutput {
-        self.plan_inner(
-            task,
-            attempt,
-            PreviousAttempt {
-                feedback: previous_feedback,
-                score: previous_score,
-                generation: previous_generation,
-                context_board,
-            },
-            true,
-        )
-        .await
+        let mut output = self
+            .plan_inner(
+                task,
+                attempt,
+                PreviousAttempt {
+                    feedback: previous_feedback,
+                    score: previous_score,
+                    generation: previous_generation,
+                    context_board,
+                },
+                true,
+            )
+            .await;
+        // 三格一次写齐就不补读；缺 now/gap 时才走同一个补读兜底，和 `plan`
+        // 一样——下游判据要对着从树里读出来的现在与差距判，缺格不能停在半份。
+        if readings_missing(&output.items) {
+            self.fill_readings(task, &mut output).await;
+        }
+        output
     }
 
     // The seven are one round's inputs, and they line up positionally with the
@@ -1002,6 +1018,11 @@ mod tests {
         assert!(!readings_missing(&[item("树上的现在", "缺 X")]));
         assert!(readings_missing(&[item("", "缺 X")]));
         assert!(readings_missing(&[item("树上的现在", "")]));
+        assert!(readings_missing(&[item("信息不足：缺树读数", "缺 X")]));
+        assert!(readings_missing(&[item(
+            "树上的现在",
+            "信息不足：缺测试读数"
+        )]));
     }
 
     /// 读数补全按 id 合并：不改终态、不增删条目，空的答案格保持原值。

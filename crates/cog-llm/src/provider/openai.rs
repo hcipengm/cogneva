@@ -729,6 +729,18 @@ impl LLMProvider for OpenAIProvider {
                     response.usage.input = prompt;
                     response.usage.output = completion;
                     response.usage.total_tokens = total;
+                    let cached =
+                        usage
+                            .get("cached_tokens")
+                            .and_then(|v| v.as_u64())
+                            .or_else(|| {
+                                usage
+                                    .pointer("/prompt_tokens_details/cached_tokens")
+                                    .and_then(|v| v.as_u64())
+                            });
+                    if let Some(cached) = cached {
+                        response.usage.cache_read = cached as u32;
+                    }
                 }
 
                 // Extract choice delta

@@ -1566,6 +1566,39 @@ async fn record_arrival(
     }
 }
 
+/// Write the triage hand-off for an arrival whose task already exists in the
+/// graph (tracked or re-driven): the arrival still gets its one `intent_triaged`
+/// fact, pointing at the task that is handling it.
+async fn triage_existing_intent(
+    writer: Option<&Arc<dyn cog_core::EventStore>>,
+    intent_id: Option<&str>,
+    task_id: &str,
+    reason: &str,
+) {
+    let (Some(events), Some(intent)) = (writer, intent_id.filter(|id| !id.trim().is_empty()))
+    else {
+        return;
+    };
+    for event in cog_core::intent_triaged_events(
+        std::slice::from_ref(&intent.to_string()),
+        "task",
+        reason,
+        task_id,
+        "signal-watcher",
+        chrono::Utc::now(),
+    ) {
+        if let Err(error) = events.append(event).await {
+            tracing::warn!(
+                intent,
+                task_id,
+                error = %error,
+                "the signal's existing task could not be recorded as the arrival's triage"
+            );
+            break;
+        }
+    }
+}
+
 /// 提交一条信号派出的活，并把「它因哪一条到达而来」钉进任务输入。
 ///
 /// `task_defined` 的因果由存储从 `input.intent_id` 取（见
@@ -1593,9 +1626,21 @@ async fn submit_intent(
     let action = intent_action(existing.as_ref(), may_redrive);
     let resubmitting = action == IntentAction::Resubmit;
     match action {
-        IntentAction::None => IntentOutcome::Tracked,
+        IntentAction::None => {
+            triage_existing_intent(writer, intent_id, &task_id, "signal already in hand").await;
+            IntentOutcome::Tracked
+        }
         IntentAction::Redrive => match orch.retry_task(&task_id).await {
-            Ok(()) => IntentOutcome::Redriven,
+            Ok(()) => {
+                triage_existing_intent(
+                    writer,
+                    intent_id,
+                    &task_id,
+                    "signal re-driven on its existing task",
+                )
+                .await;
+                IntentOutcome::Redriven
+            }
             Err(e) => IntentOutcome::Failed(format!("retry {task_id}: {e}")),
         },
         IntentAction::Submit | IntentAction::Resubmit => {
@@ -1626,16 +1671,20 @@ async fn submit_intent(
             // can close.
             let acceptance = signal_acceptance(&detail, project.as_deref());
             let triage_task_id = task_id.clone();
-            let mut task = Task::new(
-                task_id,
-                TaskType::Custom(task_kind.into()),
-                serde_json::json!({
-                    "goal": goal,
-                    (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
-                    (cog_core::INPUT_TASK_KIND): task_kind,
-                    (cog_core::INPUT_SIGNAL): detail,
-                }),
-            );
+            let mut input = serde_json::json!({
+                "goal": goal,
+                (cog_core::INPUT_TASK_KIND): task_kind,
+                (cog_core::INPUT_SIGNAL): detail,
+            });
+            // A chat/A2A/outward intent batch is a triage+planning call, not a
+            // change generation: marking it `generate_change` made the planner
+            // use the self-evolution schema (no items/intents/definitions) and
+            // sent the batch through the change pipeline.
+            if task_kind != cog_core::CHAT_INTENT_TASK_KIND {
+                use cog_core::{EVOLUTION_MODE_GENERATE_CHANGE, INPUT_EVOLUTION_MODE};
+                input[INPUT_EVOLUTION_MODE] = serde_json::json!(EVOLUTION_MODE_GENERATE_CHANGE);
+            }
+            let mut task = Task::new(task_id, TaskType::Custom(task_kind.into()), input);
             if let Some(intent) = intent_id {
                 task.input["intent_id"] = serde_json::json!(intent);
             }
@@ -3940,6 +3989,91 @@ mod tests {
             1,
             "读不到在手的行时不该再投一次（真实 store 会按重复 id 报错）"
         );
+    }
+
+    /// A signal whose task is already in hand still closes the arrival it just
+    /// wrote: tracked and re-driven attempts must each leave one `intent_triaged`.
+    #[tokio::test]
+    async fn a_signal_already_in_hand_still_triages_its_arrival() {
+        #[derive(Default)]
+        struct Rec(std::sync::Mutex<Vec<cog_core::FactEvent>>);
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for Rec {
+            fn writer(&self) -> &str {
+                "probe"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01SIG{:020}", self.0.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.0.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        let mut row = Task::new(
+            "self-signal-backlog".to_string(),
+            TaskType::Custom(SIGNAL_TASK_TYPE.into()),
+            serde_json::json!({}),
+        );
+        row.status = TaskStatus::Running;
+        let orch = Arc::new(FilingOrchestrator::holding(vec![row]));
+        let orch: Arc<dyn OrchestratorControl> = orch;
+        let events = Arc::new(Rec::default());
+        let sink: Arc<dyn cog_core::EventStore> = events.clone();
+
+        let outcome = submit_intent(
+            &orch,
+            "self-signal-backlog".to_string(),
+            SIGNAL_TASK_TYPE,
+            "goal".to_string(),
+            serde_json::json!({"kind": "queue_backlog"}),
+            true,
+            Some("01ARRIVAL"),
+            Some(&sink),
+        )
+        .await;
+        assert!(matches!(outcome, IntentOutcome::Tracked), "{outcome:?}");
+        let rows = events.0.lock().unwrap();
+        assert_eq!(rows.len(), 1, "one triage fact for the tracked arrival");
+        match &rows[0].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                assert_eq!(fact.decision, "task");
+                assert_eq!(fact.task_id, "self-signal-backlog");
+                assert_eq!(fact.causation.as_deref(), Some("01ARRIVAL"));
+            }
+            other => panic!("{}", other.kind()),
+        }
+    }
+
+    /// The intent batch filed by the watcher is a triage+planning task, not a
+    /// self-evolution change: its row must not carry the change-generation
+    /// marker that would swap the planner contract and the execution route.
+    #[tokio::test]
+    async fn a_chat_intent_batch_is_filed_as_planning_not_self_evolution() {
+        let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![]));
+        let outcome = submit_intent(
+            &orch,
+            "self-signal-chat-intent-1".to_string(),
+            cog_core::CHAT_INTENT_TASK_KIND,
+            "Take up arrived messages".to_string(),
+            serde_json::json!({"kind": cog_core::CHAT_INTENT_TASK_KIND, "intents": []}),
+            true,
+            None,
+            None,
+        )
+        .await;
+        assert!(matches!(outcome, IntentOutcome::Registered), "{outcome:?}");
+        let filed = orch.get_all_tasks().await;
+        let row = filed
+            .iter()
+            .find(|t| t.id == "self-signal-chat-intent-1")
+            .expect("the batch task is in the graph");
+        assert!(row.is_chat_intent_batch());
+        assert!(
+            !row.is_self_evolution(),
+            "the batch would otherwise get the change-generation contract and route"
+        );
+        assert!(row.input.get(cog_core::INPUT_EVOLUTION_MODE).is_none());
     }
 
     /// 周期性自审不是「不再成立」那一族：它每一期都会再提交一次，所以

@@ -158,6 +158,7 @@ impl EvaluatorActor {
             .await
     }
 
+    // prompt: contract — enforced by crates/cog-collaboration/src/actors/evaluator.rs::the_review_asks_the_judge_to_read_the_tree
     pub async fn review_criteria_with_docs(
         &self,
         goal: &str,
@@ -169,19 +170,17 @@ impl EvaluatorActor {
         if items.is_empty() {
             return Vec::new();
         }
-        // 定义要进判者读的那段话里，而不只是载荷里的一格：判的人拿到的是一段
-        // 指令加一份数据，指令不提定义时，它仍旧只会就事论事地判这一条。
-        let definition_line = match definition {
-            Some(definition) => format!(
-                "What counts as done for this kind of work, as the plan stated it: \
-                 {definition}. Judge each item against it; do not restate it as steps. "
-            ),
-            None => String::new(),
-        };
-        let base_instructions = "Judge against this run's working tree, not against the prose alone. \
+        // The stable half is the role contract: it does not move from one task to
+        // the next, so it is hoisted ahead of the varying goal/items by the
+        // runtime. The definition is task material: it stays in the varying half
+        // and the contract tells the judge how to read it.
+        let contract = serde_json::json!({
+            "instructions": "Judge against this run's working tree, not against the prose alone. \
                 The terminal and the now cell are prose and will NOT name files: search the tree \
                 (`grep`, `glob`), read the code they are about with `read_file`, and understand \
-                what it does before you answer. Judge \
+                what it does before you answer. When a `definition` is present in this request, \
+                it states what counts as done for this kind of work: judge each item against it \
+                and do not restate it as steps. Judge \
                 (1) whether the terminal describes a finished state rather than an activity, \
                 (2) whether the code you actually read implements it, (3) whether it is what the \
                 goal asks for, (4) whether the now cell reads like what the tree shows - a reader \
@@ -197,8 +196,8 @@ impl EvaluatorActor {
                 When design_docs is non-empty, read the cited design documents and judge whether \
                 each terminal and the definition stand up against them; record every reference \
                 you actually read as {\"doc_path\", \"source_rev\", \"sha256\"} in that verdict's \
-                design_docs_read.";
-        let instructions = format!("{definition_line}{base_instructions}");
+                design_docs_read.",
+        });
         let payload = serde_json::json!({
             "goal": goal,
             // 这一类是什么、怎样算做完：判据审按定义判断，而不是照步骤填。
@@ -217,8 +216,8 @@ impl EvaluatorActor {
                     })
                 })
                 .collect::<Vec<_>>(),
-            "instructions": instructions,
         });
+        let payload = crate::actors::with_contract(payload, contract);
         let task = Task::new(
             "criterion-review",
             TaskType::Custom("criterion_review".into()),
@@ -306,9 +305,19 @@ impl EvaluatorActor {
         if items.is_empty() {
             return None;
         }
+        let contract = serde_json::json!({
+            "instructions": "Judge whether each terminal description is true of the working tree \
+                NOW, after the edit. The terminal is prose and will NOT name files or commands: \
+                finding the code it is about is part of your task. Search the tree, read the code \
+                you find, understand what it actually does, and decide whether that implementation \
+                is the state the terminal describes. Judge the description, not whether some one \
+                example passed. Answer ok=true only when the code you read implements the \
+                terminal. A terminal you could not locate or understand is not ok. Answer one JSON \
+                object: {\"verdicts\": [{\"id\": \"...\", \"ok\": true|false, \"reason\": \"...\"}]}. \
+                When design_docs is non-empty, read the design documents the task cites and record every reference you actually read as {\"doc_path\", \"source_rev\", \"sha256\"} in each verdict's design_docs_read. The reason names what you read and what it showed, or that you could not find it.",
+        });
         let payload = serde_json::json!({
             "goal": goal,
-            // 这一类是什么、怎样算做完：判据审按定义判断，而不是照步骤填。
             "definition": definition,
             "design_docs": design_docs,
             "items": items
@@ -322,16 +331,8 @@ impl EvaluatorActor {
                     })
                 })
                 .collect::<Vec<_>>(),
-            "instructions": "Judge whether each terminal description is true of the working tree \
-                NOW, after the edit. The terminal is prose and will NOT name files or commands: \
-                finding the code it is about is part of your task. Search the tree, read the code \
-                you find, understand what it actually does, and decide whether that implementation \
-                is the state the terminal describes. Judge the description, not whether some one \
-                example passed. Answer ok=true only when the code you read implements the \
-                terminal. A terminal you could not locate or understand is not ok. Answer one JSON \
-                object: {\"verdicts\": [{\"id\": \"...\", \"ok\": true|false, \"reason\": \"...\"}]}. \
-                When design_docs is non-empty, read the design documents the task cites and record every reference you actually read as {\"doc_path\", \"source_rev\", \"sha256\"} in each verdict's design_docs_read. The reason names what you read and what it showed, or that you could not find it.",
         });
+        let payload = crate::actors::with_contract(payload, contract);
         let task = Task::new(
             "completion-review",
             TaskType::Custom("completion_review".into()),
@@ -961,13 +962,19 @@ mod tests {
                 input: serde_json::Value,
             ) -> cog_core::SFResult<serde_json::Value> {
                 let mut recorded = input
-                    .get("instructions")
+                    .get("contract")
+                    .and_then(|contract| contract.get("instructions"))
+                    .or_else(|| input.get("instructions"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
                 if let Some(docs) = input.get("design_docs") {
                     recorded.push_str("\nDESIGN_DOCS=");
                     recorded.push_str(&docs.to_string());
+                }
+                if let Some(definition) = input.get("definition").and_then(|v| v.as_str()) {
+                    recorded.push_str("\nDEFINITION=");
+                    recorded.push_str(definition);
                 }
                 self.0.lock().unwrap().push(recorded);
                 Ok(serde_json::json!({"verdicts": []}))

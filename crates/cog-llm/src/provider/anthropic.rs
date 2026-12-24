@@ -495,6 +495,18 @@ impl LLMProvider for AnthropicProvider {
                                     .and_then(|v| v.as_u64())
                                     .unwrap_or(0)
                                     as u32;
+                                if let Some(cached) = usage
+                                    .get("cache_read_input_tokens")
+                                    .and_then(|v| v.as_u64())
+                                {
+                                    response.usage.cache_read = cached as u32;
+                                }
+                                if let Some(created) = usage
+                                    .get("cache_creation_input_tokens")
+                                    .and_then(|v| v.as_u64())
+                                {
+                                    response.usage.cache_write = created as u32;
+                                }
                             }
                         }
                     }
@@ -717,6 +729,18 @@ impl LLMProvider for AnthropicProvider {
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0)
                                 as u32;
+                            if let Some(cached) = usage
+                                .get("cache_read_input_tokens")
+                                .and_then(|v| v.as_u64())
+                            {
+                                response.usage.cache_read = cached as u32;
+                            }
+                            if let Some(created) = usage
+                                .get("cache_creation_input_tokens")
+                                .and_then(|v| v.as_u64())
+                            {
+                                response.usage.cache_write = created as u32;
+                            }
                         }
                     }
                     "message_stop" => {
