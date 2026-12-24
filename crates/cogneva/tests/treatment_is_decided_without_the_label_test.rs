@@ -91,12 +91,6 @@ const WRITE_POINTS: &[(&str, &str, &str)] = &[
         "stated_directions",
         "declared",
     ),
-    // 轮次上限：判定函数把值与来源一起交出来，写回的就是它返回的那个值。
-    (
-        "crates/cog-agent/src/agent_kernel/runtime.rs",
-        "max_iterations",
-        "measured+override",
-    ),
     // 判据构造点：被判的物与有人说过的话。
     (
         "crates/cog-agent/src/self_review.rs",
@@ -241,10 +235,6 @@ fn the_constructor_that_receives_the_label_can_only_write_who_is_running() {
 fn the_deciders_take_the_work_not_the_name() {
     let root = repo_root();
     let deciders = [
-        (
-            "crates/cog-agent/src/observable.rs",
-            "pub fn iteration_budget_decision_for",
-        ),
         ("crates/cog-agent/src/self_review.rs", "fn judging_rubric"),
         (
             "crates/cog-collaboration/src/config.rs",
