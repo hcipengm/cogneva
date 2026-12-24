@@ -68,7 +68,7 @@ const NOT_A_FACE: &[(&str, &str)] = &[
     ("squads", "编队状态由观测面的编队行读出，没有独立的列表接口"),
     (
         "datasets",
-        "按名取：/api/v1/datasets/{name} 要先知道数据集名，而没有任何接口先列出这些名字——页面列不出来，这不是缺一个视图，是缺一个可枚举的入口",
+        "写与校验动作面：/api/v1/datasets/verify 校验对象目录；版本清单与详情走同源读法/投影，不再由页面经 REST 读",
     ),
     (
         "dashboard",
