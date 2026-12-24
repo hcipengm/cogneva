@@ -10034,7 +10034,7 @@ impl MainlineDeployer {
                     }
                     if pods
                         .as_ref()
-                        .is_some_and(|pods| crate::site_image_supply::pod_is_unschedulable(pods))
+                        .is_some_and(crate::site_image_supply::pod_is_unschedulable)
                     {
                         warn!(
                             site = %site,
