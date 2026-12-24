@@ -2705,12 +2705,14 @@ mod tests {
             cog_core::InboxMessage::Continue {
                 instruction: String::new(),
                 from_agent: None,
+                intent: None,
             },
             cog_core::InboxMessage::Abort,
             cog_core::InboxMessage::Reset,
             cog_core::InboxMessage::Steering {
                 instruction: String::new(),
                 from_agent: None,
+                intent: None,
             },
         ];
         let mut kinds: Vec<&'static str> = every.iter().map(inbox_kind).collect();

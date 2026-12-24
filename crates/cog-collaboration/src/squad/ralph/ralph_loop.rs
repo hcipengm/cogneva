@@ -2251,16 +2251,18 @@ mod tests {
             // 判据审问的是另一件事：这段终态立不立得住。夹具按**被问到的那个问题**答，
             // 而不是把「这一次判定通过」原样丢回去——那一份里面没有 `verdicts`，
             // 审读它等于每条终态都不成立，于是每一次计划都被判回属主。
-            let asks_about_terminals = input
-                .get("instructions")
+            let instructions = input
+                .get("contract")
+                .and_then(|contract| contract.get("instructions"))
+                .or_else(|| input.get("instructions"))
                 .and_then(|v| v.as_str())
-                .is_some_and(|s| s.contains("Judge against this run's working tree"));
+                .unwrap_or("");
+            let asks_about_terminals =
+                instructions.contains("Judge against this run's working tree");
             // 夹具自己写了判词的（审不过的那几条反例），照它写的答。
             let has_own_verdicts = self.response.get("verdicts").is_some();
-            let asks_completion = input
-                .get("instructions")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| s.contains("Judge whether each terminal description is true"));
+            let asks_completion =
+                instructions.contains("Judge whether each terminal description is true");
             if asks_completion && !has_own_verdicts {
                 // 完成判：夹具按它脚本里的 verdict 答「到没到」。
                 let ok = self

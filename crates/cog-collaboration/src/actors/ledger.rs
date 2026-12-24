@@ -66,6 +66,9 @@ pub struct LedgerView {
     pub exempt: HashSet<String>,
     /// 被终态校验挡在批外的条目：仍开着、不丢，但这一轮不选它；带着判词给读的人。
     pub refused: HashMap<String, String>,
+    /// 触点不明确而不进批的条目：未标触点，或标了 `touches: unknown`。
+    /// 它们仍是未落的工作，留在读面里；补出触点后才有资格进下一批。
+    pub held: HashMap<String, String>,
     /// 每条的触点（差距格尾部的 `｜ touches: …`）。
     pub touches: HashMap<String, Vec<String>>,
 }
@@ -80,12 +83,17 @@ impl LedgerView {
             reached: HashSet::new(),
             exempt: HashSet::new(),
             refused: HashMap::new(),
+            held: HashMap::new(),
             touches: HashMap::new(),
         };
         for task in tasks {
             if task.input.get("wait_reason").and_then(|v| v.as_str())
                 == Some("awaiting_design_doc_projection")
             {
+                view.held.insert(
+                    task.id.clone(),
+                    "等待文档投影（awaiting_design_doc_projection）".to_string(),
+                );
                 continue;
             }
             if task.is_blocked_out_of_batch() {
@@ -131,6 +139,8 @@ impl LedgerView {
                 LedgerState::Open => {}
             }
             if marks_unknown_touches(&suffix) || input_unknown {
+                view.held
+                    .insert(task.id.clone(), "touches: unknown — 这一轮不排".to_string());
                 continue;
             }
             // 定批只收触点明确的条目。未标触点留在任务事实里，但这一轮不进批。
@@ -139,6 +149,8 @@ impl LedgerView {
                 .get(&task.id)
                 .is_some_and(|paths| !paths.is_empty());
             if item.state != LedgerState::Exempt && !explicit {
+                view.held
+                    .insert(task.id.clone(), "未标触点 — 这一轮不排".to_string());
                 continue;
             }
             view.items.push(item);
@@ -192,11 +204,13 @@ pub async fn status(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
         }
     };
     let open: Vec<_> = view.items.iter().filter(|i| i.is_in_batch()).collect();
+    let mut held: Vec<(&String, &String)> = view.held.iter().collect();
+    held.sort_by(|a, b| a.0.cmp(b.0));
     println!(
         "ledger: {}（{} 条未完成 / {} 条读到）",
         view.origin,
-        open.len() + view.refused.len(),
-        view.items.len() + view.refused.len()
+        open.len() + view.refused.len() + held.len(),
+        view.items.len() + view.refused.len() + held.len()
     );
     for item in &open {
         println!("  未完成 {}  {}", item.id, item.gap);
@@ -204,7 +218,10 @@ pub async fn status(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
     for (id, reason) in &view.refused {
         println!("  挡在批外（终态校验不成立，改终态后自动复审） {id}  {reason}");
     }
-    if open.is_empty() && view.refused.is_empty() {
+    for (id, reason) in held {
+        println!("  未落（不进批：{reason}） {id}");
+    }
+    if open.is_empty() && view.refused.is_empty() && view.held.is_empty() {
         0
     } else {
         1
@@ -648,6 +665,20 @@ mod tests {
         assert!(!ids.contains(&"N06"), "未标触点的条目不进批");
         assert!(!ids.contains(&"N07"), "等待文档投影的条目不进批");
         assert!(!ids.contains(&"N08"), "被终态校验挡在批外的条目不进批");
+        assert!(
+            view.held
+                .get("N04")
+                .is_some_and(|why| why.contains("unknown")),
+            "touches: unknown 的条目仍要留在读面：它还是未落的活"
+        );
+        assert!(
+            view.held.contains_key("N06"),
+            "未标触点的条目仍要留在读面：它还是未落的活"
+        );
+        assert!(
+            view.held.contains_key("N07"),
+            "等文档投影的条目仍要留在读面：它只是还没进批"
+        );
     }
 
     /// 库连上了而一条也没有 = 0 条（`Ok` 的空视图）；读不到是 `Err`。两者不混。

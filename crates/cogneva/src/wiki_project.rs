@@ -101,6 +101,24 @@ async fn build_wiki_backend() -> SFResult<Arc<dyn WikiBackend>> {
     Ok(Arc::new(cog_wiki::WikiManager::new(backend)))
 }
 
+fn wait_proposal_matches(task: &cog_core::Task, doc_path: &str, sha256: &str) -> bool {
+    let waiting = task.input.get("wait_reason").and_then(|v| v.as_str())
+        == Some("awaiting_design_doc_projection");
+    let matching_doc = task
+        .input
+        .get("wait_proposal")
+        .and_then(|p| p.get("doc_path"))
+        .and_then(|v| v.as_str())
+        == Some(doc_path);
+    let matching_sha = task
+        .input
+        .get("wait_proposal")
+        .and_then(|p| p.get("proposed_sha256"))
+        .and_then(|v| v.as_str())
+        == Some(sha256);
+    waiting && matching_doc && matching_sha
+}
+
 async fn release_waiting_tasks(
     pool: &sqlx::PgPool,
     doc_path: &str,
@@ -115,15 +133,7 @@ async fn release_waiting_tasks(
     let backend = cog_storage::PostgresStateBackend::new(pool.clone());
     let tasks = backend.dag_get_all_tasks(&workspace).await?;
     for mut task in tasks {
-        let waiting = task.input.get("wait_reason").and_then(|v| v.as_str())
-            == Some("awaiting_design_doc_projection");
-        let matching_doc = task
-            .input
-            .get("wait_proposal")
-            .and_then(|p| p.get("doc_path"))
-            .and_then(|v| v.as_str())
-            == Some(doc_path);
-        if !(waiting && matching_doc) {
+        if !wait_proposal_matches(&task, doc_path, sha256) {
             continue;
         }
         if let Some(obj) = task.input.as_object_mut() {
@@ -169,6 +179,9 @@ async fn project_bundle(database_url: &str) -> Result<(), Box<dyn std::error::Er
         // A projected revision whose bytes match a pending writeback proposal
         // is that proposal committed in the private repository: close the chain
         // before recording the projection.
+        let committed_proposal = state.writebacks.iter().any(|wb| {
+            wb.state == "pending" && wb.doc_path == doc.doc_path && wb.proposed_sha256 == doc.sha256
+        });
         for wb in state.writebacks.iter().filter(|wb| {
             wb.state == "pending" && wb.doc_path == doc.doc_path && wb.proposed_sha256 == doc.sha256
         }) {
@@ -190,13 +203,17 @@ async fn project_bundle(database_url: &str) -> Result<(), Box<dyn std::error::Er
             cog_storage::record_doc_sync(&pool, &writer, committed).await?;
         }
         let event_id = cog_storage::record_doc_sync(&pool, &writer, fact).await?;
-        if let Err(error) =
-            release_waiting_tasks(&pool, &doc.doc_path, &doc.source_rev, &doc.sha256).await
-        {
-            eprintln!(
-                "wiki project-bundle: could not release waiting tasks for {}: {error}",
-                doc.doc_path
-            );
+        // Only the content a writeback proposal produced releases its waiting
+        // tasks; a forward projection of another revision must leave them held.
+        if committed_proposal {
+            if let Err(error) =
+                release_waiting_tasks(&pool, &doc.doc_path, &doc.source_rev, &doc.sha256).await
+            {
+                eprintln!(
+                    "wiki project-bundle: could not release waiting tasks for {}: {error}",
+                    doc.doc_path
+                );
+            }
         }
         println!(
             "projected\t{}\t{}\t{}\t{}",
@@ -462,6 +479,41 @@ mod tests {
             "principle body"
         );
         assert!(decode_pending_content("principles/x.md", b"not json").is_err());
+    }
+
+    #[test]
+    fn a_waiting_task_is_released_only_for_the_proposed_bytes() {
+        let mut task = cog_core::Task::new(
+            "t-wait",
+            cog_core::TaskType::DagNode,
+            serde_json::json!({
+                "wait_reason": "awaiting_design_doc_projection",
+                "wait_proposal": {
+                    "doc_path": "internal-docs/x.md",
+                    "proposed_sha256": "sha-proposed",
+                },
+            }),
+        );
+        assert!(super::wait_proposal_matches(
+            &task,
+            "internal-docs/x.md",
+            "sha-proposed"
+        ));
+        assert!(
+            !super::wait_proposal_matches(&task, "internal-docs/x.md", "sha-other"),
+            "a projection of other bytes must not release the wait or bind the wrong reference"
+        );
+        assert!(!super::wait_proposal_matches(
+            &task,
+            "internal-docs/y.md",
+            "sha-proposed"
+        ));
+        task.input["wait_reason"] = serde_json::json!("something-else");
+        assert!(!super::wait_proposal_matches(
+            &task,
+            "internal-docs/x.md",
+            "sha-proposed"
+        ));
     }
 
     #[test]

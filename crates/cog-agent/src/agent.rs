@@ -1439,6 +1439,7 @@ impl Agent {
             InboxMessage::Continue {
                 instruction,
                 from_agent,
+                ..
             } => {
                 let input = serde_json::Value::String(crate::inbox::with_sender(
                     from_agent.as_deref(),

@@ -123,8 +123,9 @@ async fn record_call_row(
         result: "ok".to_string(),
         input_tokens: response.usage.input as u64,
         output_tokens: response.usage.output as u64,
-        cached_tokens: 0,
-        cache_created_tokens: None,
+        cached_tokens: response.usage.cache_read as u64,
+        cache_created_tokens: (response.usage.cache_write > 0)
+            .then_some(response.usage.cache_write as u64),
         origin: ctx.origin.clone(),
         owner: if ctx.owner.is_empty() {
             None
@@ -318,6 +319,8 @@ mod tests {
             usage: Usage {
                 input: 5,
                 output: 7,
+                cache_read: 3,
+                cache_write: 2,
                 ..Usage::default()
             },
             stop_reason: StopReason::Stop,
@@ -388,6 +391,8 @@ mod tests {
         assert_eq!(rows[0].actor, "agent:planner");
         assert_eq!(rows[0].model, "a-model");
         assert_eq!(rows[0].input_tokens, 5);
+        assert_eq!(rows[0].cached_tokens, 3);
+        assert_eq!(rows[0].cache_created_tokens, Some(2));
     }
 
     #[async_trait]

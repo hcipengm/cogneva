@@ -1713,6 +1713,11 @@ impl Task {
     }
 
     pub fn is_self_evolution(&self) -> bool {
+        if self.is_chat_intent_batch() {
+            // The intent batch is a triage/planning call; it never generates
+            // the change itself, whatever the signal producer marked.
+            return false;
+        }
         matches!(&self.task_type, TaskType::Custom(s) if s == "self_evolution")
             || self
                 .input
@@ -2128,6 +2133,23 @@ mod tests {
             serde_json::json!({}),
         );
         assert!(!goal.is_chat_intent_batch());
+    }
+
+    /// The intent batch is triage/planning, never change generation: a stale
+    /// `evolution_mode=generate_change` marker must not route it through the
+    /// self-evolution schema/change pipeline.
+    #[test]
+    fn an_intent_batch_is_never_self_evolution_even_if_marked() {
+        let batch = Task::new(
+            "t-batch",
+            TaskType::Custom(CHAT_INTENT_TASK_KIND.into()),
+            serde_json::json!({
+                "goal": "take up messages",
+                INPUT_EVOLUTION_MODE: EVOLUTION_MODE_GENERATE_CHANGE,
+            }),
+        );
+        assert!(batch.is_chat_intent_batch());
+        assert!(!batch.is_self_evolution());
     }
 
     /// 三格挂在任务行上：终态、此刻、差距各读得回来（漏了这条它就不会被跑）。

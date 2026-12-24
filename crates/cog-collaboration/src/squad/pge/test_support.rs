@@ -23,7 +23,9 @@ pub(crate) fn as_completion_answer(
         return response;
     }
     let asks = input
-        .get("instructions")
+        .get("contract")
+        .and_then(|contract| contract.get("instructions"))
+        .or_else(|| input.get("instructions"))
         .and_then(|v| v.as_str())
         .is_some_and(|s| s.contains("Judge whether each terminal description is true"));
     if !asks {

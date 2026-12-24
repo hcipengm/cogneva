@@ -23,7 +23,9 @@ impl cog_core::Agent for MockSquadAgent {
         // 的后两格。原样交回脚本那一份时两样都没有，每一次判定都会被读成
         // 「一条待办都没答」。
         let instructions = input
-            .get("instructions")
+            .get("contract")
+            .and_then(|contract| contract.get("instructions"))
+            .or_else(|| input.get("instructions"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let ids: Vec<serde_json::Value> = input
