@@ -1042,6 +1042,23 @@ mod tests {
         provider.build_request_body(msgs, &options)
     }
 
+    #[test]
+    fn prompt_manifest_is_built_from_the_wire_body() {
+        let provider = AnthropicProvider::new(test_model(), "key");
+        let options = ChatOptions {
+            model: Some("k3".into()),
+            tools: Some(vec![one_tool()]),
+            ..Default::default()
+        };
+        let manifest = provider
+            .prompt_manifest_for(&conversation(), &options)
+            .expect("provider builds a manifest");
+        let body = provider.build_request_body(&conversation(), &options);
+        let expected = cog_core::prompt_manifest(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(manifest, expected);
+        assert!(manifest.contains("\"segments\""));
+    }
+
     /// 调用点什么都没说时，这个协议面照样标断点。
     ///
     /// 「没说要缓存」与「不要缓存」不是同一件事，而默认值把前者变成了后者：
