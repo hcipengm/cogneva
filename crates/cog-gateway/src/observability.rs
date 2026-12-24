@@ -1499,25 +1499,6 @@ pub struct RawLogIndexQuery {
     pub date: String,
 }
 
-pub async fn raw_log_index_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(query): Query<RawLogIndexQuery>,
-) -> Result<Json<Vec<cog_core::observability::RawLogIndex>>, ApiError> {
-    let gateway = state
-        .observability_gateway
-        .as_ref()
-        .ok_or_else(|| ApiError::internal("observability gateway not configured"))?;
-    let date =
-        chrono::NaiveDate::parse_from_str(&query.date, cog_core::DAY_KEY_FORMAT).map_err(|e| {
-            ApiError::bad_request(format!("invalid date format (expected YYYY-MM-DD): {e}"))
-        })?;
-    let index = gateway
-        .get_raw_log_index(&query.stream, date)
-        .await
-        .map_err(|e| ApiError::internal(format!("failed to get raw log index: {e}")))?;
-    Ok(Json(index))
-}
-
 // ─── Event Severity Helpers ───
 
 /// Map an AgentEvent to a severity level string for filtering.

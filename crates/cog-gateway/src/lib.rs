@@ -1334,10 +1334,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/traces/{id}/fanout",
             get(trace_fanout::trace_fanout_handler),
         )
-        .route(
-            "/api/v1/raw_logs/index",
-            get(observability::raw_log_index_handler),
-        )
         // 另一本账：平台自己做过的事（配额拒绝、授权、变更、上游池改成了什么样）。
         // 上面那一本记的是 hook 归档，两本各回答一种问题。
         .route(
@@ -1409,7 +1405,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/datasets/{name}/{version}",
             get(datasets::get_handler),
         )
-        .route("/api/v1/files/{id}", get(files::get_file_handler))
         .route(
             "/api/v1/files/{id}",
             axum::routing::delete(files::delete_file_handler),
