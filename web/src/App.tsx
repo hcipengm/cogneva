@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { getClusterOverview } from '@/api/client';
+import { getClusterOverview, getNavigation } from '@/api/client';
 import { useActiveAlerts } from '@/hooks/useActiveAlerts';
 import { useAuth } from '@/hooks/useAuth';
 import { useEventStream } from '@/hooks/useEventStream';
@@ -57,6 +57,10 @@ export default function App() {
     ['tasks', 'agents', 'alerts', resourceKey('cluster')]
   );
 
+  // 导航清单由服务端按角色与 workspace 声明；读不到时退回全量面，不把一次
+  // 读取失败变成「这个人没有任何面」。
+  const navigation = useResource('导航', getNavigation, 60_000, signedIn && !USE_MOCK);
+
   const [conversations, setConversations] = useState(false);
   const [llmSetup, setLlmSetup] = useState(false);
   const [webSearch, setWebSearch] = useState(false);
@@ -76,6 +80,7 @@ export default function App() {
       username: auth.username,
       clientRef,
       overview,
+      navigation,
       alerts,
       notifications,
       llm,
@@ -100,6 +105,7 @@ export default function App() {
       auth.signOut,
       clientRef,
       overview,
+      navigation,
       alerts,
       notifications,
       llm,

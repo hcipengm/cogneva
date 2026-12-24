@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode, type RefObject } from 'react';
-import type { ClusterOverview } from '@/api/client';
+import type { ClusterOverview, Navigation } from '@/api/client';
 import type { StreamClient } from '@/hooks/useEventStream';
 import type { Resource } from '@/hooks/useResource';
 import type { useActiveAlerts } from '@/hooks/useActiveAlerts';
@@ -18,6 +18,8 @@ export interface ShellServices {
   /** 实时流客户端。只有工作台那一面需要发话，其余面只读。 */
   clientRef: RefObject<StreamClient | null>;
   overview: Resource<ClusterOverview>;
+  /** 当前调用方的壳与可用面（服务端按角色/workspace 声明）。 */
+  navigation: Resource<Navigation>;
   alerts: ReturnType<typeof useActiveAlerts>;
   notifications: ReturnType<typeof useNotifications>;
   llm: ReturnType<typeof useLlmStatus>;

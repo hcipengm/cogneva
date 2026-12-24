@@ -43,7 +43,7 @@ export function Palette() {
   const setPanelTab = useShell((s) => s.setPanelTab);
   const appendOutput = useShell((s) => s.appendOutput);
   const clearOutput = useShell((s) => s.clearOutput);
-  const { alerts, notifications, overlays, signOut } = useServices();
+  const { alerts, notifications, overlays, signOut, navigation } = useServices();
   const { openConversations, openLlmSetup, openWebSearch, openCredentials } = overlays;
   const theme = useTheme((s) => s.theme);
   const setTheme = useTheme((s) => s.setTheme);
@@ -66,10 +66,14 @@ export function Palette() {
   }, [query]);
 
   const commands = useMemo<Command[]>(() => {
+    const allowed = navigation.data
+      ? new Set(navigation.data.surfaces.map((surface) => surface.id))
+      : null;
     // `agents` 是 `people` 的旧名，两面画的是同一页。列两行同名去处在面板里
-    // 只是让读者二选一，所以只留今天的名字。
+    // 只是让读者二选一，所以只留今天的名字。服务端没把这一面给这位读者时，
+    // 「前往」里也不该出现它。
     const views = (Object.keys(VIEW_TITLES) as ActivityId[])
-      .filter((id) => id !== 'agents')
+      .filter((id) => id !== 'agents' && (!allowed || allowed.has(id)))
       .map((id) => ({
         id: `view:${id}`,
         group: '前往' as const,
@@ -178,6 +182,7 @@ export function Palette() {
     signOut,
     theme,
     setTheme,
+    navigation.data,
   ]);
 
   /**
@@ -188,6 +193,10 @@ export function Palette() {
    * 界面一起对。
    */
   const help = useMemo<Command[]>(() => {
+    const allowed = navigation.data
+      ? new Set(navigation.data.surfaces.map((surface) => surface.id))
+      : null;
+    const canGo = (id: ActivityId) => !allowed || allowed.has(id);
     const go = (id: ActivityId, title: string, hint: string): Command => ({
       id: `help:${id}`,
       group: '帮助',
@@ -195,7 +204,7 @@ export function Palette() {
       hint,
       run: () => setActivity(id),
     });
-    return [
+    const all: Command[] = [
       {
         id: 'help:llm',
         group: '帮助',
@@ -234,7 +243,11 @@ export function Palette() {
       go('files', '代码和文档在哪看、在哪改？', VIEW_TITLES.files),
       go('settings', '账号、主题、模型入口', VIEW_TITLES.settings),
     ];
-  }, [openLlmSetup, openWebSearch, openCredentials, setActivity]);
+    return all.filter((command) => {
+      const id = command.id.slice('help:'.length) as ActivityId;
+      return !(id in VIEW_TITLES) || canGo(id);
+    });
+  }, [openLlmSetup, openWebSearch, openCredentials, setActivity, navigation.data]);
 
   const source = mode === 'help' ? help : commands;
   const visible = useMemo(
