@@ -15,6 +15,7 @@ import { TASK_FACT_KINDS, persistedTaskCursor, useTaskFoldStore } from '@/store/
 import { useChatStore } from '@/store/chatStore';
 import { useNotificationsStore } from '@/store/notificationsStore';
 import { useBlobStore } from '@/store/blobStore';
+import { useDatasetVersionsStore } from '@/store/datasetVersionsStore';
 import { useReadingsStore } from '@/store/readingsStore';
 import { useWorkbenchStore } from '@/store/workbenchStore';
 import { useFlowStore } from '@/store/flowStore';
@@ -270,6 +271,17 @@ export default function App() {
           useNotificationsStore
             .getState()
             .applyPage((page.data as never) ?? null, page.error ?? null, at);
+        }
+        return;
+      }
+      if (frame.projection === 'dataset_versions') {
+        const page = frame.rows[0] as
+          | { name?: string; data?: never | null; error?: string | null }
+          | undefined;
+        if (page?.name) {
+          useDatasetVersionsStore
+            .getState()
+            .apply(page.name, (page.data as never) ?? null, page.error ?? null, at);
         }
         return;
       }

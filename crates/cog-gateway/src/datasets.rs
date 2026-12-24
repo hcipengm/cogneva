@@ -46,43 +46,56 @@ fn entry_json(entry: &cog_core::DatasetEntry) -> serde_json::Value {
     })
 }
 
+/// 一个数据集的版本清单：同源派生投影 `dataset_versions` 与 REST 共用这一份读法。
+pub async fn read_dataset_versions(
+    state: &Arc<GatewayState>,
+    name: &str,
+    limit: usize,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(ref store) = state.datasets else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "dataset catalog is not wired in this deployment",
+        ));
+    };
+    let versions = store.versions(name, limit).await.map_err(|e| {
+        tracing::warn!(dataset = %name, error = %e, "listing a dataset's versions failed");
+        crate::error::ApiError::internal(e.to_string())
+    })?;
+    let rows: Vec<_> = versions.iter().map(entry_json).collect();
+    Ok(json!({
+        "name": name,
+        "count": rows.len(),
+        "versions": rows,
+    }))
+}
+
 pub async fn list_handler(
     State(state): State<Arc<GatewayState>>,
     Path(name): Path<String>,
     Query(query): Query<ListQuery>,
 ) -> Response {
-    let Some(ref store) = state.datasets else {
+    if state.datasets.is_none() {
         return unavailable();
-    };
+    }
     let limit = query.limit.unwrap_or(20);
-    match store.versions(&name, limit).await {
-        Ok(versions) => {
-            let rows: Vec<_> = versions.iter().map(entry_json).collect();
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "code": crate::error::simple_code::OK,
-                    "data": {
-                        "name": name,
-                        "count": rows.len(),
-                        "versions": rows,
-                    }
-                })),
-            )
-                .into_response()
-        }
-        Err(e) => {
-            tracing::warn!(dataset = %name, error = %e, "listing a dataset's versions failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "code": crate::error::simple_code::INTERNAL_ERROR,
-                    "error": "catalog_read_failed",
-                    "message": e.to_string(),
-                })),
-            )
-                .into_response()
-        }
+    match read_dataset_versions(&state, &name, limit).await {
+        Ok(data) => (
+            StatusCode::OK,
+            Json(json!({
+                "code": crate::error::simple_code::OK,
+                "data": data,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "code": crate::error::simple_code::INTERNAL_ERROR,
+                "error": "catalog_read_failed",
+                "message": e.message,
+            })),
+        )
+            .into_response(),
     }
 }
 

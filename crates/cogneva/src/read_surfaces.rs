@@ -116,9 +116,14 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "store.find(",
     },
     ReadSurface {
-        function: "list_handler",
+        function: "read_dataset_versions",
         path: "crates/cog-gateway/src/datasets.rs",
         delegates: "store.versions(",
+    },
+    ReadSurface {
+        function: "list_handler",
+        path: "crates/cog-gateway/src/datasets.rs",
+        delegates: "read_dataset_versions(",
     },
     ReadSurface {
         function: "list_eval_reports_handler",

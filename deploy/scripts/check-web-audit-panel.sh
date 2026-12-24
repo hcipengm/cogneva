@@ -201,19 +201,28 @@ for path in (gw, handler):
         sys.exit(f"读不到 {path}")
 gw_src = open(gw, encoding="utf-8").read()
 handler_src = open(handler, encoding="utf-8").read()
-if f'"{ROUTE}"' not in gw_src:
-    sys.exit(f"{GATEWAY} 没有登记 {ROUTE}：审计页打下去只有 404")
-query = re.search(r"pub async fn list_audit_events_handler\((.*?)\n\}", handler_src, re.S)
-if not query:
-    sys.exit(f"{HANDLER}: 找不到 list_audit_events_handler——本门问的那一段无从检查")
-body = query.group(1)
-if PROJECTION_MODE and not all(f"query.{name}" in body for name in filters):
+if PROJECTION_MODE:
+    fact_src = open(os.path.join(ROOT, "crates/cog-gateway/src/fact_ops.rs"), encoding="utf-8").read()
+    socket_src = open(os.path.join(ROOT, "crates/cog-gateway/src/websocket.rs"), encoding="utf-8").read()
+    if '"audit_events"' not in fact_src:
+        sys.exit("crates/cog-gateway/src/fact_ops.rs 没有登记 audit_events 投影：审计页打下去只有 unknown_projection")
+    if '"audit_events" =>' not in socket_src:
+        sys.exit("crates/cog-gateway/src/websocket.rs 没有处理 audit_events 投影：页面拿不到那一帧")
     reader = re.search(r"pub async fn read_audit_events\((.*?)\n\}", handler_src, re.S)
-    body = reader.group(1) if reader else body
+    if not reader:
+        sys.exit(f"{HANDLER}: 找不到 read_audit_events——本门问的那一段无从检查")
+    body = reader.group(1)
+else:
+    if f'"{ROUTE}"' not in gw_src:
+        sys.exit(f"{GATEWAY} 没有登记 {ROUTE}：审计页打下去只有 404")
+    query = re.search(r"pub async fn list_audit_events_handler\((.*?)\n\}", handler_src, re.S)
+    if not query:
+        sys.exit(f"{HANDLER}: 找不到 list_audit_events_handler——本门问的那一段无从检查")
+    body = query.group(1)
 for name in filters:
     if f"query.{name}" not in body:
         sys.exit(
-            f"{HANDLER}: handler 没有把 query.{name} 交给归档层——"
+            f"{HANDLER}: 没有把 query.{name} 交给归档层——"
             "前端筛了，服务端照样回全量，屏幕上会出现「筛过了」的假象"
         )
 
