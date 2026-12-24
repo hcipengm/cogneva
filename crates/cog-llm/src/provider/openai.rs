@@ -439,7 +439,16 @@ impl OpenAIProvider {
 #[async_trait]
 impl LLMProvider for OpenAIProvider {
     fn prompt_manifest_for(&self, messages: &[Message], options: &ChatOptions) -> Option<String> {
-        let body = self.build_request_body(messages, options);
+        let mut body = self.build_request_body(messages, options);
+        if let Some(ref on_payload) = options.on_payload {
+            let model_info = cog_core::LlmModelInfo {
+                id: self.model.id.clone(),
+                name: self.model.name.clone(),
+                provider: self.model.provider.to_string(),
+                base_url: self.model.base_url.clone(),
+            };
+            body = on_payload(body, &model_info).ok()?;
+        }
         cog_core::prompt_manifest(&serde_json::to_vec(&body).ok()?)
     }
 
