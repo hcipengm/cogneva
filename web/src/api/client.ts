@@ -4067,16 +4067,6 @@ export interface DatasetVersionView {
   created_at: string;
 }
 
-export async function listDatasetVersions(
-  name: string,
-  limit = 20
-): Promise<{ name: string; count: number; versions: DatasetVersionView[] }> {
-  const res = await api.get<
-    WorkspaceEnvelope<{ name: string; count: number; versions: DatasetVersionView[] }>
-  >(`/api/v1/datasets/${encodeURIComponent(name)}?limit=${limit}`);
-  return res.data;
-}
-
 export interface DatasetCheckView {
   name: string;
   version: string;

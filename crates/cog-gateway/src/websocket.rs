@@ -1805,6 +1805,42 @@ async fn subscribe_facts(
                     }
                 }
             }
+            "dataset_versions" => {
+                let name = params
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let Some(name) = name else {
+                    send_op_error(
+                        socket,
+                        "invalid_params",
+                        "dataset_versions needs params.name",
+                    )
+                    .await?;
+                    return Ok(());
+                };
+                let limit = params
+                    .as_ref()
+                    .and_then(|p| p.get("limit"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(20);
+                match crate::datasets::read_dataset_versions(&state, &name, limit).await {
+                    Ok(data) => vec![serde_json::json!({
+                        "name": name,
+                        "data": data,
+                        "error": null,
+                    })],
+                    Err(e) => vec![serde_json::json!({
+                        "name": name,
+                        "data": null,
+                        "error": e.message,
+                    })],
+                }
+            }
             "storage_console" => {
                 let ns = conn
                     .workspaces

@@ -1,15 +1,14 @@
 import { useRef, useState } from 'react';
 import {
-  listDatasetVersions,
   uploadFile,
   verifyDatasets,
   type DatasetCheckView,
   type DatasetVerifyReport,
-  type DatasetVersionView,
 } from '@/api/client';
 import { useEffect } from 'react';
 import { useServices } from '@/shell/context';
 import { useEvalDatasetsStore } from '@/store/evalDatasetsStore';
+import { useDatasetVersionsStore } from '@/store/datasetVersionsStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { useShell } from '@/shell/store';
@@ -62,9 +61,18 @@ export function DatasetsView() {
   const appendOutput = useShell((s) => s.appendOutput);
 
   const [name, setName] = useState('');
-  const [versions, setVersions] = useState<DatasetVersionView[] | null>(null);
-  const [versionsError, setVersionsError] = useState<string | null>(null);
-  const [looking, setLooking] = useState(false);
+  const [versionName, setVersionName] = useState<string | null>(null);
+  const versionEntry = useDatasetVersionsStore((s) =>
+    versionName ? s.pages[versionName] : undefined
+  );
+  const versions = versionEntry?.data?.versions ?? null;
+  const versionsError = versionEntry?.error
+    ? versionEntry.error === 'dataset_version_not_found' ||
+      versionEntry.error === 'not_found'
+      ? `对象目录里没有叫「${versionName}」的数据集。`
+      : `读 ${versionName} 的版本失败：${versionEntry.error}`
+    : null;
+  const looking = versionName !== null && !versionEntry;
 
   const [verify, setVerify] = useState<DatasetVerifyReport | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
@@ -76,22 +84,13 @@ export function DatasetsView() {
   const lookup = async (wanted?: string) => {
     const trimmed = (wanted ?? name).trim();
     if (!trimmed) return;
-    setLooking(true);
-    setVersionsError(null);
-    try {
-      const page = await listDatasetVersions(trimmed);
-      setVersions(page.versions);
-    } catch (e) {
-      const err = e as { status?: number; message?: string };
-      setVersions(null);
-      setVersionsError(
-        err.status === 404
-          ? `对象目录里没有叫「${trimmed}」的数据集。`
-          : `读 ${trimmed} 的版本失败（HTTP ${err.status ?? '?'}）：${err.message ?? '未知原因'}`
-      );
-    } finally {
-      setLooking(false);
-    }
+    setVersionName(trimmed);
+    useDatasetVersionsStore.getState().begin(trimmed);
+    clientRef.current?.requestProjection('dataset_versions', undefined, undefined, {
+      name: trimmed,
+      // not-a-bound: 界面订阅的一页版本条数；与服务端目录读法同源，不是可调界
+      limit: 20,
+    });
   };
 
   /**
