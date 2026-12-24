@@ -937,14 +937,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/eval/run", post(eval_run_handler))
         .route("/api/v1/eval/compare", post(eval_compare_handler))
         .route(
-            "/api/v1/eval/reports",
-            get(eval_reports::list_eval_reports_handler),
-        )
-        .route(
-            "/api/v1/eval/report/{report_id}",
-            get(eval_get_report_handler),
-        )
-        .route(
             "/api/v1/evolution/changes",
             get(evolution::list_changes_handler),
         )
@@ -1161,11 +1153,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         // 这一段对话的配额余量：与代理路径执法时读的是同一份判定。没配过上限
         // 的格子读成「未配置」，读得到的格子给出剩余与日界。
         .route("/api/v1/chat/quota", get(chat::quota_handler))
-        .route(
-            "/api/v1/capabilities",
-            get(capabilities::capabilities_handler),
-        )
-        .route("/api/v1/output", get(output::output_handler))
         // 宿主构建槽的读数。它与产出面同一条读法：交付停下来时，第一件要问的事是
         // 「构建有没有在跑」，而这件事只在槽位上答得出来。
         // 链路的另外两格：一次改动从哪条分支出发（编辑），以及主线走到了哪个字节
@@ -1264,14 +1251,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/quota/remaining", get(quota_remaining_handler))
         .route("/api/v1/quota/usage", get(quota_usage_handler))
         .route("/api/v1/quota/workspace/{id}", get(quota_workspace_handler))
-        .route(
-            "/api/v1/action-plan",
-            get(action_plan::list_action_plans_handler),
-        )
-        .route(
-            "/api/v1/action-plan/{id}",
-            get(action_plan::get_action_plan_handler),
-        )
         .route("/api/v1/protocol/mcp/tools", get(mcp_tools_list_handler))
         .route(
             "/api/v1/protocol/mcp/tools/call",
@@ -4457,16 +4436,6 @@ pub async fn read_eval_report(
         report_json: content,
     };
     Ok(json!(resp))
-}
-
-async fn eval_get_report_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(report_id): Path<String>,
-) -> Response {
-    match read_eval_report(&state, &report_id).await {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(e) => e.into_response(),
-    }
 }
 
 // ---------------------------------------------------------------------------

@@ -29,8 +29,7 @@ import {
 import { useEffect } from 'react';
 import { useServices } from '@/shell/context';
 import { useOutputStore } from '@/store/outputStore';
-import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
-import { resourceKey } from '@/store/frameTick';
+import { useStreamDrivenRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { BarList, type BarRow } from '@/ui/plots';
 import { Empty, Loading, Moment, ReadError, Reading, Table, ViewFrame } from '@/ui/primitives';
 
@@ -50,7 +49,7 @@ export function OutputView() {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientRef]);
-  useKindTickedRefresh([resourceKey('output')], [refresh]);
+  useStreamDrivenRefresh([refresh]);
   const inv = {
     data: page,
     error: null as string | null,

@@ -232,28 +232,13 @@ async fn a_plan_the_store_refused_is_not_reported_as_created() {
 #[tokio::test]
 async fn a_listing_the_store_could_not_read_is_not_an_empty_listing() {
     let state = refusing_state();
-    let token = router_state::admin_bearer(&state, "action-plan-probe").await;
-    let response = cog_gateway::create_router(state)
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/v1/action-plan")
-                .header("authorization", format!("Bearer {token}"))
-                .body(Body::empty())
-                .expect("the request is well formed"),
-        )
+    let error = cog_gateway::action_plan::read_action_plans(&state)
         .await
-        .expect("the router answers a request");
-
-    let status = response.status();
-    let body = body_of(response).await;
+        .expect_err("读不到存储时答空表，读者会把「问不到」读成「没有计划」");
     assert!(
-        !status.is_success(),
-        "读不到存储时答空表，读者会把「问不到」读成「没有计划」：{status} {body}"
-    );
-    assert!(
-        !body.contains("\"plans\":[]"),
-        "空表正是这一面在「一条都没有」时给的读数：{body}"
+        error.message.contains("读不到计划存储"),
+        "拒的时候要说清问不到存储：{}",
+        error.message
     );
 }
 
@@ -261,29 +246,13 @@ async fn a_listing_the_store_could_not_read_is_not_an_empty_listing() {
 #[tokio::test]
 async fn a_plan_that_could_not_be_read_is_not_reported_as_missing() {
     let state = refusing_state();
-    let token = router_state::admin_bearer(&state, "action-plan-probe").await;
-    let response = cog_gateway::create_router(state)
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/v1/action-plan/p1")
-                .header("authorization", format!("Bearer {token}"))
-                .body(Body::empty())
-                .expect("the request is well formed"),
-        )
+    let error = cog_gateway::action_plan::read_action_plan(&state, "p1")
         .await
-        .expect("the router answers a request");
-
-    let status = response.status();
-    let body = body_of(response).await;
+        .expect_err("读不到存储，答复却给出一份计划");
     assert_ne!(
-        status,
-        StatusCode::NOT_FOUND,
-        "存储没答，答复却替它说「没有这份计划」：{status} {body}"
-    );
-    assert!(
-        !status.is_success(),
-        "读不到存储，答复却给出一份计划：{status} {body}"
+        error.error, "NotFound",
+        "存储没答，答复却替它说「没有这份计划」：{}",
+        error.message
     );
 }
 

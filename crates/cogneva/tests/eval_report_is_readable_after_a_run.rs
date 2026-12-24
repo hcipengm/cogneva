@@ -105,8 +105,9 @@ async fn a_run_leaves_a_report_that_the_listing_and_the_reader_can_both_find() {
     .await;
     assert_eq!(status, StatusCode::OK, "评测本身跑通了");
 
-    let (status, listing) = call(state.clone(), "GET", "/api/v1/eval/reports", &token, None).await;
-    assert_eq!(status, StatusCode::OK);
+    let listing = cog_gateway::eval_reports::read_eval_reports(&state, None)
+        .await
+        .expect("the listing read answers");
     let reports = listing["reports"]
         .as_array()
         .expect("the listing has a reports array");
@@ -125,15 +126,9 @@ async fn a_run_leaves_a_report_that_the_listing_and_the_reader_can_both_find() {
         "id 里要带着数据集名，翻目录的人不必打开每一份：{id}"
     );
 
-    let (status, report) = call(
-        state,
-        "GET",
-        &format!("/api/v1/eval/report/{id}"),
-        &token,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "列表说有的那一份要读得回来");
+    let report = cog_gateway::read_eval_report(&state, &id)
+        .await
+        .expect("the report read answers");
     assert_eq!(report["dataset_name"], "nightly probe");
     assert!(
         report["report_markdown"]
@@ -168,7 +163,9 @@ async fn a_second_run_adds_a_second_report_instead_of_replacing_the_first() {
         assert_eq!(status, StatusCode::OK);
     }
 
-    let (_, listing) = call(state, "GET", "/api/v1/eval/reports", &token, None).await;
+    let listing = cog_gateway::eval_reports::read_eval_reports(&state, None)
+        .await
+        .expect("the listing read answers");
     let reports = listing["reports"].as_array().expect("a reports array");
     assert_eq!(
         reports.len(),
@@ -191,8 +188,9 @@ async fn a_deployment_that_never_ran_an_eval_lists_nothing_and_names_its_directo
     );
     let token = router_state::admin_bearer(&state, "eval-report-empty").await;
 
-    let (status, listing) = call(state, "GET", "/api/v1/eval/reports", &token, None).await;
-    assert_eq!(status, StatusCode::OK, "没跑过评测不是读失败");
+    let listing = cog_gateway::eval_reports::read_eval_reports(&state, None)
+        .await
+        .expect("没跑过评测不是读失败");
     assert_eq!(listing["total"], 0);
     assert!(
         listing["dir"]

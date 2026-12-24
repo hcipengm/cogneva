@@ -79,14 +79,6 @@ const NOT_A_FACE: &[(&str, &str)] = &[
         "探针：kubelet 与负载均衡读 /health、/health/live、/health/ready，读者是编排器不是页面",
     ),
     (
-        "capabilities",
-        "能力面已由同源投影 capabilities 供给页面；REST 读路由保留给契约测试与外部调用方",
-    ),
-    (
-        "output",
-        "产出面已由同源投影 output 供给页面；REST 读路由保留给契约测试",
-    ),
-    (
         "governance",
         "治理读面已由同源投影 governance_* 供给页面；REST 读路由保留给契约测试与导入写面",
     ),
