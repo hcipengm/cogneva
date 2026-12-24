@@ -102,11 +102,35 @@ pub struct PgePipelineResult {
 /// times. Only when local repair is exhausted does it perform a global reset
 /// (re-run the Planner); the loop itself has no attempt cap — its exits are the
 /// terminal holding, a deterministic environment failure, or the stall detector.
-#[derive(Debug)]
+/// The intake a planner-written design-document draft goes through before
+/// generation. Returning `Ok(true)` holds the task until projection; `Ok(false)`
+/// means the task already carries the verified reference and may proceed.
+#[async_trait::async_trait]
+pub trait DesignDocDraftHandler: Send + Sync {
+    async fn handle(
+        &self,
+        draft: &crate::squad::pge::types::DesignDocDraft,
+    ) -> cog_core::SFResult<bool>;
+}
+
 pub struct PgePipeline {
     config: PgePipelineConfig,
     archive: Option<GenerationArchive>,
     surface_adapters: cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+    design_doc_draft_handler: Option<std::sync::Arc<dyn DesignDocDraftHandler>>,
+}
+
+impl std::fmt::Debug for PgePipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgePipeline")
+            .field("config", &self.config)
+            .field("surface_adapters", &self.surface_adapters)
+            .field(
+                "design_doc_draft_handler",
+                &self.design_doc_draft_handler.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// Where each stage of a task's run is written down as it is produced.
@@ -176,7 +200,17 @@ impl PgePipeline {
             archive: None,
             surface_adapters:
                 cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+            design_doc_draft_handler: None,
         }
+    }
+
+    /// Attach the intake for a planner-written design-document draft.
+    pub fn with_design_doc_draft_handler(
+        mut self,
+        handler: std::sync::Arc<dyn DesignDocDraftHandler>,
+    ) -> Self {
+        self.design_doc_draft_handler = Some(handler);
+        self
     }
 
     /// Register the observation adapters this run resolves declared surfaces through.
@@ -784,6 +818,40 @@ impl PgePipeline {
             // 计划一拿到就记下来：生成是这条链上最贵、也最可能没被问到的那一通，
             // 运行死在两者之间时，已经付过费的计划不该在下一趟里再买一次。
             self.archive_plan(task, attempt, &plan).await;
+
+            if let Some(draft) = plan.design_doc_draft.clone() {
+                let generation = GeneratorOutput::none();
+                let waiting = match self.design_doc_draft_handler.as_ref() {
+                    Some(handler) => handler.handle(&draft).await,
+                    None => Err(cog_core::SFError::Config(
+                        "planner wrote a design doc draft but no writeback handler is configured"
+                            .into(),
+                    )),
+                };
+                match waiting {
+                    Ok(true) => {
+                        return Self::terminal_result(
+                            attempt,
+                            plan,
+                            generation,
+                            Some("awaiting_design_doc_projection".into()),
+                            history,
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        return Self::terminal_result(
+                            attempt,
+                            plan,
+                            generation,
+                            Some(format!(
+                                "environment_error: design doc writeback failed: {error}"
+                            )),
+                            history,
+                        );
+                    }
+                }
+            }
 
             // Stage 2: Generator (initial attempt).
             let prev_eval_json = last_evaluation
@@ -3120,6 +3188,64 @@ mod tests {
         MockAgent {
             response: serde_json::json!(PANIC_ON_PROMPT),
         }
+    }
+
+    #[derive(Debug)]
+    struct RecordingDraftHandler {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl DesignDocDraftHandler for RecordingDraftHandler {
+        async fn handle(
+            &self,
+            draft: &crate::squad::pge::types::DesignDocDraft,
+        ) -> cog_core::SFResult<bool> {
+            assert_eq!(draft.doc_path, "internal-docs/2026-12-24_draft.md");
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_planner_draft_holds_before_generation_without_asking_the_generator() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pipeline = PgePipeline::new(config()).with_design_doc_draft_handler(
+            std::sync::Arc::new(RecordingDraftHandler {
+                calls: calls.clone(),
+            }),
+        );
+        let generator = GeneratorActor::new(std::sync::Arc::new(never_asked()));
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(never_asked()));
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+            design_doc_draft: Some(crate::squad::pge::types::DesignDocDraft {
+                doc_path: "internal-docs/2026-12-24_draft.md".into(),
+                content: "# Terminal\n\nthe finished world".into(),
+                base_rev: String::new(),
+                base_sha256: String::new(),
+            }),
+        };
+        let task = test_task("draft a terminal design doc");
+        let result = pipeline
+            .execute_declared_scope(&task, serde_json::json!({}), &plan, &generator, &evaluator)
+            .await;
+        assert_eq!(
+            result.terminal_reason.as_deref(),
+            Some("awaiting_design_doc_projection")
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "the draft went through the writeback handler exactly once"
+        );
     }
 
     /// 生成在评估之前就记下来了。

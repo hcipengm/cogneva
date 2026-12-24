@@ -11,6 +11,7 @@
 pub mod actors;
 pub mod collaboration_executor;
 pub mod config;
+pub(crate) mod design_doc_draft;
 pub mod hierarchy;
 pub mod ipc;
 pub mod observable;

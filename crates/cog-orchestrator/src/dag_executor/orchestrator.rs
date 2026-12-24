@@ -1916,6 +1916,38 @@ impl DagExecutor {
         if task.status == TaskStatus::Cancelled {
             return Ok((false, Vec::new(), false));
         }
+        // A task held for design-document projection is waiting, not failing:
+        // return it to Pending without touching its retry budget or history.
+        // The projection release clears the wait reason and makes it dispatchable.
+        if crate::ready_queue::is_waiting_for_design_doc_projection(&task) {
+            let now = chrono::Utc::now();
+            let mut next = task.clone();
+            next.status = TaskStatus::Pending;
+            next.error = None;
+            next.error_cause = None;
+            next.failure_payer = None;
+            next.retry_not_before = None;
+            next.clear_run();
+            next.updated_at = now;
+            be.dag_transition_task(
+                &self.workspace_id,
+                task_id,
+                &[
+                    TaskStatus::Pending,
+                    TaskStatus::Scheduled,
+                    TaskStatus::Running,
+                ],
+                &next,
+            )
+            .await?;
+            self.emit_event(cog_core::TaskEvent::TaskRetried {
+                task_id: task_id.into(),
+                retry_count: next.retry_count,
+                timestamp: now,
+            })
+            .await;
+            return Ok((true, Vec::new(), false));
+        }
 
         if let Some(ref reg) = self.circuit_registry {
             reg.record_failure(&task.task_type)?;
@@ -3580,6 +3612,34 @@ impl DagExecutor {
             .is_some_and(|t| t.status == TaskStatus::Cancelled)
         {
             return Ok((false, Vec::new(), false));
+        }
+        if inner
+            .tasks
+            .get(task_id)
+            .is_some_and(crate::ready_queue::is_waiting_for_design_doc_projection)
+        {
+            let now = chrono::Utc::now();
+            let next = {
+                let task = inner.tasks.get_mut(task_id).expect("task exists");
+                task.status = TaskStatus::Pending;
+                task.error = None;
+                task.error_cause = None;
+                task.failure_payer = None;
+                task.retry_not_before = None;
+                task.clear_run();
+                task.updated_at = now;
+                task.clone()
+            };
+            drop(inner);
+            self.emit_event(cog_core::TaskEvent::TaskRetried {
+                task_id: task_id.into(),
+                retry_count: next.retry_count,
+                timestamp: now,
+            })
+            .await;
+            self.persist_task_fine_grained(&next).await;
+            self.force_checkpoint().await;
+            return Ok((true, Vec::new(), false));
         }
 
         let (task_type, retry_count) = {
@@ -10027,6 +10087,56 @@ mod tests {
             "行上存的预算不是这次判决用的那个数"
         );
         assert_eq!(view.retry_count, 1);
+    }
+
+    #[tokio::test]
+    async fn a_task_waiting_for_design_doc_projection_requeues_without_a_failure_charge() {
+        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
+        let dag = DagExecutor::new("ws-doc-wait".into()).with_state_backend(backend);
+        let mut task = Task::new(
+            "t-doc-wait",
+            TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({
+                "goal": "change the tree",
+                "wait_reason": "awaiting_design_doc_projection",
+                "wait_proposal": {"doc_path": "specs/x.md", "proposed_sha256": "abc"},
+            }),
+        );
+        task.terminal = "the tree holds".into();
+        let task_id = task.id.clone();
+        dag.add_task(task).await.unwrap();
+        dag.schedule_task(&task_id).await.unwrap();
+        dag.start_task(&task_id).await.unwrap();
+        let (retried, _, _) = dag
+            .fail_task_after_paid(
+                &task_id,
+                "awaiting_design_doc_projection".into(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(retried);
+        let view = dag.get_task(&task_id).await.unwrap();
+        assert_eq!(view.status, TaskStatus::Pending);
+        assert_eq!(view.retry_count, 0, "waiting does not spend retry budget");
+        assert_eq!(view.error, None, "waiting is not a failed attempt");
+        assert_eq!(
+            view.input["wait_reason"], "awaiting_design_doc_projection",
+            "the wait identity stays on the row until projection releases it"
+        );
+        let history = dag
+            .state_backend
+            .as_ref()
+            .unwrap()
+            .dag_get_retry_history("ws-doc-wait", &task_id)
+            .await
+            .unwrap_or_default();
+        assert!(
+            history.is_empty(),
+            "a waiting requeue must not append a failure attempt: {history:?}"
+        );
     }
 
     /// 重试的判据是「这一轮有没有拿到新东西」，不是「试了几次」。
