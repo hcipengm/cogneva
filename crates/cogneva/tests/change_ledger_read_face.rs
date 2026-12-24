@@ -670,29 +670,105 @@ async fn bearer(state: &Arc<GatewayState>) -> String {
         .access_token
 }
 
+fn status_of(error: &cog_gateway::error::ApiError) -> StatusCode {
+    match error.error.as_str() {
+        "ServiceUnavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        "NotFound" => StatusCode::NOT_FOUND,
+        "BadRequest" => StatusCode::BAD_REQUEST,
+        "Forbidden" => StatusCode::FORBIDDEN,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn query_map(query: &str) -> std::collections::HashMap<&str, &str> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .collect()
+}
+
+/// 治理读面的同源读法直调（契约测试不再走旧 REST 读路由）。
 async fn get(
     state: Arc<GatewayState>,
     path: &str,
     token: Option<&str>,
 ) -> (StatusCode, serde_json::Value) {
-    let mut request = Request::builder().method("GET").uri(path);
-    if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
+    if token.is_none() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"error": "unauthorized"}),
+        );
     }
-    let response = create_router(state)
-        .oneshot(
-            request
-                .body(Body::empty())
-                .expect("the request is well formed"),
-        )
-        .await
-        .expect("the router answers a request");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("the body is readable");
-    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
-    (status, json)
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let params = query_map(query);
+    match route {
+        "/api/v1/governance/changes" => match cog_gateway::governance::read_changes(&state).await {
+            Ok(body) => (
+                StatusCode::OK,
+                serde_json::to_value(body).expect("changes serialize"),
+            ),
+            Err(error) => (
+                status_of(&error),
+                serde_json::to_value(error).unwrap_or_default(),
+            ),
+        },
+        "/api/v1/governance/changes/funnel" => {
+            let days = match params.get("days") {
+                Some(raw) => match raw.parse::<u32>() {
+                    Ok(days) => days,
+                    Err(_) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            serde_json::json!({"error": "BadRequest"}),
+                        )
+                    }
+                },
+                None => 14,
+            };
+            match cog_gateway::governance::read_funnel(&state, days).await {
+                Ok(body) => (
+                    StatusCode::OK,
+                    serde_json::to_value(body).expect("funnel serialize"),
+                ),
+                Err(error) => (
+                    status_of(&error),
+                    serde_json::to_value(error).unwrap_or_default(),
+                ),
+            }
+        }
+        "/api/v1/governance/changes/events" => {
+            let (Some(kind), Some(scope), Some(literal)) = (
+                params.get("kind"),
+                params.get("scope"),
+                params.get("literal"),
+            ) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({"error": "BadRequest"}),
+                );
+            };
+            let query = cog_gateway::governance::ChangeTimelineQuery {
+                kind: (*kind).to_string(),
+                scope: (*scope).to_string(),
+                literal: (*literal).to_string(),
+                limit: params.get("limit").and_then(|raw| raw.parse().ok()),
+            };
+            match cog_gateway::governance::read_change_timeline(&state, &query).await {
+                Ok(body) => (
+                    StatusCode::OK,
+                    serde_json::to_value(body).expect("timeline serialize"),
+                ),
+                Err(error) => (
+                    status_of(&error),
+                    serde_json::to_value(error).unwrap_or_default(),
+                ),
+            }
+        }
+        other => (
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"error": "NotFound", "route": other}),
+        ),
+    }
 }
 
 /// The route answers the same rows to the deployment's own operator.

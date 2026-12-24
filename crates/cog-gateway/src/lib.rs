@@ -1127,41 +1127,12 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/ide/git/commit",
             axum::routing::post(scm::commit_handler),
         )
-        .route("/api/v1/governance/faces", get(governance::faces_handler))
-        .route("/api/v1/governance/drift", get(governance::drift_handler))
-        .route(
-            "/api/v1/governance/progress",
-            get(progress::progress_handler),
-        )
         // 对话里 `/` 打头那一句能点哪些名字。与上面的能力面同一种读法：这份名单
         // 是「这个部署里真有的」技能表读出来的，不是一个写死的列表。
         .route("/api/v1/chat/commands", get(commands::catalogue_handler))
         // 这一段对话的配额余量：与代理路径执法时读的是同一份判定。没配过上限
         // 的格子读成「未配置」，读得到的格子给出剩余与日界。
         .route("/api/v1/chat/quota", get(chat::quota_handler))
-        // 宿主构建槽的读数。它与产出面同一条读法：交付停下来时，第一件要问的事是
-        // 「构建有没有在跑」，而这件事只在槽位上答得出来。
-        // 链路的另外两格：一次改动从哪条分支出发（编辑），以及主线走到了哪个字节
-        // （推送）。这两句只有共享裸仓库答得出来，而它已经挂在这个进程里了。
-        .route(
-            "/api/v1/governance/principles",
-            get(governance::principles_handler),
-        )
-        .route(
-            "/api/v1/governance/changes",
-            get(governance::changes_handler),
-        )
-        // 尝试到落地这一条梯子：账本里「有多少条」是累计的，答不了「今天试了
-        // 多少、落了多少」。累计计数里没落地的那些条不留痕迹，所以那一天的
-        // 产出只能从事件流里逐日读回来。
-        .route(
-            "/api/v1/governance/changes/funnel",
-            get(governance::changes_funnel_handler),
-        )
-        .route(
-            "/api/v1/governance/changes/events",
-            get(governance::change_timeline_handler),
-        )
         .route("/api/v1/tasks/{id}", get(tasks::get_task_handler))
         // 场地这一维读的是同一批任务行，只是按「在哪儿做」分组：谁在做、在
         // 哪儿做、怎么算做完，三个问题各自回答自己那一格。

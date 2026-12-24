@@ -13,10 +13,7 @@
 //! stopped loop means is answered separately, by the loop's own liveness
 //! metric, so the two questions do not get one answer.
 
-use axum::{
-    extract::{Query, State},
-    Json,
-};
+use axum::{extract::State, Json};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -61,12 +58,6 @@ pub async fn read_faces(state: &GatewayState) -> Result<FacesResponse, ApiError>
     })
 }
 
-pub async fn faces_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<FacesResponse>, ApiError> {
-    Ok(Json(read_faces(&state).await?))
-}
-
 /// 面的漂移同源派生投影读法。
 pub async fn read_drift(state: &GatewayState) -> Result<DriftResponse, ApiError> {
     let store = store(state)?;
@@ -76,12 +67,6 @@ pub async fn read_drift(state: &GatewayState) -> Result<DriftResponse, ApiError>
         generated_at: now,
         readings,
     })
-}
-
-pub async fn drift_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<DriftResponse>, ApiError> {
-    Ok(Json(read_drift(&state).await?))
 }
 
 /// One row of an import.
@@ -252,12 +237,6 @@ pub async fn read_principles(state: &GatewayState) -> Result<PrinciplesResponse,
         refusals_total,
         refused,
     })
-}
-
-pub async fn principles_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<PrinciplesResponse>, ApiError> {
-    Ok(Json(read_principles(&state).await?))
 }
 
 /// What `GET /api/v1/governance/changes` returns.
@@ -577,12 +556,6 @@ pub async fn read_changes(state: &GatewayState) -> Result<ChangesResponse, ApiEr
     })
 }
 
-pub async fn changes_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<ChangesResponse>, ApiError> {
-    Ok(Json(read_changes(&state).await?))
-}
-
 /// What `GET /api/v1/governance/changes/funnel` takes.
 #[derive(Debug, Deserialize)]
 pub struct ChangeFunnelQuery {
@@ -867,13 +840,6 @@ pub async fn read_funnel(
     Ok(ChangeFunnelResponse { days, summary })
 }
 
-pub async fn changes_funnel_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(q): Query<ChangeFunnelQuery>,
-) -> Result<Json<ChangeFunnelResponse>, ApiError> {
-    Ok(Json(read_funnel(&state, q.days).await?))
-}
-
 /// What `GET /api/v1/governance/changes/events` takes.
 ///
 /// The identity arrives in its three parts, never as the rendered key: the key
@@ -1026,13 +992,6 @@ pub async fn read_change_timeline(
         events,
         cost,
     })
-}
-
-pub async fn change_timeline_handler(
-    State(state): State<Arc<GatewayState>>,
-    Query(query): Query<ChangeTimelineQuery>,
-) -> Result<Json<ChangeTimelineResponse>, ApiError> {
-    Ok(Json(read_change_timeline(&state, &query).await?))
 }
 
 #[cfg(test)]

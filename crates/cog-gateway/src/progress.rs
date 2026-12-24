@@ -17,11 +17,9 @@
 //! 三本账缺一本时那一段是 `null` 而不是一串零：零会被读成「没有欠账」，与
 //! 「这一本没接上」差着一次完全不同的处置。
 
-use axum::{extract::State, Json};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use crate::{error::ApiError, GatewayState};
 
@@ -433,12 +431,6 @@ async fn progress_from(
 ) -> Result<Progress, ApiError> {
     let tasks = merged_from(orchestrator, governance).await?;
     Ok(collect(tasks, sources).await?)
-}
-
-pub async fn progress_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<Progress>, ApiError> {
-    Ok(Json(read_progress(&state).await?))
 }
 
 #[cfg(test)]
