@@ -243,12 +243,6 @@ RUN npm run build
 FROM ubuntu:24.04
 
 ARG APT_MIRROR_HOST
-ARG VERSION
-ARG GIT_REVISION
-
-LABEL org.opencontainers.image.title="cogneva" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.revision="${GIT_REVISION}"
 
 # 受限网络：ubuntu 源替换为镜像主机；buildah 在 universe 源，官方基础镜像
 # 可能只启用 main/restricted，显式补齐组件列表
@@ -383,6 +377,14 @@ COPY skills /opt/cogneva/skills
 # Set ownership
 RUN chown -R cogneva:cogneva /opt/cogneva /var/lib/cogneva-data /etc/cogneva && \
     chmod +x /opt/cogneva/cogneva
+
+# Revision/version metadata changes every rollout; declare it below the
+# install and copy layers so those stay cached across revisions.
+ARG VERSION
+ARG GIT_REVISION
+LABEL org.opencontainers.image.title="cogneva" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${GIT_REVISION}"
 
 # Default environment variables (overridden by K8s ConfigMap/Secret)
 ENV SF_APP_NAME=cogneva \
