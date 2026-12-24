@@ -19,10 +19,6 @@ const POLICY_RESTORE_CADENCE: std::time::Duration = std::time::Duration::from_se
 // cap: fixed — 恢复重试拍数上限；退避到此仍读不到就报没恢复，不无限等
 // keep: 删掉后恢复重试无限等，插件永远停在没恢复；由「退避到此仍读不到就报没恢复」兜住
 const POLICY_RESTORE_ATTEMPTS: u32 = 10;
-/// 事实尾巴断了之后重连的等待：连接断开或建连失败时等一拍再试，紧循环会
-/// 把一次数据库抖动放大成打库。
-// cap: fixed — 重连间隔：断开后等一拍再连；不是容量旋钮，只为不打紧循环
-const FACT_TAIL_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Gateway plugin that self-assembles [`crate::GatewayState`] and drives the HTTP server lifecycle.
 pub struct GatewayPlugin {
@@ -423,6 +419,10 @@ impl cog_core::SystemPlugin for GatewayPlugin {
         // 正本上的新事实（不论哪个进程写的）经数据库通知进本进程，再扇给已订阅的连接。
         if let Some(stream) = state.fact_stream.clone() {
             let tail_state = state.clone();
+            // 重连节拍跟这次生效的心跳读数走：不另立一个写死的等待。
+            let tail_retry = std::time::Duration::from_secs(
+                ctx.config().gateway.effective_websocket_heartbeat_secs(),
+            );
             tokio::spawn(async move {
                 loop {
                     match stream.tail().await {
@@ -441,7 +441,7 @@ impl cog_core::SystemPlugin for GatewayPlugin {
                             warn!(error = %e, "fact tail could not open; retrying");
                         }
                     }
-                    tokio::time::sleep(FACT_TAIL_RETRY).await;
+                    tokio::time::sleep(tail_retry).await;
                 }
             });
         }
