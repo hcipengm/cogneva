@@ -37,13 +37,7 @@ ARG RUSTUP_UPDATE_ROOT
 ARG RUSTUP_INIT_URL
 ARG CARGO_REGISTRY_SPARSE
 ARG APT_MIRROR_HOST
-ARG CARGO_BUILD_JOBS
-ARG GIT_REVISION
-ARG VERSION_ID
-ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
-    COGNEVA_GIT_REVISION=${GIT_REVISION} \
-    COGNEVA_VERSION_ID=${VERSION_ID} \
-    RUSTUP_HOME=/usr/local/rustup \
+ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH
 
@@ -139,6 +133,11 @@ RUN for crate in cog-core cog-storage cog-llm cog-agent cog-collaboration cog-or
     echo 'fn main() {}' > crates/cog-storage/src/migrate/main.rs && \
     echo 'fn main() {}' > crates/cog-collaboration/benches/pge_cycle.rs
 
+# The build width belongs to the dependency/compile layers only; keeping it out
+# of the early ENV means apt/rustup layers stay cached when the selected node's
+# measured budget changes.
+ARG CARGO_BUILD_JOBS
+ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 # Build and cache all third-party dependencies (strict: 失败必须暴露，不允许静默退化为无缓存)。
 # fetch 单独加 shell 重试：镜像偶发单 crate 失败时，重试在同一层内进行、
 # 已下载的 registry 缓存不会丢（层失败被 buildah 整体丢弃的教训）。
@@ -161,6 +160,12 @@ COPY deploy/scripts/init-secrets.sh ./deploy/scripts/init-secrets.sh
 # Touch source files to invalidate cached object files only
 RUN touch crates/*/src/lib.rs crates/*/src/main.rs 2>/dev/null || true
 
+# Revision and version id change every rollout; inject them only here so the
+# dependency warm-up layer stays reusable across revisions.
+ARG GIT_REVISION
+ARG VERSION_ID
+ENV COGNEVA_GIT_REVISION=${GIT_REVISION} \
+    COGNEVA_VERSION_ID=${VERSION_ID}
 # Build the release binary
 RUN cargo build --release --locked --bin cogneva
 
