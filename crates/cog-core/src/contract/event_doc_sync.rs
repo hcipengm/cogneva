@@ -183,6 +183,35 @@ pub fn oldest_writeback_wait_seconds(
         .max()
 }
 
+/// Prometheus readings for the design-document writeback wait lifecycle.
+///
+/// Pending count is a measured zero when nothing waits; oldest wait and
+/// heartbeat age are emitted only when they could be measured, so an absent
+/// series means "could not measure", never a fabricated zero.
+pub fn writeback_wait_readings(
+    pending: &[DocWritebackView],
+    now: chrono::DateTime<chrono::Utc>,
+    heartbeat_age_seconds: Option<i64>,
+) -> Vec<crate::observability::RawMetric> {
+    let mut readings = vec![crate::observability::RawMetric::new(
+        "cogneva_design_doc_pending_writebacks",
+        pending.len() as f64,
+    )];
+    if let Some(seconds) = oldest_writeback_wait_seconds(pending, now) {
+        readings.push(crate::observability::RawMetric::new(
+            "cogneva_design_doc_oldest_writeback_wait_seconds",
+            seconds as f64,
+        ));
+    }
+    if let Some(age) = heartbeat_age_seconds {
+        readings.push(crate::observability::RawMetric::new(
+            "cogneva_design_doc_writeback_heartbeat_age_seconds",
+            age as f64,
+        ));
+    }
+    readings
+}
+
 /// Result of re-folding the doc-sync state from the event stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocSyncRebuildReport {
@@ -271,6 +300,45 @@ mod wait_reading_tests {
             at: at.into(),
             task_id: Some("t1".into()),
         }
+    }
+
+    #[test]
+    fn writeback_readings_separate_measured_zero_from_unread() {
+        let pending = vec![view("2026-12-24T00:00:00Z")];
+        let now = "2026-12-24T00:10:00Z".parse().unwrap();
+        let measured = writeback_wait_readings(&pending, now, Some(5));
+        let value = |name: &str| {
+            measured
+                .iter()
+                .find(|metric| metric.name == name)
+                .map(|metric| metric.value)
+        };
+        assert_eq!(value("cogneva_design_doc_pending_writebacks"), Some(1.0));
+        assert_eq!(
+            value("cogneva_design_doc_oldest_writeback_wait_seconds"),
+            Some(600.0)
+        );
+        assert_eq!(
+            value("cogneva_design_doc_writeback_heartbeat_age_seconds"),
+            Some(5.0)
+        );
+
+        let empty = writeback_wait_readings(&[], now, None);
+        let value = |name: &str| {
+            empty
+                .iter()
+                .find(|metric| metric.name == name)
+                .map(|metric| metric.value)
+        };
+        assert_eq!(value("cogneva_design_doc_pending_writebacks"), Some(0.0));
+        assert_eq!(
+            value("cogneva_design_doc_oldest_writeback_wait_seconds"),
+            None
+        );
+        assert_eq!(
+            value("cogneva_design_doc_writeback_heartbeat_age_seconds"),
+            None
+        );
     }
 
     #[test]
