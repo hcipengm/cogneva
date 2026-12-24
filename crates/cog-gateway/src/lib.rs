@@ -923,10 +923,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/eval/run", post(eval_run_handler))
         .route("/api/v1/eval/compare", post(eval_compare_handler))
         .route(
-            "/api/v1/evolution/changes",
-            get(evolution::list_changes_handler),
-        )
-        .route(
             "/api/v1/evolution/changes/{id}/apply",
             post(evolution::apply_change_handler),
         )
@@ -942,23 +938,13 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/evolution/policies/evaluate",
             post(evolution::evaluate_policy_handler),
         )
-        .route("/api/v1/evolution/metrics", get(evolution::metrics_handler))
         .route(
             "/api/v1/evolution/rollback",
             post(evolution::rollback_handler),
         )
-        .route("/api/v1/evolution/events", get(evolution::events_handler))
         .route(
             "/api/v1/evolution/promotion/switch",
-            get(evolution::promotion_switch_handler).put(evolution::set_promotion_switch_handler),
-        )
-        .route(
-            "/api/v1/evolution/promotions",
-            get(evolution::promotions_handler),
-        )
-        .route(
-            "/api/v1/evolution/promotion/trend",
-            get(evolution::promotion_trend_handler),
+            axum::routing::put(evolution::set_promotion_switch_handler),
         )
         .route("/api/v1/admin/keys", post(keys_api::issue_key_handler))
         .route(

@@ -116,14 +116,14 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "list_reports(",
     },
     ReadSurface {
-        function: "list_changes_handler",
-        path: "crates/cog-gateway/src/evolution.rs",
-        delegates: "read_evolution_changes(",
-    },
-    ReadSurface {
         function: "read_build_runs",
         path: "crates/cog-gateway/src/evolution.rs",
         delegates: "state.evolution_admin.as_ref(",
+    },
+    ReadSurface {
+        function: "read_evolution_events",
+        path: "crates/cog-gateway/src/evolution.rs",
+        delegates: "list_events(",
     },
     ReadSurface {
         function: "read_evolution_changes",

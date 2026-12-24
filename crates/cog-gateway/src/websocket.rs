@@ -1063,6 +1063,7 @@ async fn subscribe_facts(
                     let funnel = crate::governance::read_funnel(&state, 14).await?;
                     let queue = crate::evolution::read_evolution_changes(&state).await?;
                     let metrics = crate::evolution::read_evolution_metrics(&state).await;
+                    let events = crate::evolution::read_evolution_events(&state, 50).await?;
                     let promo_switch = crate::evolution::read_promotion_switch(&state).await?;
                     let promotions = crate::evolution::read_promotions(&state, 100).await?;
                     let trend = crate::evolution::read_promotion_trend(&state).await?;
@@ -1071,6 +1072,7 @@ async fn subscribe_facts(
                         "funnel": funnel,
                         "queue": queue,
                         "metrics": metrics,
+                        "events": events,
                         "promo_switch": promo_switch,
                         "promotions": promotions,
                         "trend": trend,

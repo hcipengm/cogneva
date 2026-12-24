@@ -43,13 +43,6 @@ pub async fn read_evolution_changes(
     Ok(json!({ "changes": changes, "queue": queue }))
 }
 
-pub async fn list_changes_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
-    match read_evolution_changes(&state).await {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
 /// Apply a single change and run the workspace test suite.
 pub async fn apply_change_handler(
     State(state): State<Arc<crate::GatewayState>>,
@@ -215,10 +208,6 @@ pub async fn read_evolution_metrics(state: &Arc<crate::GatewayState>) -> Evoluti
     snapshot
 }
 
-pub async fn metrics_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
-    (StatusCode::OK, Json(read_evolution_metrics(&state).await)).into_response()
-}
-
 /// SSE stream of change-row changes for the takeover console.
 ///
 /// `EventSource` cannot set headers, so the JWT is accepted via the `token`
@@ -336,27 +325,21 @@ pub struct EventsQuery {
     pub limit: Option<usize>,
 }
 
-/// List recent evolution events (newest first).
-pub async fn events_handler(
-    State(state): State<Arc<crate::GatewayState>>,
-    axum::extract::Query(query): axum::extract::Query<EventsQuery>,
-) -> Response {
-    let limit = query.limit.unwrap_or(50);
-    match state.evolution_admin {
-        Some(ref admin) => match admin.list_events(limit).await {
-            Ok(events) => (StatusCode::OK, Json(json!({ "events": events }))).into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "events_failed", "message": e.to_string()})),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "evolution_admin_not_configured"})),
-        )
-            .into_response(),
-    }
+/// 演化事件读法（同源派生投影与转接台共用）。
+pub async fn read_evolution_events(
+    state: &Arc<crate::GatewayState>,
+    limit: usize,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let Some(admin) = state.evolution_admin.as_ref() else {
+        return Err(crate::error::ApiError::service_unavailable(
+            "evolution_admin_not_configured",
+        ));
+    };
+    let events = admin
+        .list_events(limit)
+        .await
+        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
+    Ok(json!({ "events": events }))
 }
 
 /// 自动晋级运行时开关快照（一键暂停状态）。
@@ -374,13 +357,6 @@ pub async fn read_promotion_switch(
         .await
         .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
     Ok(serde_json::to_value(info).unwrap_or(serde_json::Value::Null))
-}
-
-pub async fn promotion_switch_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
-    match read_promotion_switch(&state).await {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(e) => e.into_response(),
-    }
 }
 
 /// 一键暂停/恢复请求体。
@@ -431,17 +407,6 @@ pub async fn read_promotions(
     Ok(json!({ "promotions": promotions }))
 }
 
-pub async fn promotions_handler(
-    State(state): State<Arc<crate::GatewayState>>,
-    axum::extract::Query(query): axum::extract::Query<EventsQuery>,
-) -> Response {
-    let limit = query.limit.unwrap_or(100);
-    match read_promotions(&state, limit).await {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
 /// 最新晋级周报（eval 长期趋势），含趋势向下告警。
 /// 晋级周报读法（同源派生投影与 REST 共用）。
 pub async fn read_promotion_trend(
@@ -457,11 +422,4 @@ pub async fn read_promotion_trend(
         .await
         .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
     Ok(serde_json::to_value(report).unwrap_or(serde_json::Value::Null))
-}
-
-pub async fn promotion_trend_handler(State(state): State<Arc<crate::GatewayState>>) -> Response {
-    match read_promotion_trend(&state).await {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(e) => e.into_response(),
-    }
 }
