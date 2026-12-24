@@ -69,6 +69,9 @@ pub enum IdentityProblem {
     RetirementWithoutJoin {
         agent_id: String,
     },
+    RenameWithoutJoin {
+        agent_id: String,
+    },
     RenameFromANameThisPersonNeverHad {
         agent_id: String,
         previous_name: String,
@@ -283,6 +286,10 @@ pub fn fold_identity_history(
                 if let Some(row) = history.current.get_mut(agent_id) {
                     row.name = Some(next_name.clone());
                     row.last_seen = *at;
+                } else {
+                    history.problems.push(IdentityProblem::RenameWithoutJoin {
+                        agent_id: agent_id.clone(),
+                    });
                 }
             }
             EmployeeIdentityEvent::Retired { at, agent_id } => {

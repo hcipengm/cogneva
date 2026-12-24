@@ -133,7 +133,9 @@ for line in rows.splitlines():
             agent_names[agent_id].add(nxt)
             names.add(previous)
             names.add(nxt)
-            if agent_id in current:
+            if agent_id not in current:
+                problems.append(f"rename of #{ref(agent_id)} before any join")
+            else:
                 current[agent_id]["name"] = nxt
         else:
             not_judged("an employee step this build cannot judge")

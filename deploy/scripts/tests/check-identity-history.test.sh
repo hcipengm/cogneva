@@ -84,6 +84,15 @@ rc=$(FAKE_ROWS="${work}/foreign-rename.tsv" run env)
 [ "${rc}" -eq 1 ] || fail "a rename from a foreign name should be red, rc=${rc}: $(cat "${work}/err")"
 grep -q 'never had' "${work}/err" || fail "foreign-rename reason absent: $(cat "${work}/err")"
 
+# 5b) 更名之前没有加入：红（同一个人不能在出现之前就改名）。
+{
+    row e-1 2026-12-11T00:00:00Z employee renamed employee:8 \
+        '{"previous_name":"pod-a","next_name":"pod-b"}'
+} >"${work}/rename-before-join.tsv"
+rc=$(FAKE_ROWS="${work}/rename-before-join.tsv" run env)
+[ "${rc}" -eq 1 ] || fail "a rename before any join should be red, rc=${rc}: $(cat "${work}/err")"
+grep -q 'rename of #' "${work}/err" || fail "rename-before-join reason absent: $(cat "${work}/err")"
+
 # 6) 库读失败：exit 2，不是绿、也不是红。
 rc=$(FAKE_RC=1 FAKE_ROWS="${renamed}" run env)
 [ "${rc}" -eq 2 ] || fail "a failed psql should be exit 2, rc=${rc}: $(cat "${work}/err")"
