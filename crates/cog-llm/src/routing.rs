@@ -366,6 +366,12 @@ impl RoutingProvider {
 
 #[async_trait]
 impl LLMProvider for RoutingProvider {
+    fn prompt_manifest_for(&self, messages: &[Message], options: &ChatOptions) -> Option<String> {
+        self.backends
+            .first()?
+            .prompt_manifest_for(messages, options)
+    }
+
     async fn chat_stream(
         &self,
         messages: &[Message],
