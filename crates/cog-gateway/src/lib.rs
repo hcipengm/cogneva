@@ -2532,6 +2532,31 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
         ));
     }
 
+    // 等待文档投影的生命周期读数：待处理提案数、最老等待时长与回写器心跳年龄。
+    // 读不到提案表或心跳时不出对应序列——缺席是「量不到」，不是零。
+    if let Some(reader) = state.design_doc_status.as_ref() {
+        match reader.pending_writebacks().await {
+            Ok(pending) => {
+                let now = chrono::Utc::now();
+                let readings = cog_core::contract::event_doc_sync::writeback_wait_readings(
+                    &pending,
+                    now,
+                    cog_core::contract::event_doc_sync::design_doc_writeback_heartbeat_age_seconds(
+                        now,
+                    ),
+                );
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(&prometheus_render::render_raw_metrics(&readings));
+            }
+            Err(e) => tracing::warn!(
+                error = %e,
+                "pending design-document writebacks unavailable this scrape"
+            ),
+        }
+    }
+
     // Self-observation: registry 按静态 TypeId 登记服务，某个 observable 若
     // 以具体类型注册就对这里不可见，指标静默消失。暴露注册数量让告警面
     // 能发现"指标缺席"本身，而不是等人工察觉。
