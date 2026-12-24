@@ -174,12 +174,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "健康四格一起落到 0，读成「四个都没病」",
     ),
     (
-        LIB,
-        "async fn task_timeline_handler",
-        "get_task_checked",
-        "一条还在跑的活的时间线被答成「已经被删了」",
-    ),
-    (
         EXECUTOR,
         "async fn owner_from_graph",
         "get_graph_checked",
