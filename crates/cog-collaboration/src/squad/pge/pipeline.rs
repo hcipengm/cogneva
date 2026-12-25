@@ -516,6 +516,19 @@ impl PgePipeline {
                 &sub_task.input,
             ));
         }
+        let change_artifact_present = generation
+            .artifacts
+            .iter()
+            .any(|artifact| artifact.is_change() && !artifact.content.trim().is_empty());
+        if surfaces.is_empty() && change_artifact_present {
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: "unmeasured: a change needs an observable_surfaces declaration".into(),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
+        }
         if let Some(reason) = registry.unmeasured_reason(&surfaces) {
             return EvaluationResult {
                 verdict: Verdict::Fail,
