@@ -866,24 +866,11 @@ impl ActionPlanOrchestrator {
         }
         task.is_executable
             && task.states_how_it_ends()
-            && (task
+            && task
                 .input
                 .get(cog_core::INPUT_TASK_KIND)
                 .and_then(|v| v.as_str())
                 .is_some_and(|kind| !kind.trim().is_empty())
-                // 平台自己的员工活（`PLATFORM_AGENT_TASK`）把「这是什么活」
-                // 写在任务类型上，而不是再抄一个 `task_kind` 进输入：两类说法
-                // 并存时，只认输入那一格会把员工活全部送去再分解一遍。
-                || Self::is_platform_agent_row(task))
-    }
-
-    /// 这条行是不是平台自己的员工活（类型就是它的 kind）。
-    fn is_platform_agent_row(task: &Task) -> bool {
-        matches!(
-            &task.task_type,
-            TaskType::Custom(kind)
-                if kind == cog_core::contract::work_item::PLATFORM_AGENT_TASK
-        )
     }
 
     /// 一条行自己带着待办三格时，它的终态就是它的验收标准。
@@ -5107,9 +5094,10 @@ mod tests {
 
         let mut row = Task::new(
             "goal-cell/t1",
-            TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
+            TaskType::Custom("work".into()),
             serde_json::json!({
                 "query": "把三处收进一处",
+                "task_kind": "work",
                 "definition": "这一类：把三处收进一处；做完＝只剩一处。",
             }),
         );
@@ -5156,7 +5144,7 @@ mod tests {
 
         let bare = Task::new(
             "goal-bare/t1",
-            TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
+            TaskType::Custom("work".into()),
             serde_json::json!({ "query": "把三处收进一处" }),
         );
 

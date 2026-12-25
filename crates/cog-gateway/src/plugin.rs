@@ -363,6 +363,7 @@ impl cog_core::SystemPlugin for GatewayPlugin {
         .map_err(|e| cog_core::SFError::Config(format!("gateway state build failed: {}", e)))?;
 
         ctx.publish(gateway_state.clone());
+        crate::work_items::install_late(ctx.clone());
         info!("GatewayState published");
 
         let task_runner = Arc::new(crate::executor::GatewayTaskRunner::new(

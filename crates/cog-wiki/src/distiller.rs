@@ -15,7 +15,8 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use cog_core::{DistilledPage, SFError, SFResult, Task, WikiBackend, WikiDistiller};
+use cog_core::contract::work_item::{WorkItem, WorkItemHandoff};
+use cog_core::{DistilledPage, SFError, SFResult, WikiBackend, WikiDistiller};
 
 /// 来源整份交给员工。
 ///
@@ -27,79 +28,6 @@ use cog_core::{DistilledPage, SFError, SFResult, Task, WikiBackend, WikiDistille
 // 步间隔管（那是树里已有的读数），等的人一直等到它到终态，或者看见它被回收。
 // 曾经这里有 180（声明）与 170（等待）两个数，理由都是「比另一个短」，谁也没有
 // 量过任何一次蒸馏要多久。
-/// 把一件活交给名册、把答复拿回来的那一格。
-///
-/// 单独成一个 trait 是为了让这个模块能在没有编排器、没有名册的测试里跑：接到
-/// 活的那一侧只认「一件活进、一份答复出」，不认它背后是谁。
-#[async_trait]
-pub trait WorkItemHandoff: Send + Sync {
-    async fn answer(&self, task: Task) -> SFResult<serde_json::Value>;
-}
-
-/// 经编排器把活交给名册上的任意一位员工。
-///
-/// 编排器在装配完成之后才解析：wiki 插件与编排器插件之间没有排序边，`init` 期间
-/// 读它拿到的只是「另一个插件恰好先跑完」。缺席是合法状态（这个进程没有任务图），
-/// 那时这一条路报错，而不是静默写出一份没有读过的页面。
-pub struct OrchestratorHandoff {
-    orchestrator: cog_core::LateService<dyn cog_core::OrchestratorControl>,
-    events: cog_core::LateService<dyn cog_core::EventStore>,
-}
-
-impl OrchestratorHandoff {
-    pub fn new(ctx: cog_core::PluginContext) -> Self {
-        Self {
-            orchestrator: cog_core::LateService::new(ctx.clone()),
-            events: cog_core::LateService::new(ctx),
-        }
-    }
-}
-
-#[async_trait]
-impl WorkItemHandoff for OrchestratorHandoff {
-    async fn answer(&self, mut task: Task) -> SFResult<serde_json::Value> {
-        let Some(orchestrator) = self.orchestrator.get() else {
-            return Err(SFError::Agent(
-                "wiki distillation has no task graph in this process, so no employee could take \
-                 the source"
-                    .into(),
-            ));
-        };
-        let source = task.input["task"]["source_path"]
-            .as_str()
-            .unwrap_or("(unnamed source)")
-            .to_string();
-        let goal = format!("Read the wiki source {source} and write one page from it");
-        let task_id = task.id.clone();
-        let mut prepared = None;
-        if let Some(events) = self.events.get() {
-            let event_id = events.next_event_id();
-            let row = cog_core::IntentRow::new("wiki-distill", "wiki-distill", "", &goal, None);
-            if events
-                .append(cog_core::intent_received_event(&row, &event_id))
-                .await
-                .is_ok()
-            {
-                if let Some((triage_id, event)) = cog_core::prepare_triage(
-                    Some(&events),
-                    Some(&event_id),
-                    &task_id,
-                    "wiki-distill",
-                    "wiki distillation work item submitted as a task",
-                ) {
-                    task.input["intent_id"] = serde_json::json!(triage_id);
-                    prepared = Some(event);
-                }
-            }
-        }
-        let outcome =
-            cog_core::contract::work_item::run_work_item(orchestrator.as_ref(), &goal, task, None)
-                .await;
-        cog_core::commit_prepared_triage(self.events.get().as_ref(), prepared).await;
-        outcome
-    }
-}
-
 /// 员工按这件活交回来的形状。
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct DistilledAnswer {
@@ -159,33 +87,15 @@ impl WikiDistiller for WorkItemDistiller {
             fnv1a(source_path.as_bytes()),
             fnv1a(content.as_bytes())
         );
-        let mut task = Task::new(
-            task_id,
-            cog_core::TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
-            input,
-        );
-        task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
-            verified: true,
-            version: Some("1.0.0".into()),
-            note: Some("Wiki distillation; route to a standing employee".into()),
-            source: Some(cog_core::ActionPlannerSource::UserProvided),
-            confidence: None,
-            timestamp: Some(chrono::Utc::now()),
-        });
-        // 场地标签跟着活走，不跟着接活的人走：读「wiki 这一栏今天收了多少」
-        // 的人读的是这一列，而不是谁在这个场地上。
-        task.venue = Some("wiki".into());
-        // 蒸馏不声明工期：`Task::new` 的默认值是一个与这件活无关的量（300 秒，其他
-        // 族按它结尾），而这一族没有任何东西按那个数结束行。声明一个自己量不出来
-        // 的工期，读的人会把平台的上界当成一件 wiki 页面的真实耗时。
-        task.declared_duration_seconds = 0;
-        task.add_how_it_ends(
-            "The reply is one JSON object with a non-empty title and body, and the body is a \
-             page about this source rather than a copy of it",
-        );
+        let item = WorkItem::new(task_id, input)
+            .with_venue("wiki")
+            .with_acceptance(
+                "The reply is one JSON object with a non-empty title and body, and the body is a \
+                 page about this source rather than a copy of it",
+            );
 
-        let answer = self.handoff.answer(task).await?;
-        let value = answer_body(&answer)?;
+        let receipt = self.handoff.answer(item).await?;
+        let value = answer_body(&receipt.answer)?;
         let distilled: DistilledAnswer =
             serde_json::from_value(value).map_err(SFError::Serialization)?;
         if distilled.title.trim().is_empty() || distilled.body.trim().is_empty() {
@@ -303,14 +213,24 @@ mod tests {
     /// 记下收到的活，回一份固定的答复。
     struct ScriptedHandoff {
         answer: String,
-        tasks: Mutex<Vec<Task>>,
+        items: Mutex<Vec<WorkItem>>,
     }
 
     #[async_trait]
     impl WorkItemHandoff for ScriptedHandoff {
-        async fn answer(&self, task: Task) -> SFResult<serde_json::Value> {
-            self.tasks.lock().unwrap().push(task);
-            Ok(serde_json::json!({ "result": self.answer }))
+        async fn answer(
+            &self,
+            item: WorkItem,
+        ) -> SFResult<cog_core::contract::work_item::WorkItemReceipt> {
+            let id = item.id.clone();
+            self.items.lock().unwrap().push(item);
+            Ok(cog_core::contract::work_item::WorkItemReceipt {
+                id,
+                worker: "agent-test".into(),
+                answer: serde_json::json!({ "result": self.answer }),
+                elapsed_ms: 0,
+                events: Vec::new(),
+            })
         }
     }
 
@@ -363,7 +283,7 @@ mod tests {
     fn distiller(answer: &str) -> (WorkItemDistiller, Arc<ScriptedHandoff>, Arc<MemoryWiki>) {
         let handoff = Arc::new(ScriptedHandoff {
             answer: answer.to_string(),
-            tasks: Mutex::new(Vec::new()),
+            items: Mutex::new(Vec::new()),
         });
         let wiki = Arc::new(MemoryWiki::default());
         (
@@ -382,10 +302,7 @@ mod tests {
         .to_string()
     }
 
-    /// 蒸馏是一件活：种类、自报的 verified、判据与材料都在行上。
-    ///
-    /// 少了任何一个，平台要么把它拆开去规划，要么派发不出去，而这两种在投递方
-    /// 看来都是 202。
+    /// 蒸馏是一件材料活：场地、判据与材料都在单据上。
     #[tokio::test]
     async fn a_source_travels_as_a_work_item() {
         let (distiller, handoff, _) = distiller(&page_json());
@@ -394,32 +311,23 @@ mod tests {
             .await
             .expect("a working handoff answers");
 
-        let tasks = handoff.tasks.lock().unwrap();
-        let task = tasks.first().expect("the source was handed over");
+        let items = handoff.items.lock().unwrap();
+        let item = items.first().expect("the source was handed over");
         assert_eq!(
-            task.task_type,
-            cog_core::TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into())
-        );
-        assert_eq!(
-            task.action_planner_meta.as_ref().map(|m| m.verified),
-            Some(true)
-        );
-        assert_eq!(
-            task.declared_duration_seconds, 0,
-            "蒸馏不声明工期：没有东西按那个数结束行"
-        );
-        assert_eq!(
-            task.venue.as_deref(),
+            item.venue.as_deref(),
             Some("wiki"),
             "这一栏的读数按场地分组，漏了标签就落进「没有场地」"
         );
-        assert!(task.states_how_it_ends(), "a verified row needs acceptance");
-        let contract = task.input[cog_core::contract::prompt::PROMPT_CONTRACT_KEY]
+        assert!(
+            !item.acceptance.is_empty(),
+            "a work item carries the criterion the answer is judged by"
+        );
+        let contract = item.input[cog_core::contract::prompt::PROMPT_CONTRACT_KEY]
             .as_str()
             .expect("the item carries how to answer");
         assert!(contract.contains("JSON Schema"));
-        assert_eq!(task.input["task"]["source_path"], "notes/auth.md");
-        assert_eq!(task.input["task"]["content"], "The source body");
+        assert_eq!(item.input["task"]["source_path"], "notes/auth.md");
+        assert_eq!(item.input["task"]["content"], "The source body");
     }
 
     /// 答复是 `{"result": "<text>"}`，正文里再包一层 JSON（还可能带围栏）。
@@ -516,8 +424,8 @@ mod tests {
             .distill_source("notes/auth.md", "v2")
             .await
             .unwrap();
-        let tasks = handoff.tasks.lock().unwrap();
-        assert_ne!(tasks[0].id, tasks[1].id);
+        let items = handoff.items.lock().unwrap();
+        assert_ne!(items[0].id, items[1].id);
     }
 
     /// 没有显式要截断时，来源整份交给员工。
@@ -529,7 +437,7 @@ mod tests {
     async fn the_whole_source_is_handed_over_unless_truncation_is_asked_for() {
         let handoff = Arc::new(ScriptedHandoff {
             answer: page_json(),
-            tasks: Mutex::new(Vec::new()),
+            items: Mutex::new(Vec::new()),
         });
         let wiki = Arc::new(MemoryWiki::default());
         let distiller = WorkItemDistiller::new(wiki, handoff.clone());
@@ -538,8 +446,8 @@ mod tests {
             .distill_source("notes/long.md", &body)
             .await
             .unwrap();
-        let tasks = handoff.tasks.lock().unwrap();
-        let sent = tasks[0].input["task"]["content"].as_str().unwrap();
+        let items = handoff.items.lock().unwrap();
+        let sent = items[0].input["task"]["content"].as_str().unwrap();
         assert!(
             sent.ends_with("END-OF-SOURCE"),
             "来源的尾巴被缺省截断丢掉了（发出去 {} 字，原文 {} 字）",

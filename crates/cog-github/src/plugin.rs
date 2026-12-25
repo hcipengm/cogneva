@@ -521,9 +521,11 @@ impl cog_core::SystemPlugin for GitHubPlugin {
                 "GitHubPlugin: no LLM pool status source; backoff windows run to their own expiry"
             );
         }
-        // 本 crate 是传感器/执行器，绝不直连 LLM。语义可行动性判定以
-        // platform_agent_task 工作件经 orchestrator 派给 cog-collaboration 名册上
-        // 的常驻员工；无 orchestrator 时 triage 退回本地规则启发式。
+        // 本 crate 是传感器/执行器，绝不直连 LLM。语义可行动性判定经直接交接面
+        // 交给名册上的常驻员工；无交接面时 triage 退回本地规则启发式。
+        let work_handoff = Arc::new(cog_core::LateService::<
+            dyn cog_core::contract::work_item::WorkItemHandoff,
+        >::new(ctx.clone()));
         if orchestrator.is_none() {
             info!("GitHubPlugin: no orchestrator; intent assessment falls back to local rules heuristic");
         }
@@ -613,6 +615,7 @@ impl cog_core::SystemPlugin for GitHubPlugin {
             if let Some(events) = events.clone() {
                 loop_ = loop_.with_events(events);
             }
+            loop_ = loop_.with_work_handoff(work_handoff.clone());
             Arc::new(tokio::sync::Mutex::new(loop_))
         };
         let github_shared = match (&self.config, &self.provider) {

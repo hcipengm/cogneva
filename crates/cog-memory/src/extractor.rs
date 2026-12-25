@@ -253,7 +253,7 @@ impl cog_core::MemoryIngestor for IngestionPipeline<RuleBasedExtractor> {
 // The judgment half, handed to an employee
 // ---------------------------------------------------------------------------
 
-use cog_core::{SFError, Task};
+use cog_core::SFError;
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct ExtractedEntity {
@@ -387,43 +387,45 @@ impl ExtractionMemo {
     }
 }
 
-/// How long one extraction declares it will take once an employee picks it up.
+/// The model-driven [`MemoryExtractor`] implementation.
 ///
-// 这一件活不声明工期，等待也不设上界：寿命由任务自己的租约与实测步间隔管，
-// 等的人一直等到它到终态或者看见它被回收。曾经这里有 180（声明）与 170（等待），
-// 后者是前者减十秒——两个数互为理由，谁也没有量过一次抽取要多久。
-/// One work item in, one answer out.
+/// The judgment — what in this transcript is worth remembering — is handed to
+/// whichever employee is free as one work item. Nothing here names an executor
+/// or holds a prompt of its own beyond the wording of the question: the
+/// material, the question and the answer's schema all travel in the item, and
+/// the answer comes back to be stored by the mechanics below.
 ///
-/// The extractor has no idea which employee took the item, which is the point:
-/// what it knows is what it asked. Keeping that behind a narrow face is also
-/// what lets the caller be tested without a task graph — a fake that answers
-/// from a script says whether the question was asked, not who answered it.
-#[async_trait]
-pub trait WorkItemRunner: Send + Sync {
-    /// Hand over one item and return the answer it came back with.
-    async fn answer(&self, task: Task) -> SFResult<serde_json::Value>;
-}
-
-/// The production runner: submit into the task graph, then read the row back.
-///
-/// The id is the caller's, so a pass that dies after submitting leaves a row
-/// that the same transcript finds again — the orchestrator's idempotent insert
-/// turns the repeat into a read, and no second model call is paid for it.
-pub struct OrchestratorWorkItems {
-    orchestrator: Arc<dyn cog_core::OrchestratorControl>,
-    /// 抽取这一步的耗时记在哪：与记忆后端同一个直方图
-    /// `memory_operation_latency_ms{operation}`，只是标签取 `extract`。批大小与
-    /// 并发要由它的 p95 导出，所以它必须真的被写下来。
+/// Layers, in the item:
+/// - schema: named-entity, relation and event extraction;
+/// - summary: one to three sentences, with an importance rating;
+/// - combined: both, in one item, so a transcript is paid for once.
+#[derive(Clone)]
+pub struct AgentMemoryExtractor {
+    handoff: Arc<dyn cog_core::contract::work_item::WorkItemHandoff>,
+    embedder: Option<Arc<dyn EmbeddingProvider>>,
+    /// 一次抽取最多把多少估算 token 的 transcript 发出去（0 = 不设界）。
+    input_budget_tokens: usize,
+    memo: Arc<Mutex<ExtractionMemo>>,
+    /// 抽取这一步的耗时写进与记忆后端同一个直方图，标签取 `extract`。
     metrics: Option<Arc<dyn cog_core::MetricsBackend>>,
-    events: Option<Arc<dyn cog_core::EventStore>>,
 }
 
-impl OrchestratorWorkItems {
-    pub fn new(orchestrator: Arc<dyn cog_core::OrchestratorControl>) -> Self {
+impl std::fmt::Debug for AgentMemoryExtractor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentMemoryExtractor")
+            .field("embedder", &self.embedder.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AgentMemoryExtractor {
+    pub fn new(handoff: Arc<dyn cog_core::contract::work_item::WorkItemHandoff>) -> Self {
         Self {
-            orchestrator,
+            handoff,
+            embedder: None,
+            input_budget_tokens: crate::config::DEFAULT_EXTRACTION_INPUT_BUDGET_TOKENS,
+            memo: Arc::new(Mutex::new(ExtractionMemo::default())),
             metrics: None,
-            events: None,
         }
     }
 
@@ -432,17 +434,6 @@ impl OrchestratorWorkItems {
         self
     }
 
-    pub fn with_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
-        self.events = Some(events);
-        self
-    }
-}
-
-impl OrchestratorWorkItems {
-    /// 把这一次抽取的耗时写进与记忆后端同一个直方图（`operation="extract"`）。
-    ///
-    /// 写不进去不影响抽取本身：读数缺一格与把答案改坏是两件事，前者的代价是
-    /// 批大小与并发暂时还只能用手按的数。
     async fn record_latency(&self, started: std::time::Instant, is_err: bool) {
         let Some(metrics) = self.metrics.as_ref() else {
             return;
@@ -475,148 +466,6 @@ impl OrchestratorWorkItems {
                     labels,
                 )
                 .await;
-        }
-    }
-}
-
-impl std::fmt::Debug for OrchestratorWorkItems {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OrchestratorWorkItems")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl WorkItemRunner for OrchestratorWorkItems {
-    async fn answer(&self, mut task: Task) -> SFResult<serde_json::Value> {
-        let goal = format!("Judge what is worth remembering in {}", task.id);
-        let task_id = task.id.clone();
-        let mut prepared = None;
-        if let Some(events) = self.events.as_ref() {
-            let event_id = events.next_event_id();
-            let row = cog_core::IntentRow::new("memory-extract", "memory-extract", "", &goal, None);
-            if events
-                .append(cog_core::intent_received_event(&row, &event_id))
-                .await
-                .is_ok()
-            {
-                if let Some((triage_id, event)) = cog_core::prepare_triage(
-                    Some(events),
-                    Some(&event_id),
-                    &task_id,
-                    "memory-extract",
-                    "memory extraction work item submitted as a task",
-                ) {
-                    task.input["intent_id"] = serde_json::json!(triage_id);
-                    prepared = Some(event);
-                }
-            }
-        }
-        let started = std::time::Instant::now();
-        let outcome = cog_core::contract::work_item::run_work_item(
-            self.orchestrator.as_ref(),
-            &goal,
-            task,
-            None,
-        )
-        .await;
-        cog_core::commit_prepared_triage(self.events.as_ref(), prepared).await;
-        self.record_latency(started, outcome.is_err()).await;
-        outcome
-    }
-}
-
-/// The same runner, resolved from the plugin context on first use.
-///
-/// The memory plugin's `init` runs in a layer that says nothing about the
-/// orchestrator's: a strong edge would make a memory-only assembly refuse to
-/// start, and reading the service during `init` without one would race the
-/// orchestrator's own publish. Resolving on first use is neither — by the time
-/// an ingest pass asks, every plugin has finished `init`, and "nothing
-/// published one" is answered once and honestly instead of as an empty graph.
-pub struct LateOrchestratorWorkItems {
-    orchestrator: cog_core::LateService<dyn cog_core::OrchestratorControl>,
-    metrics: cog_core::LateService<dyn cog_core::MetricsBackend>,
-    events: cog_core::LateService<dyn cog_core::EventStore>,
-}
-
-impl LateOrchestratorWorkItems {
-    pub fn new(ctx: cog_core::PluginContext) -> Self {
-        Self {
-            orchestrator: cog_core::LateService::new(ctx.clone()),
-            metrics: cog_core::LateService::new(ctx.clone()),
-            events: cog_core::LateService::new(ctx),
-        }
-    }
-}
-
-impl std::fmt::Debug for LateOrchestratorWorkItems {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LateOrchestratorWorkItems")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl WorkItemRunner for LateOrchestratorWorkItems {
-    async fn answer(&self, task: Task) -> SFResult<serde_json::Value> {
-        let orchestrator = self.orchestrator.get().ok_or_else(|| {
-            SFError::Agent(
-                "memory extraction has no task graph to hand its work to: no plugin published an \
-                 orchestrator, so no employee could take the item"
-                    .into(),
-            )
-        })?;
-        let metrics = self.metrics.get();
-        let events = self.events.get();
-        let runner = match (metrics, events) {
-            (Some(metrics), Some(events)) => OrchestratorWorkItems::new(orchestrator)
-                .with_metrics(metrics)
-                .with_events(events),
-            (Some(metrics), None) => OrchestratorWorkItems::new(orchestrator).with_metrics(metrics),
-            (None, Some(events)) => OrchestratorWorkItems::new(orchestrator).with_events(events),
-            (None, None) => OrchestratorWorkItems::new(orchestrator),
-        };
-        runner.answer(task).await
-    }
-}
-
-/// The model-driven [`MemoryExtractor`] implementation.
-///
-/// The judgment — what in this transcript is worth remembering — is handed to
-/// whichever employee is free as one work item. Nothing here names an executor
-/// or holds a prompt of its own beyond the wording of the question: the
-/// material, the question and the answer's schema all travel in the item, and
-/// the answer comes back to be stored by the mechanics below.
-///
-/// Layers, in the item:
-/// - schema: named-entity, relation and event extraction;
-/// - summary: one to three sentences, with an importance rating;
-/// - combined: both, in one item, so a transcript is paid for once.
-#[derive(Clone)]
-pub struct AgentMemoryExtractor {
-    runner: Arc<dyn WorkItemRunner>,
-    embedder: Option<Arc<dyn EmbeddingProvider>>,
-    /// 一次抽取最多把多少估算 token 的 transcript 发出去（0 = 不设界）。
-    input_budget_tokens: usize,
-    memo: Arc<Mutex<ExtractionMemo>>,
-}
-
-impl std::fmt::Debug for AgentMemoryExtractor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentMemoryExtractor")
-            .field("embedder", &self.embedder.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl AgentMemoryExtractor {
-    pub fn new(runner: Arc<dyn WorkItemRunner>) -> Self {
-        Self {
-            runner,
-            embedder: None,
-            input_budget_tokens: crate::config::DEFAULT_EXTRACTION_INPUT_BUDGET_TOKENS,
-            memo: Arc::new(Mutex::new(ExtractionMemo::default())),
         }
     }
 
@@ -662,29 +511,18 @@ impl AgentMemoryExtractor {
             "task": prompt,
         });
         let task_id = format!("memory-extract-{layer}-{}", &digest[..16]);
-        let mut task = Task::new(
-            task_id,
-            cog_core::TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
-            input,
-        );
-        task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
-            verified: true,
-            version: Some("1.0.0".into()),
-            note: Some("Memory extraction; route to a standing employee".into()),
-            source: Some(cog_core::ActionPlannerSource::UserProvided),
-            confidence: None,
-            timestamp: Some(chrono::Utc::now()),
-        });
-        // 这件活落在 memory 这个场地上。场地是活上的标签，不是接活那个人的
-        // 身份：同一个员工明天接 wiki 的活，仍是同一个人。
-        task.venue = Some("memory".into());
-        task.add_how_it_ends(
-            "The reply is one JSON object that parses against the schema the item carries, and \
-             every extracted item rates its importance on the shared 1-10 scale",
-        );
+        let item = cog_core::contract::work_item::WorkItem::new(task_id, input)
+            .with_venue("memory")
+            .with_acceptance(
+                "The reply is one JSON object that parses against the schema the item carries, \
+                 and every extracted item rates its importance on the shared 1-10 scale",
+            );
 
-        let answer = self.runner.answer(task).await?;
-        let value = answer_body(&answer)?;
+        let started = std::time::Instant::now();
+        let outcome = self.handoff.answer(item).await;
+        self.record_latency(started, outcome.is_err()).await;
+        let receipt = outcome?;
+        let value = answer_body(&receipt.answer)?;
         let typed: T = serde_json::from_value(value).map_err(SFError::Serialization)?;
         let value = serde_json::to_value(&typed).map_err(SFError::Serialization)?;
         self.memo
@@ -1100,6 +938,24 @@ mod timing_tests {
     use cog_core::MetricsBackend as _;
     use std::sync::Arc;
 
+    struct ZeroHandoff;
+
+    #[async_trait::async_trait]
+    impl cog_core::contract::work_item::WorkItemHandoff for ZeroHandoff {
+        async fn answer(
+            &self,
+            item: cog_core::contract::work_item::WorkItem,
+        ) -> SFResult<cog_core::contract::work_item::WorkItemReceipt> {
+            Ok(cog_core::contract::work_item::WorkItemReceipt {
+                id: item.id,
+                worker: "agent-test".into(),
+                answer: serde_json::json!({ "result": "{}" }),
+                elapsed_ms: 0,
+                events: Vec::new(),
+            })
+        }
+    }
+
     /// 抽取这一步的耗时写进与记忆后端同一个直方图，标签是 `extract`。
     ///
     /// 批大小与并发要由这条读数的 p95 导出；没有这次改动，`record_latency` 不存在，
@@ -1108,10 +964,10 @@ mod timing_tests {
     #[tokio::test]
     async fn an_extraction_is_timed_into_the_memory_operation_histogram() {
         let metrics = Arc::new(cog_test_support::MemoryMetricsBackend::new());
-        let runner = OrchestratorWorkItems::new(Arc::new(cog_test_support::TaskGraphStub::empty()))
-            .with_metrics(metrics.clone());
+        let extractor =
+            AgentMemoryExtractor::new(Arc::new(ZeroHandoff)).with_metrics(metrics.clone());
         let before = chrono::Utc::now() - chrono::Duration::seconds(1);
-        runner
+        extractor
             .record_latency(std::time::Instant::now(), false)
             .await;
         let after = chrono::Utc::now() + chrono::Duration::seconds(1);
@@ -1143,7 +999,7 @@ mod tests {
         answer: String,
         calls: std::sync::atomic::AtomicUsize,
         prompts: std::sync::Mutex<Vec<String>>,
-        tasks: std::sync::Mutex<Vec<Task>>,
+        items: std::sync::Mutex<Vec<cog_core::contract::work_item::WorkItem>>,
     }
 
     impl ScriptedRunner {
@@ -1152,7 +1008,7 @@ mod tests {
                 answer: answer.to_string(),
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 prompts: std::sync::Mutex::new(Vec::new()),
-                tasks: std::sync::Mutex::new(Vec::new()),
+                items: std::sync::Mutex::new(Vec::new()),
             }
         }
 
@@ -1164,22 +1020,32 @@ mod tests {
             self.prompts.lock().unwrap().clone()
         }
 
-        fn tasks(&self) -> Vec<Task> {
-            self.tasks.lock().unwrap().clone()
+        fn items(&self) -> Vec<cog_core::contract::work_item::WorkItem> {
+            self.items.lock().unwrap().clone()
         }
     }
 
     #[async_trait]
-    impl WorkItemRunner for ScriptedRunner {
-        async fn answer(&self, task: Task) -> SFResult<serde_json::Value> {
+    impl cog_core::contract::work_item::WorkItemHandoff for ScriptedRunner {
+        async fn answer(
+            &self,
+            item: cog_core::contract::work_item::WorkItem,
+        ) -> SFResult<cog_core::contract::work_item::WorkItemReceipt> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.prompts
                 .lock()
                 .unwrap()
-                .push(serde_json::to_string(&task.input).unwrap());
-            self.tasks.lock().unwrap().push(task);
+                .push(serde_json::to_string(&item.input).unwrap());
+            let id = item.id.clone();
+            self.items.lock().unwrap().push(item);
             // 员工回答的封装形态：正文在 `result` 里，是人类可读的文本。
-            Ok(serde_json::json!({ "result": self.answer }))
+            Ok(cog_core::contract::work_item::WorkItemReceipt {
+                id,
+                worker: "agent-test".into(),
+                answer: serde_json::json!({ "result": self.answer }),
+                elapsed_ms: 0,
+                events: Vec::new(),
+            })
         }
     }
 
@@ -1246,10 +1112,9 @@ mod tests {
 
     /// 判定是交出去的一件活，不是一个场景自己叫的模型。
     ///
-    /// 这条钉的是形状：种类必须是 `platform_agent_task`，做法与答案的 schema
-    /// 必须在单据的契约里，材料必须在请求那一格。三者任一搬走，接活的就从一个
-    /// 通用员工退化成一段写死在这个场景里的调用——而账面上会重新出现一个
-    /// 不是人的名字。
+    /// 这条钉的是形状：做法与答案的 schema 必须在单据的契约里，材料必须在
+    /// 请求那一格。任一搬走，接活的就从一个通用员工退化成一段写死在这个场景里
+    /// 的调用——而账面上会重新出现一个不是人的名字。
     #[tokio::test]
     async fn the_judgment_travels_as_a_work_item() {
         let runner = Arc::new(ScriptedRunner::new(COMBINED_ANSWER));
@@ -1260,31 +1125,21 @@ mod tests {
             .await
             .unwrap();
 
-        let tasks = runner.tasks();
-        assert_eq!(tasks.len(), 1);
-        let task = &tasks[0];
-        assert_eq!(
-            task.task_type,
-            cog_core::TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
-            "抽取不是一件 platform_agent_task：接活的会不是一个通用员工"
-        );
-        assert_eq!(
-            task.action_planner_meta.as_ref().map(|m| m.verified),
-            Some(true),
-            "单据没被判过，分解侧会把它当目标重新拆一遍，材料就未必还能到员工手上"
-        );
+        let items = runner.items();
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
 
         // 场地标签是工作台那一栏的唯一来源：漏了它，memory 的待做数与写回量
         // 会落进「没有场地」那一堆，读的人看不出这一栏今天在不在动。
-        assert_eq!(task.venue.as_deref(), Some("memory"));
-        let contract = task.input[cog_core::contract::prompt::PROMPT_CONTRACT_KEY]
+        assert_eq!(item.venue.as_deref(), Some("memory"));
+        let contract = item.input[cog_core::contract::prompt::PROMPT_CONTRACT_KEY]
             .as_str()
             .expect("the item carries its contract");
         assert!(
             contract.contains("JSON Schema"),
             "契约没把答案的 schema 说出来，员工不知道要回什么形状：{contract}"
         );
-        let material = task.input["task"]
+        let material = item.input["task"]
             .as_str()
             .expect("the item carries the request");
         assert!(material.contains("gateway routed a deploy"));

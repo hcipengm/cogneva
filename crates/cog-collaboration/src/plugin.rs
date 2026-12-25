@@ -183,7 +183,9 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             collab =
                 collab.with_pause_gate(Arc::new(crate::pause_gate::LateGate::new(ctx.clone())));
 
-            ctx.publish_service::<dyn cog_core::TaskExecutor>(Arc::new(collab));
+            let collab = Arc::new(collab);
+            ctx.publish_service::<dyn cog_core::TaskExecutor>(collab.clone());
+            ctx.publish_service::<dyn cog_core::contract::work_item::WorkItemHandoff>(collab);
             info!("CollaborationPlugin CollaborationExecutor published");
         } else {
             info!("CollaborationPlugin: no LLM provider available, skipping publish");

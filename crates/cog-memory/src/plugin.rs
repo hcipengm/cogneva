@@ -561,10 +561,14 @@ impl cog_core::SystemPlugin for MemoryPlugin {
             // 编排器在第一次真正抽取时才解析得到——装配期读到与否取决于插件
             // 图的分层，而分层里没有这条边；缺席时那条活会报出来，而不是悄悄
             // 退化成规则抽取、让「没人判」看起来像「没什么值得记」。
-            let mut extractor = crate::AgentMemoryExtractor::new(Arc::new(
-                crate::LateOrchestratorWorkItems::new(ctx.clone()),
-            ))
-            .with_input_budget_tokens(memory.ingest.extraction_input_budget_tokens);
+            let mut extractor =
+                crate::AgentMemoryExtractor::new(Arc::new(cog_core::LateService::<
+                    dyn cog_core::contract::work_item::WorkItemHandoff,
+                >::new(ctx.clone())))
+                .with_input_budget_tokens(memory.ingest.extraction_input_budget_tokens);
+            if let Some(ref metrics) = metrics_backend {
+                extractor = extractor.with_metrics(metrics.clone());
+            }
             if let Some(ref embedder) = embed_provider {
                 extractor = extractor.with_embedder(embedder.clone());
             }
