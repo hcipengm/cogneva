@@ -233,6 +233,39 @@ fn runtime(
     (agent, rx)
 }
 
+/// 员工页上的数字员工（没有任务身份，`owner_task_id = None`）同样记尝试日志。
+/// 过去只有任务内的角色记，界面上的员工一轮 Prompt 被杀掉后整段上下文无法续跑。
+fn chat_runtime(
+    agent_id: &str,
+    runs: &[(&str, Arc<AtomicUsize>)],
+) -> (AgentRuntime, mpsc::Receiver<AgentEvent>) {
+    let registry = cog_agent::ToolRegistry::new();
+    for (name, counter) in runs {
+        registry.register(counting_tool(name, counter.clone()));
+    }
+    let (tx, rx) = mpsc::channel::<AgentEvent>(256);
+    let agent = AgentRuntime::new(
+        RuntimeConfig {
+            stated_directions: Vec::new(),
+            agent_id: agent_id.into(),
+            role: "employee".to_string(),
+            max_iterations: 4,
+            context_window_size: Some(60_000),
+            skill_cache_ttl_secs: 30,
+            think_stall_timeout_secs: 240,
+            skill_config: None,
+            crew_id: None,
+            squad_id: None,
+            owner_task_id: None,
+            deliverable: cog_core::Deliverable::Unstated,
+            deliverable_state: cog_core::DeclarationState::Unstated,
+        },
+        tx,
+    )
+    .with_tools(registry);
+    (agent, rx)
+}
+
 fn llm_with_call(call: cog_core::ToolCall, turns: usize) -> RecordingLlm {
     RecordingLlm {
         seen: Mutex::new(Vec::new()),
@@ -639,5 +672,123 @@ async fn a_journal_that_cannot_be_written_does_not_stop_the_run() {
     assert!(
         cog_core::attempt_journal::write_failures() > 0,
         "a journal that never writes is a reading, not a silence"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_run_without_a_task_identity_journals_its_conversation() {
+    let _guard = cog_core::progress::async_test_lock().await;
+    cog_core::attempt_journal::reset_for_tests();
+
+    let journal = Arc::new(MemoryJournal::default());
+    cog_core::attempt_journal::install(journal.clone());
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let llm = llm_with_call(
+        cog_core::ToolCall {
+            id: "chat-call-1".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "a.rs"}),
+        },
+        1,
+    );
+    let (mut rt, _events) = chat_runtime("E0538", &[("read_file", runs.clone())]);
+    rt.run(serde_json::json!({"task": "read it"}), &llm)
+        .await
+        .expect("the chat run finished");
+
+    assert_eq!(
+        journal.kinds("E0538"),
+        vec![
+            JournalKind::User,
+            JournalKind::Assistant,
+            JournalKind::ToolResult,
+            JournalKind::Assistant,
+            JournalKind::Closed,
+        ],
+        "a chat employee's run is journaled in the same order as a task agent"
+    );
+    assert_eq!(runs.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_chat_run_resumes_from_an_open_journal_without_a_task_identity() {
+    let _guard = cog_core::progress::async_test_lock().await;
+    cog_core::attempt_journal::reset_for_tests();
+
+    let journal = Arc::new(MemoryJournal::default());
+    cog_core::attempt_journal::install(journal.clone());
+
+    let agent_id = "E0538-resume";
+    journal
+        .append(
+            agent_id,
+            &JournalEntry::message(
+                JournalKind::User,
+                Message::user("old chat context"),
+                None,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    journal
+        .append(
+            agent_id,
+            &JournalEntry::message(
+                JournalKind::Assistant,
+                Message::assistant(vec![cog_core::ContentBlock::tool_call(
+                    "chat-old-call",
+                    "read_file",
+                    serde_json::json!({"path": "a.rs"}),
+                )]),
+                None,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let llm = llm_with_call(
+        cog_core::ToolCall {
+            id: "never-used".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "a.rs"}),
+        },
+        0,
+    );
+    let (mut rt, _events) = chat_runtime(agent_id, &[("read_file", runs.clone())]);
+    rt.run(serde_json::json!({"task": "continue"}), &llm)
+        .await
+        .expect("the chat run resumed and finished");
+
+    let first = llm
+        .seen
+        .lock()
+        .unwrap()
+        .first()
+        .cloned()
+        .expect("the model was asked");
+    assert!(
+        first.iter().any(|m| matches!(m, Message::User { content, .. } if serde_json::to_string(content).unwrap_or_default().contains("old chat context"))),
+        "the resumed chat request carries the recorded user message: {first:?}"
+    );
+    assert!(
+        first.iter().any(|m| matches!(
+            m,
+            Message::ToolResult { tool_call_id, .. } if tool_call_id == "chat-old-call"
+        )),
+        "the unresolved call was resolved before the next request: {first:?}"
+    );
+    assert_eq!(
+        runs.load(Ordering::Relaxed),
+        1,
+        "the read-only doubt was re-run once"
+    );
+    assert_eq!(
+        journal.kinds(agent_id).last(),
+        Some(&JournalKind::Closed),
+        "a delivered chat attempt closes its journal"
     );
 }
