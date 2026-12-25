@@ -1599,36 +1599,22 @@ SELECT t.to_state, COUNT(*)::bigint
             .retry(|| async {
                 sqlx::query_as(
                     r#"
-                    WITH latest_def AS (
-                        -- 「这件任务的定义」是最新一版修订；种类只在定义里。
-                        SELECT DISTINCT ON (task_id) task_id, workspace_id, kind
-                          FROM task_definition_read
-                         ORDER BY task_id, rev DESC
-                    ),
-                    latest_attempt AS (
-                        -- 每件任务最后一次尝试的开工时刻，一次扫出；避免对每个
-                        -- 完成事件各做一次 LATERAL 索引探针（现网 3.4 万件完成账
-                        -- 上单次要跑 60–80 s）。
-                        SELECT DISTINCT ON (x.task_id) x.task_id, x.started_at
-                          FROM task_attempt_read x
-                         WHERE x.started_at IS NOT NULL
-                         ORDER BY x.task_id, x.attempt_no DESC
-                    ),
-                    done AS (
+                    WITH done AS (
                         -- 最近 30 天里跑完、并且完成之后再没有动过的任务。
-                        SELECT ld.kind,
+                        --
+                        -- `task_ledger_cache` 已经是「一任务一行、最新定义 + 最新
+                        -- 迁移 + 最新尝试」的同步物化：`to_state` 是最后一条迁移的
+                        -- 状态，`state_at` 是那一刻，`started_at` 是最后一次尝试的
+                        -- 开工时刻。以前从三张视图（各扫一遍事件分区）加逐行
+                        -- LATERAL 现拼，现网 3.4 万行完成账上单次要跑 60–80 s；
+                        -- 这里直接读缓存的那一行，代价跟任务数走。
+                        SELECT t.kind,
                                t.task_id,
-                               EXTRACT(EPOCH FROM (t.at - a.started_at)) AS dur
-                          FROM task_transition_read t
-                          JOIN latest_def ld ON ld.task_id = t.task_id
-                          LEFT JOIN latest_attempt a ON a.task_id = t.task_id
-                         WHERE ld.workspace_id = $1
+                               EXTRACT(EPOCH FROM (t.state_at - t.started_at)) AS dur
+                          FROM task_ledger_cache t
+                         WHERE t.workspace_id = $1
                            AND t.to_state = $3
-                           AND t.at > NOW() - INTERVAL '30 days'
-                           AND NOT EXISTS (
-                                SELECT 1 FROM task_transition_read n
-                                 WHERE n.task_id = t.task_id AND n.seq > t.seq
-                           )
+                           AND t.state_at > NOW() - INTERVAL '30 days'
                     ),
                     joined AS (
                         SELECT d.kind,
