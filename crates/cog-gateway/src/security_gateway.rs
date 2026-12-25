@@ -11756,13 +11756,26 @@ pub async fn run(
     let identity_headers = identity_default_headers(&identity);
     tracing::info!(identity = %identity, "安全网关出站请求自我标识");
     let state = AppState {
+        // 连接池里的空闲连接若比上游（或中间 NAT）更晚被回收，下一次 `send()`
+        // 会撞上一条已经关闭的套接字，报 `error sending request`，紧接着下一次
+        // 请求又立刻成功——单次失败就把一家健康上游挂进 300s 嫌疑窗，两家各撞
+        // 一次池就被熔断。复用只保留在「建立一条新连接要等的那个窗口」之内，
+        // 并对 HTTP/2 连接发保活帧，让空闲连接在这条路之外不会悄悄变旧。
         client: reqwest::Client::builder()
             .timeout(upstream_request_timeout().get())
             .default_headers(identity_headers.clone())
+            .pool_idle_timeout(upstream_connect_timeout().get())
+            .http2_keep_alive_interval(upstream_connect_timeout().get())
+            .http2_keep_alive_timeout(upstream_connect_timeout().get())
+            .http2_keep_alive_while_idle(true)
             .build()?,
         stream_client: reqwest::Client::builder()
             .connect_timeout(upstream_connect_timeout().get())
             .default_headers(identity_headers.clone())
+            .pool_idle_timeout(upstream_connect_timeout().get())
+            .http2_keep_alive_interval(upstream_connect_timeout().get())
+            .http2_keep_alive_timeout(upstream_connect_timeout().get())
+            .http2_keep_alive_while_idle(true)
             .build()?,
         outbound_identity: identity,
         egress_stats: std::sync::Arc::new(LatencyStats::default()),
