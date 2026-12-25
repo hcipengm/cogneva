@@ -1285,73 +1285,6 @@ pub async fn judged_write_handler(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::claims;
-
-    #[test]
-    fn ns_falls_back_to_default_without_claims() {
-        assert_eq!(effective_ns(None), DEFAULT_NS);
-    }
-
-    #[test]
-    fn ns_falls_back_to_default_with_empty_workspaces() {
-        let c = claims(&[]);
-        assert_eq!(effective_ns(Some(&c)), DEFAULT_NS);
-    }
-
-    #[test]
-    fn ns_derives_from_first_workspace() {
-        let c = claims(&["ws-alpha", "ws-beta"]);
-        assert_eq!(effective_ns(Some(&c)), "ws-alpha");
-    }
-
-    #[test]
-    fn an_archive_write_is_not_silently_read_as_a_learning_write() {
-        // 缺省仍是 learn：不带 purpose 的老调用方行为不变。
-        assert_eq!(IngestPurpose::parse(""), Ok(IngestPurpose::Learn));
-        assert_eq!(IngestPurpose::parse("learn"), Ok(IngestPurpose::Learn));
-        assert_eq!(IngestPurpose::parse("archive"), Ok(IngestPurpose::Archive));
-        assert_eq!(
-            IngestPurpose::parse(" archive "),
-            Ok(IngestPurpose::Archive)
-        );
-        // 认不出的目的不许落回 learn：落回就意味着又把工具输出的尾巴当成
-        // 学习材料，回一段 200 字前缀冒充摘要。
-        assert!(IngestPurpose::parse("summarize").is_err());
-        assert!(IngestPurpose::parse("Archive").is_err());
-    }
-
-    #[test]
-    fn a_summary_that_is_a_cut_of_the_payload_is_not_a_learning_result() {
-        // 整段都在（短笔记）：摘要没有丢字节，放行。
-        assert_eq!(
-            truncated_learning_payload(
-                0,
-                "Charlie deploys to staging.",
-                "Charlie deploys to staging."
-            ),
-            None
-        );
-        // 抽不出结构、摘要又是前缀、载荷更长：这正是归档载荷当初落地的格子。
-        assert!(
-            truncated_learning_payload(0, "first 200 chars", "first 200 chars and the rest")
-                .is_some()
-        );
-        // 有结构时摘要只是预览，claim 在 schema 里，放行。
-        assert_eq!(
-            truncated_learning_payload(2, "first 200 chars", "first 200 chars and the rest"),
-            None
-        );
-        // 改写过的摘要（LLM 抽取器）不是载荷的前缀，放行。
-        assert_eq!(
-            truncated_learning_payload(0, "Alice and Bob met", "the full transcript ..."),
-            None
-        );
-    }
-}
-
 // ── 存储面的同源派生投影读法（REST 与 WS `state@cursor(storage_console)` 共用） ──
 
 pub async fn read_raw_list(
@@ -1462,4 +1395,71 @@ pub async fn read_summary(
         .collect();
     Ok(serde_json::to_value(SummaryListResponse { results: items })
         .unwrap_or(serde_json::Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::claims;
+
+    #[test]
+    fn ns_falls_back_to_default_without_claims() {
+        assert_eq!(effective_ns(None), DEFAULT_NS);
+    }
+
+    #[test]
+    fn ns_falls_back_to_default_with_empty_workspaces() {
+        let c = claims(&[]);
+        assert_eq!(effective_ns(Some(&c)), DEFAULT_NS);
+    }
+
+    #[test]
+    fn ns_derives_from_first_workspace() {
+        let c = claims(&["ws-alpha", "ws-beta"]);
+        assert_eq!(effective_ns(Some(&c)), "ws-alpha");
+    }
+
+    #[test]
+    fn an_archive_write_is_not_silently_read_as_a_learning_write() {
+        // 缺省仍是 learn：不带 purpose 的老调用方行为不变。
+        assert_eq!(IngestPurpose::parse(""), Ok(IngestPurpose::Learn));
+        assert_eq!(IngestPurpose::parse("learn"), Ok(IngestPurpose::Learn));
+        assert_eq!(IngestPurpose::parse("archive"), Ok(IngestPurpose::Archive));
+        assert_eq!(
+            IngestPurpose::parse(" archive "),
+            Ok(IngestPurpose::Archive)
+        );
+        // 认不出的目的不许落回 learn：落回就意味着又把工具输出的尾巴当成
+        // 学习材料，回一段 200 字前缀冒充摘要。
+        assert!(IngestPurpose::parse("summarize").is_err());
+        assert!(IngestPurpose::parse("Archive").is_err());
+    }
+
+    #[test]
+    fn a_summary_that_is_a_cut_of_the_payload_is_not_a_learning_result() {
+        // 整段都在（短笔记）：摘要没有丢字节，放行。
+        assert_eq!(
+            truncated_learning_payload(
+                0,
+                "Charlie deploys to staging.",
+                "Charlie deploys to staging."
+            ),
+            None
+        );
+        // 抽不出结构、摘要又是前缀、载荷更长：这正是归档载荷当初落地的格子。
+        assert!(
+            truncated_learning_payload(0, "first 200 chars", "first 200 chars and the rest")
+                .is_some()
+        );
+        // 有结构时摘要只是预览，claim 在 schema 里，放行。
+        assert_eq!(
+            truncated_learning_payload(2, "first 200 chars", "first 200 chars and the rest"),
+            None
+        );
+        // 改写过的摘要（LLM 抽取器）不是载荷的前缀，放行。
+        assert_eq!(
+            truncated_learning_payload(0, "Alice and Bob met", "the full transcript ..."),
+            None
+        );
+    }
 }
