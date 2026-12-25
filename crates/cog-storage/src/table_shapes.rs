@@ -1063,6 +1063,11 @@ pub struct StreamReader {
 /// 从流上直接读答案的那几个口。
 pub const STREAM_READERS: &[StreamReader] = &[
     StreamReader {
+        function: "rebuild_gauge_latest",
+        path: "crates/cog-storage/src/postgres/metrics_backend.rs",
+        reads: "cog_metrics_samples 里 gauge 类型样本的最新一行（指标观测日志，不是事件流）",
+    },
+    StreamReader {
         function: "read_identity_history",
         path: "crates/cog-storage/src/postgres/employee_events.rs",
         reads: "employee（注册、更名、离场）",
