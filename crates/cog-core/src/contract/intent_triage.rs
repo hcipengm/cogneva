@@ -149,6 +149,19 @@ pub async fn submit_triaged_tasks(
     actor: &str,
     reason: &str,
 ) -> SFResult<Vec<String>> {
+    if let (Some(events), Some(arrival)) = (events, arrival) {
+        if events
+            .intent_triage_event_id(arrival)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            // The arrival already has its one triage fact; a repeated structured
+            // submission must not file a second task for it.
+            return Ok(Vec::new());
+        }
+    }
     let delivers = tasks
         .iter()
         .find(|task| task.id == triage_task_id)

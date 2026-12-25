@@ -344,6 +344,12 @@ impl PlannerActor {
         };
         let decisions = intent_decisions(result, &task.id);
         for (event_id, decision, reason, task_id, delivers) in decisions {
+            if let Ok(Some(existing)) = writer.intent_triage_event_id(&event_id).await {
+                if decision == "task" {
+                    attach_triage_id_to_subtask(result, &task_id, &existing);
+                }
+                continue;
+            }
             let mut triage_id = None;
             for mut event in cog_core::intent_triaged_events_with_delivers(
                 std::slice::from_ref(&event_id),

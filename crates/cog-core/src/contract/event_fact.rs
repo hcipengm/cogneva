@@ -874,6 +874,17 @@ pub trait EventStore: Send + Sync {
     fn next_event_id(&self) -> String;
     async fn append(&self, event: FactEvent) -> crate::SFResult<()>;
 
+    /// The event id of the `intent_triaged` fact already recorded for this
+    /// arrival, when the store enforces one triage per arrival. Stores that
+    /// cannot answer return `None`; the append slot remains the enforcement
+    /// point for those.
+    async fn intent_triage_event_id(
+        &self,
+        _arrival_event_id: &str,
+    ) -> crate::SFResult<Option<String>> {
+        Ok(None)
+    }
+
     /// The event already holding an idempotency identity, when the store can
     /// answer. A store that does not track identities returns `None` and the
     /// caller appends normally.
