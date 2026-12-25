@@ -4913,7 +4913,6 @@ pub mod builtins {
         let mut input = serde_json::json!({
             "goal": goal,
             "task": goal,
-            "task_kind": "work",
         });
         if let Some(assignee) = assignee.as_deref() {
             input["agent_id"] = serde_json::json!(assignee);
@@ -6799,10 +6798,6 @@ pub mod builtins {
             assert_eq!(
                 row["input"]["goal"],
                 "read the last week of memory writes and rate their importance"
-            );
-            assert_eq!(
-                row["input"]["task_kind"], "work",
-                "a stated task_kind lets the planner take the row as written"
             );
             assert_eq!(
                 row["terminal"], "every item carries a 1-10 rating in one JSON object",
