@@ -592,15 +592,23 @@ fn with_dependents(packages: &mut Vec<String>, edges: &[(String, String)]) {
 struct VerificationScopes {
     /// 改动落在哪几个包上，加上依赖它们的包。空 = 这次改动不落在任何 cargo 包上。
     lint: Vec<String>,
-    /// 改动的包本身；全量测试留给 GitHub CI。
-    suite: Vec<String>,
+    /// 改动的包本身；`Some([])` 表示没有要跑的本地 cargo 套件，`None` 表示这不是
+    /// 一个 cargo 项目，按部署声明的测试命令原样跑（没有 `-p` 可收窄）。
+    suite: Option<Vec<String>>,
 }
 
 impl VerificationScopes {
     fn empty() -> Self {
         Self {
             lint: Vec::new(),
-            suite: Vec::new(),
+            suite: Some(Vec::new()),
+        }
+    }
+
+    fn unscoped_project() -> Self {
+        Self {
+            lint: Vec::new(),
+            suite: None,
         }
     }
 }
@@ -789,7 +797,7 @@ fn scopes_for(
     // linter run on GitHub CI.
     Ok(VerificationScopes {
         lint,
-        suite: changed,
+        suite: Some(changed),
     })
 }
 
@@ -2160,7 +2168,11 @@ impl ChangePipeline {
             info!(
                 change_id = %change.artifact_id,
                 packages = %scopes.lint.join(","),
-                suite = %scopes.suite.join(","),
+                suite = %scopes
+                    .suite
+                    .as_ref()
+                    .map(|packages| packages.join(","))
+                    .unwrap_or_default(),
                 "Change is verified against the packages it edits"
             );
         }
@@ -2398,14 +2410,16 @@ impl ChangePipeline {
             }
         };
 
-        let (test_passed, test_output) = if scopes.suite.is_empty() {
+        let suite_packages = scopes.suite.as_deref();
+        let skip_local_suite = matches!(&scopes.suite, Some(packages) if packages.is_empty());
+        let (test_passed, test_output) = if skip_local_suite {
             (
                 true,
                 "no changed cargo package: local tests skipped, GitHub CI judges the full tree"
                     .to_string(),
             )
         } else {
-            let suite_run = self.run_test_command(workdir, Some(scopes.suite.as_slice()));
+            let suite_run = self.run_test_command(workdir, suite_packages);
             match suite_run.await {
                 Ok(result) => result,
                 // No slot for the whole wait budget: the tests never ran, so nothing
@@ -2466,12 +2480,7 @@ impl ChangePipeline {
         let mut pre_existing_failures = 0usize;
         if !test_passed {
             match self
-                .failures_beyond_baseline(
-                    workdir,
-                    &change.content,
-                    &test_output,
-                    Some(scopes.suite.as_slice()),
-                )
+                .failures_beyond_baseline(workdir, &change.content, &test_output, suite_packages)
                 .await
             {
                 Ok(FailureAttribution::PreExisting(already)) => {
@@ -2553,7 +2562,7 @@ impl ChangePipeline {
                     tiering: Some(tiering.clone()),
                 });
             }
-            if scopes.suite.is_empty() {
+            if skip_local_suite {
                 cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
                 return Ok(ApplyResult {
                     change_id: change.artifact_id.clone(),
@@ -2569,7 +2578,7 @@ impl ChangePipeline {
                 });
             }
             match self
-                .baseline_failing_tests(workdir, &change.content, Some(scopes.suite.as_slice()))
+                .baseline_failing_tests(workdir, &change.content, suite_packages)
                 .await
             {
                 Ok(red) if red.is_empty() => {
@@ -4249,6 +4258,9 @@ impl ChangePipeline {
         workdir: &Path,
         change_content: &str,
     ) -> SFResult<VerificationScopes> {
+        if !workdir.join("Cargo.toml").exists() {
+            return Ok(VerificationScopes::unscoped_project());
+        }
         let affected = cog_core::contract::reflection::parse_diff_affected_files(change_content)
             .map_err(|e| SFError::Validation(format!("cannot read the change's paths: {e}")))?;
         let layout = self.workspace_packages(workdir).await.ok_or_else(|| {
@@ -8779,7 +8791,7 @@ index 1111111..2222222 100644
         );
         assert_eq!(
             scopes.suite,
-            vec!["cog-core".to_string()],
+            Some(vec!["cog-core".to_string()]),
             "本地测试面仍只跑改动包"
         );
     }
@@ -8836,7 +8848,7 @@ index 1111111..2222222 100644
         );
         assert_eq!(
             scopes.suite,
-            vec!["cog-github".to_string()],
+            Some(vec!["cog-github".to_string()]),
             "本地套件只跑改动包；装配套件留给 GitHub CI"
         );
     }
