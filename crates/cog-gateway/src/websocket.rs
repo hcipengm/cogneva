@@ -881,22 +881,6 @@ async fn subscribe_facts(
             }
         };
         let rows: Vec<Value> = match name.as_str() {
-            "tasks" => match state.orchestrator.get_all_tasks_checked().await {
-                Ok(tasks) => tasks
-                    .iter()
-                    .filter(|task| {
-                        crate::fact_ops::in_workspace_scope(
-                            task.workspace_id.as_deref(),
-                            &query.workspaces,
-                        )
-                    })
-                    .map(|task| serde_json::to_value(task).unwrap_or(Value::Null))
-                    .collect(),
-                Err(e) => {
-                    send_op_error(socket, "read_failed", &e.to_string()).await?;
-                    return Ok(());
-                }
-            },
             "workbench" => {
                 let page = crate::workbench::read(state).await;
                 vec![serde_json::to_value(page).unwrap_or(Value::Null)]
