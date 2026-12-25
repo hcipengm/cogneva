@@ -719,7 +719,7 @@ pub fn fold_roster(
             // 有值）。旧行只有 `employee_number_allocated` 立行，读侧两种都认。
             // 更名是同一个聚合词的一步：只换名字（旧名留在流里），工号与
             // 在离场状态都不动——一个人改名不是一次新的加入。
-            "employee" => {
+            cog_core::contract::employee_events::EMPLOYEE_SUBJECT_KIND => {
                 let mut row = rows
                     .remove(&id)
                     .unwrap_or_else(|| serde_json::json!({ "first_seen": at.to_rfc3339() }));

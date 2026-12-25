@@ -1046,6 +1046,11 @@ pub struct StreamReader {
 /// 从流上直接读答案的那几个口。
 pub const STREAM_READERS: &[StreamReader] = &[
     StreamReader {
+        function: "read_identity_history",
+        path: "crates/cog-storage/src/postgres/employee_events.rs",
+        reads: "employee（注册、更名、离场）",
+    },
+    StreamReader {
         function: "dialogue_for_session",
         path: "crates/cog-storage/src/postgres/dialogue.rs",
         reads: "intent_received、message_sent",

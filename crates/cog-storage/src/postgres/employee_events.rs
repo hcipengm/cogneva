@@ -114,7 +114,7 @@ pub enum IdentityHistoryError {
 pub async fn read_identity_history(
     pool: &PgPool,
 ) -> Result<EmployeeIdentityHistory, IdentityHistoryError> {
-    let kinds = cog_core::kinds_of("employee")
+    let kinds = cog_core::kinds_of(cog_core::contract::employee_events::EMPLOYEE_SUBJECT_KIND)
         .expect("`employee` is a declared kind family")
         .iter()
         .map(|kind| (*kind).to_string())
@@ -173,7 +173,7 @@ pub fn fold_identity_history(
 
         history.names.insert(fact.agent_id.clone());
 
-        let event = if fact.kind == "employee" {
+        let event = if fact.kind == cog_core::contract::employee_events::EMPLOYEE_SUBJECT_KIND {
             match fact.step.as_str() {
                 "registered" => {
                     let name = fact
@@ -194,7 +194,7 @@ pub fn fold_identity_history(
                         number,
                     }
                 }
-                "renamed" => EmployeeIdentityEvent::Renamed {
+                cog_core::contract::employee_events::RENAMED => EmployeeIdentityEvent::Renamed {
                     at: fact.at,
                     agent_id: fact.agent_id.clone(),
                     previous_name: name("previous_name")?,
@@ -207,12 +207,12 @@ pub fn fold_identity_history(
                     });
                 }
             }
-        } else if fact.kind == "employee_retired" {
+        } else if fact.kind == cog_core::contract::employee_events::RETIRED {
             EmployeeIdentityEvent::Retired {
                 at: fact.at,
                 agent_id: fact.agent_id.clone(),
             }
-        } else if fact.kind == "employee_number_allocated" {
+        } else if fact.kind == cog_core::contract::employee_events::NUMBER_ALLOCATED {
             let number = fact
                 .attributes
                 .get("number")
