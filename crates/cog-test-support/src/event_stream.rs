@@ -10,9 +10,6 @@ use sqlx::PgConnection;
 /// 建出事件流：`117` 建表、`119` 把载荷变成 JSON、`124` 建出读者按名取的生成列。
 /// 迁移文件相对本 crate 的落点：一份路径只写一次，抄第二遍时改第一遍不会让第二遍红。
 const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
-/// The intent-triage uniqueness migration, named once so the two replay
-/// branches (fresh schema vs. already-migrated schema) cannot drift apart.
-const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
 
 /// The session advisory lock serialising migration replay in one database.
 ///
@@ -23,6 +20,7 @@ const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
 /// and the readiness check below makes the waiters skip the trigger DDL.
 // cap: fixed — 测试夹具专用的会话咨询锁键，只用于在同一测试库里串行重放迁移；编号本身是约定，换它等于换一把锁
 const MIGRATION_LOCK: i64 = 97_168_001;
+const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
 
 async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
@@ -112,11 +110,11 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .map_err(|e| format!("ask for intent triage shape: {e}"))?;
         if !has_triage_table {
             let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
-                .unwrap_or_else(|e| panic!("{}: {e}", INTENT_TRIAGE_MIGRATION));
+                .unwrap_or_else(|e| panic!("{INTENT_TRIAGE_MIGRATION}: {e}"));
             sqlx::raw_sql(&sql)
                 .execute(&mut *conn)
                 .await
-                .map_err(|e| format!("apply {}: {e}", INTENT_TRIAGE_MIGRATION))?;
+                .map_err(|e| format!("apply {INTENT_TRIAGE_MIGRATION}: {e}"))?;
         }
         return Ok(());
     }
@@ -166,10 +164,10 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             .map_err(|e| format!("apply 168_task_ledger_cache.up.sql: {e}"))?;
     }
     let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
-        .unwrap_or_else(|e| panic!("{}: {e}", INTENT_TRIAGE_MIGRATION));
+        .unwrap_or_else(|e| panic!("{INTENT_TRIAGE_MIGRATION}: {e}"));
     sqlx::raw_sql(&sql)
         .execute(&mut *conn)
         .await
-        .map_err(|e| format!("apply {}: {e}", INTENT_TRIAGE_MIGRATION))?;
+        .map_err(|e| format!("apply {INTENT_TRIAGE_MIGRATION}: {e}"))?;
     Ok(())
 }

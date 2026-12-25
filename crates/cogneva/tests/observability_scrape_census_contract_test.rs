@@ -143,7 +143,7 @@ const NOT_A_SERIES: &[(&str, &str)] = &[
     ),
     (
         "cogneva_intent_triage",
-        "the arrival-to-triage claim table, not a series: the literal is a SQL table name in the writer, the migration and their tests",
+        "the per-arrival triage claim table for the fact stream, not a series: the literal is a SQL table name in the event writer and the migration",
     ),
     (
         "cogneva_event_",
