@@ -92,6 +92,16 @@ pub struct DeclaredTable {
 /// （`#[cfg(test)]` 之后的部分不算：那里的 `UPDATE` 是夹具）。
 pub const MUTABLE_TABLES: &[DeclaredTable] = &[
     DeclaredTable {
+        table: "cog_metric_gauge_latest",
+        shape: TableShape::Projection {
+            reader: "crates/cog-storage/src/postgres/metrics_backend.rs",
+            watermark: None,
+            rebuild: "crates/cog-storage/src/postgres/metrics_backend.rs",
+            rebuilt_from: "由样本日志 `cog_metrics_samples` 中每个 gauge 序列（name, labels）的最新一行整表重算",
+            rebuild_test: "crates/cog-storage/tests/metrics_latest_reading.rs",
+        },
+    },
+    DeclaredTable {
         table: "cog_metric_counter_totals",
         shape: TableShape::Projection {
             reader: "crates/cog-storage/src/postgres/metrics_backend.rs",
@@ -628,6 +638,13 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: Some("spend_verdict"),
             why: "这一族的行已由 `spend_verdict` 事实承载：读面切过去之后，这张表只剩删掉这一步",
+        },
+    },
+    CensusRow {
+        table: "cog_metric_gauge_latest",
+        class: CensusClass::Projection {
+            rebuild: "rebuild_gauge_latest",
+            rebuilt_from: "由样本日志 `cog_metrics_samples` 中每个 gauge 序列（name, labels）的最新一行整表重算",
         },
     },
     CensusRow {

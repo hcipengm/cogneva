@@ -35,6 +35,7 @@ struct Probe {
     counter_totals: String,
     histogram_buckets: String,
     histogram_sums: String,
+    gauge_latest: String,
 }
 
 impl Probe {
@@ -44,6 +45,7 @@ impl Probe {
             counter_totals: format!("retire_probe_counters_{suffix}"),
             histogram_buckets: format!("retire_probe_buckets_{suffix}"),
             histogram_sums: format!("retire_probe_sums_{suffix}"),
+            gauge_latest: format!("retire_probe_gauge_latest_{suffix}"),
         }
     }
 
@@ -98,6 +100,17 @@ impl Probe {
                  )",
                 self.histogram_sums
             ),
+            format!(
+                "CREATE TABLE {} (
+                     name TEXT NOT NULL,
+                     labels TEXT NOT NULL DEFAULT '{{}}',
+                     upstream TEXT,
+                     value DOUBLE PRECISION NOT NULL,
+                     timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                     PRIMARY KEY (name, labels)
+                 )",
+                self.gauge_latest
+            ),
         ] {
             sqlx::query(&sql).execute(pool).await.unwrap();
         }
@@ -109,6 +122,7 @@ impl Probe {
             &self.counter_totals,
             &self.histogram_buckets,
             &self.histogram_sums,
+            &self.gauge_latest,
         ] {
             sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
                 .execute(pool)
@@ -155,6 +169,17 @@ impl Probe {
         .unwrap();
     }
 
+    async fn insert_gauge_latest(&self, pool: &PgPool, name: &str) {
+        sqlx::query(&format!(
+            "INSERT INTO {} (name, labels, value) VALUES ($1, '{{}}', 7.0)",
+            self.gauge_latest
+        ))
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     fn retirement(&self, pool: PgPool) -> MetricsRetirement {
         MetricsRetirement::new(pool)
             .with_tables(
@@ -163,6 +188,7 @@ impl Probe {
                 self.histogram_buckets.clone(),
                 self.histogram_sums.clone(),
             )
+            .with_gauge_latest(self.gauge_latest.clone())
             .with_retired_names(vec![RETIRED])
     }
 
@@ -187,6 +213,8 @@ async fn a_retired_name_leaves_every_table_it_is_stored_in() {
     probe.create(&pool).await;
     probe.insert(&pool, RETIRED, 3).await;
     probe.insert(&pool, LIVE, 3).await;
+    probe.insert_gauge_latest(&pool, RETIRED).await;
+    probe.insert_gauge_latest(&pool, LIVE).await;
 
     let outcome = probe.retirement(pool.clone()).release().await.unwrap();
 
@@ -197,6 +225,7 @@ async fn a_retired_name_leaves_every_table_it_is_stored_in() {
         (&probe.counter_totals, 1),
         (&probe.histogram_buckets, 1),
         (&probe.histogram_sums, 1),
+        (&probe.gauge_latest, 1),
     ] {
         assert_eq!(
             probe.count_named(&pool, table, RETIRED).await,
@@ -209,11 +238,11 @@ async fn a_retired_name_leaves_every_table_it_is_stored_in() {
             "{table} lost a name the release was not told about"
         );
     }
-    assert_eq!(outcome.samples, 3);
+    assert_eq!(outcome.samples, 4, "3 log rows + 1 gauge current-value row");
     assert_eq!(outcome.counter_totals, 1);
     assert_eq!(outcome.histogram_buckets, 1);
     assert_eq!(outcome.histogram_sums, 1);
-    assert_eq!(outcome.total(), 6);
+    assert_eq!(outcome.total(), 7);
     probe.drop(&pool).await;
 }
 

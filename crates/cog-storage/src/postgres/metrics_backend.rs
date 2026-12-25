@@ -25,134 +25,100 @@ fn series_key(labels: &HashMap<String, String>) -> String {
 
 /// The read a scrape makes of one gauge: its newest sample per label set.
 ///
-/// Public because it is half of a pair with the index that carries it (see
-/// `idx_cog_metrics_latest_series` in [`PostgresMetricsBackend::init_schema`]),
-/// and the gate that holds the two together has to explain the statement the
-/// backend actually runs rather than a copy of it. One hand-written copy of a
-/// statement is how a gate comes to certify something else.
-///
-/// Two probes per series, both against that index: one that walks the label
-/// sets in the index's own order (`labels >` the one just read, `LIMIT 1`), and
-/// one that reads the newest sample of the label set it landed on (`labels =`
-/// exact, `ORDER BY timestamp DESC LIMIT 1`). The recursion stops on the row
-/// the walk returns past the last label set, whose NULL the outer query drops,
-/// so the walk costs one descent per series and the answer costs one row per
-/// series. The label set is `text` -- it has a total order, and `labels >` walks
-/// it -- and the probes stay `ORDER BY labels LIMIT 1` rather than an aggregate:
-/// an aggregate over the label sets would also have to read every sample behind
-/// them, which is the cost this shape exists to avoid.
-///
-/// A single `DISTINCT ON (labels) ... ORDER BY labels, timestamp DESC` asks for
-/// the same rows and reads the same index, but it reaches its bound only if the
-/// planner hands it the series in group order, and whether the planner does so
-/// depends on how dense that index physically is. After half a million sample
-/// deletions (the retention path trims this log continuously) the live index
-/// carried two pages per entry, which put the estimated cost of the ordered
-/// walk above the estimated cost of reading the same rows out of the heap and
-/// sorting them: 120,457 rows sorted into a 9,344 kB temporary file, 848 ms per
-/// scrape, to return 32 rows -- index present and unused. Cost here is bounded
-/// by the answer whatever the planner believes about the index, because no node
-/// in this plan can see more rows than there are series.
+/// The log keeps every observation (35M rows / 15 GB on 2026-12-25); finding
+/// the newest row per series in it meant walking a large index on every scrape.
+/// `cog_metric_gauge_latest` is written in the same batch transaction as the
+/// samples, so the read is one PK lookup bounded by the series count.
 pub const GAUGE_LATEST_SQL_TEMPLATE: &str = r#"
-            WITH RECURSIVE series(labels) AS (
-                SELECT (SELECT s.labels FROM cog_metrics_samples s
-                        WHERE s.metric_type = '{metric:gauge}' AND s.name = $1
-                        ORDER BY s.labels LIMIT 1)
-              UNION ALL
-                SELECT (SELECT s.labels FROM cog_metrics_samples s
-                        WHERE s.metric_type = '{metric:gauge}' AND s.name = $1
-                          AND s.labels > series.labels
-                        ORDER BY s.labels LIMIT 1)
-                FROM series WHERE series.labels IS NOT NULL
-            )
-            SELECT latest.value, series.labels, latest.timestamp
-            FROM series
-            CROSS JOIN LATERAL (
-                SELECT s.value, s.timestamp FROM cog_metrics_samples s
-                WHERE s.metric_type = '{metric:gauge}' AND s.name = $1 AND s.labels = series.labels
-                ORDER BY s.timestamp DESC LIMIT 1
-            ) AS latest
-            WHERE series.labels IS NOT NULL
+            SELECT value, labels, timestamp
+              FROM cog_metric_gauge_latest
+             WHERE name = $1
+             ORDER BY labels
             "#;
 
-/// The newest sample per label set, with the kind word filled in.
-///
-/// `gauge` is a word [`MetricType::as_str`] decides, and the samples table is
-/// read back by kind. A predicate that spells the kind itself keeps matching
-/// the old value after a rename and returns no rows -- which every caller reads
-/// as "this series has no samples yet", the one answer a metrics reader is
-/// least likely to question.
+/// The newest sample per label set for one gauge name.
 pub fn gauge_latest_sql() -> String {
-    super::fill_slots(
-        GAUGE_LATEST_SQL_TEMPLATE,
-        &[("metric", MetricType::Gauge.as_str())],
-    )
+    GAUGE_LATEST_SQL_TEMPLATE.to_string()
 }
 
 /// The newest sample of every gauge series the store holds, in one statement.
 ///
-/// The per-name read answers the same shape for one name; a scrape asks it once
-/// per family, and on a store-backed backend that is one round trip per family
-/// against the shared database, made while the application is using it. This
-/// statement asks the same question for every name at once.
-///
-/// The series enumeration is a loose index scan (recursive CTE), not
-/// `SELECT DISTINCT`: a `DISTINCT` over the pair has to walk every sample in
-/// the log to deduplicate it — on 2026-12-25 that was 26M gauge rows / 15 GB
-/// per scrape, 40–80 s against the shared database. Each recursive step asks
-/// for the next name/label set through `idx_cog_metrics_kind_series_latest`
-/// `(metric_type, name, labels, timestamp DESC)`, so the work is bounded by
-/// the number of series returned plus one index probe per series, not by the
-/// history behind them. The final lateral probe reads each series' newest
-/// sample through the same index. The earlier index put `name` before
-/// `metric_type`, which could not answer the gauge-kind prefix scan at all.
+/// Scrape asks once for all gauge families; reading the current-value
+/// projection is O(series) (2,253 rows on 2026-12-25) rather than walking the
+/// append-only sample log.
 pub fn gauge_latest_all_sql() -> String {
-    super::fill_slots(
-        r#"
-            WITH RECURSIVE names(name) AS (
-                SELECT (SELECT s.name FROM cog_metrics_samples s
-                        WHERE s.metric_type = '{metric:gauge}'
-                        ORDER BY s.name LIMIT 1)
-              UNION ALL
-                SELECT (SELECT s.name FROM cog_metrics_samples s
-                        WHERE s.metric_type = '{metric:gauge}'
-                          AND s.name > names.name
-                        ORDER BY s.name LIMIT 1)
-                FROM names WHERE names.name IS NOT NULL
-            ),
-            series(name, labels) AS (
-                SELECT n.name,
-                       (SELECT s.labels FROM cog_metrics_samples s
-                        WHERE s.metric_type = '{metric:gauge}'
-                          AND s.name = n.name
-                        ORDER BY s.labels LIMIT 1)
-                FROM names n
-                WHERE n.name IS NOT NULL
-              UNION ALL
-                SELECT series.name,
-                       (SELECT s.labels FROM cog_metrics_samples s
-                        WHERE s.metric_type = '{metric:gauge}'
-                          AND s.name = series.name
-                          AND s.labels > series.labels
-                        ORDER BY s.labels LIMIT 1)
-                FROM series WHERE series.labels IS NOT NULL
-            )
-            SELECT series.name, latest.value, series.labels, latest.timestamp
-            FROM series
-            CROSS JOIN LATERAL (
-                SELECT s.value, s.timestamp
-                FROM cog_metrics_samples s
-                WHERE s.metric_type = '{metric:gauge}'
-                  AND s.name = series.name
-                  AND s.labels = series.labels
-                ORDER BY s.timestamp DESC
-                LIMIT 1
-            ) AS latest
-            WHERE series.labels IS NOT NULL
-            ORDER BY series.name, series.labels
-            "#,
-        &[("metric", MetricType::Gauge.as_str())],
+    r#"
+            SELECT name, value, labels, timestamp
+              FROM cog_metric_gauge_latest
+             ORDER BY name, labels
+            "#
+    .to_string()
+}
+
+/// Name of the gauge current-value projection table.
+pub const GAUGE_LATEST_TABLE: &str = "cog_metric_gauge_latest";
+
+/// Full rebuild of the gauge current-value projection from the newest sample
+/// of every series in the append-only log.
+const GAUGE_LATEST_REBUILD_SQL: &str = r#"
+INSERT INTO cog_metric_gauge_latest (name, labels, upstream, value, timestamp)
+SELECT q.name, q.labels, q.labels::jsonb ->> 'upstream', q.value, q.timestamp
+FROM (
+    WITH RECURSIVE series(name, labels) AS (
+        (SELECT s.name, s.labels
+           FROM cog_metrics_samples s
+          WHERE s.metric_type = 'gauge'
+          ORDER BY s.name, s.labels
+          LIMIT 1)
+        UNION ALL
+        SELECT
+            (SELECT s.name FROM cog_metrics_samples s
+              WHERE s.metric_type = 'gauge'
+                AND (s.name, s.labels) > (series.name, series.labels)
+              ORDER BY s.name, s.labels LIMIT 1),
+            (SELECT s.labels FROM cog_metrics_samples s
+              WHERE s.metric_type = 'gauge'
+                AND (s.name, s.labels) > (series.name, series.labels)
+              ORDER BY s.name, s.labels LIMIT 1)
+        FROM series WHERE series.labels IS NOT NULL
     )
+    SELECT series.name, series.labels, latest.value, latest.timestamp
+    FROM series
+    CROSS JOIN LATERAL (
+        SELECT s.value, s.timestamp
+        FROM cog_metrics_samples s
+        WHERE s.metric_type = 'gauge'
+          AND s.name = series.name
+          AND s.labels = series.labels
+        ORDER BY s.timestamp DESC
+        LIMIT 1
+    ) latest
+    WHERE series.labels IS NOT NULL
+) q
+"#;
+
+/// Rebuild the gauge current-value projection from the sample log.
+///
+/// The same statement the upgrade migration uses to backfill an empty
+/// projection; exposed so the rebuild route can be exercised against a real
+/// database by the projection contract test.
+pub async fn rebuild_gauge_latest(pool: &PgPool) -> SFResult<u64> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    sqlx::query("DELETE FROM cog_metric_gauge_latest")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    let inserted = sqlx::query(GAUGE_LATEST_REBUILD_SQL)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    Ok(inserted.rows_affected())
 }
 
 /// 三张累加表的表名，声明在这里：SQL 在本文件里，别处（重建命令）读这些常量。
@@ -188,9 +154,14 @@ CREATE INDEX IF NOT EXISTS idx_cog_metrics_latest_series
                 ON cog_metrics_samples(name, metric_type, labels, timestamp DESC)
                 INCLUDE (value)
 ;
-CREATE INDEX IF NOT EXISTS idx_cog_metrics_kind_series_latest
-                ON cog_metrics_samples(metric_type, name, labels, timestamp DESC)
-                INCLUDE (value)
+CREATE TABLE IF NOT EXISTS cog_metric_gauge_latest (
+                name TEXT NOT NULL,
+                labels TEXT NOT NULL DEFAULT '{}',
+                upstream TEXT,
+                value DOUBLE PRECISION NOT NULL,
+                timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (name, labels)
+            )
 ;
 CREATE TABLE IF NOT EXISTS cog_metric_counter_totals (
                 name TEXT NOT NULL,
@@ -638,6 +609,25 @@ const SAMPLE_INSERT_SQL: &str = r#"
     FROM unnest($1::text[], $2::text[], $3::float8[], $4::text[]) AS t(kind, name, value, labels)
 "#;
 
+/// The current value of each gauge series in the batch: last observation in
+/// batch order wins, and a newer transaction never loses to an older one.
+const GAUGE_LATEST_UPSERT_SQL: &str = r#"
+    INSERT INTO cog_metric_gauge_latest (name, labels, upstream, value, timestamp)
+    SELECT DISTINCT ON (g.name, g.labels)
+           g.name, g.labels, g.labels::jsonb ->> 'upstream', g.value, NOW()
+      FROM (
+          SELECT t.name, t.labels::jsonb::text AS labels, t.value, t.ord
+            FROM unnest($1::text[], $2::float8[], $3::text[])
+                 WITH ORDINALITY AS t(name, value, labels, ord)
+      ) g
+     ORDER BY g.name, g.labels, g.ord DESC
+    ON CONFLICT (name, labels) DO UPDATE SET
+           upstream = EXCLUDED.upstream,
+           value = EXCLUDED.value,
+           timestamp = EXCLUDED.timestamp
+     WHERE EXCLUDED.timestamp >= cog_metric_gauge_latest.timestamp
+"#;
+
 /// `SUM` over the batch, so one series is one row for the upsert to touch.
 const COUNTER_TOTAL_UPSERT_SQL: &str = r#"
     INSERT INTO cog_metric_counter_totals (name, labels, upstream, as_of, value)
@@ -697,6 +687,9 @@ async fn write_batch(pool: &PgPool, batch: &[PendingWrite]) -> SFResult<()> {
     let mut sample_names = Vec::with_capacity(batch.len());
     let mut sample_values = Vec::with_capacity(batch.len());
     let mut sample_labels = Vec::with_capacity(batch.len());
+    let mut gauge_names = Vec::new();
+    let mut gauge_values = Vec::new();
+    let mut gauge_labels = Vec::new();
     let mut counters = Accumulated::default();
     let mut buckets = BucketAccumulated::default();
     let mut sums = Accumulated::default();
@@ -710,6 +703,9 @@ async fn write_batch(pool: &PgPool, batch: &[PendingWrite]) -> SFResult<()> {
                 sample_names.push(name.to_string());
                 sample_values.push(*value);
                 sample_labels.push(labels.to_string());
+                gauge_names.push(name.to_string());
+                gauge_values.push(*value);
+                gauge_labels.push(labels.to_string());
             }
             PendingWrite::Counter { value, .. } => {
                 kinds.push(MetricType::Counter.as_str().to_string());
@@ -742,6 +738,16 @@ async fn write_batch(pool: &PgPool, batch: &[PendingWrite]) -> SFResult<()> {
         .execute(&mut *tx)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
+
+    if !gauge_names.is_empty() {
+        sqlx::query(GAUGE_LATEST_UPSERT_SQL)
+            .bind(&gauge_names)
+            .bind(&gauge_values)
+            .bind(&gauge_labels)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| SFError::Database(e.to_string()))?;
+    }
 
     if !counters.rows.is_empty() {
         let (names, labels, values) = counters.columns();
@@ -1257,44 +1263,30 @@ mod tests {
         assert_eq!(values, vec![8.0]);
     }
 
-    /// The kind word is filled, not copied, and nothing is left for the database
-    /// to trip over: a template whose slot nobody fills is a parse error at the
-    /// scrape, which is the moment a reader is least able to do without it.
+    /// Gauge reads use the current-value projection written beside the samples;
+    /// an empty slot or a fallback to the append-only log is a regression.
     #[test]
     fn the_gauge_reading_is_rendered_from_the_declaration() {
         let sql = gauge_latest_sql();
         assert!(!sql.contains('{'), "槽没填完：{sql}");
-        let gauge = MetricType::Gauge.as_str();
-        assert_eq!(
-            sql.matches(&format!("metric_type = '{gauge}'")).count(),
-            3,
-            "三处探针都要按 kind 选行：{sql}"
-        );
         assert!(
-            !sql.contains("'counter'") && !sql.contains("'histogram'"),
-            "gauge 读数里出现了别的 kind：{sql}"
+            sql.contains("cog_metric_gauge_latest") && !sql.contains("cog_metrics_samples"),
+            "gauge 读数必须读当前值投影而不是样本日志：{sql}"
         );
     }
 
-    /// 全量 gauge 读法不能再对 35M 行样本做 `DISTINCT`：枚举系列走
-    /// `(metric_type, name, labels, timestamp)` 上的松散索引扫描，每条递归只
-    /// 取下一组 (name, labels)，代价跟着系列数走而不是跟日志长度走。
+    /// The all-gauge scrape must not touch the 35M-row sample log.
     #[test]
     fn the_all_gauge_reading_enumerates_series_without_scanning_the_log() {
         let sql = gauge_latest_all_sql();
         assert!(!sql.contains('{'), "槽没填完：{sql}");
         assert!(
-            !sql.contains("DISTINCT"),
-            "全量 gauge 读法退回 DISTINCT 会扫完整个样本日志：{sql}"
+            !sql.contains("cog_metrics_samples") && !sql.contains("DISTINCT"),
+            "全量 gauge 读法扫描样本日志：{sql}"
         );
         assert!(
-            sql.contains("WITH RECURSIVE names(name)") && sql.contains("series(name, labels)"),
-            "系列枚举必须走松散索引扫描：{sql}"
-        );
-        assert_eq!(
-            sql.matches("metric_type = 'gauge'").count(),
-            5,
-            "两处名字递归、两处标签递归、一处最新值探针都要按 kind 前缀找索引：{sql}"
+            sql.contains("cog_metric_gauge_latest"),
+            "全量 gauge 读法必须读当前值投影：{sql}"
         );
     }
 
