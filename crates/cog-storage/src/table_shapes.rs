@@ -733,6 +733,14 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Stream,
     },
     CensusRow {
+        table: "cogneva_intent_triage",
+        class: CensusClass::Legacy {
+            successor: None,
+            why: "到达级唯一接手占位：每到达只允许一条 `intent_triaged`，分区表放不下跨分区的 \
+                  唯一键，所以并发占位住在这张按到达主键的表里；行随事实流产生，不做投影重建。",
+        },
+    },
+    CensusRow {
         table: "cogneva_event_identity",
         class: CensusClass::Legacy {
             successor: None,

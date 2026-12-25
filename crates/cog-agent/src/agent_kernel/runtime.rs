@@ -386,6 +386,12 @@ fn filed_task_id_from_receipt(value: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Agent execution loop with streaming LLM integration.
+/// Core design:
+/// - Streaming first: uses `llm.chat_stream()` and consumes `AssistantMessageEvent`s
+/// - State machine driven, each transition emits `AgentEvent`
+/// - Tool calls extracted from `ContentBlock::ToolCall` in the streaming response
+/// - Hooks allow customizing tool execution and context transformation
 pub struct AgentRuntime {
     config: RuntimeConfig,
     state: RuntimeState,
