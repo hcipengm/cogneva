@@ -1248,7 +1248,7 @@ impl LlmUsageStore {
              ),
              attributed AS (
                  SELECT DISTINCT ON (c.event_id)
-                        COALESCE(NULLIF(c.owner_name, ''), NULLIF(a.person, ''), NULLIF(t.submitted_by, '')) AS person,
+                        COALESCE(NULLIF(c.owner_name, ''), NULLIF(a.person, ''), NULLIF(t.submitted_by, ''), NULLIF(d.submitted_by, '')) AS person,
                         c.tokens
                    FROM calls c
                    LEFT JOIN task_attempt_read a
@@ -1257,6 +1257,14 @@ impl LlmUsageStore {
                     AND c.at >= a.started_at
                     AND (a.ended_at IS NULL OR c.at <= a.ended_at)
                    LEFT JOIN task_ledger_cache t ON t.task_id = c.task_id
+                   LEFT JOIN LATERAL (
+                        SELECT d0.submitted_by
+                          FROM task_definition_read d0
+                         WHERE t.task_id IS NULL
+                           AND d0.task_id = c.task_id
+                         ORDER BY d0.rev DESC, d0.at DESC
+                         LIMIT 1
+                   ) d ON TRUE
                   ORDER BY c.event_id, a.attempt_no DESC NULLS LAST
              )
              SELECT person, SUM(tokens)::BIGINT AS tokens
@@ -1463,17 +1471,28 @@ impl LlmUsageStore {
         since_unix: i64,
     ) -> anyhow::Result<Vec<(String, u64)>> {
         let rows = sqlx::query(
-            "SELECT t.workspace_id, SUM(
+            "SELECT w.workspace_id, SUM(
                         COALESCE((e.input_tokens)::BIGINT, 0)
                       + COALESCE((e.output_tokens)::BIGINT, 0)
                     )::BIGINT AS tokens
                FROM cogneva_event e
-               JOIN task_ledger_cache t ON t.task_id = e.task_id
+               LEFT JOIN task_ledger_cache t ON t.task_id = e.task_id
+               LEFT JOIN LATERAL (
+                    SELECT d0.workspace_id
+                      FROM task_definition_read d0
+                     WHERE t.task_id IS NULL
+                       AND d0.task_id = e.task_id
+                     ORDER BY d0.rev DESC, d0.at DESC
+                     LIMIT 1
+               ) d ON TRUE
+               CROSS JOIN LATERAL (
+                    SELECT COALESCE(t.workspace_id, d.workspace_id) AS workspace_id
+               ) w
               WHERE e.kind = 'llm_call'
                 AND e.at >= to_timestamp($1::DOUBLE PRECISION)
-                AND t.workspace_id IS NOT NULL
-              GROUP BY t.workspace_id
-              ORDER BY t.workspace_id",
+                AND w.workspace_id IS NOT NULL
+              GROUP BY w.workspace_id
+              ORDER BY w.workspace_id",
         )
         .bind(since_unix as f64)
         .fetch_all(&self.pool)

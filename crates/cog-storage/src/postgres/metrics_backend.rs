@@ -60,24 +60,27 @@ pub const GAUGE_LATEST_TABLE: &str = "cog_metric_gauge_latest";
 
 /// Full rebuild of the gauge current-value projection from the newest sample
 /// of every series in the append-only log.
-const GAUGE_LATEST_REBUILD_SQL: &str = r#"
+fn gauge_latest_rebuild_sql() -> String {
+    let gauge = cog_core::MetricType::Gauge.as_str();
+    format!(
+        r#"
 INSERT INTO cog_metric_gauge_latest (name, labels, upstream, value, timestamp)
 SELECT q.name, q.labels, q.labels::jsonb ->> 'upstream', q.value, q.timestamp
 FROM (
     WITH RECURSIVE series(name, labels) AS (
         (SELECT s.name, s.labels
            FROM cog_metrics_samples s
-          WHERE s.metric_type = 'gauge'
+          WHERE s.metric_type = '{gauge}'
           ORDER BY s.name, s.labels
           LIMIT 1)
         UNION ALL
         SELECT
             (SELECT s.name FROM cog_metrics_samples s
-              WHERE s.metric_type = 'gauge'
+              WHERE s.metric_type = '{gauge}'
                 AND (s.name, s.labels) > (series.name, series.labels)
               ORDER BY s.name, s.labels LIMIT 1),
             (SELECT s.labels FROM cog_metrics_samples s
-              WHERE s.metric_type = 'gauge'
+              WHERE s.metric_type = '{gauge}'
                 AND (s.name, s.labels) > (series.name, series.labels)
               ORDER BY s.name, s.labels LIMIT 1)
         FROM series WHERE series.labels IS NOT NULL
@@ -87,7 +90,7 @@ FROM (
     CROSS JOIN LATERAL (
         SELECT s.value, s.timestamp
         FROM cog_metrics_samples s
-        WHERE s.metric_type = 'gauge'
+        WHERE s.metric_type = '{gauge}'
           AND s.name = series.name
           AND s.labels = series.labels
         ORDER BY s.timestamp DESC
@@ -95,7 +98,9 @@ FROM (
     ) latest
     WHERE series.labels IS NOT NULL
 ) q
-"#;
+"#
+    )
+}
 
 /// Rebuild the gauge current-value projection from the sample log.
 ///
@@ -111,7 +116,7 @@ pub async fn rebuild_gauge_latest(pool: &PgPool) -> SFResult<u64> {
         .execute(&mut *tx)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
-    let inserted = sqlx::query(GAUGE_LATEST_REBUILD_SQL)
+    let inserted = sqlx::query(&gauge_latest_rebuild_sql())
         .execute(&mut *tx)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
