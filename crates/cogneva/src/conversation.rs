@@ -2400,14 +2400,16 @@ fn inbox_intent(msg: &cog_core::InboxMessage) -> Option<(String, String, Option<
         InboxMessage::Continue {
             instruction,
             from_agent,
+            intent,
         }
         | InboxMessage::Steering {
             instruction,
             from_agent,
+            intent,
         } => (
             from_agent.clone().unwrap_or_default(),
             instruction.clone(),
-            None,
+            intent.clone(),
         ),
         InboxMessage::Abort | InboxMessage::Reset => return None,
     };
@@ -5262,7 +5264,8 @@ mod tests {
         assert_eq!(
             inbox_as_message(&InboxMessage::Continue {
                 instruction: "接着做".into(),
-                from_agent: None
+                from_agent: None,
+                intent: None
             })
             .as_deref(),
             Some("[没留名的同事发来的消息]\n接着做")
@@ -5270,7 +5273,8 @@ mod tests {
         assert_eq!(
             inbox_as_message(&InboxMessage::Steering {
                 instruction: "换个方向".into(),
-                from_agent: None
+                from_agent: None,
+                intent: None
             })
             .as_deref(),
             Some("[没留名的同事发来的消息]\n换个方向")
@@ -5290,6 +5294,7 @@ mod tests {
         let named = InboxMessage::Steering {
             instruction: "等下再合，构建还红着".into(),
             from_agent: Some("squad:task-1-reviewer".into()),
+            intent: None,
         };
         assert_eq!(
             inbox_as_message(&named).as_deref(),
@@ -6980,11 +6985,39 @@ mod inbox_intent_tests {
         let unnamed = InboxMessage::Steering {
             instruction: "先别动那一处".into(),
             from_agent: None,
+            intent: None,
         };
         assert_eq!(
             inbox_intent(&unnamed),
             Some((String::new(), "先别动那一处".to_string(), None)),
             "没留名不是编一个名字，也不是把这句话丢掉"
+        );
+        let steered = InboxMessage::Steering {
+            instruction: "先别动那一处".into(),
+            from_agent: Some("E0412".into()),
+            intent: Some("01STEER".into()),
+        };
+        assert_eq!(
+            inbox_intent(&steered),
+            Some((
+                "E0412".to_string(),
+                "先别动那一处".to_string(),
+                Some("01STEER".to_string())
+            )),
+            "steering/continue reuse the sender's arrival instead of writing a second one"
+        );
+        let continued = InboxMessage::Continue {
+            instruction: "接着做".into(),
+            from_agent: Some("E0412".into()),
+            intent: Some("01CONT".into()),
+        };
+        assert_eq!(
+            inbox_intent(&continued),
+            Some((
+                "E0412".to_string(),
+                "接着做".to_string(),
+                Some("01CONT".to_string())
+            ))
         );
         assert_eq!(inbox_intent(&InboxMessage::Abort), None);
         assert_eq!(inbox_intent(&InboxMessage::Reset), None);

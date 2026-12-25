@@ -26,6 +26,7 @@ futures = { workspace = true }
 [dev-dependencies]
 tempfile = "3"
 criterion = { version = "0.5", features = ["async_tokio"] }
+cog-test-support = { path = "../cog-test-support" }
 
 [[bench]]
 name = "pge_cycle"

@@ -106,10 +106,12 @@ mod tests {
             InboxMessage::Continue {
                 instruction: "接着做".into(),
                 from_agent: Some("mira".into()),
+                intent: None,
             },
             InboxMessage::Steering {
                 instruction: "接着做".into(),
                 from_agent: Some("mira".into()),
+                intent: None,
             },
         ] {
             assert_eq!(

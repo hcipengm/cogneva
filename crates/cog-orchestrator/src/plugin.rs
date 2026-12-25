@@ -1218,32 +1218,30 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                     .record_config("ok", config.sources.len())
                     .await;
                 match (
-                    ctx.consume_service::<dyn cog_core::OrchestratorControl>(),
+                    ctx.consume_service::<dyn cog_core::EventStore>(),
                     ctx.consume_service::<dyn cog_core::HttpClient>(),
                 ) {
-                    (Some(orchestrator), Some(http)) => {
+                    (Some(intents), Some(http)) => {
                         let shutdown = ctx
                             .consume::<cog_core::ShutdownSignal>()
                             .map(|s| (*s).clone())
                             .unwrap_or_default();
                         crate::outward::spawn_outward_loop(
-                            orchestrator,
                             http,
                             ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
                             shutdown,
                             config,
                             outward_census,
-                            // 收件台与网关那一侧是同一份：外循环找到的东西也落成
-                            // 一行意图，而不是在流程旁边直接下单。没有装配时交
-                            // `None`——循环照常把条目交给目标路径。
-                            ctx.consume_service::<dyn cog_core::EventStore>(),
+                            // 收件台与网关那一侧是同一份：外循环只写到达，
+                            // 分诊与建任务由唯一入口路径接手。
+                            Some(intents),
                         );
                     }
-                    (orchestrator, http) => warn!(
-                        orchestrator = orchestrator.is_some(),
+                    (intents, http) => warn!(
+                        intents = intents.is_some(),
                         http = http.is_some(),
-                        "outward loop not started: queries are configured but a collaborator \
-                         is not published"
+                        "outward loop not started: queries are configured but the intent desk \
+                         or HTTP client is not published"
                     ),
                 }
             }

@@ -1186,15 +1186,15 @@ impl AgentRuntime {
         event_tx: mpsc::Sender<AgentEvent>,
         observable: &crate::observable::AgentObservable,
     ) -> Self {
-        // 轮次上限只有两个来源：操作者在配置面上钉的数（覆盖），和实测出来的
-        // 读数（接手这个人自己的交卷运行，还没有时才取这个进程的）。技能行不是
-        // 第三个——那一行按角色名分发，同一件活换个标签接手就换一个天花板，而那
-        // 正是「标签决定行为」。写成「没写就取 10」同样不行：2026-11-05 实测
-        // generator 在第十轮带着一个没跑完的工具调用被砍，下一轮从头再来，同一条
-        // CI 红修了六版。
-        let (ceiling, ceiling_source) =
-            observable.iteration_budget_decision_for(config.max_iterations, &config.agent_id);
-        config.max_iterations = ceiling;
+        // 轮次上限只来自操作者在配置面上明确写下的数；没有写（`u32::MAX`）就是
+        // 没有天花板。过去这里按进程/个人已交卷的轮数校准一个上限，低迭代的交付
+        // 样本会把所有人的上限压到 1，员工连一次调查都做不完就被截断——这个
+        // 校准已经删掉，不再用交付样本改写员工的轮数。
+        let ceiling_source = if config.max_iterations == u32::MAX {
+            crate::observable::CeilingSource::Unmeasured
+        } else {
+            crate::observable::CeilingSource::Operated
+        };
 
         // 窗口同一条处置：起点来自上游回报的型号在厂商规格里公布的那个数
         // （`cog_core::model_windows`：设置页里那只模型公布的窗口）。部署文档里
@@ -5582,15 +5582,12 @@ mod tests {
     }
 
     /// 这个进程自己跑出来的读数决定上限：种子（配置面）只在还没有观测时生效，
-    /// 有了观测就不再是那个数。写死一个常量的坏处正在这里——它永远不知道这一
-    /// 轮的工作量，而它要裁的恰恰是"还要不要接着干"。
-    ///
-    /// 样本按进程收，不按角色：同一件活换个标签接手，读到的必须是同一个数。
-    /// 这个员工自己还没有交卷样本，所以它读到的是进程样本。
+    /// 交付样本不能给下一轮设天花板：低迭代（0/1 轮）的交付过去会把所有人的
+    /// 上限压到 1，员工连一次完整调查和修改都跑不完。没人写上限就该没有上限。
     #[test]
-    fn the_iteration_budget_follows_the_runs_this_process_delivered() {
+    fn delivered_runs_do_not_calibrate_a_ceiling_for_the_next_run() {
         let observable = crate::observable::AgentObservable::new();
-        for iterations in [6u32, 8] {
+        for iterations in [0u32, 1, 1, 2, 8] {
             observable.record_run(
                 "someone-else",
                 "budget-calibrated-test",
@@ -5610,21 +5607,16 @@ mod tests {
         let config = RuntimeConfig {
             agent_id: "a-new-employee".into(),
             role: "budget-calibrated-test".into(),
-            // 没人写过上限：只有这时标定才回答。
             max_iterations: u32::MAX,
             ..Default::default()
         };
         let (tx, _rx) = mpsc::channel(1);
         let agent_loop = AgentRuntime::new_with_observable(config, tx, &observable);
 
-        assert!(
-            agent_loop.config.max_iterations > 8,
-            "the ceiling must admit the longest run this process has delivered: {}",
-            agent_loop.config.max_iterations
-        );
-        assert!(
-            agent_loop.config.max_iterations < u32::MAX,
-            "with measurements in hand the answer is a number, not 'unbounded'"
+        assert_eq!(
+            agent_loop.config.max_iterations,
+            u32::MAX,
+            "delivered samples must not put a ceiling on an employee whose config states none"
         );
     }
 

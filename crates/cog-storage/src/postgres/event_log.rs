@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
 use cog_core::{check as check_envelope, EnvelopeFields, EventLog, SFError, SFResult};
@@ -284,9 +284,95 @@ impl cog_core::EventStore for EventLogStore {
         let fields = event.payload.envelope(&event_id, &self.writer, at);
         <Self as cog_core::EventLog>::append(self, fields).await
     }
+
+    async fn recent_facts(
+        &self,
+        window_seconds: i64,
+        limit: usize,
+    ) -> SFResult<cog_core::EventStreamFacts> {
+        self.recent_stream_facts(window_seconds, limit).await
+    }
 }
 
 impl EventLogStore {
+    /// Read a bounded summary directly from `cogneva_event`: the store's own
+    /// truth, not a projected task table. The window and row cap keep the read
+    /// off the whole stream (which is partitioned by month and grows forever).
+    pub async fn recent_stream_facts(
+        &self,
+        window_seconds: i64,
+        limit: usize,
+    ) -> SFResult<cog_core::EventStreamFacts> {
+        let generated_at = Utc::now();
+        let since = generated_at - chrono::Duration::seconds(window_seconds.max(0));
+        let limit = limit.max(1) as i64;
+        let latest: Vec<(String, String, DateTime<Utc>, Option<String>)> = sqlx::query_as(
+            "SELECT event_id, kind, at, task_id FROM cogneva_event \
+             ORDER BY at DESC LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read latest event stream facts: {e}")))?;
+        let task_events: Vec<(String, String, DateTime<Utc>, Option<String>)> = sqlx::query_as(
+            "SELECT event_id, kind, at, task_id FROM cogneva_event \
+             WHERE at > $1 AND task_id IS NOT NULL ORDER BY at DESC LIMIT $2",
+        )
+        .bind(since)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read latest task event facts: {e}")))?;
+        let recent_by_kind: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT kind, count(*) AS rows FROM cogneva_event \
+             WHERE at > $1 GROUP BY kind",
+        )
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("count recent event kinds: {e}")))?;
+        let recent_task_by_kind: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT kind, count(*) AS rows FROM cogneva_event \
+             WHERE at > $1 AND task_id IS NOT NULL GROUP BY kind",
+        )
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("count recent task event kinds: {e}")))?;
+
+        let to_row =
+            |(event_id, kind, at, task_id): (String, String, DateTime<Utc>, Option<String>)| {
+                cog_core::EventStreamFactRow {
+                    event_id,
+                    kind,
+                    at,
+                    task_id,
+                }
+            };
+        let latest: Vec<_> = latest.into_iter().map(to_row).collect();
+        let latest_task_events: Vec<_> = task_events.into_iter().map(to_row).collect();
+        let latest_event_at = latest.first().map(|row| row.at);
+        let latest_task_event_at = latest_task_events.first().map(|row| row.at);
+        let recent_by_kind = recent_by_kind
+            .into_iter()
+            .map(|(kind, rows)| (kind, rows.max(0) as u64))
+            .collect();
+        let recent_task_by_kind = recent_task_by_kind
+            .into_iter()
+            .map(|(kind, rows)| (kind, rows.max(0) as u64))
+            .collect();
+        Ok(cog_core::EventStreamFacts {
+            generated_at,
+            window_seconds: window_seconds.max(0),
+            latest_event_at,
+            latest_task_event_at,
+            recent_by_kind,
+            recent_task_by_kind,
+            latest,
+            latest_task_events,
+        })
+    }
+
     pub fn new(pool: PgPool, writer: impl Into<String>) -> Self {
         let now_ms = Utc::now().timestamp_millis().max(0) as u64;
         let mut seed = [0u8; 10];

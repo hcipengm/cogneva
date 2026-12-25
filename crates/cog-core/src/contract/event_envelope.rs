@@ -78,7 +78,7 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 28] = [
+pub const KINDS: [&str; 29] = [
     "round_opened",
     "round_closed",
     "change_candidate",
@@ -90,11 +90,12 @@ pub const KINDS: [&str; 28] = [
     "change_landed",
     "llm_call",
     "tool_call",
-    // 任务事实按 aggregate.fact 写成 task.*：定义、转移、尝试、租约、判据修订。
+    // 任务事实按 aggregate.fact 写成 task.*：定义、转移、尝试、判词、租约、判据修订。
     // 旧词（task_defined / task_transition / task）只做读兼容，不再写入。
     "task.defined",
     "task.transitioned",
     "task.attempted",
+    "task.completion_reviewed",
     "task.leased",
     "task.terminal_revised",
     // 一条原则被判成什么（enforced / unenforced / 只有人能判）。原则账是这条事实

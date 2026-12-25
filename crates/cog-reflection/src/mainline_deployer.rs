@@ -231,10 +231,10 @@ fn npm_registry_from_output(stdout: &str) -> String {
 /// 这一次 overlay 构建该用的 npm registry：只问元启动的选源结果；开放网络
 /// 无输出（空串）时不注入环境变量，让 npm 用官方默认。
 async fn web_npm_registry() -> String {
-    match meta_bootstrap_npm_registry().await {
-        Some(value) => value,
-        None => String::new(),
-    }
+    let Some(value) = meta_bootstrap_npm_registry().await else {
+        return String::new();
+    };
+    value
 }
 
 // ---------------------------------------------------------------------------
@@ -3112,11 +3112,6 @@ struct MainlineState {
     /// 第一次读到有效供给结果就落盘，之后同版同站直接复用，不重复付构建成本。
     #[serde(default)]
     site_supply_done: BTreeMap<String, String>,
-    /// 因构建节点排不上（Pending/Unschedulable）而改走 tunnel 的站点供给：
-    /// `<site>@<rev>` → 判 unfit 的依据。落盘后后续重试不再把同一份超大
-    /// 资源请求反复派给同一个排不上的节点，而是直接走低约束的 tunnel 路径。
-    #[serde(default)]
-    site_supply_tunnel_only: BTreeMap<String, String>,
     /// 连续多少轮没从构建闸拿到槽。拿不到就原样回下一轮，不留状态，于是这一支
     /// 在读数上完全同形——无论撞的是一次别人的构建，还是槽被一个永远不松手的
     /// 持有者占着。落盘是因为重启正是这个进程自己会做的事：计数在内存里的话，
@@ -9991,7 +9986,6 @@ impl MainlineDeployer {
                     state
                         .site_supply_done
                         .insert(supply_key.clone(), path.to_string());
-                    state.site_supply_tunnel_only.remove(&supply_key);
                     self.save_state(state)?;
                     if result.path == crate::site_image_supply::SupplyPath::CrossSiteTunnel {
                         warn!(
@@ -10014,23 +10008,43 @@ impl MainlineDeployer {
                         .kubectl(&["get", "pods", "-l", &selector, "-o", "json"])
                         .await
                         .unwrap_or_default();
-                    if serde_json::from_str::<serde_json::Value>(&pods_text)
-                        .ok()
-                        .is_some_and(|pods| crate::site_image_supply::pod_is_unschedulable(&pods))
+                    let pods = match serde_json::from_str::<serde_json::Value>(&pods_text) {
+                        Ok(pods) => Some(pods),
+                        Err(error) => {
+                            warn!(site = %site, rev = %rev12(rev), job = %job, %error, "site image supply: cannot parse the job pod list");
+                            None
+                        }
+                    };
+                    let no_pod = pods
+                        .as_ref()
+                        .and_then(|pods| pods.get("items"))
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|items| items.is_empty());
+                    if no_pod {
+                        warn!(
+                            site = %site,
+                            rev = %rev12(rev),
+                            job = %job,
+                            "site image supply: job has no pod (admission/quota refused creation); removing the job and retrying with fresh live readings"
+                        );
+                        let _ = self
+                            .kubectl(&["delete", "job", &job, "--ignore-not-found"])
+                            .await;
+                        return Ok(false);
+                    }
+                    if pods
+                        .as_ref()
+                        .is_some_and(crate::site_image_supply::pod_is_unschedulable)
                     {
                         warn!(
                             site = %site,
                             rev = %rev12(rev),
                             job = %job,
-                            "site image supply: job pod is unschedulable on the builder node; switching this site to the tunnel fallback"
+                            "site image supply: job pod is unschedulable on the builder node; removing the job and retrying with fresh node readings"
                         );
                         let _ = self
                             .kubectl(&["delete", "job", &job, "--ignore-not-found"])
                             .await;
-                        state
-                            .site_supply_tunnel_only
-                            .insert(supply_key.clone(), "pod_unschedulable".to_string());
-                        self.save_state(state)?;
                         return Ok(false);
                     }
                     info!(site = %site, rev = %rev12(rev), job = %job, "site image supply: waiting for the site image job; holding the rollout");
@@ -10038,7 +10052,6 @@ impl MainlineDeployer {
                 }
                 JobStatus::Failed => {
                     warn!(site = %site, rev = %rev12(rev), job = %job, "site image supply: site image job failed; holding the rollout");
-                    state.site_supply_tunnel_only.remove(&supply_key);
                     let _ = self
                         .kubectl(&["delete", "job", &job, "--ignore-not-found"])
                         .await;
@@ -10069,8 +10082,6 @@ impl MainlineDeployer {
                         preferred_main_tag.as_deref(),
                         &self.cfg.local_registry,
                     );
-                    let tunnel_only = state.site_supply_tunnel_only.contains_key(&supply_key);
-                    let tunnel_remotes = "";
                     let spec = crate::site_image_supply::SiteBuildJobSpec {
                         namespace: &settings.namespace,
                         site: &site,
@@ -10078,13 +10089,9 @@ impl MainlineDeployer {
                         site_label: &settings.site_label,
                         rev,
                         builder_image: &site_builder,
-                        source_remotes: if tunnel_only {
-                            tunnel_remotes
-                        } else {
-                            &remotes
-                        },
+                        source_remotes: &remotes,
                         local_registry: &self.cfg.local_registry,
-                        resources: if tunnel_only { None } else { builder_resources },
+                        resources: builder_resources,
                     };
                     let manifest = crate::site_image_supply::site_build_job(&spec, settings.port);
                     std::fs::create_dir_all(&self.cfg.state_dir).map_err(|e| {
@@ -16285,7 +16292,6 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
             last_ci_verdict: None,
             last_good_unix: 0,
             site_supply_done: BTreeMap::new(),
-            site_supply_tunnel_only: BTreeMap::new(),
         };
         let msg = heartbeat_message(
             &state,
@@ -17371,7 +17377,6 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
             }),
             last_good_unix: 1700000000,
             site_supply_done: BTreeMap::new(),
-            site_supply_tunnel_only: BTreeMap::new(),
         };
         let text = serde_json::to_string(&state).unwrap();
         let back: MainlineState = serde_json::from_str(&text).unwrap();

@@ -695,9 +695,11 @@ pub(crate) async fn record_task_door_arrival(
     root_task_id: &str,
     delivers: &str,
 ) -> Option<(String, String)> {
-    let events = events?;
     let row = cog_core::IntentRow::new("task-door", said_by, "", text, None);
-    let arrival = crate::intent::record(Some(events), row, None).await?;
+    // Call `record` even when the sink is absent: an entry that exists in a
+    // process without an event stream must count as unwired, not disappear.
+    let arrival = crate::intent::record(events, row, None).await?;
+    let events = events?;
     let actor = if said_by.trim().is_empty() {
         "task-door"
     } else {
@@ -2315,6 +2317,23 @@ mod tests {
             }
             other => panic!("{}", other.kind()),
         }
+    }
+
+    #[tokio::test]
+    async fn a_task_door_without_an_event_stream_is_counted_as_unwired() {
+        let before = crate::intent::counters()
+            .unwired
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let recorded =
+            record_task_door_arrival(None, "改好这件事", "u1", "goal-1", "unstated").await;
+        assert!(recorded.is_none());
+        let after = crate::intent::counters()
+            .unwired
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            after > before,
+            "a wired-looking door with no event stream must count as unwired"
+        );
     }
 
     #[test]

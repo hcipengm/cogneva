@@ -332,7 +332,9 @@ impl cog_core::Agent for MockSquadAgent {
         // 完成判读 `verdicts`、读数补全读 `items` 的三格，原样丢回的答案里
         // 两样都没有，管线会把每一次判定读成「一条待办都没答」。
         let instructions = input
-            .get("instructions")
+            .get("contract")
+            .and_then(|contract| contract.get("instructions"))
+            .or_else(|| input.get("instructions"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let ids: Vec<serde_json::Value> = input

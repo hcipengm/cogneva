@@ -37,13 +37,7 @@ ARG RUSTUP_UPDATE_ROOT
 ARG RUSTUP_INIT_URL
 ARG CARGO_REGISTRY_SPARSE
 ARG APT_MIRROR_HOST
-ARG CARGO_BUILD_JOBS
-ARG GIT_REVISION
-ARG VERSION_ID
-ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
-    COGNEVA_GIT_REVISION=${GIT_REVISION} \
-    COGNEVA_VERSION_ID=${VERSION_ID} \
-    RUSTUP_HOME=/usr/local/rustup \
+ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH
 
@@ -139,6 +133,11 @@ RUN for crate in cog-core cog-storage cog-llm cog-agent cog-collaboration cog-or
     echo 'fn main() {}' > crates/cog-storage/src/migrate/main.rs && \
     echo 'fn main() {}' > crates/cog-collaboration/benches/pge_cycle.rs
 
+# The build width belongs to the dependency/compile layers only; keeping it out
+# of the early ENV means apt/rustup layers stay cached when the selected node's
+# measured budget changes.
+ARG CARGO_BUILD_JOBS
+ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 # Build and cache all third-party dependencies (strict: 失败必须暴露，不允许静默退化为无缓存)。
 # fetch 单独加 shell 重试：镜像偶发单 crate 失败时，重试在同一层内进行、
 # 已下载的 registry 缓存不会丢（层失败被 buildah 整体丢弃的教训）。
@@ -148,6 +147,8 @@ RUN ok=0; for i in $(seq 1 10); do cargo fetch --locked && { ok=1; break; }; \
 
 # Copy actual source code
 COPY crates/ ./crates/
+# 元启动 bootstrap.sh 在编译期内嵌进 cog-core（共享入口），构建上下文必须带上它。
+COPY bootstrap.sh ./bootstrap.sh
 
 # 编译期被 include_str! 嵌入的固定输入：配置正文、prompt 源、init-secrets 脚本。
 # 少了这些行，从构建上下文出发的编译会直接失败；哪些文件必须在这里，由
@@ -159,6 +160,12 @@ COPY deploy/scripts/init-secrets.sh ./deploy/scripts/init-secrets.sh
 # Touch source files to invalidate cached object files only
 RUN touch crates/*/src/lib.rs crates/*/src/main.rs 2>/dev/null || true
 
+# Revision and version id change every rollout; inject them only here so the
+# dependency warm-up layer stays reusable across revisions.
+ARG GIT_REVISION
+ARG VERSION_ID
+ENV COGNEVA_GIT_REVISION=${GIT_REVISION} \
+    COGNEVA_VERSION_ID=${VERSION_ID}
 # Build the release binary
 RUN cargo build --release --locked --bin cogneva
 
@@ -236,12 +243,6 @@ RUN npm run build
 FROM ubuntu:24.04
 
 ARG APT_MIRROR_HOST
-ARG VERSION
-ARG GIT_REVISION
-
-LABEL org.opencontainers.image.title="cogneva" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.revision="${GIT_REVISION}"
 
 # 受限网络：ubuntu 源替换为镜像主机；buildah 在 universe 源，官方基础镜像
 # 可能只启用 main/restricted，显式补齐组件列表
@@ -376,6 +377,14 @@ COPY skills /opt/cogneva/skills
 # Set ownership
 RUN chown -R cogneva:cogneva /opt/cogneva /var/lib/cogneva-data /etc/cogneva && \
     chmod +x /opt/cogneva/cogneva
+
+# Revision/version metadata changes every rollout; declare it below the
+# install and copy layers so those stay cached across revisions.
+ARG VERSION
+ARG GIT_REVISION
+LABEL org.opencontainers.image.title="cogneva" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${GIT_REVISION}"
 
 # Default environment variables (overridden by K8s ConfigMap/Secret)
 ENV SF_APP_NAME=cogneva \

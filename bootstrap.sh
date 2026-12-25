@@ -236,8 +236,12 @@ pick_first_ok() {
 # 里的同类清单保持一致，由 cn_mirror_candidate_hosts_match_shell 测试盯着不漂移。
 # 量一个真实小文件的下载吞吐（字节/秒）；测不到回 0。只探"HTTP 200"不够：
 # 镜像站可以秒回一个索引，却在下一个 crate 文件上挂死。
+# 测速探针的两个时限：换慢机器/慢网络时由环境改写，不写死在命令里。
+MIRROR_PROBE_CONNECT_TIMEOUT="${COGNEVA_MIRROR_PROBE_CONNECT_TIMEOUT:-4}"
+MIRROR_PROBE_MAX_TIME="${COGNEVA_MIRROR_PROBE_MAX_TIME:-10}"
+
 measure_download_bps() {
-    raw="$(curl --proto '=https' --tlsv1.2 -sSL -o /dev/null --connect-timeout 4 --max-time 10 -w '%{speed_download}' "$1" 2>/dev/null || true)"
+    raw="$(curl --proto '=https' --tlsv1.2 -sSL -o /dev/null --connect-timeout "$MIRROR_PROBE_CONNECT_TIMEOUT" --max-time "$MIRROR_PROBE_MAX_TIME" -w '%{speed_download}' "$1" 2>/dev/null || true)"
     case "$raw" in ''|*[!0-9.]*) raw=0 ;; esac
     printf '%s' "$raw"
 }

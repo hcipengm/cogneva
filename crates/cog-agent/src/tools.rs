@@ -4021,14 +4021,10 @@ pub mod builtins {
                     let from_agent = caller_agent_id();
                     // 事件要写「谁发的」，而构建收件箱那一步会把它移进去；先留一份。
                     let sender = from_agent.clone();
-                    // 这一句的到达事件 id：写在 prompt 上，收件人那一轮用它当因果。
-                    // 只在真正开一轮的 `prompt` 上要——steering 与 continue 改的是
-                    // 已经开着的那一轮，没有新的到达。
-                    let arrival = if kind == "prompt" {
-                        intent_events.as_ref().map(|events| events.next_event_id())
-                    } else {
-                        None
-                    };
+                    // 这一句的到达事件 id：随消息走，收件人那一轮用它当因果。
+                    // steering / continue 也在发信人这里落一条到达，收件人沿用
+                    // 同一个 id，而不是再写第二条到达。
+                    let arrival = intent_events.as_ref().map(|events| events.next_event_id());
                     let inbox = match kind {
                         "prompt" => cog_core::InboxMessage::Prompt {
                             goal: serde_json::Value::String(message.to_string()),
@@ -4039,10 +4035,12 @@ pub mod builtins {
                         "steering" => cog_core::InboxMessage::Steering {
                             instruction: message.to_string(),
                             from_agent,
+                            intent: arrival.clone(),
                         },
                         "continue" => cog_core::InboxMessage::Continue {
                             instruction: message.to_string(),
                             from_agent,
+                            intent: arrival.clone(),
                         },
                         other => {
                             return Err(SFError::Validation(format!(

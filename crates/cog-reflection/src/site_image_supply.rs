@@ -349,10 +349,7 @@ pub fn site_build_resources(
         .into_iter()
         .flatten()
     {
-        for (keys, is_cpu) in [
-            (["limits.cpu", "requests.cpu"], true),
-            (["limits.memory", "requests.memory"], false),
-        ] {
+        for (keys, is_cpu) in [(["limits.cpu"], true), (["limits.memory"], false)] {
             for key in keys {
                 let Some(hard) = quota
                     .pointer("/status/hard")
@@ -771,8 +768,10 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
     if let Some(resources) = spec.resources {
         let cpu = crate::workload_resources::cpu_quantity(resources.cpu_millicores);
         let memory = crate::workload_resources::memory_quantity(resources.memory_bytes);
+        // Limits carry the measured node/quota bound; leaving requests to the
+        // namespace's LimitRange defaultRequest keeps a transient ready/taint
+        // change on the builder node from turning into an unschedulable pod.
         container["resources"] = json!({
-            "requests": {"cpu": cpu, "memory": memory},
             "limits": {"cpu": cpu, "memory": memory}
         });
     }
@@ -814,8 +813,9 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
 }
 
 /// True when a site build Job's Pod is waiting on the scheduler because no
-/// node can take its resource request. That is a measurement about the chosen
-/// builder node, not a slow build: the site must fall back to the tunnel path.
+/// node can take its resource request. The deployer removes the job and retries
+/// with fresh node readings; it does not read a transient scheduling miss as a
+/// permanent verdict for the site.
 pub fn pod_is_unschedulable(pods: &Value) -> bool {
     pods.get("items")
         .and_then(Value::as_array)
@@ -1141,9 +1141,10 @@ mod tests {
             job.pointer("/spec/template/spec/containers/0/resources/limits/memory"),
             Some(&json!("16Gi"))
         );
-        assert_eq!(
-            job.pointer("/spec/template/spec/containers/0/resources/requests/memory"),
-            Some(&json!("16Gi"))
+        assert!(
+            job.pointer("/spec/template/spec/containers/0/resources/requests")
+                .is_none(),
+            "requests stay with the namespace default so a transient node miss does not block the job"
         );
         let script = job
             .pointer("/spec/template/spec/containers/0/command/2")

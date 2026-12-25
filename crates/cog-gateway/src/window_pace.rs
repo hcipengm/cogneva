@@ -245,6 +245,12 @@ pub struct WindowEvidence {
     /// Unused when the boundary comes from the live reading; the caller sums
     /// the named window instead.
     pub burned_window_tokens: u64,
+    /// Reset instant the upstream's `/usages` endpoint named for this window.
+    ///
+    /// Evidence of the boundary only, never of capacity: the endpoint reports
+    /// percentages on live upstreams, so what it states about tokens is not a
+    /// measurement. A boundary from here is `UsagesEndpoint`.
+    pub usages_reset_unix: Option<i64>,
     /// The upstream's own statement of its window length.
     pub window_secs: u64,
     /// The instant the decision is made at, used only to reject a named reset
@@ -299,11 +305,13 @@ pub enum BoundarySource {
     /// The live health reading said the outstanding refusal is a spent cycle
     /// and named when the quota returns.
     ObservedReset,
-    /// The upstream's own `/usages` endpoint named both the window length and
-    /// the reset instant. Experimental evidence, never a contract: the row
-    /// carries this source so a reader can tell it apart from the three
-    /// observations above.
-    UsagesEndpoint,
+    /// The upstream's own `/usages` endpoint named the window length and the
+    /// reset instant; the capacity stored beside it is still measured from the
+    /// ledger. Experimental evidence, never a contract: the row carries this
+    /// source so a reader can tell it apart from the three observations above,
+    /// and from the retired `usages_endpoint` spelling whose capacity was the
+    /// endpoint's percentage limit rather than a measurement.
+    UsagesEndpointMeasured,
 }
 
 impl BoundarySource {
@@ -313,9 +321,17 @@ impl BoundarySource {
             BoundarySource::NamedReset => "named_reset",
             BoundarySource::LastResume => "last_resume",
             BoundarySource::ObservedReset => "observed_reset",
-            BoundarySource::UsagesEndpoint => "usages_endpoint",
+            BoundarySource::UsagesEndpointMeasured => "usages_endpoint_measured",
         }
     }
+}
+
+/// Whether an `/usages` reset instant can describe the window in force at
+/// `now_unix`: one window either side, the same guard a live refusal-cycle
+/// reading gets. A reset from an older cycle is not relabelled as this one's.
+fn plausible_usages_reset(reset: i64, evidence: WindowEvidence) -> bool {
+    let window = evidence.window_secs as i64;
+    window > 0 && reset > evidence.now_unix - window && reset <= evidence.now_unix + window
 }
 
 /// The boundary [`window_end`] names, with the observation it came from.
@@ -355,10 +371,22 @@ pub fn window_boundary(evidence: WindowEvidence) -> Option<(i64, BoundarySource)
                 return Some((resumed, BoundarySource::LastResume));
             }
         }
-        // Neither observed: the boundary is unknown, and saying otherwise is
-        // what starts the next window at the instant the allowance ran out.
-        // The caller keeps whatever measurement it already had.
+        // A refusal with neither a reset nor a resume still leaves the
+        // upstream's own `/usages` reading as a boundary observation; fall
+        // through to it rather than declaring the boundary unknown. The live
+        // refusal-cycle reading below is not used when a classified refusal
+        // row exists, because that row is the stronger witness.
+        if let Some(reset) = evidence.usages_reset_unix {
+            if plausible_usages_reset(reset, evidence) {
+                return Some((reset, BoundarySource::UsagesEndpointMeasured));
+            }
+        }
         return None;
+    }
+    if let Some(reset) = evidence.usages_reset_unix {
+        if plausible_usages_reset(reset, evidence) {
+            return Some((reset, BoundarySource::UsagesEndpointMeasured));
+        }
     }
     if evidence.quota_cycle_observed {
         // Without a classified row, the live reading is the only witness to the
@@ -935,6 +963,28 @@ mod tests {
     }
 
     #[test]
+    fn a_usages_reset_is_a_boundary_and_never_grids_an_out_of_range_one() {
+        let now = 5_000_000;
+        let evidence = WindowEvidence {
+            usages_reset_unix: Some(now + 2 * 3_600),
+            window_secs: 5 * 3_600,
+            now_unix: now,
+            ..Default::default()
+        };
+        assert_eq!(
+            window_boundary(evidence),
+            Some((now + 2 * 3_600, BoundarySource::UsagesEndpointMeasured))
+        );
+        let stale = WindowEvidence {
+            usages_reset_unix: Some(now - 2 * 5 * 3_600),
+            window_secs: 5 * 3_600,
+            now_unix: now,
+            ..Default::default()
+        };
+        assert_eq!(window_boundary(stale), None);
+    }
+
+    #[test]
     fn a_carried_window_keeps_the_provenance_it_was_measured_with() {
         // Nothing was observed this pass, so the earlier measurement stands and
         // no source may be written over the one it was stored with.
@@ -1115,6 +1165,7 @@ mod tests {
             quota_reset_unix: Some(now + DAY),
             last_resume_unix: None,
             burned_window_tokens: 0,
+            usages_reset_unix: None,
             window_secs: (7 * DAY) as u64,
             now_unix: now,
         };

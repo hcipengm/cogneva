@@ -42,8 +42,7 @@ pub struct Skill {
 ///
 /// 这一行更不写轮次上限。它曾经有一个 `max_iterations`：行按角色名取，于是同一
 /// 件活换个标签接手就换一个天花板，而「这一轮还要不要接着干」是标签最不该决定
-/// 的事。上限现在只有两个来源——操作者在配置面上钉的数（覆盖），和这个进程自己
-/// 交卷运行跑出来的轮数（实测，见 `AgentObservable::iteration_budget_for`）。
+/// 的事。上限只由操作者在配置面上明确写下的数决定；没有写就没有天花板。
 /// 字段删掉而不是留着不读：一个按标签分发、却没人读的数，比没有它更难发现。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct SkillConfig {

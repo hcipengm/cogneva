@@ -848,6 +848,7 @@ mod fits {
     }
 }
 
+#[allow(clippy::items_after_test_module)] // the runtime readers below follow this module
 #[cfg(test)]
 mod readings {
     use super::*;

@@ -388,6 +388,7 @@ async fn steering_and_continue_keep_the_instruction_verbatim() {
             InboxMessage::Steering {
                 instruction: "stop refactoring".into(),
                 from_agent: None,
+                intent: None,
             },
         ),
         (
@@ -395,6 +396,7 @@ async fn steering_and_continue_keep_the_instruction_verbatim() {
             InboxMessage::Continue {
                 instruction: "now run the tests".into(),
                 from_agent: None,
+                intent: None,
             },
         ),
     ] {

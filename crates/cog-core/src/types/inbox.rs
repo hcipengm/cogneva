@@ -44,6 +44,9 @@ pub enum InboxMessage {
         instruction: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_agent: Option<String>,
+        /// 这句话在发信人那一侧落成的到达事件 id；收件人接手时沿用同一条。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        intent: Option<String>,
     },
     /// Abort the current run.
     Abort,
@@ -54,6 +57,9 @@ pub enum InboxMessage {
         instruction: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_agent: Option<String>,
+        /// 这句话在发信人那一侧落成的到达事件 id；收件人接手时沿用同一条。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        intent: Option<String>,
     },
 }
 
@@ -97,6 +103,7 @@ mod tests {
         let sent = InboxMessage::Steering {
             instruction: "hold off until the build is green".into(),
             from_agent: Some("E0412".into()),
+            intent: None,
         };
         let wire = serde_json::to_value(&sent).expect("serializes");
         assert_eq!(wire["from_agent"], serde_json::json!("E0412"));

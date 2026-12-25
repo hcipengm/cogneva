@@ -14,6 +14,8 @@
 //! 读面（名册、任务、会话、台账）是投影：按载荷的字段查索引重建，不另存副本。
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::contract::STORAGE_PRESSURE_KIND;
 #[cfg(test)]
@@ -45,6 +47,8 @@ pub enum EventPayload {
     TaskTransition(crate::types::task::TaskTransitionFact),
     /// 一次任务尝试的开始或结束。
     TaskAttempted(crate::types::task::TaskAttemptedFact),
+    /// 一次编辑改完验证的作品判词，绑定任务、终态哈希与变更内容指纹。
+    TaskCompletionReviewed(crate::types::task::CompletionReviewedFact),
     /// 一条任务的租约发出去／换到另一个员工手上。
     ///
     /// 续租（同一个 owner、只是到期时刻往后挪）不写这一条：租约的到期时刻是读数，
@@ -55,6 +59,12 @@ pub enum EventPayload {
     /// 心跳不进流：它是一条**读数**（这个进程此刻还活着），每几十秒一次会让事件流
     /// 的写入速率变成心跳速率。名册的存活由注册表的 TTL 回答，不由事件条数回答。
     EmployeeRegistered(crate::contract::event_employee::EmployeeRegisteredFact),
+    /// 一个员工换了名字（同一个人，`agent_id` 不变；旧名留在流里）。
+    ///
+    /// 与注册分开成一步，是因为「这个人一直是谁」与「他现在叫什么」是两件事：
+    /// 把更名写成又一次注册，读历史的人会看见两个人；把旧名从流里抹掉，改名后的
+    /// 那一段就再也追不回同一个人。
+    EmployeeRenamed(crate::contract::employee_events::EmployeeRenamedFact),
     /// 一轮开工：这一批要做的那几条。
     RoundOpened(RoundOpened),
     /// 一轮收工。
@@ -146,8 +156,10 @@ impl EventPayload {
             | Self::TaskDefined(..)
             | Self::TaskTransition(..)
             | Self::TaskAttempted(..)
+            | Self::TaskCompletionReviewed(..)
             | Self::TaskLeased(..)
             | Self::EmployeeRegistered(..)
+            | Self::EmployeeRenamed(..)
             | Self::RoundOpened { .. }
             | Self::RoundClosed(..)
             | Self::ChangeCandidate(..)
@@ -210,9 +222,11 @@ impl EventPayload {
             EventPayload::TaskDefined(..) => "task.defined",
             EventPayload::TaskTransition(..) => "task.transitioned",
             EventPayload::TaskAttempted(..) => "task.attempted",
+            EventPayload::TaskCompletionReviewed(..) => "task.completion_reviewed",
             // 聚合词：`step` 说这一步是什么。
             EventPayload::TaskLeased(..) => "task.leased",
             EventPayload::EmployeeRegistered(..) => "employee",
+            EventPayload::EmployeeRenamed(..) => "employee",
             EventPayload::RoundOpened(_) => "round_opened",
             EventPayload::RoundClosed(..) => "round_closed",
             EventPayload::ChangeCandidate(..) => "change_candidate",
@@ -439,6 +453,16 @@ impl EventPayload {
                     .expect("TaskAttemptedFact is serializable")
                     .to_string(),
             },
+            EventPayload::TaskCompletionReviewed(fact) => Parts {
+                step: "reviewed".into(),
+                agent_id: fact.actor.clone(),
+                task_id: Some(fact.task_id.clone()),
+                idempotency_key: fact.idempotency_key(),
+                workspace: Some(fact.workspace_id.clone()).filter(|w| !w.trim().is_empty()),
+                attributes: serde_json::to_value(fact)
+                    .expect("CompletionReviewedFact is serializable")
+                    .to_string(),
+            },
             EventPayload::TaskLeased(fact) => Parts {
                 step: "leased".into(),
                 agent_id: fact.actor.clone(),
@@ -466,6 +490,23 @@ impl EventPayload {
                 workspace: Some(fact.workspace_id.clone()).filter(|w| !w.trim().is_empty()),
                 attributes: serde_json::to_value(fact)
                     .expect("EmployeeRegisteredFact is serializable")
+                    .to_string(),
+            },
+            EventPayload::EmployeeRenamed(fact) => Parts {
+                step: crate::contract::employee_events::RENAMED.into(),
+                agent_id: fact.agent_id.clone(),
+                task_id: None,
+                // 同一个人把同一个旧名换成同一个新名，同一毫秒重投是同一件事；
+                // 换个时刻再改一次名字是另一条事实。
+                idempotency_key: crate::contract::employee_events::renamed_idempotency(
+                    &fact.agent_id,
+                    &fact.previous_name,
+                    &fact.next_name,
+                    fact.at,
+                ),
+                workspace: None,
+                attributes: serde_json::to_value(fact)
+                    .expect("EmployeeRenamedFact is serializable")
                     .to_string(),
             },
             EventPayload::RoundOpened(round) => Parts {
@@ -796,6 +837,36 @@ pub trait LandingFactReader: Send + Sync {
     async fn latest_landing_attributes(&self) -> crate::SFResult<Vec<String>>;
 }
 
+/// 从事件流本身读出的一行事实（不经过任务图投影）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventStreamFactRow {
+    pub event_id: String,
+    pub kind: String,
+    pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+/// 事件流最近一段窗口的事实摘要：节点代理用它确认自己读到的是
+/// `cogneva_event` 正本，而不是任务图投影。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventStreamFacts {
+    pub generated_at: DateTime<Utc>,
+    pub window_seconds: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_event_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_task_event_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub recent_by_kind: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub recent_task_by_kind: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub latest: Vec<EventStreamFactRow>,
+    #[serde(default)]
+    pub latest_task_events: Vec<EventStreamFactRow>,
+}
+
 /// 唯一的写口：一条流、一个方法。
 #[async_trait::async_trait]
 pub trait EventStore: Send + Sync {
@@ -808,6 +879,18 @@ pub trait EventStore: Send + Sync {
     /// caller appends normally.
     async fn event_id_for_idempotency(&self, _key: &str) -> crate::SFResult<Option<String>> {
         Ok(None)
+    }
+
+    /// 最近 `window_seconds` 内的事件流事实摘要。默认不回答：只有持有
+    /// `cogneva_event` 的存储实现能读它，别的写口不能凭空编一份。
+    async fn recent_facts(
+        &self,
+        _window_seconds: i64,
+        _limit: usize,
+    ) -> crate::SFResult<EventStreamFacts> {
+        Err(crate::SFError::NotImplemented(
+            "this EventStore does not read the event stream".into(),
+        ))
     }
 }
 
@@ -994,6 +1077,11 @@ mod tests {
             "004b0d33c2276f510b1594e13a365e076a9dc0b38eb904970aee103062001eb1",
         ),
         (
+            "employee",
+            "renamed",
+            "e48f539acd555c7efecf92354ce563bc312e0b63a18c83bb6724acd3d1dff14d",
+        ),
+        (
             "employee_retired",
             "retired",
             "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -1077,6 +1165,11 @@ mod tests {
             "task.attempted",
             "started",
             "f27d83385a9ce6c28073be370fc2aee136a2082a1a2dd9b224b4bb7633142514",
+        ),
+        (
+            "task.completion_reviewed",
+            "reviewed",
+            "366e940e0fb3157992461b62e32a0cafd9c36ea1b08844c822b6b6d2dca46d11",
         ),
         (
             "task.defined",
@@ -1174,6 +1267,27 @@ mod tests {
                 person: Some("employee:7".into()),
                 task_id: "t-1".into(),
             }),
+            EventPayload::TaskCompletionReviewed(crate::types::task::CompletionReviewedFact {
+                ok: false,
+                reason: "the tree does not show the terminal yet".into(),
+                terminal_sha256: "terminal-hash".into(),
+                change_fingerprint: Some("change-fp".into()),
+                items: vec![crate::types::task::CompletionReviewItem {
+                    id: "i1".into(),
+                    ok: false,
+                    reason: "the tree does not show the terminal yet".into(),
+                }],
+                verdict: serde_json::json!({
+                    "ok": false,
+                    "reason": "the tree does not show the terminal yet",
+                    "terminal_sha256": "terminal-hash",
+                    "change_fingerprint": "change-fp",
+                    "items": [{"id": "i1", "ok": false, "reason": "the tree does not show the terminal yet"}]
+                }),
+                task_id: "t-1".into(),
+                workspace_id: "ws-1".into(),
+                actor: "evaluator".into(),
+            }),
             EventPayload::TaskLeased(crate::types::task::TaskLeasedFact {
                 task_id: "t-1".into(),
                 owner: "employee:7".into(),
@@ -1189,6 +1303,12 @@ mod tests {
                     number: Some(7),
                 },
             ),
+            EventPayload::EmployeeRenamed(crate::contract::employee_events::EmployeeRenamedFact {
+                at,
+                agent_id: "employee:7".into(),
+                previous_name: "pod-a".into(),
+                next_name: "pod-b".into(),
+            }),
             EventPayload::RoundOpened(RoundOpened {
                 round: "r-1".into(),
                 ledger_rev: "rev-1".into(),

@@ -194,10 +194,11 @@ pub trait Agent: Send + Sync {
     /// it is applied to. Implementations that can run a command in the run's
     /// checkout return `Some(diff)` when that tree holds one.
     ///
-    /// `None` means no tree could be read — no checkout, no backend, a run that
-    /// left its tree untouched, or a name in `exclude` that cannot be named to a
-    /// shell. That is not "no change": a caller keeps whatever it already had,
-    /// so this can only replace a diff with one the tree itself produced.
+    /// `None` means a tree was read and held nothing: an untouched checkout or a
+    /// name in `exclude` that cannot be named to a shell. `Err` means no tree
+    /// could be read at all — no checkout, no backend, or a failed command.
+    /// Neither is "no change": a caller keeps whatever it already had, so this
+    /// can only replace a diff with one the tree itself produced.
     ///
     /// `exclude` names files the caller does not want in the diff. A caller's
     /// own artifact is written by the run and read back by the caller, so it is

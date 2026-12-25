@@ -69,6 +69,31 @@ pub const REGISTERED_INTENT_SOURCES: &[&str] = &[
     "principle",
 ];
 
+/// Process-wide arrival counters shared by every crate that records an
+/// `intent_received` fact, not just the gateway entry.
+static RECEIVED_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static UNATTRIBUTED_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Count one arrival fact by its source and flag a source outside the
+/// registered adapter table. Every producer that constructs an arrival fact
+/// runs this, so an unregistered producer cannot hide behind a code path that
+/// never reaches the gateway's own counter.
+pub fn note_intent_received(source: &str) {
+    use std::sync::atomic::Ordering;
+    RECEIVED_TOTAL.fetch_add(1, Ordering::Relaxed);
+    if !is_registered_intent_source(source) {
+        UNATTRIBUTED_TOTAL.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn intent_received_total() -> u64 {
+    RECEIVED_TOTAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn intent_unattributed_total() -> u64 {
+    UNATTRIBUTED_TOTAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether this adapter source is registered. Qualified sources such as
 /// `outward:rust` or `outward:github` belong to their registered family.
 pub fn is_registered_intent_source(source: &str) -> bool {
@@ -231,6 +256,7 @@ pub struct IntentTriagedFact {
 
 /// 一条「意图到达」的事实：id 由写口发，时刻取行的时刻。
 pub fn intent_received_event(row: &IntentRow, event_id: &str) -> crate::FactEvent {
+    note_intent_received(&row.source);
     let mut row = row.clone();
     row.event_id = event_id.to_string();
     let at = row.at;

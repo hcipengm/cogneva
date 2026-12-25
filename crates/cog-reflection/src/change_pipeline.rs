@@ -241,16 +241,6 @@ const TEST_RUNS_PER_CHANGE: u64 = 4;
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 const BUILD_RUNS_PER_CHANGE: u64 = 1;
 
-/// 一条变更的验证最多收窄到几个包；超过就退回整棵 workspace。
-///
-/// 收窄的理由是分工与 CI 一致：这条管线判「改动的那几个包自己过不过」，整棵树
-/// 过不过由落地后的 CI 判（红了有 `watch_landed` 回滚）。改动到这么多个包时
-/// 「自己」已经接近整棵树，再收窄省不下什么，却要多担一层「哪些包被算进来了」
-/// 的读数——那种时候跑整棵是更简单的那个答案。
-// cap: fixed — 超过这么多个包，收窄省下的编译已经小于它多担的那层读数
-// keep: 删掉后可以把任意多个包一起收窄，省下的编译小于多担的那层读数；由「超过这个数收窄就不划算了」兜住
-const MAX_SCOPED_PACKAGES: usize = 6;
-
 /// 一条变更跑几段门禁：判定那一段，以及红了之后读基线的那一段。
 // cap: fixed — 判定一段 + 门禁失败后读基线一段
 // keep: 删掉后门禁的两段支出不计入预算，失败后读基线那一段变成预算外；由「判定一段＋失败后读基线一段」兜住
@@ -488,15 +478,21 @@ struct WorkspaceLayout {
 ///
 /// This is the direct owners only; [`with_dependents`] is what makes the scope
 /// the one that catches a broken call site.
-fn verification_packages(affected: &[String], members: &[(String, String)]) -> Option<Vec<String>> {
-    if affected.is_empty() || members.is_empty() {
-        return None;
+fn verification_packages(
+    affected: &[String],
+    members: &[(String, String)],
+) -> Result<Vec<String>, String> {
+    if members.is_empty() {
+        return Err("workspace members could not be read".into());
+    }
+    if affected.is_empty() {
+        return Ok(Vec::new());
     }
     let mut packages: Vec<String> = Vec::new();
     for path in affected {
         let normalized = path.strip_prefix("./").unwrap_or(path).replace('\\', "/");
         if normalized.starts_with('/') || normalized.split('/').any(|seg| seg == "..") {
-            return None;
+            return Err(format!("path {path:?} is outside the workspace tree"));
         }
         // The longest member whose directory contains this path: nested members
         // are legal in a workspace, and the inner one is the package the file
@@ -506,15 +502,25 @@ fn verification_packages(affected: &[String], members: &[(String, String)]) -> O
             .filter(|(_, dir)| {
                 dir.is_empty() || normalized == *dir || normalized.starts_with(&format!("{dir}/"))
             })
-            .max_by_key(|(_, dir)| dir.len())?;
+            .max_by_key(|(_, dir)| dir.len());
+        let Some(owner) = owner else {
+            // Paths outside any crate (deploy/, prompts/, root documents, root
+            // manifests) have no cargo package of their own; local verification
+            // skips the cargo stages and GitHub CI judges the full tree. A path
+            // that looks like a crate but belongs to no member is unreadable
+            // ownership, not an empty scope.
+            if normalized.starts_with("crates/") {
+                return Err(format!(
+                    "path {path:?} is under crates/ but no workspace member owns it"
+                ));
+            }
+            continue;
+        };
         if !packages.iter().any(|known| known == &owner.0) {
             packages.push(owner.0.clone());
         }
     }
-    if packages.is_empty() || packages.len() > MAX_SCOPED_PACKAGES {
-        return None;
-    }
-    Some(packages)
+    Ok(packages)
 }
 
 /// Which workspace member a declared dependency points at, if any.
@@ -584,18 +590,17 @@ fn with_dependents(packages: &mut Vec<String>, edges: &[(String, String)]) {
 /// 那一批里；不加它，这些人一条都不会执行，要等落地之后由 CI 判，而那时主干
 /// 已经往前走了好几个版本，红的账记在别人头上。
 struct VerificationScopes {
-    /// 改动落在哪几个包上，加上依赖它们的包。`None` 是整棵 workspace。
-    lint: Option<Vec<String>>,
-    /// 同一批包，加上装配件。`None` 是整棵 workspace。
-    suite: Option<Vec<String>>,
+    /// 改动落在哪几个包上，加上依赖它们的包。空 = 这次改动不落在任何 cargo 包上。
+    lint: Vec<String>,
+    /// 改动的包本身；全量测试留给 GitHub CI。
+    suite: Vec<String>,
 }
 
 impl VerificationScopes {
-    /// 整棵 workspace：读不出成员清单时的答案，也是这条管线有口径之前的样子。
-    fn whole_workspace() -> Self {
+    fn empty() -> Self {
         Self {
-            lint: None,
-            suite: None,
+            lint: Vec::new(),
+            suite: Vec::new(),
         }
     }
 }
@@ -607,9 +612,8 @@ impl VerificationScopes {
 /// 跑出来，改完再用同一条命令跑绿它」。这个断言今天只在题面里写着，没有任何东西
 /// 验它；于是六个修订上可以是同一条红，每一个都交出了本地没跑过的版本。
 ///
-/// 欠复现时，套件按**这条管线配置的那条命令的完整范围**跑，不按改动的包收窄：上游
-/// CI 跑的是整棵树，收窄到这里就等于把「红在别的包里」这半读丢，而那正是本地绿、
-/// 上游红的来路。
+/// 欠复现时，红与绿两半都在同一个便宜范围内跑：改动包按同一条命令去掉改动看红、
+/// 加上改动看绿。全量套件是 GitHub CI 的判据，不在集群重跑。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedReproduction {
     /// 不欠：判据是改完绿。
@@ -766,28 +770,27 @@ fn tail_of(text: &str) -> String {
     lines[start..].join("\n")
 }
 
-fn scopes_for(affected: &[String], _layout: &WorkspaceLayout) -> VerificationScopes {
+fn scopes_for(
+    affected: &[String],
+    _layout: &WorkspaceLayout,
+) -> Result<VerificationScopes, String> {
+    // The assembly's full suite runs on GitHub CI; the layout keeps the field
+    // for the reader that names the deployed binary, without widening local
+    // verification to it.
     let _ = _layout.assembly.as_deref();
-    let Some(mut lint) = verification_packages(affected, &_layout.members) else {
-        return VerificationScopes::whole_workspace();
-    };
-    with_dependents(&mut lint, &_layout.edges);
-    if lint.len() > MAX_SCOPED_PACKAGES {
-        return VerificationScopes::whole_workspace();
+    let changed = verification_packages(affected, &_layout.members)?;
+    if changed.is_empty() {
+        return Ok(VerificationScopes::empty());
     }
+    let mut lint = changed.clone();
+    with_dependents(&mut lint, &_layout.edges);
     // Local verification is cheap only: affected package type checks and the
     // tests of the changed packages themselves. The assembly suite and the
     // linter run on GitHub CI.
-    let changed = verification_packages(affected, &_layout.members).unwrap_or_default();
-    let suite = if changed.is_empty() {
-        None
-    } else {
-        Some(changed)
-    };
-    VerificationScopes {
-        lint: Some(lint),
-        suite,
-    }
+    Ok(VerificationScopes {
+        lint,
+        suite: changed,
+    })
 }
 
 /// Whether this `cargo metadata` package is the one that builds the binary the
@@ -2125,127 +2128,128 @@ impl ChangePipeline {
         //
         // The two stages are not confined to the same set. The linter is
         // narrowed to the packages the change edits, because a lint on another
-        // crate's line is not this change's. The suite is narrowed to those
-        // packages *and the assembly*, because the contracts that judge the
-        // whole tree -- a value declared under two names, a number that does
-        // not say where it came from, a role name spelled in two places -- live
-        // in the assembly's suite and read the other crates' sources. Narrowing
-        // them away means every one of them is judged for the first time on
-        // upstream CI, twenty minutes after the revision landed and several
-        // revisions behind the head.
+        // crate's line is not this change's. The suite is narrowed to the
+        // changed packages too: the whole-tree contracts run on GitHub CI,
+        // which is the authoritative full verification and not duplicated here.
         //
         // `None` is the whole workspace, which is what every change was judged
         // by before this scope existed and what a change touching anything
         // outside `crates/<member>/` still is.
-        // 欠复现的变更只收窄 linter，不收窄套件：它要证明的那条红可能就在没被改动
-        // 的包里，而按改动收窄正好把这个包排除在外——本地因此是绿的，上游仍是红的。
-        let scopes = match reproduce {
-            RedReproduction::Required => VerificationScopes {
-                lint: self
-                    .verification_scopes(workdir, &change.content)
-                    .await
-                    .lint,
-                suite: None,
-            },
-            RedReproduction::NotRequired => {
-                self.verification_scopes(workdir, &change.content).await
-            }
-        };
-        match (&scopes.lint, &scopes.suite) {
-            (Some(linted), Some(suite)) => info!(
-                change_id = %change.artifact_id,
-                packages = %linted.join(","),
-                suite = %suite.join(","),
-                "Change is verified against the packages it edits, and the tree by the assembly's suite"
-            ),
-            _ => info!(
-                change_id = %change.artifact_id,
-                "Change is verified against the whole workspace"
-            ),
-        }
-
-        let clippy_note = match self
-            .judge_lint(workdir, &change.artifact_id, scopes.lint.as_deref())
-            .await
-        {
-            Ok(LintVerdict::Clean(note)) => note,
-            Ok(LintVerdict::NotDeclared) => NO_LINTER_NOTE.to_string(),
-            Ok(LintVerdict::Unattributable(evidence)) => {
-                cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
-                return Ok(ApplyResult {
-                    change_id: change.artifact_id.clone(),
-                    files_changed,
-                    reformatted,
-                    pre_existing_failures: 0,
-                    verdict: ChangeVerdict::Refused(cog_core::RejectionCause::LintRefused),
-                    test_output: evidence,
-                    new_status: EvolutionStatus::ValidationFailed,
-                    tiering: Some(tiering.clone()),
-                });
-            }
-            Ok(LintVerdict::Unmeasured(evidence)) => {
-                // The stage did not get a reading of this tree, and a stage that
-                // did not read is not a change that failed it: the change stays
-                // for an attempt that can lint, rather than landing with a note
-                // that says "no diagnostics" about a run that never spoke.
+        // Cluster verification is cheap for every change, including a claimed
+        // CI-red fix: the same scoped command proves the red before and the
+        // green after. Full-workspace tests belong to GitHub CI; widening here
+        // would put the same criterion in two places.
+        let scopes = match self.verification_scopes(workdir, &change.content).await {
+            Ok(scopes) => scopes,
+            Err(e) => {
                 warn!(
                     change_id = %change.artifact_id,
-                    "The built-in linter reached no verdict; this change is not judged yet"
+                    error = %e,
+                    "Could not scope local verification; reaching no verdict"
                 );
                 cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
-                return Err(SFError::IO(evidence));
+                return Err(e);
             }
-            Ok(LintVerdict::Attributable { line, output }) => {
-                // A change is answerable for the lints reported on a line it
-                // wrote, and that reading needs a diff with one writer in it.
-                // Where the baseline is not what the formatter produces, the
-                // tree the linter read differs from its baseline by the
-                // formatter's rewrite of that baseline as well, and no line can
-                // be told from the other: nothing is attributed, and the note
-                // says which of the two readings it is instead of reporting the
-                // tree's lints as this change's.
-                let mut written: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-                if baseline_is_conformed {
-                    written = match self.applied_change_lines(workdir, &change.content).await {
-                        Ok(written) => written,
-                        Err(e) => {
-                            // Without the lines the change wrote there is nothing to
-                            // attribute against, and a verdict read off the raw
-                            // report would convict this change of the tree's lints.
-                            // No verdict keeps it for an attempt that can read them.
-                            warn!(
-                                change_id = %change.artifact_id,
-                                error = %e,
-                                "Could not read the lines this change wrote; reaching no verdict"
-                            );
-                            cog_core::ignore_lost!(
-                                self.git_reset_hard(workdir, &change.content).await
-                            );
-                            return Err(e);
-                        }
-                    };
-                }
-                let attribution =
-                    cog_core::contract::reflection::introduced_lints(&written, &output);
-                if !attribution.introduced.is_empty() {
-                    warn!(
-                        change_id = %change.artifact_id,
-                        count = attribution.introduced.len(),
-                        "Change writes lines the linter reports on"
-                    );
-                    let evidence = attribution
-                        .introduced
-                        .iter()
-                        .map(|lint| {
-                            format!(
-                                "{}:{} {} — {}",
-                                lint.file, lint.line, lint.code, lint.message
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n  ");
+        };
+        if scopes.lint.is_empty() {
+            info!(
+                change_id = %change.artifact_id,
+                "The change touches no cargo package; local cargo verification is skipped"
+            );
+        } else {
+            info!(
+                change_id = %change.artifact_id,
+                packages = %scopes.lint.join(","),
+                suite = %scopes.suite.join(","),
+                "Change is verified against the packages it edits"
+            );
+        }
+
+        let clippy_note = if scopes.lint.is_empty() {
+            "no affected cargo package: local lint skipped, the full workspace check runs on GitHub CI".to_string()
+        } else {
+            match self
+                .judge_lint(workdir, &change.artifact_id, Some(scopes.lint.as_slice()))
+                .await
+            {
+                Ok(LintVerdict::Clean(note)) => note,
+                Ok(LintVerdict::NotDeclared) => NO_LINTER_NOTE.to_string(),
+                Ok(LintVerdict::Unattributable(evidence)) => {
                     cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
                     return Ok(ApplyResult {
+                        change_id: change.artifact_id.clone(),
+                        files_changed,
+                        reformatted,
+                        pre_existing_failures: 0,
+                        verdict: ChangeVerdict::Refused(cog_core::RejectionCause::LintRefused),
+                        test_output: evidence,
+                        new_status: EvolutionStatus::ValidationFailed,
+                        tiering: Some(tiering.clone()),
+                    });
+                }
+                Ok(LintVerdict::Unmeasured(evidence)) => {
+                    // The stage did not get a reading of this tree, and a stage that
+                    // did not read is not a change that failed it: the change stays
+                    // for an attempt that can lint, rather than landing with a note
+                    // that says "no diagnostics" about a run that never spoke.
+                    warn!(
+                        change_id = %change.artifact_id,
+                        "The built-in linter reached no verdict; this change is not judged yet"
+                    );
+                    cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
+                    return Err(SFError::IO(evidence));
+                }
+                Ok(LintVerdict::Attributable { line, output }) => {
+                    // A change is answerable for the lints reported on a line it
+                    // wrote, and that reading needs a diff with one writer in it.
+                    // Where the baseline is not what the formatter produces, the
+                    // tree the linter read differs from its baseline by the
+                    // formatter's rewrite of that baseline as well, and no line can
+                    // be told from the other: nothing is attributed, and the note
+                    // says which of the two readings it is instead of reporting the
+                    // tree's lints as this change's.
+                    let mut written: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+                    if baseline_is_conformed {
+                        written = match self.applied_change_lines(workdir, &change.content).await {
+                            Ok(written) => written,
+                            Err(e) => {
+                                // Without the lines the change wrote there is nothing to
+                                // attribute against, and a verdict read off the raw
+                                // report would convict this change of the tree's lints.
+                                // No verdict keeps it for an attempt that can read them.
+                                warn!(
+                                    change_id = %change.artifact_id,
+                                    error = %e,
+                                    "Could not read the lines this change wrote; reaching no verdict"
+                                );
+                                cog_core::ignore_lost!(
+                                    self.git_reset_hard(workdir, &change.content).await
+                                );
+                                return Err(e);
+                            }
+                        };
+                    }
+                    let attribution =
+                        cog_core::contract::reflection::introduced_lints(&written, &output);
+                    if !attribution.introduced.is_empty() {
+                        warn!(
+                            change_id = %change.artifact_id,
+                            count = attribution.introduced.len(),
+                            "Change writes lines the linter reports on"
+                        );
+                        let evidence = attribution
+                            .introduced
+                            .iter()
+                            .map(|lint| {
+                                format!(
+                                    "{}:{} {} — {}",
+                                    lint.file, lint.line, lint.code, lint.message
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n  ");
+                        cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
+                        return Ok(ApplyResult {
                         change_id: change.artifact_id.clone(),
                         files_changed,
                         reformatted,
@@ -2257,168 +2261,183 @@ impl ChangePipeline {
                         new_status: EvolutionStatus::ValidationFailed,
                     tiering: Some(tiering.clone()),
                     });
-                }
-                if !baseline_is_conformed {
-                    info!(
-                        change_id = %change.artifact_id,
-                        diagnostics = attribution.diagnostics,
-                        "The linter reports this tree's lints, and the tree it read differs from its baseline beyond this change"
-                    );
-                    format!(
+                    }
+                    if !baseline_is_conformed {
+                        info!(
+                            change_id = %change.artifact_id,
+                            diagnostics = attribution.diagnostics,
+                            "The linter reports this tree's lints, and the tree it read differs from its baseline beyond this change"
+                        );
+                        format!(
                         "{line}: {} diagnostic(s) on this tree, which differs from its baseline by more than this change (the baseline is not what the formatter produces), so none is read as this change's",
                         attribution.diagnostics
                     )
-                } else if attribution.diagnostics > 0 {
-                    // None of them is on a line the change wrote -- which is not
-                    // the same as none of them being the change's. Deleting the
-                    // only caller of a function leaves `dead_code` on the
-                    // function's own line, in a file the diff never opened; the
-                    // line-based reading above files it under "the tree's
-                    // lints", and the tree-wide job finds it after the change
-                    // has landed, been built in release, and been reverted.
-                    //
-                    // So ask the tree itself: take the change off, run the same
-                    // linter, and keep the findings this run has that the
-                    // baseline does not. The compile is the price of a refusal
-                    // that is right, and it is paid only on the red path.
-                    match self
-                        .lints_beyond_baseline(
-                            workdir,
-                            &change.content,
-                            scopes.lint.as_deref(),
-                            &output,
-                        )
-                        .await
-                    {
-                        Ok(introduced) if !introduced.is_empty() => {
-                            let evidence = introduced
-                                .iter()
-                                .map(|(finding, count)| {
-                                    format!(
-                                        "{} {} — {} ({}×)",
-                                        finding.file, finding.code, finding.message, count
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n  ");
-                            warn!(
-                                change_id = %change.artifact_id,
-                                count = introduced.len(),
-                                "Change leaves findings this tree did not have"
-                            );
-                            cog_core::ignore_lost!(
-                                self.git_reset_hard(workdir, &change.content).await
-                            );
-                            return Ok(ApplyResult {
-                                change_id: change.artifact_id.clone(),
-                                files_changed,
-                                reformatted,
-                                pre_existing_failures: 0,
-                                verdict: ChangeVerdict::Refused(
-                                    cog_core::RejectionCause::LintIntroduced,
-                                ),
-                                test_output: format!(
+                    } else if attribution.diagnostics > 0 {
+                        // None of them is on a line the change wrote -- which is not
+                        // the same as none of them being the change's. Deleting the
+                        // only caller of a function leaves `dead_code` on the
+                        // function's own line, in a file the diff never opened; the
+                        // line-based reading above files it under "the tree's
+                        // lints", and the tree-wide job finds it after the change
+                        // has landed, been built in release, and been reverted.
+                        //
+                        // So ask the tree itself: take the change off, run the same
+                        // linter, and keep the findings this run has that the
+                        // baseline does not. The compile is the price of a refusal
+                        // that is right, and it is paid only on the red path.
+                        match self
+                            .lints_beyond_baseline(
+                                workdir,
+                                &change.content,
+                                Some(scopes.lint.as_slice()),
+                                &output,
+                            )
+                            .await
+                        {
+                            Ok(introduced) if !introduced.is_empty() => {
+                                let evidence = introduced
+                                    .iter()
+                                    .map(|(finding, count)| {
+                                        format!(
+                                            "{} {} — {} ({}×)",
+                                            finding.file, finding.code, finding.message, count
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n  ");
+                                warn!(
+                                    change_id = %change.artifact_id,
+                                    count = introduced.len(),
+                                    "Change leaves findings this tree did not have"
+                                );
+                                cog_core::ignore_lost!(
+                                    self.git_reset_hard(workdir, &change.content).await
+                                );
+                                return Ok(ApplyResult {
+                                    change_id: change.artifact_id.clone(),
+                                    files_changed,
+                                    reformatted,
+                                    pre_existing_failures: 0,
+                                    verdict: ChangeVerdict::Refused(
+                                        cog_core::RejectionCause::LintIntroduced,
+                                    ),
+                                    test_output: format!(
                                     "The change leaves the linter reporting findings this tree \
                                      does not have without it:\n  {evidence}\n\n{output}"
                                 ),
-                                new_status: EvolutionStatus::ValidationFailed,
-                                tiering: Some(tiering.clone()),
-                            });
-                        }
-                        Ok(_) => {
-                            info!(
-                                change_id = %change.artifact_id,
-                                diagnostics = attribution.diagnostics,
-                                "The linter reports this tree's lints, and this tree reports every one of them without the change"
-                            );
-                            format!(
+                                    new_status: EvolutionStatus::ValidationFailed,
+                                    tiering: Some(tiering.clone()),
+                                });
+                            }
+                            Ok(_) => {
+                                info!(
+                                    change_id = %change.artifact_id,
+                                    diagnostics = attribution.diagnostics,
+                                    "The linter reports this tree's lints, and this tree reports every one of them without the change"
+                                );
+                                format!(
                                 "{line}: {} diagnostic(s) on this tree, none of them on a line this \
                                  change wrote and none of them absent from this tree without it",
                                 attribution.diagnostics
                             )
-                        }
-                        // No slot for the baseline compile is the same fact as no
-                        // slot for the verdict's: nothing was judged, so the
-                        // change is kept for an attempt that can compile it.
-                        Err(e) if e.is_build_slot_refused() => {
-                            warn!(
-                                change_id = %change.artifact_id,
-                                error = %e,
-                                "the linter's baseline got no build slot"
-                            );
-                            cog_core::ignore_lost!(
-                                self.git_reset_hard(workdir, &change.content).await
-                            );
-                            return Err(e);
-                        }
-                        // A baseline this run could not read convicts nobody: the
-                        // findings stay the tree's until something shows they are
-                        // not, and the note says which reading this is.
-                        Err(e) => {
-                            warn!(
-                                change_id = %change.artifact_id,
-                                error = %e,
-                                "Could not read the tree's own lints; the findings stay unattributed"
-                            );
-                            format!(
+                            }
+                            // No slot for the baseline compile is the same fact as no
+                            // slot for the verdict's: nothing was judged, so the
+                            // change is kept for an attempt that can compile it.
+                            Err(e) if e.is_build_slot_refused() => {
+                                warn!(
+                                    change_id = %change.artifact_id,
+                                    error = %e,
+                                    "the linter's baseline got no build slot"
+                                );
+                                cog_core::ignore_lost!(
+                                    self.git_reset_hard(workdir, &change.content).await
+                                );
+                                return Err(e);
+                            }
+                            // A baseline this run could not read convicts nobody: the
+                            // findings stay the tree's until something shows they are
+                            // not, and the note says which reading this is.
+                            Err(e) => {
+                                warn!(
+                                    change_id = %change.artifact_id,
+                                    error = %e,
+                                    "Could not read the tree's own lints; the findings stay unattributed"
+                                );
+                                format!(
                                 "{line}: {} diagnostic(s) on this tree, none of them on a line this \
                                  change wrote, and the tree's own reading could not be taken ({e})",
                                 attribution.diagnostics
                             )
+                            }
                         }
+                    } else {
+                        format!("{line}: no diagnostics on this tree")
                     }
-                } else {
-                    format!("{line}: no diagnostics on this tree")
                 }
-            }
-            Err(e) if e.is_build_slot_refused() => {
-                warn!(change_id = %change.artifact_id, error = %e, "the linter got no build slot");
-                cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
-                return Err(e);
-            }
-            Err(e) => {
-                // A linter that reached no verdict is not a change that failed
-                // one: the criterion is one of several, and retiring a sound
-                // change for a judge that never spoke is the same mistake as
-                // reading a busy host as a defect. What it did is recorded in
-                // the change's own evidence rather than only in a log line, so
-                // that "found no lint" and "no linter ran" are not one entry.
-                warn!(
-                    change_id = %change.artifact_id,
-                    error = %e,
-                    command = %self.lint_command_line(),
-                    "The linter did not run; this change is judged without it"
-                );
-                format!("{}: not evaluated ({e})", self.lint_command_line())
+                Err(e) if e.is_build_slot_refused() => {
+                    warn!(change_id = %change.artifact_id, error = %e, "the linter got no build slot");
+                    cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
+                    return Err(e);
+                }
+                Err(e) => {
+                    // A linter that reached no verdict is not a change that failed
+                    // one: the criterion is one of several, and retiring a sound
+                    // change for a judge that never spoke is the same mistake as
+                    // reading a busy host as a defect. What it did is recorded in
+                    // the change's own evidence rather than only in a log line, so
+                    // that "found no lint" and "no linter ran" are not one entry.
+                    warn!(
+                        change_id = %change.artifact_id,
+                        error = %e,
+                        command = %self.lint_command_line(),
+                        "The linter did not run; this change is judged without it"
+                    );
+                    format!("{}: not evaluated ({e})", self.lint_command_line())
+                }
             }
         };
 
-        let suite_run = self.run_test_command(workdir, scopes.suite.as_deref());
-        let (test_passed, test_output) = match suite_run.await {
-            Ok(result) => result,
-            // No slot for the whole wait budget: the tests never ran, so nothing
-            // about the change was judged. This stays an `Err` -- the caller
-            // treats an error as "no verdict yet" and keeps the change, while a
-            // `Refused` retires it. Folding a busy host in here would retire a
-            // sound change for the load the machine happened to be under.
-            Err(e) if e.is_build_slot_refused() => {
-                warn!(change_id = %change.artifact_id, error = %e, command = %self.test_command_line(), "the test command got no build slot");
-                cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
-                return Err(e);
-            }
-            Err(e) => {
-                warn!(change_id = %change.artifact_id, error = %e, command = %self.test_command_line(), "the test command failed to execute");
-                cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
-                return Ok(ApplyResult {
-                    change_id: change.artifact_id.clone(),
-                    files_changed,
-                    reformatted: false,
-                    pre_existing_failures: 0,
-                    verdict: ChangeVerdict::Refused(cog_core::RejectionCause::TestRunUnavailable),
-                    test_output: format!("Failed to execute {}: {}", self.test_command_line(), e),
-                    new_status: EvolutionStatus::ValidationFailed,
-                    tiering: Some(tiering.clone()),
-                });
+        let (test_passed, test_output) = if scopes.suite.is_empty() {
+            (
+                true,
+                "no changed cargo package: local tests skipped, GitHub CI judges the full tree"
+                    .to_string(),
+            )
+        } else {
+            let suite_run = self.run_test_command(workdir, Some(scopes.suite.as_slice()));
+            match suite_run.await {
+                Ok(result) => result,
+                // No slot for the whole wait budget: the tests never ran, so nothing
+                // about the change was judged. This stays an `Err` -- the caller
+                // treats an error as "no verdict yet" and keeps the change, while a
+                // `Refused` retires it. Folding a busy host in here would retire a
+                // sound change for the load the machine happened to be under.
+                Err(e) if e.is_build_slot_refused() => {
+                    warn!(change_id = %change.artifact_id, error = %e, command = %self.test_command_line(), "the test command got no build slot");
+                    cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
+                    return Err(e);
+                }
+                Err(e) => {
+                    warn!(change_id = %change.artifact_id, error = %e, command = %self.test_command_line(), "the test command failed to execute");
+                    cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
+                    return Ok(ApplyResult {
+                        change_id: change.artifact_id.clone(),
+                        files_changed,
+                        reformatted: false,
+                        pre_existing_failures: 0,
+                        verdict: ChangeVerdict::Refused(
+                            cog_core::RejectionCause::TestRunUnavailable,
+                        ),
+                        test_output: format!(
+                            "Failed to execute {}: {}",
+                            self.test_command_line(),
+                            e
+                        ),
+                        new_status: EvolutionStatus::ValidationFailed,
+                        tiering: Some(tiering.clone()),
+                    });
+                }
             }
         };
 
@@ -2451,7 +2470,7 @@ impl ChangePipeline {
                     workdir,
                     &change.content,
                     &test_output,
-                    scopes.suite.as_deref(),
+                    Some(scopes.suite.as_slice()),
                 )
                 .await
             {
@@ -2534,8 +2553,23 @@ impl ChangePipeline {
                     tiering: Some(tiering.clone()),
                 });
             }
+            if scopes.suite.is_empty() {
+                cog_core::ignore_lost!(self.git_reset_hard(workdir, &change.content).await);
+                return Ok(ApplyResult {
+                    change_id: change.artifact_id.clone(),
+                    files_changed,
+                    reformatted,
+                    pre_existing_failures: 0,
+                    verdict: ChangeVerdict::Refused(cog_core::RejectionCause::NotReproduced),
+                    test_output: "这条变更声称修的是红的检查，但它不落在任何 cargo 包上：\
+                         本机没有可复现它的定向测试，全量判据在 GitHub CI。"
+                        .to_string(),
+                    new_status: EvolutionStatus::ValidationFailed,
+                    tiering: Some(tiering.clone()),
+                });
+            }
             match self
-                .baseline_failing_tests(workdir, &change.content, scopes.suite.as_deref())
+                .baseline_failing_tests(workdir, &change.content, Some(scopes.suite.as_slice()))
                 .await
             {
                 Ok(red) if red.is_empty() => {
@@ -4214,16 +4248,13 @@ impl ChangePipeline {
         &self,
         workdir: &Path,
         change_content: &str,
-    ) -> VerificationScopes {
-        let Some(affected) =
-            cog_core::contract::reflection::parse_diff_affected_files(change_content).ok()
-        else {
-            return VerificationScopes::whole_workspace();
-        };
-        let Some(layout) = self.workspace_packages(workdir).await else {
-            return VerificationScopes::whole_workspace();
-        };
-        scopes_for(&affected, &layout)
+    ) -> SFResult<VerificationScopes> {
+        let affected = cog_core::contract::reflection::parse_diff_affected_files(change_content)
+            .map_err(|e| SFError::Validation(format!("cannot read the change's paths: {e}")))?;
+        let layout = self.workspace_packages(workdir).await.ok_or_else(|| {
+            SFError::IO("cargo metadata could not be read to scope local verification".into())
+        })?;
+        scopes_for(&affected, &layout).map_err(SFError::Validation)
     }
 
     /// The workspace as cargo resolved it — members, the assembly, and which
@@ -8658,7 +8689,7 @@ index 1111111..2222222 100644
             |paths: &[&str]| -> Vec<String> { paths.iter().map(|p| (*p).to_string()).collect() };
         assert_eq!(
             verification_packages(&affected(&["crates/cog-github/src/landing.rs"]), &members()),
-            Some(vec!["cog-github".to_string()]),
+            Ok(vec!["cog-github".to_string()]),
             "一个包里的改动只该判那个包"
         );
         assert_eq!(
@@ -8670,12 +8701,12 @@ index 1111111..2222222 100644
                 ]),
                 &members()
             ),
-            Some(vec!["cog-github".to_string(), "cog-core".to_string()]),
+            Ok(vec!["cog-github".to_string(), "cog-core".to_string()]),
             "多个包时按出现次序去重，且 `./` 前缀不影响归属"
         );
         assert_eq!(
             verification_packages(&affected(&["crates/bootstrap/src/main.rs"]), &members()),
-            Some(vec!["cogneva-bootstrap".to_string()]),
+            Ok(vec!["cogneva-bootstrap".to_string()]),
             "包名取的是 cargo 的包名，不是目录名（crates/bootstrap 建的是 \
              cogneva-bootstrap）：按目录名传 `-p` 会一条命令都跑不起来"
         );
@@ -8699,14 +8730,14 @@ index 1111111..2222222 100644
                 ("cogneva", "cog-github"),
             ],
         );
-        let scopes = scopes_for(&["crates/cog-github/src/landing.rs".to_string()], &tree);
+        let scopes = scopes_for(&["crates/cog-github/src/landing.rs".to_string()], &tree).unwrap();
         assert_eq!(
             scopes.lint,
-            Some(vec!["cog-github".to_string(), "cogneva".to_string()]),
+            vec!["cog-github".to_string(), "cogneva".to_string()],
             "依赖方（装配件）必须进 lint 面：它的调用点才是签名改坏之后红的地方"
         );
-        let scopes = scopes_for(&["crates/cog-core/src/lib.rs".to_string()], &tree);
-        let mut judged = scopes.lint.expect("依赖方没超过上限，口径就该是收窄的");
+        let scopes = scopes_for(&["crates/cog-core/src/lib.rs".to_string()], &tree).unwrap();
+        let mut judged = scopes.lint;
         judged.sort();
         assert_eq!(
             judged,
@@ -8720,31 +8751,37 @@ index 1111111..2222222 100644
         );
     }
 
-    /// 依赖方多到接近整棵树时，退回整棵 workspace。
+    /// 依赖方再多也按完整的依赖集收窄，不退回整棵 workspace 的测试。
     ///
-    /// 判据与「改动落在几个包上」那个上限是同一条：收窄省下的编译不再抵得上
-    /// 「哪些包被算进来了」这层读数时，整棵是更简单的答案。这里的形状是现实里
-    /// 的那一个——`cog-core` 被二十六个成员依赖。
+    /// 整棵树的全量套件由 GitHub CI 判；本地若因为多出几个依赖方就退回全量，
+    /// 那同一条判据又在集群里跑了一遍。
     #[test]
-    fn a_change_the_whole_workspace_depends_on_is_judged_as_the_whole_workspace() {
-        let mut wide = members();
+    fn a_change_with_many_dependents_keeps_the_complete_dependent_set() {
+        let mut wide = vec![("cog-core".to_string(), "crates/cog-core".to_string())];
         let mut edges: Vec<(String, String)> = Vec::new();
-        for index in 0..MAX_SCOPED_PACKAGES {
+        for index in 0..8 {
             let name = format!("cog-dependent-{index}");
             wide.push((name.clone(), format!("crates/dependent-{index}")));
             edges.push((name, "cog-core".to_string()));
         }
+        let expected_lint = wide.len();
         let tree = WorkspaceLayout {
             assembly: Some("cogneva".to_string()),
             edges,
             members: wide,
         };
-        let scopes = scopes_for(&["crates/cog-core/src/lib.rs".to_string()], &tree);
+        let scopes = scopes_for(&["crates/cog-core/src/lib.rs".to_string()], &tree).unwrap();
         assert_eq!(
-            scopes.lint, None,
-            "依赖方加进来超过上限时必须是整棵，不是截断到上限那一批"
+            scopes.lint.len(),
+            expected_lint,
+            "依赖方必须全部进 lint 面，不截断也不退回整棵：{:?}",
+            scopes.lint
         );
-        assert_eq!(scopes.suite, None, "整棵的测试面还是整棵");
+        assert_eq!(
+            scopes.suite,
+            vec!["cog-core".to_string()],
+            "本地测试面仍只跑改动包"
+        );
     }
 
     /// 依赖边按 cargo 说的认：路径优先（改过名的依赖也认得出），名字兜底
@@ -8791,15 +8828,15 @@ index 1111111..2222222 100644
     #[test]
     fn the_tree_is_judged_by_the_assembly_whatever_the_change_edits() {
         let affected = vec!["crates/cog-github/src/landing.rs".to_string()];
-        let scopes = scopes_for(&affected, &layout(members(), Some("cogneva"), &[]));
+        let scopes = scopes_for(&affected, &layout(members(), Some("cogneva"), &[])).unwrap();
         assert_eq!(
             scopes.lint,
-            Some(vec!["cog-github".to_string()]),
+            vec!["cog-github".to_string()],
             "没有依赖边时 lint 只判改动落在的那个包：别的 crate 里的 lint 不是这个变更写的"
         );
         assert_eq!(
             scopes.suite,
-            Some(vec!["cog-github".to_string()]),
+            vec!["cog-github".to_string()],
             "本地套件只跑改动包；装配套件留给 GitHub CI"
         );
     }
@@ -8997,50 +9034,55 @@ index 1111111..2222222 100644
         );
     }
 
-    /// 碰到 crate 目录之外的路径，或者一个都不认识，就退回整棵 workspace。
-    ///
-    /// 根清单、`deploy/`、`prompts/`、根文档这些路径的读者是整棵树的编译，
-    /// 只判一个包恰恰答不了它们。退回不是保守，是那层判据唯一说得通的形状。
+    /// crate 目录之外的路径没有对应的 cargo 包：本地 cargo 验证跳过，
+    /// 全量由 GitHub CI 判；看起来像 crate 却归不到任何成员的路径与读不出成员
+    /// 清单都是「读不到」，分开报。
     #[test]
-    fn a_change_outside_the_crates_tree_is_verified_by_the_whole_workspace() {
+    fn a_change_outside_the_crates_tree_has_no_local_cargo_scope() {
         let one = |path: &str| vec![path.to_string()];
         for path in [
             "Cargo.toml",
             "deploy/k3s/evolution.yaml",
             "prompts/generator.md",
             "README.md",
+        ] {
+            assert_eq!(
+                verification_packages(&one(path), &members()),
+                Ok(Vec::new()),
+                "{path} 不属于任何成员包，本地 cargo 面为空而不是整棵"
+            );
+        }
+        for path in [
             "crates/not_a_member/src/lib.rs",
             "../outside.rs",
             "/etc/passwd",
         ] {
-            assert_eq!(
-                verification_packages(&one(path), &members()),
-                None,
-                "{path} 不属于任何成员包，必须退回整棵 workspace"
+            assert!(
+                verification_packages(&one(path), &members()).is_err(),
+                "{path} 的归属读不到，不能当成空集或整棵"
             );
         }
         assert_eq!(
             verification_packages(&[], &members()),
-            None,
-            "空集合不是收窄"
+            Ok(Vec::new()),
+            "空集合没有要判的包"
         );
-        assert_eq!(
-            verification_packages(&one("crates/cog-core/src/lib.rs"), &[]),
-            None,
+        assert!(
+            verification_packages(&one("crates/cog-core/src/lib.rs"), &[]).is_err(),
             "读不出成员清单时不许猜"
         );
 
         let mut many = Vec::new();
         let mut workspace = Vec::new();
-        for index in 0..=MAX_SCOPED_PACKAGES {
+        for index in 0..=8 {
             let name = format!("cog-{index}");
             workspace.push((name.clone(), format!("crates/cog-{index}")));
             many.push(format!("crates/cog-{index}/src/lib.rs"));
         }
         assert_eq!(
             verification_packages(&many, &workspace),
-            None,
-            "改到的包多到接近整棵树时，收窄省不下什么，该跑整棵"
+            Ok(workspace.iter().map(|(name, _)| name.clone()).collect()),
+            "改到的包再多也按完整包集收窄，不退回整棵"
         );
     }
 

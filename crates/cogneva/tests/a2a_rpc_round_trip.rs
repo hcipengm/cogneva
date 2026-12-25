@@ -13,10 +13,11 @@
 //! was exercised by hand-built HTTP requests. Two halves that each look right on
 //! their own sheet of paper can still not fit together.
 //!
-//! So this test uses the real `A2aClient` with an `HttpClient` that hands the
-//! request straight to the real `create_router` stack, path and all. It asks for
-//! the two things a peer that does not stream does: send a message, then ask for
-//! the task until it has an outcome. The outcome has to come back as an
+//! So this test uses the real `A2aClient` and raw JSON-RPC requests with an
+//! `HttpClient` that hands the request straight to the real `create_router`
+//! stack, path and all. A message is recorded as an arrival and answered with a
+//! receipt; a task row seeded into the graph is the one `tasks/get`, streaming,
+//! cancellation and listing read back. The outcome has to come back as an
 //! artifact, because the caller lives in another process and cannot read our
 //! task table.
 //!
@@ -33,7 +34,7 @@ use axum::http::Request;
 use serde_json::json;
 use tower::ServiceExt;
 
-use cog_core::{A2aTask, A2aTaskStatus, HttpClient, HttpRequest, HttpResponse, SFResult};
+use cog_core::{A2aTaskStatus, HttpClient, HttpRequest, HttpResponse, SFResult, Task};
 use cog_gateway::create_router;
 use cog_protocol::A2aClient;
 
@@ -100,102 +101,80 @@ fn path_of(url: &str) -> String {
     }
 }
 
-/// Ask for the task until it is there. `message/send` is answered as soon as the
-/// row is accepted, and the row reaches the graph from a spawned submit -- a
-/// submission that is "queued" and one that is "held" read the same on the
-/// caller's side, so the first read may legitimately come back empty.
-async fn read_until_present(client: &A2aClient, task_id: &str) -> A2aTask {
-    for _ in 0..100 {
-        match client.get_task(ENDPOINT, task_id).await {
-            Ok(task) => return task,
-            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
-        }
-    }
-    panic!("the submitted row never became readable through tasks/get");
+/// Put a task row into the graph directly: what a triaged task would have landed.
+async fn seed_goal(state: &Arc<cog_gateway::GatewayState>, id: &str, goal: &str) {
+    let mut row = Task::goal_row(id.to_string(), goal);
+    row.workspace_id = None;
+    state
+        .orchestrator
+        .submit_goal_auto(goal, vec![row])
+        .await
+        .expect("the seeded goal is accepted by the graph");
 }
 
+/// A non-streaming peer sends a message and gets an arrival receipt, not a task:
+/// the message is recorded as `intent_received` and the semantic triage decides
+/// later whether it is talk or task. Only a task decision creates a goal.
 #[tokio::test]
-async fn a_peer_that_does_not_stream_can_send_and_then_read_the_outcome() {
-    let state = router_state::stateless();
+async fn a_peer_that_does_not_stream_can_send_a_message_for_triage() {
+    let (state, events) = router_state::with_intent_events();
     let app = create_router(state.clone());
-    // The A2A face sits behind the platform's authentication, and its card says
-    // so (`schemes: ["jwt"]`). A client without a token gets 401 on every call,
-    // which is indistinguishable from "the peer is not there" -- so the client
-    // carries one, exactly as a real peer would have to.
     let token = router_state::admin_bearer(&state, "a2a-rpc-probe").await;
-    let client = A2aClient::new(Arc::new(InProcess { app })).with_bearer(token);
 
-    let accepted = client
-        .send_message(ENDPOINT, "probe goal")
-        .await
-        .expect("the endpoint accepts a message");
+    let answer = post(
+        &app,
+        &token,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "message/send",
+            "params": {"message": {
+                "kind": "message", "messageId": "probe-1", "role": "user",
+                "parts": [{"kind": "text", "text": "probe goal"}]
+            }}
+        }),
+    )
+    .await;
     assert_eq!(
-        accepted.status,
-        A2aTaskStatus::Submitted,
-        "message/send answers with the task as accepted, not with a finished one"
+        answer["result"]["kind"], "message",
+        "message/send answers an arrival receipt until triage creates a task: {answer}"
     );
-    assert!(
-        accepted.artifacts.is_empty(),
-        "nothing has been produced at acceptance time: {:?}",
-        accepted.artifacts
-    );
+    let arrival = answer["result"]["messageId"]
+        .as_str()
+        .expect("the receipt names the arrival")
+        .to_string();
 
-    let accepted_row = read_until_present(&client, &accepted.id).await;
-    assert_eq!(accepted_row.status, A2aTaskStatus::Submitted);
-
-    // Drive the row to an outcome the way the orchestrator would: schedule,
-    // start, then complete with a result. This is the half a real run does on
-    // its own.
-    state
-        .orchestrator
-        .schedule_task(&accepted.id)
-        .await
-        .expect("a pending goal can be scheduled");
-    state
-        .orchestrator
-        .start_task(&accepted.id)
-        .await
-        .expect("a submitted goal can start");
-    state
-        .orchestrator
-        .complete_task(&accepted.id, json!({"answer": 42}))
-        .await
-        .expect("a running goal can complete");
-
-    let done = client
-        .get_task(ENDPOINT, &accepted.id)
-        .await
-        .expect("the finished task is readable");
-    assert_eq!(done.status, A2aTaskStatus::Completed);
+    let rows = events.rows();
     assert_eq!(
-        done.artifacts.len(),
+        rows.len(),
         1,
-        "a completed run carries exactly one artifact: {:?}",
-        done.artifacts
+        "one arrival, no triage and no task yet: {rows:?}"
     );
-    assert_eq!(done.artifacts[0].name.as_deref(), Some("result"));
-    let text = done.artifacts[0]
-        .parts
-        .first()
-        .and_then(|part| match part {
-            cog_core::MessagePart::Text { text } => Some(text.as_str()),
-            cog_core::MessagePart::File { .. } => None,
-        })
-        .expect("the artifact's part is text");
-    let carried: serde_json::Value = serde_json::from_str(text).expect("the artifact is JSON");
-    assert_eq!(
-        carried["answer"], 42,
-        "the result crosses the wire intact: {text}"
+    match &rows[0].payload {
+        cog_core::EventPayload::IntentRecorded(row) => {
+            assert_eq!(row.source, "a2a");
+            assert_eq!(row.text, "probe goal");
+            assert_eq!(row.idempotency_key.as_deref(), Some("a2a:probe-1"));
+            assert_eq!(row.event_id, arrival);
+        }
+        other => panic!("expected an arrival, got {}", other.kind()),
+    }
+    assert!(
+        state.orchestrator.get_all_tasks().await.is_empty(),
+        "recording an arrival must not create a task before triage"
     );
 
     // A task the peer does not have is a refusal in the envelope, not an empty
     // result: "no such task" and "task with nothing in it" must not read alike.
-    let missing = client
-        .get_task(ENDPOINT, "no-such-task")
-        .await
-        .expect_err("an unknown id is refused");
+    let missing = post(
+        &app,
+        &token,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tasks/get", "params": {"id": "no-such-task"}}),
+    )
+    .await;
     assert!(
-        missing.to_string().contains("no task 'no-such-task'"),
+        missing["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no task 'no-such-task'"),
         "the refusal has to name what it could not find: {missing}"
     );
 }
@@ -667,12 +646,11 @@ async fn the_endpoint_names_what_it_will_not_do() {
 }
 
 /// A peer that times out and sends the same message again is asking about the
-/// same work, not for more of it. The `messageId` is the key that says so, and
-/// answering with a second task means the goal is decomposed, run and paid for
-/// twice while the peer holds two ids for one answer.
+/// same arrival, not for more of it. The `messageId` is the key that says so,
+/// and answering with a second arrival means triage sees the same message twice.
 #[tokio::test]
-async fn a_retry_carrying_the_same_message_id_answers_the_same_task() {
-    let state = router_state::stateless();
+async fn a_retry_carrying_the_same_message_id_answers_the_same_arrival() {
+    let (state, events) = router_state::with_intent_events();
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-rpc-retry").await;
 
@@ -692,28 +670,23 @@ async fn a_retry_carrying_the_same_message_id_answers_the_same_task() {
     let again = post(&app, &token, send("retry-probe-1")).await;
     let other = post(&app, &token, send("retry-probe-2")).await;
 
-    let first_id = first["result"]["id"]
+    let first_id = first["result"]["messageId"]
         .as_str()
-        .unwrap_or_else(|| panic!("the first send answers a task: {first}"));
+        .unwrap_or_else(|| panic!("the first send answers an arrival receipt: {first}"));
     assert_eq!(
-        again["result"]["id"], first["result"]["id"],
-        "the same messageId is the same task: {again}"
+        again["result"]["messageId"], first["result"]["messageId"],
+        "the same messageId is the same arrival: {again}"
     );
     assert_ne!(
-        other["result"]["id"],
+        other["result"]["messageId"],
         json!(first_id),
-        "a different message is a different task: {other}"
+        "a different message is a different arrival: {other}"
     );
-
-    // The retry has to answer the row itself, not just the same id: a peer that
-    // retries after the task moved on reads whatever state it is in now.
-    let read = post(
-        &app,
-        &token,
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tasks/get", "params": {"id": first_id}}),
-    )
-    .await;
-    assert_eq!(read["result"]["id"], json!(first_id), "{read}");
+    assert_eq!(
+        events.rows().len(),
+        2,
+        "the retry landed on one arrival; the new message added one more"
+    );
 }
 
 /// The card advertises `stateTransitionHistory`, so a peer that asks for the
@@ -728,26 +701,21 @@ async fn tasks_get_returns_the_message_that_created_the_task_when_it_is_asked_fo
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-rpc-history").await;
     let goal = "刷新接口未区分访问令牌";
-    let client =
-        A2aClient::new(Arc::new(InProcess { app: app.clone() })).with_bearer(token.clone());
-
-    let accepted = client
-        .send_message(ENDPOINT, goal)
-        .await
-        .expect("the endpoint accepts a message");
+    seed_goal(&state, "goal-history", goal).await;
+    let task_id = "goal-history";
 
     let asked = post(
         &app,
         &token,
         json!({
             "jsonrpc": "2.0", "id": 9, "method": "tasks/get",
-            "params": {"id": accepted.id, "historyLength": 1}
+            "params": {"id": task_id, "historyLength": 1}
         }),
     )
     .await;
     assert_eq!(
         asked["result"]["id"],
-        json!(accepted.id),
+        json!(task_id),
         "the history comes back on the row that was asked for: {asked}"
     );
     let history = asked["result"]["history"]
@@ -764,7 +732,7 @@ async fn tasks_get_returns_the_message_that_created_the_task_when_it_is_asked_fo
     let unasked = post(
         &app,
         &token,
-        json!({"jsonrpc": "2.0", "id": 10, "method": "tasks/get", "params": {"id": accepted.id}}),
+        json!({"jsonrpc": "2.0", "id": 10, "method": "tasks/get", "params": {"id": task_id}}),
     )
     .await;
     assert!(
@@ -779,7 +747,7 @@ async fn tasks_get_returns_the_message_that_created_the_task_when_it_is_asked_fo
 /// `streaming: true` and posts the method to the address the card gave it.
 #[tokio::test]
 async fn the_card_address_serves_the_stream_method_too() {
-    let state = router_state::stateless();
+    let (state, events) = router_state::with_intent_events();
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-rpc-stream").await;
 
@@ -815,6 +783,18 @@ async fn the_card_address_serves_the_stream_method_too() {
         content_type.starts_with("text/event-stream"),
         "the stream method has to answer with a stream here, not with a refusal: {content_type}"
     );
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the stream body comes back and ends");
+    let text = String::from_utf8_lossy(&bytes);
+    let first = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or_else(|| panic!("the stream carries one receipt frame: {text}"));
+    let frame: serde_json::Value = serde_json::from_str(first).expect("the frame is JSON");
+    assert_eq!(frame["id"], 9);
+    assert_eq!(frame["result"]["kind"], "message");
+    assert_eq!(events.rows().len(), 1, "the stream recorded one arrival");
 }
 
 /// A frame off the SSE body, split into its `event:` name and its `data:` JSON.
@@ -873,6 +853,8 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
     let state = router_state::stateless();
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-rpc-stream-frames").await;
+    seed_goal(&state, "goal-stream-frames", "probe frames").await;
+    let goal_id = "goal-stream-frames".to_string();
 
     let request = Request::builder()
         .method("POST")
@@ -883,9 +865,8 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
             json!({
                 "jsonrpc": "2.0",
                 "id": 11,
-                "method": "message/stream",
-                "params": {"message": {"role": "user",
-                                       "parts": [{"kind": "text", "text": "probe frames"}]}},
+                "method": "tasks/resubscribe",
+                "params": {"id": goal_id},
             })
             .to_string(),
         ))
@@ -900,7 +881,7 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
         .to_string();
     assert!(
         content_type.starts_with("text/event-stream"),
-        "the stream method has to answer with a stream here: {content_type}"
+        "resubscribe answers with a stream here: {content_type}"
     );
 
     let mut body = response.into_body().into_data_stream();
@@ -914,10 +895,7 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
     assert_eq!(first["id"], 11, "the JSON-RPC id comes back in every frame");
     assert_eq!(first["result"]["kind"], "task");
     assert_eq!(first["result"]["status"]["state"], "submitted");
-    let goal_id = first["result"]["id"]
-        .as_str()
-        .expect("the snapshot names the task the peer is following")
-        .to_string();
+    assert_eq!(first["result"]["id"], json!(goal_id));
     assert!(
         first["result"]["artifacts"]
             .as_array()
@@ -942,7 +920,7 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
         .await
         .expect("a state change produces a frame");
     assert_eq!(working["result"]["kind"], "status-update");
-    assert_eq!(working["result"]["taskId"], goal_id);
+    assert_eq!(working["result"]["taskId"], json!(goal_id));
     assert_eq!(working["result"]["status"]["state"], "working");
     assert_eq!(working["result"]["final"], false);
 
@@ -957,7 +935,7 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
         .await
         .expect("the outcome is a frame of its own");
     assert_eq!(artifact["result"]["kind"], "artifact-update");
-    assert_eq!(artifact["result"]["taskId"], goal_id);
+    assert_eq!(artifact["result"]["taskId"], json!(goal_id));
     assert_eq!(artifact["result"]["artifact"]["artifactId"], "result");
     assert_eq!(artifact["result"]["artifact"]["name"], "result");
 
@@ -992,18 +970,14 @@ async fn a_peer_can_stop_a_task_it_started() {
     let token = router_state::admin_bearer(&state, "a2a-rpc-cancel").await;
     let client =
         A2aClient::new(Arc::new(InProcess { app: app.clone() })).with_bearer(token.clone());
-
-    let accepted = client
-        .send_message(ENDPOINT, "probe cancel")
-        .await
-        .expect("the endpoint accepts a message");
-    read_until_present(&client, &accepted.id).await;
+    seed_goal(&state, "goal-cancel", "probe cancel").await;
+    let task_id = "goal-cancel";
 
     let cancelled = post(
         &app,
         &token,
         json!({"jsonrpc": "2.0", "id": 3, "method": "tasks/cancel",
-               "params": {"id": accepted.id}}),
+               "params": {"id": task_id}}),
     )
     .await;
     assert_eq!(
@@ -1012,7 +986,7 @@ async fn a_peer_can_stop_a_task_it_started() {
     );
 
     let afterwards = client
-        .get_task(ENDPOINT, &accepted.id)
+        .get_task(ENDPOINT, task_id)
         .await
         .expect("the cancelled task is still readable");
     assert_eq!(afterwards.status, A2aTaskStatus::Canceled);
@@ -1041,27 +1015,21 @@ async fn a_peer_that_reconnects_can_resubscribe_to_the_task_it_holds() {
     let state = router_state::stateless();
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-rpc-resubscribe").await;
-    let client =
-        A2aClient::new(Arc::new(InProcess { app: app.clone() })).with_bearer(token.clone());
-
-    let accepted = client
-        .send_message(ENDPOINT, "probe resubscribe")
-        .await
-        .expect("the endpoint accepts a message");
-    read_until_present(&client, &accepted.id).await;
+    seed_goal(&state, "goal-resubscribe", "probe resubscribe").await;
+    let task_id = "goal-resubscribe";
     state
         .orchestrator
-        .schedule_task(&accepted.id)
+        .schedule_task(task_id)
         .await
         .expect("an accepted goal can be scheduled");
     state
         .orchestrator
-        .start_task(&accepted.id)
+        .start_task(task_id)
         .await
         .expect("a scheduled goal can be started");
     state
         .orchestrator
-        .complete_task(&accepted.id, json!({"answer": 7}))
+        .complete_task(task_id, json!({"answer": 7}))
         .await
         .expect("a running goal can be completed");
 
@@ -1072,7 +1040,7 @@ async fn a_peer_that_reconnects_can_resubscribe_to_the_task_it_holds() {
         .header("Authorization", format!("Bearer {token}"))
         .body(Body::from(
             json!({"jsonrpc": "2.0", "id": 3, "method": "tasks/resubscribe",
-                   "params": {"id": accepted.id}})
+                   "params": {"id": task_id}})
             .to_string(),
         ))
         .expect("the request is well formed");
@@ -1100,7 +1068,7 @@ async fn a_peer_that_reconnects_can_resubscribe_to_the_task_it_holds() {
     let frame: serde_json::Value = serde_json::from_str(first).expect("the frame is JSON");
     assert_eq!(
         frame["result"]["id"],
-        json!(accepted.id),
+        json!(task_id),
         "the first frame is the task the peer asked to follow: {frame}"
     );
     assert_eq!(
@@ -1133,19 +1101,16 @@ async fn a_peer_that_lost_its_ids_can_list_the_tasks_it_created() {
     let state = router_state::stateless();
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-rpc-list").await;
-    let client =
-        A2aClient::new(Arc::new(InProcess { app: app.clone() })).with_bearer(token.clone());
 
-    // Two goals, then the sending side disappears: what is left is the platform
-    // and a peer that remembers no ids.
+    // Two goals already in the graph; what is left is the platform and a peer
+    // that remembers no ids.
     let mut sent = Vec::new();
-    for goal in ["probe list one", "probe list two"] {
-        let accepted = client
-            .send_message(ENDPOINT, goal)
-            .await
-            .expect("the endpoint accepts a message");
-        read_until_present(&client, &accepted.id).await;
-        sent.push(accepted.id);
+    for (id, goal) in [
+        ("goal-list-one", "probe list one"),
+        ("goal-list-two", "probe list two"),
+    ] {
+        seed_goal(&state, id, goal).await;
+        sent.push(id.to_string());
     }
 
     let all = post_version(
@@ -1310,56 +1275,14 @@ async fn post_version(
     serde_json::from_slice(&bytes).expect("the endpoint answers JSON-RPC")
 }
 
-/// Watches for the goal row and finishes it after `delay`.
-///
-/// The delay is the whole trick: with it, "the request waited for the task" and
-/// "the request happened to read a row that was already finished" stop looking
-/// alike. A non-blocking answer cannot come back completed, because nothing has
-/// completed it yet when the answer leaves.
-async fn finish_the_goal_after(
-    orchestrator: Arc<dyn cog_core::OrchestratorControl>,
-    delay: Duration,
-    result: serde_json::Value,
-) {
-    let mut seen: Option<std::time::Instant> = None;
-    loop {
-        if let Some(task) = orchestrator
-            .get_all_tasks()
-            .await
-            .into_iter()
-            .find(|task| task.status == cog_core::TaskStatus::Pending)
-        {
-            let since = *seen.get_or_insert_with(std::time::Instant::now);
-            if since.elapsed() >= delay {
-                cog_core::ignore_lost!(orchestrator.schedule_task(&task.id).await);
-                cog_core::ignore_lost!(orchestrator.start_task(&task.id).await);
-                cog_core::ignore_lost!(orchestrator.complete_task(&task.id, result.clone()).await);
-                return;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-/// 1.0's `SendMessage` waits for the task unless the caller asked otherwise,
-/// and what it hands back is the finished row with its outcome.
-///
-/// This is not a style difference from 0.3: the same request promises different
-/// things in the two versions. 0.3's `message/send` answers "accepted"; 1.0's
-/// answers "done". A peer written to 1.0 takes the reply as the final answer, so
-/// a `submitted` row handed to it is read as success -- worse than an error,
-/// because nothing tells it to keep asking.
+/// A 1.0 `SendMessage` records the arrival and answers its receipt in the
+/// `message` branch of the SendMessageResponse oneof. It does not block on a
+/// task: whether this message becomes a task is decided by triage.
 #[tokio::test]
-async fn v10_send_waits_for_the_task_and_returns_its_outcome() {
-    let state = router_state::stateless();
+async fn v10_send_records_arrival_and_returns_the_message_branch() {
+    let (state, events) = router_state::with_intent_events();
     let app = create_router(state.clone());
-    let token = router_state::admin_bearer(&state, "a2a-v10-blocking").await;
-
-    let worker = tokio::spawn(finish_the_goal_after(
-        state.orchestrator.clone(),
-        Duration::from_millis(300),
-        json!({"summary": "finished while the peer waited"}),
-    ));
+    let token = router_state::admin_bearer(&state, "a2a-v10-send").await;
 
     let answer = post_version(
         &app,
@@ -1368,90 +1291,44 @@ async fn v10_send_waits_for_the_task_and_returns_its_outcome() {
         json!({
             "jsonrpc": "2.0",
             "id": 21,
-            "method": "message/send",
-            "params": {"message": {"role": "user", "parts": [{"text": "v10 blocking probe"}]}},
+            "method": "SendMessage",
+            "params": {"message": {
+                "messageId": "v10-1", "role": "ROLE_USER",
+                "parts": [{"text": "v10 arrival probe"}]
+            }},
         }),
     )
     .await;
-    worker.await.expect("the worker finished the goal");
-
-    let task = &answer["result"]["task"];
-    assert_eq!(
-        task["status"]["state"], "TASK_STATE_COMPLETED",
-        "without `returnImmediately` a 1.0 SendMessage has to come back finished: {answer}"
-    );
-    let artifacts = task["artifacts"]
-        .as_array()
-        .expect("a finished task carries what it made");
+    let message = &answer["result"]["message"];
+    assert_eq!(message["role"], "ROLE_AGENT", "{answer}");
+    let arrival = message["messageId"]
+        .as_str()
+        .expect("the receipt names the arrival");
     assert!(
-        artifacts
-            .iter()
-            .any(|artifact| artifact["name"] == "result"),
-        "the peer lives in another process and can only act on the artifact: {answer}"
+        answer["result"].get("task").is_none(),
+        "no task exists before triage: {answer}"
     );
+    let rows = events.rows();
+    assert_eq!(rows.len(), 1);
+    match &rows[0].payload {
+        cog_core::EventPayload::IntentRecorded(row) => {
+            assert_eq!(row.source, "a2a");
+            assert_eq!(row.text, "v10 arrival probe");
+            assert_eq!(row.idempotency_key.as_deref(), Some("a2a:v10-1"));
+            assert_eq!(row.event_id, arrival);
+        }
+        other => panic!("expected an arrival, got {}", other.kind()),
+    }
 }
 
-/// `configuration.returnImmediately: true` is the caller saying it will follow
-/// up with `tasks/get`, so the reply is the accepted row and it comes back at
-/// once -- not after the task has run.
+/// 0.3 `message/send` answers the arrival receipt directly, with the same
+/// no-task-before-triage property.
 #[tokio::test]
-async fn v10_send_returns_the_accepted_row_when_the_caller_asks_to_not_wait() {
-    let state = router_state::stateless();
+async fn v03_send_records_arrival_and_returns_the_message() {
+    let (state, events) = router_state::with_intent_events();
     let app = create_router(state.clone());
-    let token = router_state::admin_bearer(&state, "a2a-v10-immediate").await;
+    let token = router_state::admin_bearer(&state, "a2a-v03-send").await;
 
-    // Nothing finishes this goal for long enough that a waiting implementation
-    // could not possibly return the submitted row.
-    let worker = tokio::spawn(finish_the_goal_after(
-        state.orchestrator.clone(),
-        Duration::from_secs(5),
-        json!({"summary": "much later"}),
-    ));
-
-    let started = std::time::Instant::now();
-    let answer = post_version(
-        &app,
-        &token,
-        "1.0",
-        json!({
-            "jsonrpc": "2.0",
-            "id": 22,
-            "method": "message/send",
-            "params": {
-                "message": {"role": "user", "parts": [{"text": "v10 immediate probe"}]},
-                "configuration": {"returnImmediately": true},
-            },
-        }),
-    )
-    .await;
-    let elapsed = started.elapsed();
-    worker.abort();
-
-    assert_eq!(
-        answer["result"]["task"]["status"]["state"], "TASK_STATE_SUBMITTED",
-        "`returnImmediately` means the answer is the accepted row: {answer}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "asking not to wait and then waiting {elapsed:?} is the same as not honouring the flag"
-    );
-}
-
-/// 0.3 has no `returnImmediately`: its `message/send` has always meant "accepted
-/// and readable", and `tasks/get` is how the peer follows up.
-#[tokio::test]
-async fn v03_send_answers_the_accepted_row_and_does_not_wait() {
-    let state = router_state::stateless();
-    let app = create_router(state.clone());
-    let token = router_state::admin_bearer(&state, "a2a-v03-no-wait").await;
-
-    let worker = tokio::spawn(finish_the_goal_after(
-        state.orchestrator.clone(),
-        Duration::from_secs(5),
-        json!({"summary": "much later"}),
-    ));
-
-    let started = std::time::Instant::now();
     let answer = post_version(
         &app,
         &token,
@@ -1461,17 +1338,12 @@ async fn v03_send_answers_the_accepted_row_and_does_not_wait() {
             "id": 23,
             "method": "message/send",
             "params": {"message": {"role": "user", "kind": "message",
-                                   "parts": [{"kind": "text", "text": "v03 probe"}]}},
+                                   "parts": [{"kind": "text", "text": "v03 arrival probe"}]}},
         }),
     )
     .await;
-    let elapsed = started.elapsed();
-    worker.abort();
-
-    assert_eq!(answer["result"]["kind"], "task");
-    assert_eq!(answer["result"]["status"]["state"], "submitted");
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "0.3 never waits for the run: it waited {elapsed:?}"
-    );
+    assert_eq!(answer["result"]["kind"], "message", "{answer}");
+    assert_eq!(answer["result"]["role"], "agent");
+    assert!(answer["result"].get("task").is_none());
+    assert_eq!(events.rows().len(), 1);
 }

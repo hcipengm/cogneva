@@ -29,7 +29,6 @@ use rust_production::{production_sources, relative_name};
 /// 部署器这一侧的名字：环境变量、npm 的设置项、装着默认值的那个常量。
 const KNOB: &str = "COGNEVA_NPM_REGISTRY";
 const NPM_SETTING: &str = "NPM_CONFIG_REGISTRY";
-const DEFAULT_CONST: &str = "const WEB_NPM_REGISTRY: &str = ";
 
 /// 问生产源「谁认得这个旋钮」。
 fn files_naming(root: &Path, needle: &str) -> BTreeSet<String> {
@@ -69,50 +68,67 @@ fn url_after(text: &str, marker: &str) -> String {
     url
 }
 
-/// 只有部署器这一个生产源认得这个旋钮。
-///
-/// 一个文件名不出来，说明这个常量被删了或改名了，后面几条判的都是别的东西；
-/// 两个以上，说明「默认值只有一份」这句话已经不成立，而后面那条比对的只是其中一份。
+/// npm 镜像候选与选源只在元启动 `bootstrap.sh` 声明一次：生产 Rust 源不得再写死
+/// 候选地址，部署器/构建脚本都调元启动；旧的 `COGNEVA_NPM_REGISTRY` 旋钮已删。
 #[test]
-fn one_production_file_declares_the_npm_registry_knob() {
+fn npm_mirror_is_declared_once_in_the_meta_bootstrap() {
     let root = repo_root();
     let files = files_naming(&root, KNOB);
-    assert_eq!(
-        files.len(),
-        1,
-        "认得 {KNOB} 的生产源有 {} 份：{files:?}——这份门只比其中一份，多出来的每一份\
-         都是没人比过的第二个默认",
-        files.len()
-    );
-    let only = files.into_iter().next().expect("刚刚数过是一份");
     assert!(
-        only.ends_with("cog-core/src/env.rs"),
-        "认得 {KNOB} 的不再是共享 env 常量（{only}）——先确认旋钮搬去了哪儿，再搬这条门"
+        files.is_empty(),
+        "{KNOB} 已归集到元启动，生产源不该再认它：{files:?}"
     );
+    let shell = text_of(&root, "bootstrap.sh");
+    assert!(shell.contains("pick_cn_npm_mirror"));
+    for needle in [
+        "registry.npmmirror.com",
+        "mirrors.cloud.tencent.com/npm",
+        "repo.huaweicloud.com/repository/npm",
+    ] {
+        assert!(
+            shell.contains(needle),
+            "bootstrap.sh 缺 npm 镜像候选 {needle}"
+        );
+    }
+    for path in production_sources(&root) {
+        let name = relative_name(&root, &path);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        for needle in [
+            "registry.npmmirror.com",
+            "mirrors.cloud.tencent.com/npm",
+            "repo.huaweicloud.com/repository/npm",
+        ] {
+            assert!(
+                !text.contains(needle),
+                "生产源 {name} 又写死了 npm 镜像 {needle}；应从元启动 bootstrap.sh 取"
+            );
+        }
+    }
     let deployer = text_of(&root, "crates/cog-reflection/src/mainline_deployer.rs");
-    assert!(
-        deployer.contains("cog_core::env::ENV_NPM_REGISTRY"),
-        "部署器不再读共享的 ENV_NPM_REGISTRY 常量——旋钮被绕开了"
-    );
+    assert!(deployer.contains("meta_bootstrap_pick_npm_registry"));
+    assert!(deployer.contains("cog_core::bootstrap_sh::run_function"));
+    let release = text_of(&root, "deploy/scripts/build-release-image.sh");
+    assert!(release.contains("meta_bootstrap_build_mirror_args"));
+    let dockerfile = text_of(&root, "Dockerfile");
+    assert!(dockerfile.contains("ARG NPM_REGISTRY"));
 }
 
-/// 部署器的默认值，和镜像构建那趟传下去的地址是同一个。
-///
-/// 这是这条门真正要拦的那一格：默认值改了一处、构图脚本还写着旧的那处，两条路
-/// 从此拉的不是同一个源。两侧都非空才算比过。
+/// 两条前端构建的路（Dockerfile 的 webbuilder 与部署器 overlay）都不自己选源：
+/// 参数名由元启动的 `meta_bootstrap_build_mirror_args` / `meta_bootstrap_pick_npm_registry`
+/// 产出，Dockerfile 真的把 `NPM_REGISTRY` 交给 npm，渲染器不再注入写死的 npm 地址。
 #[test]
-fn the_deployers_default_is_the_url_the_image_build_passes() {
+fn the_npm_mirror_reaches_both_build_paths_from_the_meta_bootstrap() {
     let root = repo_root();
-    let deployer = text_of(&root, "crates/cog-reflection/src/mainline_deployer.rs");
-    let declared = url_after(&deployer, DEFAULT_CONST);
-
-    let script = text_of(&root, "deploy/scripts/build-release-image.sh");
-    let passed = url_after(&script, "NPM_REGISTRY=");
-
-    assert_eq!(
-        declared, passed,
-        "部署器的默认 npm registry 是 {declared}，而镜像构建传给 `NPM_REGISTRY` 的是 \
-         {passed}——两条前端构建的路从此拉的不是同一个源，而两边产物各自看起来都完整"
+    let dockerfile = text_of(&root, "Dockerfile");
+    assert!(
+        dockerfile.contains(r#"npm config set registry "$NPM_REGISTRY""#),
+        "Dockerfile 收了 NPM_REGISTRY 却没设成 npm registry"
+    );
+    let renderer = text_of(&root, "crates/cogneva/src/render/workload_shapes.rs");
+    assert!(
+        !renderer.contains("mirrors.cloud.tencent.com/npm")
+            && !renderer.contains("ENV_NPM_REGISTRY"),
+        "渲染器又把 npm registry 写死进了部署环境"
     );
 }
 
@@ -206,9 +222,13 @@ fn the_overlay_takes_the_registry_from_the_resolver() {
     );
     let site = sites[0];
     assert!(
-        site.contains("web_npm_registry()"),
-        "overlay 这一趟把 {NPM_SETTING} 钉在常量上：{site}\n\
-         这样主机把测过的地址放进 {KNOB} 也进不来"
+        site.contains("NPM_CONFIG_REGISTRY={registry}"),
+        "overlay 这一趟把 {NPM_SETTING} 钉在常量上：{site}"
+    );
+    assert!(
+        deployer.contains("let registry = web_npm_registry().await;")
+            && deployer.contains("meta_bootstrap_pick_npm_registry"),
+        "overlay 的 registry 必须来自元启动选源（meta_bootstrap_pick_npm_registry），不是写死常量"
     );
 }
 

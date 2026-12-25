@@ -258,6 +258,7 @@ mod tests {
             workspace_ids: vec!["ws-001".into()],
             permissions: vec![Permission::AgentRead],
             roles: vec![Role::Member],
+            doc_write_paths: Vec::new(),
         }
     }
 

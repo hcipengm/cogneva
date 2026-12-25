@@ -50,6 +50,7 @@ pub mod error;
 pub mod eval_case_exec;
 pub mod eval_datasets;
 pub mod eval_reports;
+pub mod event_facts;
 pub mod evolution;
 pub mod executor;
 pub mod fact_ops;
@@ -690,6 +691,12 @@ pub fn create_internal_router(state: Arc<GatewayState>) -> Router {
         .route(
             "/api/v1/tasks/ledger",
             get(task_ledger::task_ledger_handler),
+        )
+        // 事件流正本的收缩读数：节点代理用这一条确认自己读到的是 `cogneva_event`，
+        // 不是任务图投影；窗口与条数固定，读的是按 at 索引的最近一段。
+        .route(
+            event_facts::EVENTS_FACTS_PATH,
+            get(event_facts::event_facts_handler),
         )
         .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY_BYTES))
         .layer(CatchPanicLayer::new())
@@ -2262,6 +2269,45 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
         body.push_str(&prometheus_render::render_raw_metrics(
             &writeback_rejections,
         ));
+    }
+
+    // 宿主回写器最近一次失败的读数：计数与距上次失败的时间。只有真的记过
+    // 失败才出序列，没记过不是「量到零次」。
+    let now = chrono::Utc::now();
+    let writeback_failures = cog_core::contract::event_doc_sync::writeback_failure_readings(
+        cog_core::contract::event_doc_sync::read_design_doc_writeback_failure().as_ref(),
+        now,
+    );
+    if !writeback_failures.is_empty() {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(&prometheus_render::render_raw_metrics(&writeback_failures));
+    }
+
+    // 等待文档投影的生命周期读数：待处理提案数、最老等待时长与回写器心跳年龄。
+    // 读不到提案表或心跳时不出对应序列——缺席是「量不到」，不是零。
+    if let Some(reader) = state.design_doc_status.as_ref() {
+        match reader.pending_writebacks().await {
+            Ok(pending) => {
+                let now = chrono::Utc::now();
+                let readings = cog_core::contract::event_doc_sync::writeback_wait_readings(
+                    &pending,
+                    now,
+                    cog_core::contract::event_doc_sync::design_doc_writeback_heartbeat_age_seconds(
+                        now,
+                    ),
+                );
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(&prometheus_render::render_raw_metrics(&readings));
+            }
+            Err(e) => tracing::warn!(
+                error = %e,
+                "pending design-document writebacks unavailable this scrape"
+            ),
+        }
     }
 
     // Self-observation: registry 按静态 TypeId 登记服务，某个 observable 若
@@ -5317,6 +5363,7 @@ mod active_alert_merge_tests {
             workspace_ids: Vec::new(),
             permissions: Vec::new(),
             roles: Vec::new(),
+            doc_write_paths: Vec::new(),
         }
     }
 

@@ -1751,6 +1751,11 @@ impl Task {
     }
 
     pub fn is_self_evolution(&self) -> bool {
+        if self.is_chat_intent_batch() {
+            // The intent batch is a triage/planning call; it never generates
+            // the change itself, whatever the signal producer marked.
+            return false;
+        }
         matches!(&self.task_type, TaskType::Custom(s) if s == "self_evolution")
             || self
                 .input
@@ -2034,6 +2039,52 @@ pub struct TerminalRevisedFact {
     pub actor: String,
 }
 
+/// 编辑改完验证的一条工作判词（`task.completion_reviewed` 载荷）。
+///
+/// 判词绑定身份 `(task_id, 终态哈希, 变更内容指纹)`；无论通过还是不通过都写，
+/// 环境不可用的空答不写作品判词。逐条证据在 `verdict` 里原样保留，读侧按身份
+/// 复用它而不是再买一次 evaluator 调用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletionReviewItem {
+    pub id: String,
+    pub ok: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletionReviewedFact {
+    pub ok: bool,
+    pub reason: String,
+    pub terminal_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_fingerprint: Option<String>,
+    #[serde(default)]
+    pub items: Vec<CompletionReviewItem>,
+    /// The evaluator's full verdict, preserved byte-for-byte where JSON allows.
+    pub verdict: serde_json::Value,
+    /// Envelope fields (not repeated in the payload).
+    #[serde(skip)]
+    pub task_id: String,
+    #[serde(skip)]
+    pub workspace_id: String,
+    #[serde(skip)]
+    pub actor: String,
+}
+
+impl CompletionReviewedFact {
+    /// Idempotency identity of one judged world state: the same task, terminal
+    /// and observable change fingerprint is one verdict, not a stream of copies.
+    pub fn idempotency_key(&self) -> String {
+        format!(
+            "{}:completion_review:{}:{}:{}",
+            self.task_id,
+            self.terminal_sha256,
+            self.change_fingerprint.as_deref().unwrap_or(""),
+            self.ok
+        )
+    }
+}
+
 /// 一次任务状态转移（`task.transitioned` 的载荷）。
 ///
 /// 载荷里是这一步本身：从哪来、到哪去、谁做的、为什么、任务的第几次转移以及
@@ -2166,6 +2217,23 @@ mod tests {
             serde_json::json!({}),
         );
         assert!(!goal.is_chat_intent_batch());
+    }
+
+    /// The intent batch is triage/planning, never change generation: a stale
+    /// `evolution_mode=generate_change` marker must not route it through the
+    /// self-evolution schema/change pipeline.
+    #[test]
+    fn an_intent_batch_is_never_self_evolution_even_if_marked() {
+        let batch = Task::new(
+            "t-batch",
+            TaskType::Custom(CHAT_INTENT_TASK_KIND.into()),
+            serde_json::json!({
+                "goal": "take up messages",
+                INPUT_EVOLUTION_MODE: EVOLUTION_MODE_GENERATE_CHANGE,
+            }),
+        );
+        assert!(batch.is_chat_intent_batch());
+        assert!(!batch.is_self_evolution());
     }
 
     /// 三格挂在任务行上：终态、此刻、差距各读得回来（漏了这条它就不会被跑）。

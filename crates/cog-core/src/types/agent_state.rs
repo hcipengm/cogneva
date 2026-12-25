@@ -395,6 +395,7 @@ pub fn unregistered_label(agent_id: &str) -> String {
     format!("待编 {persona}")
 }
 
+#[allow(clippy::items_after_test_module)] // Event follows this module by file layout
 #[cfg(test)]
 mod naming_tests {
     use super::*;
