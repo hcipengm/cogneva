@@ -281,6 +281,8 @@ pub async fn read_action_plans(
     Ok(ListActionPlansResponse { plans })
 }
 
+// `GET /api/v1/action-plan` — list all stored plans.
+
 /// `DELETE /api/v1/action-plan/:id` — remove a stored plan.
 pub async fn delete_action_plan_handler(
     State(state): State<Arc<GatewayState>>,
