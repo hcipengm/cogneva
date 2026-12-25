@@ -177,6 +177,17 @@ pub struct CriterionVerdict {
     pub design_docs_read: Vec<cog_core::DesignDocRef>,
 }
 
+impl CriterionVerdict {
+    /// Whether the review never reached a model, rather than rejecting the
+    /// criterion. Such a verdict must not leave the task blocked out of batch.
+    pub fn unjudged(&self) -> bool {
+        !self.ok
+            && self
+                .reason
+                .starts_with(cog_core::contract::outcome::CRITERION_REVIEW_UNJUDGED_PREFIX)
+    }
+}
+
 #[cfg(test)]
 mod task_cells_tests {
     use super::*;
