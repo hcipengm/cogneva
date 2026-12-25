@@ -268,9 +268,6 @@ pub struct IntentTriagedFact {
     pub decision: String,
     /// 判成哪一种的理由；必填，空理由不是一次判定。
     pub reason: String,
-    /// 判成 `task` 时这件活交什么（`plan`/`change`/`judgement`/`answer`/`work_product`/`unstated`）；
-    /// `talk` 时为空。
-    pub delivers: String,
     /// 接手的那条待办；`talk` 时为空。它是信封的 `task_id`，不重复进载荷。
     #[serde(skip)]
     pub task_id: String,
@@ -302,20 +299,6 @@ pub fn intent_triaged_events(
     actor: &str,
     at: DateTime<Utc>,
 ) -> Vec<crate::FactEvent> {
-    intent_triaged_events_with_delivers(arrivals, decision, reason, task_id, "", actor, at)
-}
-
-/// 带交付物声明的一批接手事实：`decision=task` 时同时记下这件活交什么。
-#[allow(clippy::too_many_arguments)]
-pub fn intent_triaged_events_with_delivers(
-    arrivals: &[String],
-    decision: &str,
-    reason: &str,
-    task_id: &str,
-    delivers: &str,
-    actor: &str,
-    at: DateTime<Utc>,
-) -> Vec<crate::FactEvent> {
     arrivals
         .iter()
         .map(|arrival| {
@@ -323,11 +306,6 @@ pub fn intent_triaged_events_with_delivers(
                 crate::FactEvent::new(crate::EventPayload::IntentTriaged(IntentTriagedFact {
                     decision: decision.to_string(),
                     reason: reason.to_string(),
-                    delivers: if decision == "task" {
-                        delivers.to_string()
-                    } else {
-                        String::new()
-                    },
                     task_id: task_id.to_string(),
                     causation: Some(arrival.clone()),
                     actor: actor.to_string(),
@@ -434,37 +412,6 @@ mod tests {
                 assert_eq!(fact.task_id, "task-7");
                 assert_eq!(fact.causation.as_deref(), Some("01ARRIVED"));
             }
-            other => panic!("{}", other.kind()),
-        }
-    }
-
-    /// task 接手事实带着交付物声明，talk 不留交付物。
-    #[test]
-    fn a_task_triage_carries_its_deliverable_and_a_talk_triage_does_not() {
-        let task = intent_triaged_events_with_delivers(
-            &["01ARRIVED".to_string()],
-            "task",
-            "派成了活",
-            "task-8",
-            "change",
-            "conversation",
-            Utc::now(),
-        );
-        match &task[0].payload {
-            crate::EventPayload::IntentTriaged(fact) => assert_eq!(fact.delivers, "change"),
-            other => panic!("{}", other.kind()),
-        }
-        let talk = intent_triaged_events_with_delivers(
-            &["01ARRIVED".to_string()],
-            "talk",
-            "只是问一句",
-            "",
-            "change",
-            "conversation",
-            Utc::now(),
-        );
-        match &talk[0].payload {
-            crate::EventPayload::IntentTriaged(fact) => assert_eq!(fact.delivers, ""),
             other => panic!("{}", other.kind()),
         }
     }

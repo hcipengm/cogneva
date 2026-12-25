@@ -41,8 +41,6 @@ const TREATMENT: &[&str] = &[
     "context_window_size",
     "skill_cache_ttl_secs",
     "think_stall_timeout_secs",
-    "deliverable",
-    "deliverable_state",
     "stated_directions",
     "rubric",
     "schema_for",
@@ -78,25 +76,10 @@ const WRITE_POINTS: &[(&str, &str, &str)] = &[
     ),
     (
         "crates/cog-agent/src/runtime/manager.rs",
-        "deliverable",
-        "declared",
-    ),
-    (
-        "crates/cog-agent/src/runtime/manager.rs",
-        "deliverable_state",
-        "declared",
-    ),
-    (
-        "crates/cog-agent/src/runtime/manager.rs",
         "stated_directions",
         "declared",
     ),
-    // 判据构造点：被判的物与有人说过的话。
-    (
-        "crates/cog-agent/src/self_review.rs",
-        "deliverable",
-        "declared",
-    ),
+    // 判据构造点：有人说过的话。
     (
         "crates/cog-agent/src/self_review.rs",
         "stated_directions",
@@ -329,10 +312,6 @@ fn every_treatment_the_differential_registers_is_a_name_this_gate_can_scan() {
         (
             "tools",
             "进程装的那份清单，操作者覆盖；没有按标签写它的地方",
-        ),
-        (
-            "deliverable_source",
-            "声明记录本身（读出来的那一份），不是一个被写进去的旋钮",
         ),
     ];
     /// 差分的名字 → 本门词表里的名字。

@@ -1236,7 +1236,6 @@ mod tests {
             EventPayload::IntentTriaged(crate::contract::intent_events::IntentTriagedFact {
                 decision: "talk".into(),
                 reason: "只是问一句".into(),
-                delivers: String::new(),
                 task_id: String::new(),
                 causation: Some("id-1".into()),
                 actor: "conversation:no-work".into(),

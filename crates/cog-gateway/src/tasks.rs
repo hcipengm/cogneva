@@ -664,12 +664,6 @@ fn submitted_tasks(
                 meta.timestamp = Some(chrono::Utc::now());
             }
         }
-        // 请求体里自带的交付记录先丢掉：那一格是服务端写的，里面有「谁说的」。
-        if let Some(fields) = task.input.as_object_mut() {
-            fields.remove(cog_core::types::task::INPUT_DELIVERABLE_RECORD);
-            fields.remove(cog_core::types::task::INPUT_DELIVERABLE_SUPERSEDED);
-        }
-        task.settle_deliverable();
         // Design-document references are optional evidence, not an admission
         // gate: a task with no citation is accepted and its missing reference
         // is only visible as a reading.
@@ -693,7 +687,6 @@ pub(crate) async fn record_task_door_arrival(
     text: &str,
     said_by: &str,
     root_task_id: &str,
-    delivers: &str,
 ) -> Option<(String, String)> {
     let row = cog_core::IntentRow::new("task-door", said_by, "", text, None);
     // Call `record` even when the sink is absent: an entry that exists in a
@@ -705,13 +698,12 @@ pub(crate) async fn record_task_door_arrival(
     } else {
         said_by
     };
-    let prepared = cog_core::prepare_triage_with_delivers(
+    let prepared = cog_core::prepare_triage(
         Some(events),
         Some(&arrival),
         root_task_id,
         actor,
         "explicit task-door submission",
-        delivers,
     );
     let triage_id = prepared
         .as_ref()
@@ -863,16 +855,11 @@ pub async fn create_task_handler(
         })
     });
     if let Some(text) = door_text {
-        let delivers = tasks
-            .first()
-            .map(|task| task.deliverable().as_str())
-            .unwrap_or(cog_core::Deliverable::Unstated.as_str());
         if let Some((_arrival, triage_id)) = record_task_door_arrival(
             state.intent_events.as_ref(),
             &text,
             submitted_by.as_deref().unwrap_or(""),
             &goal_id,
-            delivers,
         )
         .await
         {
@@ -2297,7 +2284,7 @@ mod tests {
         let rec = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
         let sink: Arc<dyn cog_core::EventStore> = rec.clone();
         let (arrival, _triage) =
-            record_task_door_arrival(Some(&sink), "改好这件事", "u1", "goal-1", "unstated")
+            record_task_door_arrival(Some(&sink), "改好这件事", "u1", "goal-1")
                 .await
                 .expect("arrival recorded");
         let rows = rec.0.lock().unwrap();
@@ -2324,8 +2311,7 @@ mod tests {
         let before = crate::intent::counters()
             .unwired
             .load(std::sync::atomic::Ordering::Relaxed);
-        let recorded =
-            record_task_door_arrival(None, "改好这件事", "u1", "goal-1", "unstated").await;
+        let recorded = record_task_door_arrival(None, "改好这件事", "u1", "goal-1").await;
         assert!(recorded.is_none());
         let after = crate::intent::counters()
             .unwired
@@ -3490,51 +3476,6 @@ mod tests {
         assert_eq!(named[0].submitted_by.as_deref(), Some("u-1"));
         let anonymous = submitted_tasks(&req, "goal-1", None).expect("submission");
         assert_eq!(anonymous[0].submitted_by, None);
-    }
-
-    /// 提交面把「这件活交什么」在门口落成一份带来源的记录。
-    ///
-    /// 提交人从令牌来，只有门口这个时刻同时知道声明与提交人；过了这一格再想补，
-    /// 就只能编一个名字或者留空。说了的行记成 `stated`，没说的行记成 `unstated`
-    /// ——「没人说」不在这里被推成一个默认的交付物。
-    #[test]
-    fn a_submitted_row_settles_what_it_delivers_with_its_source() {
-        let mut stated = task_item("stated", None);
-        stated.input = serde_json::json!({
-            cog_core::types::task::INPUT_DELIVERS: "judgement",
-            // 调用方自带一份「谁说的」：门口必须丢掉它，按令牌重新落定。
-            cog_core::types::task::INPUT_DELIVERABLE_RECORD: {
-                "state": "stated",
-                "conclusion": "answer",
-                "by": "someone-else",
-                "via": "delivers",
-            },
-        });
-        let req = CreateTaskRequest {
-            tasks: Some(vec![stated, task_item("silent", None)]),
-            workspace_id: "ws".into(),
-            intent_kind: IntentKind::Task,
-        };
-        let rows = submitted_tasks(&req, "goal-1", Some("u-1")).expect("submission");
-
-        assert_eq!(
-            rows[0].deliverable_declaration(),
-            cog_core::DeliverableDeclaration::Stated {
-                conclusion: cog_core::Deliverable::Judgement,
-                by: Some("u-1".into()),
-                via: cog_core::StatementVia::Delivers,
-            }
-        );
-        assert_eq!(rows[0].deliverable(), cog_core::Deliverable::Judgement);
-
-        assert_eq!(
-            rows[1].deliverable_declaration(),
-            cog_core::DeliverableDeclaration::Unstated
-        );
-        assert!(rows[1]
-            .input
-            .get(cog_core::types::task::INPUT_DELIVERABLE_RECORD)
-            .is_some());
     }
 
     /// 目标提交不受这条约束：它交给分解，终态由规划给出，提交时不要求写。

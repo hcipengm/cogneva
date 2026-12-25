@@ -748,7 +748,6 @@ impl CollaborationExecutor {
                     pge_mode: crate::profile::PgeMode::PlanOnly,
                     boundary_config: self.boundary_config.clone(),
                     is_self_evolution: false,
-                    deliverable: task.deliverable_declaration(),
                     stated_directions: task.stated_directions(),
                     planner_skill_id: None,
                     generator_skill_id: None,
@@ -798,12 +797,10 @@ impl CollaborationExecutor {
 
     /// 这一次运行的产出要不要走抽取与落地那条路。
     ///
-    /// 判据是任务声明（[`Task::deliverable`]），不是任务类型：同一个员工
-    /// 接一件只交结论的活与接一件要交改动的活，收尾走的是两条不同的路；而
-    /// 「哪一类活能改树」若写死在类型上，对话里发起的改动在结构上就永远落
-    /// 不了地——不是被拒绝，是根本没有一条路能走到。
-    fn yields_changes(task: &Task) -> bool {
-        task.declares_change()
+    /// 由实际产物决定：每次成功运行都去看它交回的变更件，有 diff 就交给
+    /// ChangeSink；没有 diff 的运行在那一步自然落到「没有变更件」。
+    fn yields_changes(_task: &Task) -> bool {
+        true
     }
 
     /// 所有原子任务走同一条 PGE 执行图，旧的拓扑提示不再改变路由。
@@ -975,7 +972,6 @@ impl CollaborationExecutor {
                     pge_mode,
                     boundary_config: self.boundary_config.clone(),
                     is_self_evolution,
-                    deliverable: task.deliverable_declaration(),
                     stated_directions: task.stated_directions(),
                     planner_skill_id: None,
                     generator_skill_id: None,
@@ -1028,14 +1024,15 @@ impl CollaborationExecutor {
         let execution_output = Self::extract_execution_result(&result);
         let score = Self::extract_score(&result);
 
-        // If the task declared that it produces a change, extract it and hand it
-        // to every ChangeSink (fan-out).
+        // Extract any change the run produced and hand it to every ChangeSink
+        // (fan-out). Whether a change exists is decided by the artifacts, not a
+        // declaration.
         let mut change_ids = Vec::new();
         if Self::yields_changes(task) {
             let outcome = if self.change_sinks.is_empty() {
                 tracing::warn!(
                     task_id=%task.id,
-                    "A run that declared a change succeeded but no ChangeSink is configured, so any change it produces is dropped"
+                    "A successful run produced a change but no ChangeSink is configured, so any change it produces is dropped"
                 );
                 ChangeYieldOutcome::NoSink
             } else {
@@ -1063,7 +1060,7 @@ impl CollaborationExecutor {
                         tracing::warn!(
                             task_id=%task.id,
                             outcome=cause.as_str(),
-                            "A run that declared a change yielded no artifact; nothing to land"
+                            "A run yielded no change artifact; nothing to land"
                         );
                         cause
                     }
@@ -1874,7 +1871,6 @@ impl CollaborationExecutor {
             estimated_seconds: 0,
             parent_id: None,
             acceptance,
-            delivers: None,
         })
     }
 
@@ -1984,9 +1980,6 @@ impl CollaborationExecutor {
             // 的形状，只是此前计划这一侧根本没有字段能装它。
             parent_id: None,
             acceptance: spec.acceptance.clone(),
-            // 分解自己说的那一句随工作包一起走；分解没说的就是 None，
-            // 不在这一步替它猜一个形状。
-            delivers: spec.delivers.clone(),
         }
     }
 
@@ -2338,41 +2331,11 @@ mod tests {
             input: serde_json::json!({ "query": "do it" }),
             blocked_by: Vec::new(),
             acceptance: vec!["the test covers both branches".into()],
-            delivers: None,
         };
         let atomic = CollaborationExecutor::task_spec_to_atomic(&spec);
         assert_eq!(
             atomic.acceptance, spec.acceptance,
             "计划说的验收标准必须原样落到任务行上：丢掉它，分解门就永远说不出来这片怎样算做完"
-        );
-    }
-
-    /// 分解说的交付物也随工作包走，原样、不按座位名补。
-    ///
-    /// 这一格丢掉的后果与验收标准不同：任务照样跑，只是「这份活交什么」退回
-    /// 「没人说」，判据与输出形状只能按座位猜——正是这套改动要清掉的那种待遇。
-    #[test]
-    fn a_sub_tasks_deliverable_travels_onto_the_atomic_task() {
-        let spec = crate::TaskSpec {
-            id: "t1".into(),
-            name: "judge the change".into(),
-            task_type: "evaluator".into(),
-            input: serde_json::json!({ "query": "judge it" }),
-            blocked_by: Vec::new(),
-            acceptance: vec!["the verdict names a defect or says none".into()],
-            delivers: Some("judgement".into()),
-        };
-        let atomic = CollaborationExecutor::task_spec_to_atomic(&spec);
-        assert_eq!(atomic.delivers.as_deref(), Some("judgement"));
-
-        let silent = crate::TaskSpec {
-            delivers: None,
-            ..spec
-        };
-        let atomic = CollaborationExecutor::task_spec_to_atomic(&silent);
-        assert_eq!(
-            atomic.delivers, None,
-            "分解没说的交付物不许在这一步按 task_type 补出来"
         );
     }
 
@@ -2483,7 +2446,6 @@ mod tests {
             input: serde_json::json!({}),
             blocked_by: Vec::new(),
             acceptance: vec!["x".into()],
-            delivers: None,
         };
         let plan = PlannerOutput {
             definition: None,
@@ -2539,7 +2501,6 @@ mod tests {
             input: serde_json::json!({}),
             blocked_by: Vec::new(),
             acceptance: vec!["x".into()],
-            delivers: None,
         };
         let plan = PlannerOutput {
             definition: None,
@@ -2874,7 +2835,6 @@ mod tests {
             input: serde_json::json!({ "body": "x".repeat(chars) }),
             blocked_by: Vec::new(),
             acceptance: Vec::new(),
-            delivers: None,
         }
     }
 
@@ -3894,37 +3854,22 @@ mod employee_dispatch_tests {
         );
     }
 
-    /// 能不能交改动由任务声明，不由任务类型。
-    ///
-    /// 这条用对话类任务做夹具：类型不是自进化，声明一打开就必须走到落地的
-    /// 那条路。判据若还是 `is_self_evolution`，这段活能跑完、能说成功，而它
-    /// 产出的改动一个字节也到不了 ChangeSink。
+    /// 任何成功运行都去尝试抽取实际产物，由产物里有 diff 决定是否落地。
     #[test]
-    fn a_task_that_declares_a_change_yields_one_whatever_its_type() {
-        let mut chat = Task::new(
+    fn a_successful_run_is_always_checked_for_a_change_artifact() {
+        let chat = Task::new(
             "chat-1",
             TaskType::Custom("conversation".into()),
             serde_json::json!({}),
         );
-        assert!(
-            !CollaborationExecutor::yields_changes(&chat),
-            "没说改树的活不该走抽取与落地"
-        );
-        chat.input[cog_core::types::task::INPUT_DECLARES_CHANGE] = serde_json::json!(true);
-        assert!(
-            CollaborationExecutor::yields_changes(&chat),
-            "对话类任务声明了改树，结构上就该能走到抽取与落地"
-        );
+        assert!(CollaborationExecutor::yields_changes(&chat));
 
         let evolution = Task::new(
             "evo-1",
             TaskType::Custom("self_evolution".into()),
             serde_json::json!({}),
         );
-        assert!(
-            CollaborationExecutor::yields_changes(&evolution),
-            "自进化的标记本身就是「产出一份变更」那句话"
-        );
+        assert!(CollaborationExecutor::yields_changes(&evolution));
     }
 
     /// 接了活的人选定的拓扑压过按任务量出来的路由。
@@ -4225,7 +4170,6 @@ mod employee_dispatch_tests {
                     input: serde_json::json!({"goal": "g"}),
                     blocked_by: Vec::new(),
                     acceptance: vec!["done".into()],
-                    delivers: None,
                 },
             ),
         ];

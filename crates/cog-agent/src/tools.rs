@@ -4911,7 +4911,9 @@ pub mod builtins {
             .unwrap_or_else(|| DEFAULT_MEMORY_NAMESPACE.to_string());
 
         let mut input = serde_json::json!({
+            "goal": goal,
             "task": goal,
+            "task_kind": "work",
         });
         if let Some(assignee) = assignee.as_deref() {
             input["agent_id"] = serde_json::json!(assignee);
@@ -4945,11 +4947,8 @@ pub mod builtins {
         }
         // 交上去的就是 `Task` 自己：行的形状与请求体只在契约层拼一次，
         // 三个入口交出同一个结构体，读的人不必按入口分叉。
-        let mut task = cog_core::Task::new(
-            &task_id,
-            cog_core::TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
-            input,
-        );
+        let mut task =
+            cog_core::Task::new(&task_id, cog_core::TaskType::Custom("work".into()), input);
         if let Some((terminal, now, gap)) = cells {
             task = task.with_cells(terminal, now, gap);
         } else {
@@ -6794,8 +6793,16 @@ pub mod builtins {
             );
             let row = &body["tasks"][0];
             assert_eq!(
-                row["task_type"],
-                cog_core::contract::work_item::PLATFORM_AGENT_TASK
+                row["task_type"], "work",
+                "a delegated work item runs the shared PGE graph, not the direct-answer branch"
+            );
+            assert_eq!(
+                row["input"]["goal"],
+                "read the last week of memory writes and rate their importance"
+            );
+            assert_eq!(
+                row["input"]["task_kind"], "work",
+                "a stated task_kind lets the planner take the row as written"
             );
             assert_eq!(
                 row["terminal"], "every item carries a 1-10 rating in one JSON object",

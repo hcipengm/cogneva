@@ -70,9 +70,6 @@ struct DecisionRecord {
 /// 这张表必须与记录里的待遇键逐个对上：新加一格却说不出它由这三者里的哪一个
 /// 决定，测试当场红。`who` 那一半不在这张表里——名字与花销行本来就不决定待遇。
 const TREATMENT_SOURCES: &[(&str, &str)] = &[
-    ("deliverable", "declared"),
-    ("deliverable_state", "declared"),
-    ("deliverable_source", "declared"),
     ("stated_directions", "declared"),
     ("rubric", "declared"),
     ("schema", "declared"),
@@ -102,8 +99,6 @@ fn split_config(config: RuntimeConfig) -> (serde_json::Value, serde_json::Value)
         crew_id,
         squad_id,
         owner_task_id,
-        deliverable,
-        deliverable_state,
         stated_directions,
     } = config;
     let who = serde_json::json!({
@@ -119,8 +114,6 @@ fn split_config(config: RuntimeConfig) -> (serde_json::Value, serde_json::Value)
         "context_window_size": context_window_size,
         "skill_cache_ttl_secs": skill_cache_ttl_secs,
         "think_stall_timeout_secs": think_stall_timeout_secs,
-        "deliverable": format!("{deliverable:?}"),
-        "deliverable_state": deliverable_state.as_str(),
         "stated_directions": stated_directions,
     });
     (who, treatment)
@@ -266,7 +259,6 @@ fn installed_tools() -> Vec<String> {
 /// 两个标签接手的是**同一个任务对象**，不是各拼一份。
 fn declared_work() -> serde_json::Value {
     serde_json::json!({
-        cog_core::types::task::INPUT_DELIVERS: "change",
         cog_core::INPUT_SIGNAL: {
             "kind": cog_core::TASTE_SIGNAL_KIND,
             "taste_kind": "direction_preference",
@@ -283,14 +275,11 @@ fn declared_work() -> serde_json::Value {
 /// 让 `label` 接手同一份活，把这一路的待遇收进一条记录。
 async fn record_for(label: &str, tools: &[String]) -> DecisionRecord {
     let task = Task::new("t-1", TaskType::Custom("change".into()), declared_work());
-    let declared = task.deliverable();
     let directions = task.stated_directions();
 
-    // 运行配置：生产上创建 agent 的那一处。任务声明在拿任务的那一层抄进配置，
+    // 运行配置：生产上创建 agent 的那一处。任务上的方向在拿任务的那一层抄进配置，
     // 这里照做，免得这条记录量的是「测试自己拼的配置」而不是运行时会拿到的那一份。
     let base = RuntimeConfig {
-        deliverable: declared,
-        deliverable_state: task.deliverable_declaration().state(),
         stated_directions: directions.clone(),
         ..Default::default()
     };
@@ -309,7 +298,6 @@ async fn record_for(label: &str, tools: &[String]) -> DecisionRecord {
         ..Default::default()
     })
     .with_actor(self_review_actor(label))
-    .with_deliverable(declared)
     .with_stated_directions(directions);
     loop_
         .review(DELIVERED, &recorder)
@@ -340,12 +328,6 @@ async fn record_for(label: &str, tools: &[String]) -> DecisionRecord {
         serde_json::json!(format!("{:?}", task.task_type)),
     );
     fields.insert("tools".into(), serde_json::json!(tools));
-    // 声明连同来源一起收进来：这道差分不只比结论，也比「这个结论是谁说的」。
-    // 两个标签读的是同一个任务对象，来源那一栏相同才说明待遇跟声明走、不跟标签走。
-    fields.insert(
-        "deliverable_source".into(),
-        serde_json::to_value(task.deliverable_declaration()).expect("声明总是可序列化"),
-    );
     DecisionRecord { who, treatment }
 }
 
@@ -421,7 +403,6 @@ async fn decision_record() {
     }
 
     // 任务说的是什么，记录就该读到什么——不然上面那一行「相同」可能两处都错得一样。
-    assert_eq!(planner.treatment["deliverable"], "Change");
     assert_eq!(
         planner.treatment["max_iterations"],
         serde_json::json!(u32::MAX),

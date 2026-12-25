@@ -1832,7 +1832,6 @@ async fn file_declaration_intents(
             "literal": literal,
             "doc": reading.source.doc,
             "touches": [scope],
-            "delivers": cog_core::Deliverable::Change.as_str(),
         });
         if let Some(surfaces) = structured_surface(&scope, &literal) {
             input[cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = surfaces;
@@ -1842,11 +1841,6 @@ async fn file_declaration_intents(
             cog_core::TaskType::Custom("doc_declaration".into()),
             input,
         );
-        task.declare_deliverable(cog_core::DeliverableDeclaration::Stated {
-            conclusion: cog_core::Deliverable::Change,
-            by: Some("ledger-declare".to_string()),
-            via: cog_core::StatementVia::Delivers,
-        });
         task = task.with_cells(
             format!(
                 "文档 {} 声明的变更（{external}）已在树上成立",
@@ -1896,7 +1890,6 @@ fn debt_row_task(path: &str, external: &str, row: &str, text: &str) -> cog_core:
         "scope": scope,
         "literal": row,
         "touches": [scope],
-        "delivers": cog_core::Deliverable::Change.as_str(),
     });
     if let Some(surfaces) = structured_surface(&scope, row) {
         input[cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = surfaces;
@@ -1906,11 +1899,6 @@ fn debt_row_task(path: &str, external: &str, row: &str, text: &str) -> cog_core:
         cog_core::TaskType::Custom("debt_row".into()),
         input,
     );
-    task.declare_deliverable(cog_core::DeliverableDeclaration::Stated {
-        conclusion: cog_core::Deliverable::Change,
-        by: Some("debt-loop".to_string()),
-        via: cog_core::StatementVia::Delivers,
-    });
     task = task.with_cells(
         format!("欠账登记表 {path} 里这一行已还清并从登记表消失：{row}"),
         format!("环读到新的欠账行 {external}：{row}"),
@@ -2260,7 +2248,6 @@ fn principle_violation_task(row: &PrincipleRow) -> cog_core::Task {
         "scope": scope,
         "literal": literal,
         "touches": [scope.clone()],
-        "delivers": cog_core::Deliverable::Change.as_str(),
     });
     if let Some(surfaces) = structured_surface(&scope, &literal) {
         input[cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = surfaces;
@@ -2270,11 +2257,6 @@ fn principle_violation_task(row: &PrincipleRow) -> cog_core::Task {
         cog_core::TaskType::Custom("principle_violation".into()),
         input,
     );
-    task.declare_deliverable(cog_core::DeliverableDeclaration::Stated {
-        conclusion: cog_core::Deliverable::Change,
-        by: Some("principle-ledger".to_string()),
-        via: cog_core::StatementVia::Delivers,
-    });
     task = task.with_cells(
         format!(
             "这棵树不再违反原则 `{}`：它的门不再拒绝任何一次提交",
@@ -9869,7 +9851,6 @@ diff --git a/x.rs b/x.rs
             measured_rev: None,
         };
         let task = principle_violation_task(&row);
-        assert_eq!(task.deliverable(), cog_core::Deliverable::Change);
         assert_eq!(task.input["scope"], "crates/x/tests/y.rs");
         assert!(task.input["literal"]
             .as_str()
@@ -9932,7 +9913,6 @@ diff --git a/x.rs b/x.rs
         file_declaration_intents(Some(&events), Some(&graph), std::slice::from_ref(&reading)).await;
         let tasks = graph_impl.handed.lock().unwrap().clone();
         assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].deliverable(), cog_core::Deliverable::Change);
         assert_eq!(tasks[0].input["scope"], "crates/x");
         assert_eq!(tasks[0].input["literal"], "fn gone");
         let kinds: Vec<&str> = recorder
@@ -10067,7 +10047,6 @@ diff --git a/x.rs b/x.rs
             "crates/a\tcrates/b\twhy",
             "欠账行 crates/cogneva/debt/dependency-edges.tsv:3：crates/a\tcrates/b\twhy",
         );
-        assert_eq!(task.deliverable(), cog_core::Deliverable::Change);
         assert_eq!(
             task.input["registry_file"],
             "crates/cogneva/debt/dependency-edges.tsv"

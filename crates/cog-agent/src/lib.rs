@@ -52,13 +52,6 @@ pub const LABEL_CAUSE: &str = "cause";
 /// 读数按「哪个工具」归属时用的标签键。
 pub const LABEL_TOOL: &str = "tool";
 
-/// 读数按「这件活的声明来自哪一类」归属时用的标签键。
-///
-/// 与 [`LABEL_ROLE`] 是两个问题：角色是名册上的一行，声明是活自己的话。同一个
-/// 人接不同活时，前者不变、后者该变——这正是「待遇跟活走，不跟名字走」在读面上
-/// 的样子。
-pub const LABEL_DECLARATION: &str = "declaration";
-
 /// 读数按「这个动作有没有外部效果」归属时用的标签键。
 ///
 /// 与 [`LABEL_CAUSE`] 是两个问题：成因说这次为什么发生，这一格说这次重放要付

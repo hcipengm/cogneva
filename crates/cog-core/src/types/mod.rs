@@ -26,9 +26,8 @@ pub use message::{
 };
 pub use self_review::{SelfReviewConfig, SelfReviewRecord, SelfReviewResult};
 pub use task::{
-    task_result_stream, ActionPlannerMeta, ActionPlannerSource, DagMessage, DeclarationState,
-    Deliverable, DeliverableDeclaration, DerivationRule, DesignDocRef, EvolutionIntent, GoalClass,
-    GoalClassSource, GoalMessage, GoalSource, StatementVia, Task, TaskAttemptedFact,
+    task_result_stream, ActionPlannerMeta, ActionPlannerSource, DagMessage, DesignDocRef,
+    EvolutionIntent, GoalClass, GoalClassSource, GoalMessage, GoalSource, Task, TaskAttemptedFact,
     TaskDefinedFact, TaskFilter, TaskKindRecord, TaskLeasedFact, TaskPayload, TaskPlan, TaskStatus,
     TaskStatusCounts, TaskTransitionFact, TaskType, TerminalRevisedFact, CHAT_INTENT_TASK_KIND,
     EVOLUTION_MODE_GENERATE_CHANGE, INPUT_EVOLUTION_MODE, INPUT_PLANNER_PRINCIPLES,

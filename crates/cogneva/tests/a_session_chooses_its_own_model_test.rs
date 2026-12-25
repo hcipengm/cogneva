@@ -216,8 +216,6 @@ fn runtime(name: &str) -> (AgentRuntime, tokio::sync::mpsc::Receiver<AgentEvent>
             crew_id: None,
             squad_id: None,
             owner_task_id: None,
-            deliverable: cog_core::Deliverable::Unstated,
-            deliverable_state: cog_core::DeclarationState::Unstated,
         },
         tx,
     )

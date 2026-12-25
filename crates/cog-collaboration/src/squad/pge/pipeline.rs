@@ -516,23 +516,6 @@ impl PgePipeline {
                 &sub_task.input,
             ));
         }
-        if surfaces.is_empty()
-            && matches!(
-                task.deliverable(),
-                cog_core::Deliverable::Change | cog_core::Deliverable::WorkProduct
-            )
-        {
-            return EvaluationResult {
-                verdict: Verdict::Fail,
-                feedback: format!(
-                    "unmeasured: a {} deliverable needs an observable surface declaration",
-                    task.deliverable().as_str()
-                ),
-                score: Some(0),
-                criteria: Vec::new(),
-                details: None,
-            };
-        }
         if let Some(reason) = registry.unmeasured_reason(&surfaces) {
             return EvaluationResult {
                 verdict: Verdict::Fail,
@@ -576,10 +559,6 @@ impl PgePipeline {
         let in_scope_any = observations
             .iter()
             .any(|observation| observation.changed && observation.changed_in_scope);
-        let change_artifact_present = generation
-            .artifacts
-            .iter()
-            .any(|artifact| artifact.is_change() && !artifact.content.trim().is_empty());
         let content_non_empty = match &generation.content {
             serde_json::Value::Null => false,
             serde_json::Value::String(text) => !text.trim().is_empty(),
@@ -592,18 +571,6 @@ impl PgePipeline {
             .iter()
             .any(|artifact| !artifact.content.trim().is_empty());
         let non_empty_deliverable = content_non_empty || any_artifact_non_empty;
-        if task.deliverable() == cog_core::Deliverable::Change
-            && !change_artifact_present
-            && !changed_any
-        {
-            return EvaluationResult {
-                verdict: Verdict::Fail,
-                feedback: "no_edit: a change deliverable needs a non-empty change artifact or an observable change".into(),
-                score: Some(0),
-                criteria: Vec::new(),
-                details: None,
-            };
-        }
         if !non_empty_deliverable && !changed_any {
             return EvaluationResult {
                 verdict: Verdict::Fail,
@@ -1365,7 +1332,6 @@ mod tests {
                 }),
                 blocked_by: Vec::new(),
                 acceptance: Vec::new(),
-                delivers: Some("change".into()),
             }],
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
@@ -1408,7 +1374,6 @@ mod tests {
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({
                 "goal": "change crates",
-                "delivers": "change",
             }),
         );
         let plan = PlannerOutput {
@@ -1458,7 +1423,6 @@ mod tests {
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({
                 "goal": "change crates",
-                "delivers": "change",
                 "observable_surfaces": [{
                     "kind": "code_tree",
                     "selector": "crates",
@@ -1537,7 +1501,6 @@ mod tests {
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({
                 "goal": "change crates",
-                "delivers": "change",
                 "observable_surfaces": [{
                     "kind": "code_tree",
                     "selector": "crates",
@@ -1612,7 +1575,6 @@ mod tests {
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({
                 "goal": "change crates",
-                "delivers": "change",
                 "observable_surfaces": [{
                     "kind": "code_tree",
                     "selector": "crates",
@@ -1676,55 +1638,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_change_deliverable_with_no_change_artifact_fails_before_the_evaluator() {
-        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!(PANIC_ON_PROMPT),
-        }));
-        let task = cog_core::Task::new(
-            "no-edit-task",
-            cog_core::TaskType::Custom("test".into()),
-            serde_json::json!({
-                "goal": "change the tree",
-                "delivers": "change",
-                "observable_surfaces": [{
-                    "kind": "code_tree",
-                    "selector": "crates",
-                    "adapter": "git_diff"
-                }]
-            }),
-        );
-        let plan = PlannerOutput {
-            summary: "plan".into(),
-            plan: serde_json::json!({}),
-            sub_tasks: Vec::new(),
-            acceptance_criteria: Vec::new(),
-            targets: Vec::new(),
-            items: Vec::new(),
-            definition: None,
-            design_doc_draft: None,
-        };
-        let generation = crate::squad::pge::types::GeneratorOutput {
-            content: serde_json::json!("I changed it"),
-            artifacts: Vec::new(),
-        };
-        let verdict = PgePipeline::judge_completion(
-            &evaluator,
-            "change the tree",
-            &plan,
-            &task,
-            &generation,
-            &serde_json::json!({}),
-        )
-        .await;
-        assert_eq!(verdict.verdict, Verdict::Fail);
-        assert!(
-            verdict.feedback.starts_with("no_edit:"),
-            "{}",
-            verdict.feedback
-        );
-    }
-
-    #[tokio::test]
     async fn a_run_with_no_deliverable_and_no_change_fails_as_empty_output() {
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!(PANIC_ON_PROMPT),
@@ -1732,7 +1645,7 @@ mod tests {
         let task = cog_core::Task::new(
             "empty-task",
             cog_core::TaskType::Custom("test".into()),
-            serde_json::json!({"goal": "answer the question", "delivers": "answer"}),
+            serde_json::json!({"goal": "answer the question"}),
         );
         let plan = PlannerOutput {
             summary: "plan".into(),
@@ -1781,7 +1694,6 @@ mod tests {
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({
                 "goal": "change crates",
-                "delivers": "work_product",
                 "observable_surfaces": [{
                     "kind": "code_tree",
                     "selector": "crates",
@@ -1861,7 +1773,6 @@ mod tests {
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({
                 "goal": "change crates",
-                "delivers": "change",
                 "scope": "crates/x",
                 "observable_surfaces": [{
                     "kind": "code_tree",

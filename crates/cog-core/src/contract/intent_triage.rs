@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 
-use crate::{Deliverable, EventStore, IntentRow, OrchestratorControl, SFResult, Task};
+use crate::{EventStore, IntentRow, OrchestratorControl, SFResult, Task};
 
 /// Record an arrival and return its event id when a stream is wired.
 pub async fn record_arrival(
@@ -86,34 +86,14 @@ pub fn prepare_triage(
     actor: &str,
     reason: &str,
 ) -> Option<(String, crate::FactEvent)> {
-    prepare_triage_with_delivers(
-        events,
-        arrival,
-        task_id,
-        actor,
-        reason,
-        Deliverable::Unstated.as_str(),
-    )
-}
-
-/// 准备一条带交付物声明的确定性接手事实，事件 id 先铸好交给任务定义引用。
-pub fn prepare_triage_with_delivers(
-    events: Option<&Arc<dyn EventStore>>,
-    arrival: Option<&str>,
-    task_id: &str,
-    actor: &str,
-    reason: &str,
-    delivers: &str,
-) -> Option<(String, crate::FactEvent)> {
     let events = events?;
     let arrival = arrival?;
     let triage_id = events.next_event_id();
-    let mut event = crate::intent_triaged_events_with_delivers(
+    let mut event = crate::intent_triaged_events(
         std::slice::from_ref(&arrival.to_string()),
         "task",
         reason,
         task_id,
-        delivers,
         actor,
         Utc::now(),
     )
@@ -162,14 +142,7 @@ pub async fn submit_triaged_tasks(
             return Ok(Vec::new());
         }
     }
-    let delivers = tasks
-        .iter()
-        .find(|task| task.id == triage_task_id)
-        .or_else(|| tasks.first())
-        .map(|task| task.deliverable().as_str())
-        .unwrap_or(Deliverable::Unstated.as_str());
-    let prepared =
-        prepare_triage_with_delivers(events, arrival, triage_task_id, actor, reason, delivers);
+    let prepared = prepare_triage(events, arrival, triage_task_id, actor, reason);
     if let Some((triage_id, _)) = prepared.as_ref() {
         for task in &mut tasks {
             task.input["intent_id"] = serde_json::json!(triage_id);
@@ -277,7 +250,6 @@ mod tests {
         match &rows[0].payload {
             crate::EventPayload::IntentTriaged(fact) => {
                 assert_eq!(fact.task_id, "task-1");
-                assert_eq!(fact.delivers, "unstated");
                 assert_eq!(fact.causation.as_deref(), Some("01ARRIVAL"));
                 assert_eq!(fact.decision, "task");
             }
