@@ -896,10 +896,10 @@ async fn subscribe_facts(
                 }
             },
             "workbench" => {
-                let page = crate::workbench::read(&state).await;
+                let page = crate::workbench::read(state).await;
                 vec![serde_json::to_value(page).unwrap_or(Value::Null)]
             }
-            "processes" => match crate::processes::read_overview(&state).await {
+            "processes" => match crate::processes::read_overview(state).await {
                 Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
@@ -907,50 +907,50 @@ async fn subscribe_facts(
                 }
             },
             "capabilities" => {
-                let page = crate::capabilities::read(&state).await;
+                let page = crate::capabilities::read(state).await;
                 vec![serde_json::to_value(page).unwrap_or(Value::Null)]
             }
             "output" => {
-                let page = crate::output::read(&state).await;
+                let page = crate::output::read(state).await;
                 vec![serde_json::to_value(page).unwrap_or(Value::Null)]
             }
-            "progress" => match crate::progress::read_progress(&state).await {
+            "progress" => match crate::progress::read_progress(state).await {
                 Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "plugins" => match crate::read_plugins(&state).await {
+            "plugins" => match crate::read_plugins(state).await {
                 Ok(page) => vec![page],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "keys" => match crate::keys_api::read_keys(&state).await {
+            "keys" => match crate::keys_api::read_keys(state).await {
                 Ok(page) => vec![page],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "hooks" => match crate::hooks::read_hooks(&state).await {
+            "hooks" => match crate::hooks::read_hooks(state).await {
                 Ok(page) => vec![page],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "hooks_health" => vec![crate::read_hooks_health(&state)],
-            "agents" => match crate::agents::read_roster_page(&state).await {
+            "hooks_health" => vec![crate::read_hooks_health(state)],
+            "agents" => match crate::agents::read_roster_page(state).await {
                 Ok(page) => vec![page],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "snapshots" => match crate::read_snapshots(&state, query.limit).await {
+            "snapshots" => match crate::read_snapshots(state, query.limit).await {
                 Ok(page) => vec![page],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
@@ -961,7 +961,7 @@ async fn subscribe_facts(
                 let limit = query
                     .limit
                     .unwrap_or(cog_core::config::A2A_LIST_PAGE_SIZE as usize);
-                match crate::read_traces(&state, limit).await {
+                match crate::read_traces(state, limit).await {
                     Ok(page) => vec![page],
                     Err(e) => {
                         send_op_error(socket, "read_failed", &e.message).await?;
@@ -969,35 +969,35 @@ async fn subscribe_facts(
                     }
                 }
             }
-            "governance_faces" => match crate::governance::read_faces(&state).await {
+            "governance_faces" => match crate::governance::read_faces(state).await {
                 Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "governance_drift" => match crate::governance::read_drift(&state).await {
+            "governance_drift" => match crate::governance::read_drift(state).await {
                 Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "governance_principles" => match crate::governance::read_principles(&state).await {
+            "governance_principles" => match crate::governance::read_principles(state).await {
                 Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "eval_datasets" => match crate::read_eval_datasets(&state).await {
+            "eval_datasets" => match crate::read_eval_datasets(state).await {
                 Ok(page) => vec![page],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
                     return Ok(());
                 }
             },
-            "action_plans" => match crate::action_plan::read_action_plans(&state).await {
+            "action_plans" => match crate::action_plan::read_action_plans(state).await {
                 Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                 Err(e) => {
                     send_op_error(socket, "read_failed", &e.message).await?;
@@ -1005,7 +1005,7 @@ async fn subscribe_facts(
                 }
             },
             "eval_reports" => {
-                match crate::eval_reports::read_eval_reports(&state, query.limit).await {
+                match crate::eval_reports::read_eval_reports(state, query.limit).await {
                     Ok(page) => vec![page],
                     Err(e) => {
                         send_op_error(socket, "read_failed", &e.message).await?;
@@ -1034,7 +1034,7 @@ async fn subscribe_facts(
             }
             "delivery" => {
                 let workloads = crate::cluster::cluster_deployments_handler().await.0;
-                let builds = match crate::evolution::read_build_runs(&state).await {
+                let builds = match crate::evolution::read_build_runs(state).await {
                     Ok(view) => view,
                     Err(e) => {
                         send_op_error(socket, "read_failed", &e.message).await?;
@@ -1050,7 +1050,7 @@ async fn subscribe_facts(
                     "line": line,
                 })]
             }
-            "active_alerts" => match crate::read_active_alerts_json(&state).await {
+            "active_alerts" => match crate::read_active_alerts_json(state).await {
                 Some(page) => vec![page],
                 None => {
                     send_op_error(socket, "not_wired", "alert store not configured").await?;
@@ -1059,14 +1059,14 @@ async fn subscribe_facts(
             },
             "changes_console" => {
                 let combined: Result<Value, crate::error::ApiError> = async {
-                    let ledger = crate::governance::read_changes(&state).await?;
-                    let funnel = crate::governance::read_funnel(&state, 14).await?;
-                    let queue = crate::evolution::read_evolution_changes(&state).await?;
-                    let metrics = crate::evolution::read_evolution_metrics(&state).await;
-                    let events = crate::evolution::read_evolution_events(&state, 50).await?;
-                    let promo_switch = crate::evolution::read_promotion_switch(&state).await?;
-                    let promotions = crate::evolution::read_promotions(&state, 100).await?;
-                    let trend = crate::evolution::read_promotion_trend(&state).await?;
+                    let ledger = crate::governance::read_changes(state).await?;
+                    let funnel = crate::governance::read_funnel(state, 14).await?;
+                    let queue = crate::evolution::read_evolution_changes(state).await?;
+                    let metrics = crate::evolution::read_evolution_metrics(state).await;
+                    let events = crate::evolution::read_evolution_events(state, 50).await?;
+                    let promo_switch = crate::evolution::read_promotion_switch(state).await?;
+                    let promotions = crate::evolution::read_promotions(state, 100).await?;
+                    let trend = crate::evolution::read_promotion_trend(state).await?;
                     Ok(serde_json::json!({
                         "ledger": ledger,
                         "funnel": funnel,
@@ -1104,12 +1104,11 @@ async fn subscribe_facts(
             "token_console" => {
                 let window = hours.unwrap_or(cog_core::day::HOURS_PER_DAY as i64);
                 let combined: Result<Value, crate::error::ApiError> = async {
-                    let series = crate::observability::read_token_series(&state, window).await?;
-                    let usage = crate::observability::read_token_usage(&state, window).await?;
-                    let cumulative = crate::observability::read_token_usage(&state, 0).await?;
-                    let outcomes =
-                        crate::observability::read_token_outcomes(&state, window).await?;
-                    let account = crate::observability::read_token_account(&state, window).await?;
+                    let series = crate::observability::read_token_series(state, window).await?;
+                    let usage = crate::observability::read_token_usage(state, window).await?;
+                    let cumulative = crate::observability::read_token_usage(state, 0).await?;
+                    let outcomes = crate::observability::read_token_outcomes(state, window).await?;
+                    let account = crate::observability::read_token_account(state, window).await?;
                     Ok(serde_json::json!({
                         "series": series,
                         "usage": usage,
@@ -1146,9 +1145,9 @@ async fn subscribe_facts(
                 };
                 let caller = conn.caller();
                 let combined: Result<Value, crate::error::ApiError> = async {
-                    let board = crate::projects::read_project_board(&state, caller, &id).await?;
-                    let gantt = crate::projects::read_project_gantt(&state, caller, &id).await?;
-                    let evm = crate::projects::read_project_evm(&state, caller, &id).await?;
+                    let board = crate::projects::read_project_board(state, caller, &id).await?;
+                    let gantt = crate::projects::read_project_gantt(state, caller, &id).await?;
+                    let evm = crate::projects::read_project_evm(state, caller, &id).await?;
                     Ok(serde_json::json!({
                         "project_id": id,
                         "board": board,
@@ -1166,7 +1165,7 @@ async fn subscribe_facts(
                 }
             }
             "collaboration_graph" => {
-                match crate::collaboration::read_collaboration_graph(&state).await {
+                match crate::collaboration::read_collaboration_graph(state).await {
                     Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                     Err(e) => {
                         send_op_error(socket, "read_failed", &e.message).await?;
@@ -1191,7 +1190,7 @@ async fn subscribe_facts(
                     .await?;
                     return Ok(());
                 };
-                match crate::collaboration::read_task_collaboration(&state, &id).await {
+                match crate::collaboration::read_task_collaboration(state, &id).await {
                     Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                     Err(e) => {
                         send_op_error(socket, "read_failed", &e.message).await?;
@@ -1215,7 +1214,7 @@ async fn subscribe_facts(
                     since: text_param("since"),
                     until: text_param("until"),
                 };
-                match crate::observability::read_token_spend(&state, &query).await {
+                match crate::observability::read_token_spend(state, &query).await {
                     Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                     Err(e) => {
                         send_op_error(socket, "read_failed", &e.message).await?;
@@ -1396,7 +1395,7 @@ async fn subscribe_facts(
                         .and_then(|v| v.as_u64())
                         .map(|n| n as usize),
                 };
-                match crate::governance::read_change_timeline(&state, &query).await {
+                match crate::governance::read_change_timeline(state, &query).await {
                     Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                     Err(e) => {
                         send_op_error(socket, "read_failed", &e.message).await?;
@@ -1442,7 +1441,7 @@ async fn subscribe_facts(
             }
             "wiki_console" => {
                 let workspace = conn.workspaces.first().map(String::as_str);
-                vec![crate::wiki::read_wiki_console(&state, workspace).await]
+                vec![crate::wiki::read_wiki_console(state, workspace).await]
             }
             "wiki_document" => {
                 let path = params
@@ -1456,7 +1455,7 @@ async fn subscribe_facts(
                     return Ok(());
                 };
                 let workspace = conn.workspaces.first().map(String::as_str);
-                match crate::wiki::read_wiki_document(&state, workspace, &path).await {
+                match crate::wiki::read_wiki_document(state, workspace, &path).await {
                     Ok(Some(doc)) => vec![serde_json::json!({
                         "path": path,
                         "data": doc,
@@ -1489,7 +1488,7 @@ async fn subscribe_facts(
                     .await?;
                     return Ok(());
                 };
-                match crate::action_plan::read_action_plan(&state, &id).await {
+                match crate::action_plan::read_action_plan(state, &id).await {
                     Ok(Some(plan)) => vec![serde_json::json!({
                         "id": id,
                         "data": plan,
@@ -1522,7 +1521,7 @@ async fn subscribe_facts(
                     .await?;
                     return Ok(());
                 };
-                match crate::read_eval_report(&state, &id).await {
+                match crate::read_eval_report(state, &id).await {
                     Ok(detail) => vec![serde_json::json!({
                         "report_id": id,
                         "data": detail,
@@ -1549,7 +1548,7 @@ async fn subscribe_facts(
                 let cursor = cursor_raw.as_deref().and_then(|c| c.parse::<usize>().ok());
                 let query = crate::projects::ListProjectsQuery { limit, cursor };
                 let caller = conn.caller();
-                match crate::projects::read_projects_for_caller(&state, caller, &query).await {
+                match crate::projects::read_projects_for_caller(state, caller, &query).await {
                     Ok(page) => vec![serde_json::json!({
                         "key": cursor_raw.unwrap_or_default(),
                         "data": page,
@@ -1585,7 +1584,7 @@ async fn subscribe_facts(
                         .map(|n| n as usize)
                         .unwrap_or(cog_core::config::A2A_LIST_PAGE_SIZE as usize),
                 };
-                match crate::audit::read_audit_events(&state, &query).await {
+                match crate::audit::read_audit_events(state, &query).await {
                     Ok(rows) => vec![serde_json::json!({ "data": rows, "error": null })],
                     Err(e) => vec![serde_json::json!({ "data": null, "error": e.message })],
                 }
@@ -1608,7 +1607,7 @@ async fn subscribe_facts(
                         .map(|n| n as usize)
                         .unwrap_or(cog_core::config::A2A_LIST_PAGE_SIZE as usize),
                 };
-                match crate::audit::read_audit_stream(&state, &query).await {
+                match crate::audit::read_audit_stream(state, &query).await {
                     Ok(page) => vec![serde_json::json!({ "data": page, "error": null })],
                     Err(e) => vec![serde_json::json!({ "data": null, "error": e.message })],
                 }
@@ -1633,7 +1632,7 @@ async fn subscribe_facts(
                     .and_then(|p| p.get("limit"))
                     .and_then(|v| v.as_u64())
                     .map(|n| n as usize);
-                match crate::agents::read_agent_conversation(&state, &agent_id, limit).await {
+                match crate::agents::read_agent_conversation(state, &agent_id, limit).await {
                     Ok(page) => vec![serde_json::json!({
                         "agent_id": agent_id,
                         "data": page,
@@ -1666,7 +1665,7 @@ async fn subscribe_facts(
                     .and_then(|p| p.get("limit"))
                     .and_then(|v| v.as_i64());
                 let caller = conn.caller();
-                match crate::projects::read_project_audit_for_caller(&state, caller, &id, limit)
+                match crate::projects::read_project_audit_for_caller(state, caller, &id, limit)
                     .await
                 {
                     Ok(page) => vec![serde_json::json!({
@@ -1701,7 +1700,7 @@ async fn subscribe_facts(
                     .and_then(|v| v.as_u64())
                     .map(|n| (n as usize).clamp(1, 200))
                     .unwrap_or(50);
-                match crate::sessions::read_session_list(&state, owner, search.as_deref(), limit)
+                match crate::sessions::read_session_list(state, owner, search.as_deref(), limit)
                     .await
                 {
                     Ok(data) => vec![serde_json::json!({ "data": data, "error": null })],
@@ -1735,7 +1734,7 @@ async fn subscribe_facts(
                     .unwrap_or(200);
                 let caller = conn.caller();
                 match crate::sessions::read_session_transcript(
-                    &state,
+                    state,
                     caller.user_id,
                     &session_id,
                     limit,
@@ -1793,7 +1792,7 @@ async fn subscribe_facts(
                     .and_then(|v| v.as_str())
                     .map(str::to_string);
                 match crate::notifications::read_notifications(
-                    &state,
+                    state,
                     owner,
                     unread_only,
                     limit,
@@ -1830,7 +1829,7 @@ async fn subscribe_facts(
                     .and_then(|v| v.as_u64())
                     .map(|n| n as usize)
                     .unwrap_or(20);
-                match crate::datasets::read_dataset_versions(&state, &name, limit).await {
+                match crate::datasets::read_dataset_versions(state, &name, limit).await {
                     Ok(data) => vec![serde_json::json!({
                         "name": name,
                         "data": data,
@@ -1861,13 +1860,13 @@ async fn subscribe_facts(
                     .unwrap_or(cog_core::day::SECONDS_PER_MINUTE as u64);
                 let combined: Result<Value, crate::error::ApiError> = async {
                     let raw =
-                        crate::memory::read_raw_list(&state, &ns, prefix.as_deref(), query.limit)
+                        crate::memory::read_raw_list(state, &ns, prefix.as_deref(), query.limit)
                             .await?;
-                    let stats = crate::memory::read_stats(&state).await?;
-                    let timeline = crate::memory::read_metrics(&state, window_secs).await?;
-                    let logs = crate::raw_logs::read_raw_logs(&state, query.limit).await?;
-                    let schema = crate::memory::read_schema(&state, &ns).await?;
-                    let summary = crate::memory::read_summary(&state, &ns).await?;
+                    let stats = crate::memory::read_stats(state).await?;
+                    let timeline = crate::memory::read_metrics(state, window_secs).await?;
+                    let logs = crate::raw_logs::read_raw_logs(state, query.limit).await?;
+                    let schema = crate::memory::read_schema(state, &ns).await?;
+                    let summary = crate::memory::read_summary(state, &ns).await?;
                     Ok(serde_json::json!({
                         "raw": raw,
                         "stats": stats,
@@ -1968,6 +1967,7 @@ async fn subscribe_facts(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // the socket entry receives the handshake's identity, scope, model and trace values as one call
 pub async fn handle_socket(
     mut socket: WebSocket,
     state: Arc<GatewayState>,
