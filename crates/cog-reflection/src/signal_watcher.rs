@@ -769,7 +769,10 @@ fn taste_intent(intent: &cog_core::TasteIntent) -> (String, serde_json::Value) {
 /// 有就不派下一批：接手是一个 squad 任务，属主在一段对话里连着说十句就派十个 squad
 /// 是把「说一句话」的价钱绑到「跑一件活」上。正在办的那一批读的是快照——它读到的那几
 /// 句都已被标成接手过——所以没读到的留在流上，等这一批办完再一起读。
-fn chat_triage_in_hand(tasks: &[Task]) -> bool {
+fn chat_triage_in_hand(tasks: &[Task], now: DateTime<Utc>) -> bool {
+    let lease = chrono::Duration::seconds(cog_core::config::DEFAULT_TASK_LEASE_SECS as i64);
+    let unclaimed_idle =
+        chrono::Duration::seconds(cog_core::config::DEFAULT_READY_CLAIM_IDLE_SECS as i64);
     tasks.iter().any(|task| {
         matches!(
             task.status,
@@ -779,6 +782,15 @@ fn chat_triage_in_hand(tasks: &[Task]) -> bool {
             .get(cog_core::INPUT_TASK_KIND)
             .and_then(|value| value.as_str())
             == Some(cog_core::CHAT_INTENT_TASK_KIND)
+            && (task.claim_held_now(now).is_some()
+                || task
+                    .lease_expiry(lease)
+                    .is_some_and(|expires| expires > now)
+                || now
+                    <= task
+                        .updated_at
+                        .max(task.retry_not_before.unwrap_or(task.updated_at))
+                        + unclaimed_idle)
     })
 }
 
@@ -2207,7 +2219,7 @@ async fn tick(
     // a paraphrase of the owner's words is not the requirement. And no new
     // batch while one is being taken up (`chat_triage_in_hand`): a burst of
     // sentences is one conversation, not one squad run per sentence.
-    if config.intent_channel_enabled && !chat_triage_in_hand(&tasks) {
+    if config.intent_channel_enabled && !chat_triage_in_hand(&tasks, now) {
         if let Some(reader) = intent_reader {
             // A read that failed says nothing about the rows ("nothing was
             // said" and "the store did not answer" are different facts, and
@@ -5294,15 +5306,17 @@ mod tests {
     /// 一批正在办时按住下一批；办完了才读——否则连着说十句就派十个 squad。
     #[test]
     fn a_batch_in_hand_holds_the_next_one() {
+        let now = Utc::now();
         let mut batch_task = Task::new(
             "self-signal-chat-intent-x",
             TaskType::Custom(cog_core::CHAT_INTENT_TASK_KIND.to_string()),
             serde_json::json!({ cog_core::INPUT_TASK_KIND: cog_core::CHAT_INTENT_TASK_KIND }),
         );
         batch_task.status = TaskStatus::Running;
-        assert!(chat_triage_in_hand(&[batch_task.clone()]));
+        batch_task.begin_run("worker", chrono::Duration::seconds(120), now);
+        assert!(chat_triage_in_hand(&[batch_task.clone()], now));
         batch_task.status = TaskStatus::Completed;
-        assert!(!chat_triage_in_hand(&[batch_task.clone()]));
+        assert!(!chat_triage_in_hand(&[batch_task.clone()], now));
 
         // 别的活不算：按住下一批的只有对话批次这一类。
         let mut alert = Task::new(
@@ -5311,6 +5325,51 @@ mod tests {
             serde_json::json!({ cog_core::INPUT_TASK_KIND: SIGNAL_TASK_TYPE }),
         );
         alert.status = TaskStatus::Running;
-        assert!(!chat_triage_in_hand(&[alert]));
+        alert.begin_run("worker", chrono::Duration::seconds(120), now);
+        assert!(!chat_triage_in_hand(&[alert], now));
+    }
+
+    /// 陈旧且无主的 chat-intent 批次不能永久按住后面的对话分诊：
+    /// 2026-11-30 留下的 pending 任务已停 25 天，再把它当「在办」会让每条新到达都
+    /// 得不到 intent_triaged。窗口过期或租约过期后必须放行下一批。
+    #[test]
+    fn a_stale_chat_triage_task_does_not_hold_the_next_one() {
+        let now = Utc::now();
+        let mut stale = Task::new(
+            "self-signal-chat-intent-b109605fbf9add55",
+            TaskType::Custom(cog_core::CHAT_INTENT_TASK_KIND.to_string()),
+            serde_json::json!({ cog_core::INPUT_TASK_KIND: cog_core::CHAT_INTENT_TASK_KIND }),
+        );
+        stale.status = TaskStatus::Pending;
+        stale.updated_at = now - chrono::Duration::days(25);
+        stale.retry_not_before = Some(now - chrono::Duration::days(25));
+        assert!(
+            !chat_triage_in_hand(&[stale.clone()], now),
+            "a failed pending batch from 25 days ago must not block new chat triage"
+        );
+
+        // 刚提交、还在等认领的一批仍然按住下一批。
+        let mut fresh = stale.clone();
+        fresh.updated_at = now;
+        fresh.retry_not_before = None;
+        assert!(chat_triage_in_hand(&[fresh.clone()], now));
+        fresh.updated_at = now
+            - chrono::Duration::seconds(cog_core::config::DEFAULT_READY_CLAIM_IDLE_SECS as i64 + 1);
+        assert!(!chat_triage_in_hand(&[fresh], now));
+
+        // Running 只认有效租约：持有者心跳续着时按住，租约过期后放行。
+        let mut running = stale.clone();
+        running.begin_run(
+            "worker",
+            chrono::Duration::seconds(120),
+            now - chrono::Duration::seconds(60),
+        );
+        assert!(chat_triage_in_hand(&[running.clone()], now));
+        running.begin_run(
+            "worker",
+            chrono::Duration::seconds(120),
+            now - chrono::Duration::seconds(121),
+        );
+        assert!(!chat_triage_in_hand(&[running], now));
     }
 }
