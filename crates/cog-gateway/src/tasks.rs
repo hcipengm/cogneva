@@ -2332,10 +2332,9 @@ mod tests {
         }
         let rec = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
         let sink: Arc<dyn cog_core::EventStore> = rec.clone();
-        let (arrival, _) =
-            record_task_door_arrival(Some(&sink), "改好这件事", "", "goal-1", "unstated")
-                .await
-                .expect("zero-credential door still records its arrival");
+        let (arrival, _) = record_task_door_arrival(Some(&sink), "改好这件事", "", "goal-1")
+            .await
+            .expect("zero-credential door still records its arrival");
         let rows = rec.0.lock().unwrap();
         match &rows[0].payload {
             cog_core::EventPayload::IntentRecorded(row) => {
