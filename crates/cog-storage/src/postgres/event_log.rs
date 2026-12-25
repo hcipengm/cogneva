@@ -273,6 +273,17 @@ impl cog_core::EventStore for EventLogStore {
         .map_err(|e| SFError::Database(format!("read event identity: {e}")))
     }
 
+    async fn intent_triage_event_id(&self, arrival_event_id: &str) -> SFResult<Option<String>> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT triage_event_id FROM cogneva_intent_triage \
+              WHERE arrival_event_id = $1 LIMIT 1",
+        )
+        .bind(arrival_event_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read intent triage claim: {e}")))
+    }
+
     async fn append(&self, event: cog_core::FactEvent) -> SFResult<()> {
         let event_id = event
             .event_id
@@ -446,6 +457,32 @@ impl EventLog for EventLogStore {
                 .begin()
                 .await
                 .map_err(|e| SFError::Database(format!("begin an append: {e}")))?;
+            // One arrival gets one triage fact across every writer and process:
+            // the claim slot is the primary key on `cogneva_intent_triage`, so a
+            // second `intent_triaged` for the same causation is dropped inside
+            // the same transaction that would have written it.
+            if fields.kind == "intent_triaged" {
+                if let Some(arrival) = fields.causation_id.as_deref() {
+                    let claimed: Option<String> = sqlx::query_scalar(
+                        "INSERT INTO cogneva_intent_triage (arrival_event_id, triage_event_id, at) \
+                         VALUES ($1, $2, $3) \
+                         ON CONFLICT (arrival_event_id) DO NOTHING \
+                         RETURNING triage_event_id",
+                    )
+                    .bind(arrival)
+                    .bind(&fields.event_id)
+                    .bind(fields.at)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| SFError::Database(format!("claim intent triage: {e}")))?;
+                    if claimed.is_none() {
+                        tx.rollback().await.map_err(|e| {
+                            SFError::Database(format!("rollback duplicate triage: {e}"))
+                        })?;
+                        return Ok(());
+                    }
+                }
+            }
             append_on(&mut tx, &fields).await?;
             tx.commit()
                 .await
