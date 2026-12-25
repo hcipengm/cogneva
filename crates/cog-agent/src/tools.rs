@@ -4402,17 +4402,24 @@ pub mod builtins {
                         .and_then(|value| value.as_str())
                         .map(str::to_string)
                         .unwrap_or_else(|| filed.goal_id.clone());
+                    let task_id = door_reply
+                        .get("task_ids")
+                        .and_then(|value| value.as_array())
+                        .and_then(|ids| ids.first())
+                        .and_then(|id| id.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| filed.task_id.clone());
                     tracing::info!(
                         caller = filed.filed_by.as_deref().unwrap_or("-"),
                         goal_id = %goal_id,
-                        task_id = %filed.task_id,
+                        task_id = %task_id,
                         assignee = filed.assignee().unwrap_or("-"),
                         venue = filed.venue.as_deref().unwrap_or("-"),
                         "work item filed on the shared graph"
                     );
                     let mut receipt = serde_json::json!({
                         "filed": true,
-                        "task_id": filed.task_id,
+                        "task_id": task_id,
                         "goal_id": goal_id,
                         "venue": filed.venue,
                         "assigned_to": filed.assignee(),

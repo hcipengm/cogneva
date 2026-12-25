@@ -2505,6 +2505,7 @@ fn day_cost(priced: u64, micros: i64, currencies: i64, currency: &Option<String>
     Some(micros)
 }
 
+#[allow(clippy::items_after_test_module)] // runtime account readers follow this fixture module
 #[cfg(test)]
 mod templates {
     use super::*;
