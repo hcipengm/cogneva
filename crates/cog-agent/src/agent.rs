@@ -101,6 +101,76 @@ pub enum AgentCommand {
 /// # Ok(())
 /// # }
 /// ```
+/// Keep the call's own hooks and wrap them with the chat-turn task gate.
+///
+/// An inbox prompt reaches an employee without a task id. A write tool in that
+/// turn changes a checkout the task graph has never heard of: refuse it until
+/// `start_task` has returned a task id for this turn. `start_task` itself is an
+/// Effect-class tool and is always let through, and read tools stay open so the
+/// employee can look before it files. Task-scoped runs are not gated: they
+/// already carry their task id.
+fn compose_prompt_gate_hooks(
+    hooks: AgentHooks,
+    in_prompt_turn: Arc<std::sync::atomic::AtomicBool>,
+    filed_tasks: Arc<std::sync::Mutex<Vec<String>>>,
+) -> AgentHooks {
+    let previous_before = hooks.before_tool_call.clone();
+    let previous_after = hooks.after_tool_call.clone();
+    let before_filed = filed_tasks.clone();
+    let after_filed = filed_tasks;
+    AgentHooks {
+        before_tool_call: Some(Arc::new(
+            move |tool: &str, arguments: &mut serde_json::Value| {
+                if in_prompt_turn.load(std::sync::atomic::Ordering::SeqCst)
+                    && tool != "start_task"
+                    && matches!(
+                        cog_core::attempt_journal::effect_of(tool),
+                        cog_core::attempt_journal::EffectClass::Write
+                    )
+                    && before_filed
+                        .lock()
+                        .map(|rows| rows.is_empty())
+                        .unwrap_or(true)
+                {
+                    return Err(cog_core::SFError::Validation(format!(
+                    "this chat turn has not filed a task on the task graph yet: call start_task                      first (with terminal/now/gap) and then {tool} — editing the workspace                      directly from the conversation is not a task"
+                )));
+                }
+                match previous_before.as_ref() {
+                    Some(previous) => previous(tool, arguments),
+                    None => Ok(()),
+                }
+            },
+        )),
+        after_tool_call: Some(Arc::new(
+            move |tool: &str,
+                  arguments: &serde_json::Value,
+                  result: &SFResult<serde_json::Value>| {
+                if tool == "start_task" {
+                    if let Ok(receipt) = result {
+                        if let Some(task_id) = receipt
+                            .get("task_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                        {
+                            if let Ok(mut filed) = after_filed.lock() {
+                                if !filed.iter().any(|existing| existing == task_id) {
+                                    filed.push(task_id.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(previous) = previous_after.as_ref() {
+                    previous(tool, arguments, result);
+                }
+            },
+        )),
+        transform_context: hooks.transform_context,
+    }
+}
+
 pub struct Agent {
     config: RuntimeConfig,
     tools: ToolRegistry,
@@ -166,6 +236,14 @@ pub struct Agent {
     /// object was retired is given a new one instead of the dead consumer that
     /// would accept messages and answer none of them.
     retired: AtomicBool,
+    /// Task ids filed through `start_task` during the current chat prompt turn.
+    ///
+    /// A chat employee gets its words from a bare inbox prompt, not from a task
+    /// row. The task graph is still the only place work belongs, so a write
+    /// tool in that turn is refused until this fills.
+    prompt_filed_tasks: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Whether this agent object is inside an inbox prompt run right now.
+    in_prompt_turn: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct AgentInner {
@@ -235,6 +313,8 @@ impl Agent {
             wait_for_idle_poll_ms: 50,
             last_restored_messages: AtomicUsize::new(usize::MAX),
             retired: AtomicBool::new(false),
+            prompt_filed_tasks: Arc::new(std::sync::Mutex::new(Vec::new())),
+            in_prompt_turn: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -431,7 +511,11 @@ impl Agent {
         if let Some(ref pr) = self.plugin_registry {
             tools.set_plugin_registry(pr.clone());
         }
-        let hooks = self.hooks.clone();
+        let hooks = compose_prompt_gate_hooks(
+            self.hooks.clone(),
+            self.in_prompt_turn.clone(),
+            self.prompt_filed_tasks.clone(),
+        );
         let llm = self.llm.clone();
         let wal = self.wal.clone();
         let raw_logger = self.raw_logger.clone();
@@ -1101,7 +1185,11 @@ impl Agent {
         if let Some(ref pr) = self.plugin_registry {
             tools.set_plugin_registry(pr.clone());
         }
-        let hooks = self.hooks.clone();
+        let hooks = compose_prompt_gate_hooks(
+            self.hooks.clone(),
+            self.in_prompt_turn.clone(),
+            self.prompt_filed_tasks.clone(),
+        );
         let llm = self.llm.clone();
         let wal = self.wal.clone();
         let raw_logger = self.raw_logger.clone();
@@ -1432,7 +1520,15 @@ impl Agent {
                     from_agent.as_deref(),
                     &spoken,
                 ));
-                let out = self.prompt_for_intent(input, intent).await?;
+                if let Ok(mut filed) = self.prompt_filed_tasks.lock() {
+                    filed.clear();
+                }
+                self.in_prompt_turn
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let result = self.prompt_for_intent(input, intent).await;
+                self.in_prompt_turn
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                let out = result?;
                 if let Some(stream) = reply_stream {
                     publish_inbox_reply(self.message_backend.as_ref(), &stream, &out).await?;
                 }
