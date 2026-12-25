@@ -13,7 +13,7 @@
 #
 # 用法：
 #   bash deploy/scripts/check-identity-history.sh [repo-root]
-#   COGNEVA_CURRENT_IDENTITIES=$'uata1\nuata2' bash deploy/scripts/check-identity-history.sh
+#   COGNEVA_CURRENT_IDENTITIES=$'site-a\nsite-b' bash deploy/scripts/check-identity-history.sh
 #
 # 环境：
 #   COGNEVA_DATABASE_URL / COGNEVA_TEST_DATABASE_URL   只读连接（前者优先）
