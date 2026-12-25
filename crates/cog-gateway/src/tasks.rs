@@ -721,63 +721,6 @@ pub(crate) async fn record_task_door_arrival(
     Some((arrival, triage_id))
 }
 
-/// A stable, content-addressed key for an existing task row: its terminal
-/// statement when it has one, otherwise the goal/task text it was filed with.
-fn task_content_key(task: &Task) -> Option<String> {
-    let terminal = task.terminal.trim();
-    if !terminal.is_empty() {
-        return Some(format!(
-            "terminal:{}",
-            terminal.split_whitespace().collect::<Vec<_>>().join(" ")
-        ));
-    }
-    for key in ["task", "goal", "query"] {
-        if let Some(text) = task
-            .input
-            .get(key)
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
-            return Some(format!(
-                "{key}:{}",
-                text.split_whitespace().collect::<Vec<_>>().join(" ")
-            ));
-        }
-    }
-    None
-}
-
-/// Look for an already-existing task with the same content in the graph.
-/// Reusing its id keeps a retry, a chat side path, or a duplicate filing from
-/// creating a second row for the same work.
-async fn find_existing_task(
-    state: &GatewayState,
-    workspace_id: &str,
-    rows: &[Task],
-) -> Option<Task> {
-    let all = state.orchestrator.get_all_tasks_checked().await.ok()?;
-    for incoming in rows.iter().filter(|task| task.is_executable) {
-        let Some(key) = task_content_key(incoming) else {
-            continue;
-        };
-        let found = all.iter().find(|existing| {
-            existing.is_executable
-                && existing.id != incoming.id
-                && !matches!(
-                    existing.status,
-                    cog_core::TaskStatus::Failed | cog_core::TaskStatus::Cancelled
-                )
-                && existing.workspace_id.as_deref().unwrap_or(workspace_id) == workspace_id
-                && task_content_key(existing).as_deref() == Some(key.as_str())
-        });
-        if let Some(found) = found {
-            return Some(found.clone());
-        }
-    }
-    None
-}
-
 pub async fn create_task_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
@@ -902,33 +845,6 @@ pub async fn create_task_handler(
     // 没有令牌的提交（平台自己的零凭证面）不编一个名字。
     let submitted_by = claims.as_ref().map(|axum::Extension(c)| c.sub.clone());
     let mut tasks = submitted_tasks(&req, &goal_id, submitted_by.as_deref())?;
-    if intent_kind == IntentKind::Task {
-        if let Some(existing) = find_existing_task(&state, &req.workspace_id, &tasks).await {
-            tracing::info!(
-                incoming_goal = %goal_id,
-                existing_task = %existing.id,
-                existing_goal = existing.goal_id.as_deref().unwrap_or(""),
-                "task submission matched an existing task; reusing its id instead of filing a duplicate"
-            );
-            let goal = if existing.terminal.trim().is_empty() {
-                tasks
-                    .first()
-                    .map(|task| task.terminal.clone())
-                    .unwrap_or_default()
-            } else {
-                existing.terminal.clone()
-            };
-            return Ok((
-                StatusCode::ACCEPTED,
-                Json(CreateTaskResponse {
-                    goal,
-                    task_count: 0,
-                    task_ids: vec![existing.id.clone()],
-                    goal_id: existing.goal_id.clone().or(Some(existing.id)),
-                }),
-            ));
-        }
-    }
     // Every task-door submission is an arrival first: record the raw goal
     // text as `intent_received`, let the deterministic triage classify it as a
     // task, and carry the arrival id on the submitted rows as their cause.
