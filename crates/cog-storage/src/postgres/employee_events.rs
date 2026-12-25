@@ -207,12 +207,12 @@ pub fn fold_identity_history(
                     });
                 }
             }
-        } else if fact.kind == "employee_retired" {
+        } else if fact.kind == cog_core::contract::employee_events::RETIRED {
             EmployeeIdentityEvent::Retired {
                 at: fact.at,
                 agent_id: fact.agent_id.clone(),
             }
-        } else if fact.kind == "employee_number_allocated" {
+        } else if fact.kind == cog_core::contract::employee_events::NUMBER_ALLOCATED {
             let number = fact
                 .attributes
                 .get("number")
