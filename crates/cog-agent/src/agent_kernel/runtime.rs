@@ -3577,7 +3577,8 @@ impl AgentRuntime {
                 // 会话号也一并宣告：后台命令跑完时要用它把通知送回那一段对话，
                 // 而那时这次调用早就结束了。没有会话号的一轮宣告空串——工具那边
                 // 读到的就是「没人说这是哪一段」，不会拿到上一轮的号。
-                let needs_task_first = run_task_id.is_none()
+                let needs_task_first = self.intent_events.is_some()
+                    && run_task_id.is_none()
                     && self.run_filed_task.is_none()
                     && tc.name != "start_task"
                     && matches!(
