@@ -477,18 +477,61 @@ impl MetricsRetirement {
                     .rows_affected())
             }
             Some(id) => {
+                // 最新带标签兄弟的时刻先算一次，不在待删的每一行上做相关
+                // `EXISTS`：`labels::jsonb ? label` 用不上 `(name, labels)`
+                // 索引里的等值查找，每行一个 `EXISTS` 会对同名历史做一遍全扫
+                // ——现网 35M 样本上一条 DELETE 批次跑了 26–90 s，几个副本又
+                // 同时跑。`MAX(clock)` 对每个 `(name, label)` 只算一次，逐批
+                // 删除只剩「同名、缺标签、够老、比最新兄弟旧」四个比较。
+                let guard_sql = format!(
+                    "SELECT t.name, d.label, MAX({mine})
+                       FROM {table} t
+                       JOIN unnest($1::text[], $2::text[]) AS d(name, label)
+                         ON d.name = t.name
+                      WHERE t.name = ANY($1::text[])
+                        AND t.labels::jsonb ? d.label
+                      GROUP BY t.name, d.label"
+                );
+                let guards: Vec<(String, String, Option<chrono::DateTime<chrono::Utc>>)> =
+                    sqlx::query_as(&guard_sql)
+                        .bind(&names)
+                        .bind(&labels)
+                        .fetch_all(&self.pool)
+                        .await
+                        .map_err(|e| SFError::Database(e.to_string()))?;
+                let mut g_names = Vec::new();
+                let mut g_labels = Vec::new();
+                let mut g_newest = Vec::new();
+                for (name, label, newest) in guards {
+                    if let Some(newest) = newest {
+                        g_names.push(name);
+                        g_labels.push(label);
+                        g_newest.push(newest);
+                    }
+                }
+                if g_names.is_empty() {
+                    return Ok(0);
+                }
                 let sql = format!(
                     "DELETE FROM {table} WHERE {id} IN (
-                         SELECT t.{id} FROM {table} t, unnest($1::text[], $2::text[]) AS d(name, label)
-                          WHERE {legs}
-                          LIMIT $4
+                         SELECT t.{id}
+                           FROM {table} t
+                           JOIN unnest($1::text[], $2::text[], $3::timestamptz[])
+                                    AS d(name, label, newest)
+                             ON d.name = t.name
+                          WHERE t.name = ANY($1::text[])
+                            AND NOT (t.labels::jsonb ? d.label)
+                            AND {mine} < NOW() - ($4::double precision * INTERVAL '1 second')
+                            AND {mine} < d.newest
+                          LIMIT $5
                      )"
                 );
                 let mut total = 0u64;
                 loop {
                     let deleted = sqlx::query(&sql)
-                        .bind(&names)
-                        .bind(&labels)
+                        .bind(&g_names)
+                        .bind(&g_labels)
+                        .bind(&g_newest)
                         .bind(SUPERSEDED_QUIET_SECS as f64)
                         .bind(RELEASE_BATCH)
                         .execute(&self.pool)
@@ -684,7 +727,57 @@ impl RetirementPass {
     /// One pass. Failures are logged, not propagated: a store that cannot be
     /// reached must not stop the sweep that runs beside it.
     pub async fn run_once(&self) {
-        match self.retirement.release().await {
+        // 每个部署都在跑这趟循环，几台副本同一分钟一起删同一批行：行锁让
+        // 它们排队，扫描与已经无行可删的批次却各跑一遍（现网 4 个 Pod 同时
+        // 跑一条 26–90 s 的 DELETE）。用一条会话级 advisory lock 选一个执行者，
+        // 其余这一拍按「跑过、删掉 0 行」记——那正是它们等一下再跑会看到的
+        // 同一份读数；锁随连接断开自动释放，不会因为持有者挂掉而卡死。
+        const LOCK_SQL: &str =
+            "SELECT pg_try_advisory_lock(hashtextextended('metrics-retirement', 0))";
+        const UNLOCK_SQL: &str =
+            "SELECT pg_advisory_unlock(hashtextextended('metrics-retirement', 0))";
+        let mut locker = match self.retirement.pool.acquire().await {
+            Ok(conn) => Some(conn),
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    "Retired metric release could not take the pass lock connection; \
+                     running release without the lock so its own read reports the failure"
+                );
+                None
+            }
+        };
+        let mut locked_here = false;
+        if let Some(conn) = locker.as_mut() {
+            match sqlx::query_scalar::<_, bool>(LOCK_SQL)
+                .fetch_one(&mut **conn)
+                .await
+            {
+                Ok(true) => locked_here = true,
+                Ok(false) => {
+                    let outcome = RetirementOutcome::default();
+                    self.report(&outcome).await;
+                    self.report_outcome(false).await;
+                    return;
+                }
+                Err(e) => {
+                    warn!(
+                        error = %e,
+                        "Retired metric release could not take the pass lock; \
+                         running this pass without it"
+                    );
+                }
+            }
+        }
+        let result = self.retirement.release().await;
+        if locked_here {
+            if let Some(conn) = locker.as_mut() {
+                if let Err(e) = sqlx::query(UNLOCK_SQL).execute(&mut **conn).await {
+                    warn!(error = %e, "Retired metric release could not unlock the pass lock");
+                }
+            }
+        }
+        match result {
             Ok(outcome) => {
                 if outcome.total() > 0 {
                     let counts: HashMap<&'static str, u64> =

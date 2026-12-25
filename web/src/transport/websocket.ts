@@ -342,7 +342,7 @@ export class EventStreamClient {
     // 事实流没有第二份「快照」形状：从当前游标（首次为空＝从头）起分页订阅，
     // 每页回执带游标与是否已追平，追平之后同一连接继续收实时帧。
     if (this.options.factKinds && this.options.factKinds.length > 0) {
-      this.subscribeFacts(this.factCursor, this.factCursor === null);
+      this.subscribeFacts(this.factCursor);
     }
   }
 
@@ -428,13 +428,16 @@ export class EventStreamClient {
     });
   }
 
-  private subscribeFacts(since: string | null, wantProjection = false): void {
+  private subscribeFacts(since: string | null): void {
     if (!this.options.factKinds || this.options.factKinds.length === 0) return;
+    // 任务族是小事实族：从游标分页重放事实帧、客户端折叠。冷启动不再向服务端要
+    // `projection: 'tasks'` 的整图派生帧——那张图是全量任务行（现网 4,584 行、
+    // 十几 MB），一次 WS 帧既塞给浏览器一份它不消费的正文，也让服务端为了序列化
+    // 它去跑整表读，读在客户端断开后还挂在库里。
     this.send({
       type: 'subscribe',
       kinds: this.options.factKinds,
       ...(since ? { since } : {}),
-      ...(wantProjection ? { projection: 'tasks' } : {}),
       timestamp: new Date().toISOString(),
     });
   }

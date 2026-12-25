@@ -94,23 +94,51 @@ pub fn gauge_latest_sql() -> String {
 /// The per-name read answers the same shape for one name; a scrape asks it once
 /// per family, and on a store-backed backend that is one round trip per family
 /// against the shared database, made while the application is using it. This
-/// statement asks the same question for every name at once: the distinct
-/// `(name, labels)` pairs the log holds are the series, and the lateral probe
-/// reads each one's newest sample through `idx_cog_metrics_latest_series`.
+/// statement asks the same question for every name at once.
 ///
-/// `DISTINCT` over the pair is bounded by the index rather than by the number
-/// of samples: the index is ordered by exactly `(name, labels, timestamp)`, so
-/// the deduplication walks it once instead of sorting the log. The label sets
-/// here are read per name and label pair — the grouping the renderer needs.
+/// The series enumeration is a loose index scan (recursive CTE), not
+/// `SELECT DISTINCT`: a `DISTINCT` over the pair has to walk every sample in
+/// the log to deduplicate it — on 2026-12-25 that was 26M gauge rows / 15 GB
+/// per scrape, 40–80 s against the shared database. Each recursive step asks
+/// for the next name/label set through `idx_cog_metrics_kind_series_latest`
+/// `(metric_type, name, labels, timestamp DESC)`, so the work is bounded by
+/// the number of series returned plus one index probe per series, not by the
+/// history behind them. The final lateral probe reads each series' newest
+/// sample through the same index. The earlier index put `name` before
+/// `metric_type`, which could not answer the gauge-kind prefix scan at all.
 pub fn gauge_latest_all_sql() -> String {
     super::fill_slots(
         r#"
+            WITH RECURSIVE names(name) AS (
+                SELECT (SELECT s.name FROM cog_metrics_samples s
+                        WHERE s.metric_type = '{metric:gauge}'
+                        ORDER BY s.name LIMIT 1)
+              UNION ALL
+                SELECT (SELECT s.name FROM cog_metrics_samples s
+                        WHERE s.metric_type = '{metric:gauge}'
+                          AND s.name > names.name
+                        ORDER BY s.name LIMIT 1)
+                FROM names WHERE names.name IS NOT NULL
+            ),
+            series(name, labels) AS (
+                SELECT n.name,
+                       (SELECT s.labels FROM cog_metrics_samples s
+                        WHERE s.metric_type = '{metric:gauge}'
+                          AND s.name = n.name
+                        ORDER BY s.labels LIMIT 1)
+                FROM names n
+                WHERE n.name IS NOT NULL
+              UNION ALL
+                SELECT series.name,
+                       (SELECT s.labels FROM cog_metrics_samples s
+                        WHERE s.metric_type = '{metric:gauge}'
+                          AND s.name = series.name
+                          AND s.labels > series.labels
+                        ORDER BY s.labels LIMIT 1)
+                FROM series WHERE series.labels IS NOT NULL
+            )
             SELECT series.name, latest.value, series.labels, latest.timestamp
-            FROM (
-                SELECT DISTINCT s.name, s.labels
-                FROM cog_metrics_samples s
-                WHERE s.metric_type = '{metric:gauge}'
-            ) AS series
+            FROM series
             CROSS JOIN LATERAL (
                 SELECT s.value, s.timestamp
                 FROM cog_metrics_samples s
@@ -120,6 +148,7 @@ pub fn gauge_latest_all_sql() -> String {
                 ORDER BY s.timestamp DESC
                 LIMIT 1
             ) AS latest
+            WHERE series.labels IS NOT NULL
             ORDER BY series.name, series.labels
             "#,
         &[("metric", MetricType::Gauge.as_str())],
@@ -157,6 +186,10 @@ CREATE INDEX IF NOT EXISTS idx_cog_metrics_timestamp ON cog_metrics_samples(time
 ;
 CREATE INDEX IF NOT EXISTS idx_cog_metrics_latest_series
                 ON cog_metrics_samples(name, metric_type, labels, timestamp DESC)
+                INCLUDE (value)
+;
+CREATE INDEX IF NOT EXISTS idx_cog_metrics_kind_series_latest
+                ON cog_metrics_samples(metric_type, name, labels, timestamp DESC)
                 INCLUDE (value)
 ;
 CREATE TABLE IF NOT EXISTS cog_metric_counter_totals (
@@ -1240,6 +1273,28 @@ mod tests {
         assert!(
             !sql.contains("'counter'") && !sql.contains("'histogram'"),
             "gauge 读数里出现了别的 kind：{sql}"
+        );
+    }
+
+    /// 全量 gauge 读法不能再对 35M 行样本做 `DISTINCT`：枚举系列走
+    /// `(metric_type, name, labels, timestamp)` 上的松散索引扫描，每条递归只
+    /// 取下一组 (name, labels)，代价跟着系列数走而不是跟日志长度走。
+    #[test]
+    fn the_all_gauge_reading_enumerates_series_without_scanning_the_log() {
+        let sql = gauge_latest_all_sql();
+        assert!(!sql.contains('{'), "槽没填完：{sql}");
+        assert!(
+            !sql.contains("DISTINCT"),
+            "全量 gauge 读法退回 DISTINCT 会扫完整个样本日志：{sql}"
+        );
+        assert!(
+            sql.contains("WITH RECURSIVE names(name)") && sql.contains("series(name, labels)"),
+            "系列枚举必须走松散索引扫描：{sql}"
+        );
+        assert_eq!(
+            sql.matches("metric_type = 'gauge'").count(),
+            5,
+            "两处名字递归、两处标签递归、一处最新值探针都要按 kind 前缀找索引：{sql}"
         );
     }
 

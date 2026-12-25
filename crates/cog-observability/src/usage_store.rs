@@ -52,15 +52,6 @@ use sqlx::{PgPool, Row};
 /// The ledger's per-call table.
 pub const LEDGER_TABLE: &str = "gateway_llm_usage";
 
-/// 任务图的正本表。账上写了一个身份，这个身份是不是平台认得的一件活，只有
-/// 这张表能回答——账本自己没有「哪些 id 是任务」的名单，也不该抄一份：抄来的
-/// 名单会在第一次删任务的那天开始说谎。
-///
-/// 任务变成账本之后，「这件任务是谁提交的」在定义的最新一版上，所以这里的
-/// 关联从「取一行」变成「取最新一版」：同一个 id 会有很多版修订，挑错了版本
-/// 会读到上一次的提交人。
-const TASK_GRAPH_TABLE: &str = "task_definition_read";
-
 /// One row of the closed-window usage series: window bounds, the actor ×
 /// origin × upstream × api_style key, four token counters, and the optional
 /// cache-created count.
@@ -1238,36 +1229,42 @@ impl LlmUsageStore {
         &self,
         since_unix: i64,
     ) -> anyhow::Result<Vec<(String, u64)>> {
-        let rows = sqlx::query(&format!(
-            "SELECT person, SUM(tokens)::BIGINT AS tokens FROM (
-                 SELECT COALESCE(NULLIF(e.owner_name, ''), a.person, t.person) AS person,
+        // 两次逐行 LATERAL 会把每个调用事件变成 2 次对分区事件的索引探针：
+        // 2026-12-25 现网 3.4k 行当日调用要跑 68–100 s，而 4 个安全网关副本
+        // 每分钟各跑一遍——DB 的常驻负载就从这里来。这里把归属拆成两次集合连接：
+        // 尝试窗口先一次性连上（重叠窗口由 `DISTINCT ON (event_id)` 取最大
+        // attempt_no，语义与原来的 `LATERAL ... ORDER BY attempt_no DESC LIMIT 1`
+        // 相同），提交人直接读 `task_ledger_cache` 的一行一任务（PK 查找，不再
+        // 对每个事件重算 `DISTINCT ON` 定义视图）。层序仍是
+        // 声明属主 → 尝试工号 → 任务提交人。
+        let rows = sqlx::query(
+            "WITH calls AS (
+                 SELECT e.event_id, e.task_id, e.at, e.owner_name,
                         (COALESCE((e.input_tokens)::BIGINT, 0)
                        + COALESCE((e.output_tokens)::BIGINT, 0)) AS tokens
                    FROM cogneva_event e
-                   LEFT JOIN LATERAL (
-                        SELECT NULLIF(x.person, '') AS person
-                          FROM task_attempt_read x
-                         WHERE x.task_id = e.task_id
-                           AND x.started_at IS NOT NULL
-                           AND e.at >= x.started_at
-                           AND (x.ended_at IS NULL OR e.at <= x.ended_at)
-                         ORDER BY x.attempt_no DESC
-                         LIMIT 1
-                   ) a ON TRUE
-                   LEFT JOIN LATERAL (
-                        SELECT NULLIF(d.submitted_by, '') AS person
-                          FROM {TASK_GRAPH_TABLE} d
-                         WHERE d.task_id = e.task_id
-                         ORDER BY d.rev DESC
-                         LIMIT 1
-                   ) t ON TRUE
                   WHERE e.kind = 'llm_call'
                     AND e.at >= to_timestamp($1::DOUBLE PRECISION)
-             ) s
-             WHERE person IS NOT NULL
-             GROUP BY person
-             ORDER BY person"
-        ))
+             ),
+             attributed AS (
+                 SELECT DISTINCT ON (c.event_id)
+                        COALESCE(NULLIF(c.owner_name, ''), NULLIF(a.person, ''), NULLIF(t.submitted_by, '')) AS person,
+                        c.tokens
+                   FROM calls c
+                   LEFT JOIN task_attempt_read a
+                     ON a.task_id = c.task_id
+                    AND a.started_at IS NOT NULL
+                    AND c.at >= a.started_at
+                    AND (a.ended_at IS NULL OR c.at <= a.ended_at)
+                   LEFT JOIN task_ledger_cache t ON t.task_id = c.task_id
+                  ORDER BY c.event_id, a.attempt_no DESC NULLS LAST
+             )
+             SELECT person, SUM(tokens)::BIGINT AS tokens
+               FROM attributed
+              WHERE person IS NOT NULL
+              GROUP BY person
+              ORDER BY person"
+        )
         .bind(since_unix as f64)
         .fetch_all(&self.pool)
         .await?;
@@ -1300,27 +1297,30 @@ impl LlmUsageStore {
         since_unix: i64,
     ) -> anyhow::Result<Vec<(String, Option<String>, u64)>> {
         let rows = sqlx::query(
-            "SELECT person, role, SUM(tokens)::BIGINT AS tokens FROM (
-                 SELECT a.person AS person, a.role AS role,
+            "WITH calls AS (
+                 SELECT e.event_id, e.task_id, e.at,
                         (COALESCE((e.input_tokens)::BIGINT, 0)
                        + COALESCE((e.output_tokens)::BIGINT, 0)) AS tokens
                    FROM cogneva_event e
-                   LEFT JOIN LATERAL (
-                        SELECT NULLIF(x.person, '') AS person, x.role AS role
-                          FROM task_attempt_read x
-                         WHERE x.task_id = e.task_id
-                           AND x.started_at IS NOT NULL
-                           AND e.at >= x.started_at
-                           AND (x.ended_at IS NULL OR e.at <= x.ended_at)
-                         ORDER BY x.attempt_no DESC
-                         LIMIT 1
-                   ) a ON TRUE
                   WHERE e.kind = 'llm_call'
                     AND e.at >= to_timestamp($1::DOUBLE PRECISION)
-                    AND a.person IS NOT NULL
-             ) s
-             GROUP BY person, role
-             ORDER BY person, role",
+             ),
+             attributed AS (
+                 SELECT DISTINCT ON (c.event_id)
+                        NULLIF(a.person, '') AS person, a.role, c.tokens
+                   FROM calls c
+                   JOIN task_attempt_read a
+                     ON a.task_id = c.task_id
+                    AND a.started_at IS NOT NULL
+                    AND c.at >= a.started_at
+                    AND (a.ended_at IS NULL OR c.at <= a.ended_at)
+                  ORDER BY c.event_id, a.attempt_no DESC
+             )
+             SELECT person, role, SUM(tokens)::BIGINT AS tokens
+               FROM attributed
+              WHERE person IS NOT NULL
+              GROUP BY person, role
+              ORDER BY person, role",
         )
         .bind(since_unix as f64)
         .fetch_all(&self.pool)
@@ -1462,26 +1462,19 @@ impl LlmUsageStore {
         &self,
         since_unix: i64,
     ) -> anyhow::Result<Vec<(String, u64)>> {
-        let rows = sqlx::query(&format!(
-            "SELECT workspace_id, SUM(tokens)::BIGINT AS tokens FROM (
-                 SELECT t.workspace_id AS workspace_id,
-                        (COALESCE((e.input_tokens)::BIGINT, 0)
-                       + COALESCE((e.output_tokens)::BIGINT, 0)) AS tokens
-                   FROM cogneva_event e
-                   JOIN LATERAL (
-                        SELECT d.workspace_id
-                          FROM {TASK_GRAPH_TABLE} d
-                         WHERE d.task_id = e.task_id
-                         ORDER BY d.rev DESC
-                         LIMIT 1
-                   ) t ON TRUE
-                  WHERE e.kind = 'llm_call'
-                    AND e.at >= to_timestamp($1::DOUBLE PRECISION)
-             ) s
-             WHERE workspace_id IS NOT NULL
-             GROUP BY workspace_id
-             ORDER BY workspace_id"
-        ))
+        let rows = sqlx::query(
+            "SELECT t.workspace_id, SUM(
+                        COALESCE((e.input_tokens)::BIGINT, 0)
+                      + COALESCE((e.output_tokens)::BIGINT, 0)
+                    )::BIGINT AS tokens
+               FROM cogneva_event e
+               JOIN task_ledger_cache t ON t.task_id = e.task_id
+              WHERE e.kind = 'llm_call'
+                AND e.at >= to_timestamp($1::DOUBLE PRECISION)
+                AND t.workspace_id IS NOT NULL
+              GROUP BY t.workspace_id
+              ORDER BY t.workspace_id",
+        )
         .bind(since_unix as f64)
         .fetch_all(&self.pool)
         .await?;
