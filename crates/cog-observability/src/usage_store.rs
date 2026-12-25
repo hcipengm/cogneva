@@ -1234,8 +1234,8 @@ impl LlmUsageStore {
         // 每分钟各跑一遍——DB 的常驻负载就从这里来。这里把归属拆成两次集合连接：
         // 尝试窗口先一次性连上（重叠窗口由 `DISTINCT ON (event_id)` 取最大
         // attempt_no，语义与原来的 `LATERAL ... ORDER BY attempt_no DESC LIMIT 1`
-        // 相同），提交人直接读 `task_ledger_cache` 的一行一任务（PK 查找，不再
-        // 对每个事件重算 `DISTINCT ON` 定义视图）。层序仍是
+        // 相同），提交人只对涉及的 task_id 取一次最新定义（`DISTINCT ON`），
+        // 不再对每个事件重算定义视图。层序仍是
         // 声明属主 → 尝试工号 → 任务提交人。
         let rows = sqlx::query(
             "WITH calls AS (
@@ -1246,24 +1246,38 @@ impl LlmUsageStore {
                   WHERE e.kind = 'llm_call'
                     AND e.at >= to_timestamp($1::DOUBLE PRECISION)
              ),
-             attributed AS (
+             attempted AS (
                  SELECT DISTINCT ON (c.event_id)
-                        COALESCE(NULLIF(c.owner_name, ''), NULLIF(a.person, ''), NULLIF(t.submitted_by, '')) AS person,
-                        c.tokens
+                        c.event_id, c.task_id, c.owner_name, c.tokens,
+                        NULLIF(a.person, '') AS attempt_person
                    FROM calls c
                    LEFT JOIN task_attempt_read a
                      ON a.task_id = c.task_id
                     AND a.started_at IS NOT NULL
                     AND c.at >= a.started_at
                     AND (a.ended_at IS NULL OR c.at <= a.ended_at)
-                   LEFT JOIN task_ledger_cache t ON t.task_id = c.task_id
                   ORDER BY c.event_id, a.attempt_no DESC NULLS LAST
+             ),
+             latest_def AS (
+                 SELECT DISTINCT ON (d.task_id)
+                        d.task_id, NULLIF(d.submitted_by, '') AS submitted_by
+                   FROM task_definition_read d
+                  WHERE d.task_id IN (
+                        SELECT DISTINCT task_id FROM calls WHERE task_id IS NOT NULL
+                  )
+                  ORDER BY d.task_id, d.rev DESC
              )
              SELECT person, SUM(tokens)::BIGINT AS tokens
-               FROM attributed
+               FROM (
+                    SELECT COALESCE(NULLIF(e.owner_name, ''), e.attempt_person, d.submitted_by)
+                               AS person,
+                           e.tokens
+                      FROM attempted e
+                      LEFT JOIN latest_def d ON d.task_id = e.task_id
+               ) s
               WHERE person IS NOT NULL
               GROUP BY person
-              ORDER BY person"
+              ORDER BY person",
         )
         .bind(since_unix as f64)
         .fetch_all(&self.pool)
@@ -1463,17 +1477,28 @@ impl LlmUsageStore {
         since_unix: i64,
     ) -> anyhow::Result<Vec<(String, u64)>> {
         let rows = sqlx::query(
-            "SELECT t.workspace_id, SUM(
-                        COALESCE((e.input_tokens)::BIGINT, 0)
-                      + COALESCE((e.output_tokens)::BIGINT, 0)
-                    )::BIGINT AS tokens
-               FROM cogneva_event e
-               JOIN task_ledger_cache t ON t.task_id = e.task_id
-              WHERE e.kind = 'llm_call'
-                AND e.at >= to_timestamp($1::DOUBLE PRECISION)
-                AND t.workspace_id IS NOT NULL
-              GROUP BY t.workspace_id
-              ORDER BY t.workspace_id",
+            "WITH calls AS (
+                 SELECT e.task_id,
+                        (COALESCE((e.input_tokens)::BIGINT, 0)
+                       + COALESCE((e.output_tokens)::BIGINT, 0)) AS tokens
+                   FROM cogneva_event e
+                  WHERE e.kind = 'llm_call'
+                    AND e.at >= to_timestamp($1::DOUBLE PRECISION)
+             ),
+             latest_def AS (
+                 SELECT DISTINCT ON (d.task_id) d.task_id, d.workspace_id
+                   FROM task_definition_read d
+                  WHERE d.task_id IN (
+                        SELECT DISTINCT task_id FROM calls WHERE task_id IS NOT NULL
+                  )
+                  ORDER BY d.task_id, d.rev DESC
+             )
+             SELECT d.workspace_id, SUM(c.tokens)::BIGINT AS tokens
+               FROM calls c
+               JOIN latest_def d ON d.task_id = c.task_id
+              WHERE d.workspace_id IS NOT NULL
+              GROUP BY d.workspace_id
+              ORDER BY d.workspace_id",
         )
         .bind(since_unix as f64)
         .fetch_all(&self.pool)
