@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: none
 # 身份历史门：当前 ∪ 历史对得上才绿；库读不到是 exit 2（没判成），不是空集。
 #
