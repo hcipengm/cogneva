@@ -72,9 +72,6 @@ fn intent_instruction(turn: &str) -> String {
 /// 判据故意只是「出现过这些词」：它不判断语气、不判断谁在说、不判断上下文。
 /// 一个确定的字面量至少是确定的；让这条前置去猜意图，就等于把主判搬到一个更
 /// 便宜也更瞎的调用上。
-fn may_be_work(text: &str) -> bool {
-    cog_agent::turn_triage::may_be_work(text)
-}
 
 /// 这一段对话在名册里属于哪个分组。
 ///
@@ -1843,7 +1840,7 @@ impl ConversationTurn for PlatformConversation {
                         // 决定「要不要留给人再看」，不决定它是不是活。
                         if task_id.is_empty()
                             && owner_identity.as_deref() == Some(identity.as_str())
-                            && may_be_work(&turn_text)
+                            && cog_agent::turn_triage::may_be_work(&turn_text)
                         {
                             continue;
                         }
@@ -7031,7 +7028,7 @@ mod intent_instruction_tests {
 
 #[cfg(test)]
 mod may_be_work_tests {
-    use super::may_be_work;
+    use cog_agent::turn_triage::may_be_work;
 
     /// 带「可能是一件活」动词的一句：不标接手，留给下一批分诊重判。
     #[test]
