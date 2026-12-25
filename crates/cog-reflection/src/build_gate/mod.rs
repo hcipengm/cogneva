@@ -3053,7 +3053,7 @@ impl BuildGate {
     /// read as a build that got cheaper.
     fn learn_io_cost(&self, load: &HostLoad) {
         let builds = load.pressure.builds_in_flight;
-        let sample = (builds > 0).then(|| load.pressure.io_avg60 / builds as f64);
+        let sample = (builds > 0).then_some(load.pressure.io_avg60 / builds as f64);
         let next = next_per_build_io(self.learned_io_cost(), sample);
         self.per_build_io
             .store(next.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
@@ -6443,7 +6443,7 @@ mod tests {
             // 那一侧，界爬升的那一格不算摆动。
             let next = next_bound(bound, ceiling, false);
             bound = next;
-            let sample = (n > 0).then(|| load.pressure.io_avg60 / n as f64);
+            let sample = (n > 0).then_some(load.pressure.io_avg60 / n as f64);
             learned = next_per_build_io(learned, sample);
             if window >= 1 {
                 settled.push((ceiling, bound));

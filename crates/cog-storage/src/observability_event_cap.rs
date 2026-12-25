@@ -609,6 +609,7 @@ pub fn read_window_from(raw: Option<&str>) -> Duration {
     ))
 }
 
+#[allow(clippy::items_after_test_module)] // archive runtime helpers follow this module
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -170,7 +170,7 @@ impl RolloutResourceReading {
     pub fn cpu_throttled_period_ratio(&self) -> Option<f64> {
         let periods = self.cpu_periods?;
         let throttled = self.cpu_throttled_periods?;
-        (periods > 0).then(|| throttled as f64 / periods as f64)
+        (periods > 0).then_some(throttled as f64 / periods as f64)
     }
 
     /// 峰值内存占上限的比例，即"离顶还有多远"。
@@ -180,7 +180,7 @@ impl RolloutResourceReading {
     pub fn memory_peak_ratio(&self) -> Option<f64> {
         let max = self.memory_max_bytes?;
         let peak = self.memory_peak_bytes?;
-        (max > 0).then(|| peak as f64 / max as f64)
+        (max > 0).then_some(peak as f64 / max as f64)
     }
 
     /// 一个字段的取值，按 [`FIELDS`] 里的名字取。

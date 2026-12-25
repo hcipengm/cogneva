@@ -587,7 +587,7 @@ fn build_dimension_summaries(
             .iter()
             .filter_map(|m| Some(m.pass_count? + m.fail_count?))
             .sum();
-        let overall_pass_rate = (total > 0).then(|| total_pass as f64 / total as f64);
+        let overall_pass_rate = (total > 0).then_some(total_pass as f64 / total as f64);
         let mut metrics: Vec<String> = items.iter().map(|m| m.metric.clone()).collect();
         metrics.sort();
         out.insert(
