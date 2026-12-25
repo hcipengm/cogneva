@@ -7,7 +7,7 @@ use cog_core::{
 use cog_core::{Tool, ToolImplementation};
 use futures::StreamExt;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -350,6 +350,12 @@ pub struct ToolRegistry {
     /// 把那个决定交下来。`None` = 还没有任何一条读数（型号没回报过，或它没公布），
     /// 此时一页不设界——不拿池子里别的型号的窗口来顶（见 [`Self::page_chars`]）。
     context_window_size: Option<usize>,
+    /// `page_chars()` 的当前值，交给在注册时已经造好的原生工具。
+    ///
+    /// 原生工具（`read_design_doc`）的闭包拿不到这张表，而它读的正文与
+    /// `read_file` 进的是同一个上下文位置；这里把同一个页预算共享给它，免得
+    /// 两处各导出一个界。
+    page_budget_shared: Arc<AtomicUsize>,
     /// 上一次量出来的页大小是不是「不设界」。
     ///
     /// 读数面要把「量不到」与「量到就是这个值」分开：两边都没说窗口时一页是
@@ -392,6 +398,7 @@ impl ToolRegistry {
             require_identity: false,
             // 构造时没有任何读数：窗口由运行时收到响应后按答话的型号交下来。
             context_window_size: None,
+            page_budget_shared: Arc::new(AtomicUsize::new(usize::MAX)),
             paging_unbounded: Arc::new(AtomicBool::new(false)),
             calls: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
@@ -403,6 +410,8 @@ impl ToolRegistry {
     /// 配置可读，缺省窗口正是它们实际在用的那个。
     pub fn with_context_window_size(mut self, tokens: Option<usize>) -> Self {
         self.context_window_size = tokens;
+        self.page_budget_shared
+            .store(page_budget(tokens).0, Ordering::Relaxed);
         self
     }
 
@@ -412,6 +421,13 @@ impl ToolRegistry {
     /// 窗口是答话那只型号公布的规格或实测的界，页大小按那个走。
     pub fn set_context_window_size(&mut self, tokens: Option<usize>) {
         self.context_window_size = tokens;
+        self.page_budget_shared
+            .store(page_budget(tokens).0, Ordering::Relaxed);
+    }
+
+    /// 交给在注册时就已构造好的原生工具共享的一页预算。
+    pub fn page_budget_handle(&self) -> Arc<AtomicUsize> {
+        self.page_budget_shared.clone()
     }
 
     /// 这张表眼下按多大的窗口导出一页（`None` = 没人说过）。
@@ -501,6 +517,7 @@ impl ToolRegistry {
             plugin_registry: self.plugin_registry.clone(),
             require_identity: self.require_identity,
             context_window_size: self.context_window_size,
+            page_budget_shared: self.page_budget_shared.clone(),
             // 同一件事只报一次：复制出来这张表说的是一行同样的读数。
             paging_unbounded: self.paging_unbounded.clone(),
             calls: self.calls.clone(),
@@ -1238,6 +1255,7 @@ mod tests {
                 message_events: None,
                 intent_events: None,
                 object_backend: None,
+                page_budget: None,
             },
         );
         let tool = registry.get("web_fetch").expect("web_fetch is a built-in");
@@ -2051,6 +2069,7 @@ mod tests {
                 message_events: None,
                 intent_events: None,
                 object_backend: None,
+                page_budget: None,
             },
         );
         let measured = tool_payload_bytes(&registry.list());
@@ -2065,7 +2084,9 @@ mod tests {
         // 13647 → 14463 是 start_task 的四个格子（terminal/now/gap 与「平台从
         // 这一轮补」那一格）：它们把「一条活要做到什么、现在差什么」变成模型
         // 必须读到的形状，没有这四句模型仍会只交一句话，五格就无从落账。
-        const BUDGET: usize = 14_463;
+        // 14463 → 14675 是 read_design_doc 的 offset/limit 与分页说明：整份设计文档
+        // 塞进一条 tool_result 会撞上下文上限，按行读是唯一的读法。
+        const BUDGET: usize = 14_675;
         assert!(
             measured <= BUDGET,
             "the model now pays {measured} bytes per turn for tool signatures; the budget \
@@ -3642,6 +3663,9 @@ pub mod builtins {
         /// Projected design-document bytes live in the object store under
         /// `wiki/design-docs/<doc_path>`; the read tool fetches one on demand.
         pub object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
+        /// 共享的一页字符预算；与注册表 `page_chars()` 同一格。`None` 表示
+        /// 还没有窗口读数，设计文档不设界（同 `read_file` 的 None 口径）。
+        pub page_budget: Option<Arc<AtomicUsize>>,
     }
 
     /// Register every built-in tool into `registry`.
@@ -3656,7 +3680,10 @@ pub mod builtins {
     /// one caller and it is this one.
     pub fn register_builtins(registry: &dyn cog_core::ToolRegistry, inputs: BuiltinInputs) {
         cog_core::ToolRegistry::register(registry, read_file());
-        cog_core::ToolRegistry::register(registry, read_design_doc(inputs.object_backend.clone()));
+        cog_core::ToolRegistry::register(
+            registry,
+            read_design_doc(inputs.object_backend.clone(), inputs.page_budget.clone()),
+        );
         cog_core::ToolRegistry::register(registry, write_file());
         cog_core::ToolRegistry::register(registry, edit_file());
         cog_core::ToolRegistry::register(registry, run_command());
@@ -6040,12 +6067,16 @@ pub mod builtins {
     /// Read one projected design document on demand from the object store.
     /// The task layer carries only `(doc_path, source_rev, sha256)` references,
     /// and the body is fetched here instead of pasted into the stable prefix.
-    pub fn read_design_doc(objects: Option<Arc<dyn cog_core::ObjectBackend>>) -> Tool {
+    pub fn read_design_doc(
+        objects: Option<Arc<dyn cog_core::ObjectBackend>>,
+        page_budget: Option<Arc<AtomicUsize>>,
+    ) -> Tool {
         Tool {
             name: "read_design_doc".into(),
-            description: "Read the projected bytes of one design document cited by a task. \
-                          Pass the repository-relative doc_path from design_docs; the response \
-                          carries the content, its sha256 and the projected object key."
+            description: "Read one projected design document cited by a task, by line range. \
+                          Pass the repository-relative doc_path from design_docs; large documents \
+                          are paged, and offset/limit select one page (replies carry total_lines, \
+                          has_more and next_offset)."
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -6053,12 +6084,23 @@ pub mod builtins {
                     "doc_path": {
                         "type": "string",
                         "description": "Repository-relative document path such as internal-docs/design.md"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based line to start at; omit to start at the first line"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "How many lines to return; omit to read one page or the rest"
                     }
                 },
                 "required": ["doc_path"]
             }),
             implementation: ToolImplementation::Native(Arc::new(move |args| {
                 let objects = objects.clone();
+                let page_budget = page_budget.clone();
                 Box::pin(async move {
                     let doc_path = args["doc_path"]
                         .as_str()
@@ -6098,12 +6140,23 @@ pub mod builtins {
                     use sha2::{Digest, Sha256};
                     let digest = Sha256::digest(&bytes);
                     let sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-                    Ok(serde_json::json!({
-                        "doc_path": doc_path,
-                        "object_key": key,
-                        "sha256": sha256,
-                        "content": content,
-                    }))
+                    let offset = args.get("offset").and_then(|v| v.as_u64());
+                    let limit = args.get("limit").and_then(|v| v.as_u64());
+                    let page_chars = page_budget
+                        .as_ref()
+                        .map(|budget| budget.load(Ordering::Relaxed))
+                        .unwrap_or(usize::MAX);
+                    let window = read_window(&content, offset, limit, page_chars);
+                    let mut reply = serde_json::Map::new();
+                    reply.insert("doc_path".into(), serde_json::json!(doc_path));
+                    reply.insert("object_key".into(), serde_json::json!(key));
+                    reply.insert("sha256".into(), serde_json::json!(sha256));
+                    if let Some(fields) = window.as_object() {
+                        for (name, value) in fields {
+                            reply.insert(name.clone(), value.clone());
+                        }
+                    }
+                    Ok(serde_json::Value::Object(reply))
                 })
             })),
         }
@@ -7251,7 +7304,7 @@ pub mod builtins {
                 .collect(),
             )));
             let registry = ToolRegistry::new();
-            cog_core::ToolRegistry::register(&registry, read_design_doc(Some(objects)));
+            cog_core::ToolRegistry::register(&registry, read_design_doc(Some(objects), None));
             let reply = registry
                 .execute(
                     "read_design_doc",
@@ -7272,6 +7325,85 @@ pub mod builtins {
                 err.to_string().contains("registered document roots"),
                 "{err}"
             );
+        }
+
+        #[tokio::test]
+        async fn read_design_doc_pages_by_the_shared_page_budget_and_line_range() {
+            let body: String = (1..=6).map(|i| format!("line {i}\n")).collect();
+            let objects = Arc::new(OneDoc(std::sync::Mutex::new(
+                std::iter::once((
+                    "wiki/design-docs/internal-docs/long.md".to_string(),
+                    body.into_bytes(),
+                ))
+                .collect(),
+            )));
+            let budget = Arc::new(AtomicUsize::new(20));
+            let registry = ToolRegistry::new();
+            cog_core::ToolRegistry::register(
+                &registry,
+                read_design_doc(Some(objects), Some(budget)),
+            );
+
+            let first = registry
+                .execute(
+                    "read_design_doc",
+                    serde_json::json!({"doc_path": "internal-docs/long.md"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(first["total_lines"], 6);
+            assert_eq!(first["has_more"], true);
+            assert_eq!(first["start_line"], 1);
+            let mut seen: Vec<String> = first["content"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            assert_eq!(seen, vec!["line 1", "line 2"]);
+            let mut next = first["next_offset"].as_u64().unwrap();
+            while next <= 6 {
+                let page = registry
+                    .execute(
+                        "read_design_doc",
+                        serde_json::json!({"doc_path": "internal-docs/long.md", "offset": next}),
+                    )
+                    .await
+                    .unwrap();
+                let text = page["content"].as_str().unwrap();
+                assert!(
+                    text.chars().count() <= 20,
+                    "a page must stay within the shared budget: {page}"
+                );
+                seen.extend(text.lines().map(str::to_string));
+                if page["has_more"] == true {
+                    next = page["next_offset"].as_u64().unwrap();
+                    assert!(next > 1);
+                } else {
+                    break;
+                }
+            }
+            assert_eq!(
+                seen,
+                (1..=6).map(|i| format!("line {i}")).collect::<Vec<_>>(),
+                "walking next_offset must cover the whole document"
+            );
+
+            let slice = registry
+                .execute(
+                    "read_design_doc",
+                    serde_json::json!({
+                        "doc_path": "internal-docs/long.md",
+                        "offset": 3,
+                        "limit": 2
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(slice["start_line"], 3);
+            assert_eq!(slice["content"], "line 3\nline 4");
+            assert_eq!(slice["has_more"], true);
+            assert_eq!(slice["total_lines"], 6);
         }
     }
 }

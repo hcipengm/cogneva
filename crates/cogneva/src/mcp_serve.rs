@@ -86,6 +86,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             message_events: None,
             intent_events: None,
             object_backend: None,
+            page_budget: None,
         },
     );
 
