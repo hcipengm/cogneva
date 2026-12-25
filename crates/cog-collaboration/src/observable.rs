@@ -388,7 +388,7 @@ type SelfReviewCell = (String, String, String, String);
 pub struct CollaborationObservable {
     agent_message_count: AtomicU64,
     agent_turnaround_ms: Arc<Mutex<HashMap<String, Vec<u64>>>>,
-    /// 名册上每位员工接走的 `platform_agent_task` 件数。
+    /// 名册上每位员工接走的材料工作件数。
     ///
     /// 场景把活交给名册、谁来接由轮转决定，于是「这活谁在干」只有这一处读得到：
     /// 任务行上记的是场景写的 id，接活的人只写在结果的 `metadata` 里。没有这一
@@ -648,7 +648,7 @@ impl CollaborationObservable {
         *map.entry(tier.to_string()).or_insert(0) += 1;
     }
 
-    /// 一位员工接走了一件 `platform_agent_task`。
+    /// 一位员工接走了一件材料工作件。
     ///
     /// 记在接活的那一刻，不记在完成时：走了之后才失败的那一件同样占了这个
     /// 人的一次轮转，按结局记会让「他接了很多都没做完」读成「他没接活」。

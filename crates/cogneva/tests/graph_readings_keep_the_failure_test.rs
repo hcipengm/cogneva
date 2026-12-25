@@ -375,25 +375,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "get_task_checked",
         "读不到被读成「这一行不能跑」，一条活任务的消息被 ack 掉",
     ),
-    // CC25：自进化的行读口。
-    (
-        WORK_ITEM,
-        "pub async fn run_work_item",
-        "graph.row(&id).await?",
-        "读口只答「有没有」，读不到与「图里没有」在这条路上同形",
-    ),
-    (
-        WORK_ITEM,
-        "impl<T: crate::OrchestratorControl + ?Sized> WorkItemGraph for T",
-        "get_task_checked",
-        "读口把读失败折成 `None`，调用者没有地方取那个区别",
-    ),
-    (
-        EVOLUTION,
-        "impl cog_core::contract::work_item::WorkItemGraph for LateWorkGraph",
-        "get_task_checked",
-        "读不到被读成「没有这一行」，一条自进化的任务被当成不存在",
-    ),
     // CC26：发现环的结算。
     (
         PLUGIN,

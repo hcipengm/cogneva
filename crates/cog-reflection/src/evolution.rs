@@ -67,50 +67,14 @@ pub mod fallback {
     pub const TOOL_VARIANT_SYSTEM: &str = "Respond with valid JSON tool definition only.";
 }
 
-/// 首次使用时才解析的任务图。
-///
-/// 插件在 `init` 里造引擎、编排器在 `start` 之后才发布，所以这里存的是句柄；
-/// 真正被问的那一刻还没有图，就是「这个进程没有名册」，按缺席报错。
-struct LateWorkGraph(cog_core::LateService<dyn cog_core::OrchestratorControl>);
-
-#[async_trait::async_trait]
-impl cog_core::contract::work_item::WorkItemGraph for LateWorkGraph {
-    async fn submit(
-        &self,
-        goal: &str,
-        tasks: Vec<cog_core::Task>,
-    ) -> cog_core::SFResult<Vec<String>> {
-        let graph = self.0.get().ok_or_else(|| {
-            cog_core::SFError::Agent(
-                "the task graph is not published in this process, so no employee could take this work"
-                    .into(),
-            )
-        })?;
-        cog_core::contract::work_item::WorkItemGraph::submit(graph.as_ref(), goal, tasks).await
-    }
-
-    async fn row(&self, id: &str) -> cog_core::SFResult<Option<cog_core::Task>> {
-        match self.0.get() {
-            // 读不到要留成错误：把「这一拍没读到」折成 `None`，调用方会把它读成
-            // 「图里没有这一行」——那正是这一族要分开的两个答案（CC25）。
-            Some(graph) => graph.get_task_checked(id).await,
-            None => Err(cog_core::SFError::Agent(
-                "the task graph is not published in this process, so this row cannot be read"
-                    .into(),
-            )),
-        }
-    }
-}
-
 /// Engine that drives controlled self-evolution of the system.
 pub struct EvolutionEngine {
-    /// 名册入口：这一层的判断交给员工，账记在接活的人身上。
+    /// 直接交接面：这一层的判断交给名册上的员工，账记在接活的人身上。
     ///
-    /// 编排器在插件 `start` 之后才安装，所以这里是首次使用时才解析的句柄；
-    /// 缺席是合法状态（这个进程没有任务图），那时三处判断各自报错，而不是
+    /// 编排器/协作插件在 `start` 之后才发布，所以这里是首次使用时才解析的
+    /// 句柄；缺席是合法状态（这个进程没有名册），那时三处判断各自报错，而不是
     /// 在这里叫一次没人记账的模型。
-    work_graph: Option<Arc<dyn cog_core::contract::work_item::WorkItemGraph>>,
-    events: Option<cog_core::LateService<dyn cog_core::EventStore>>,
+    work_handoff: Option<Arc<dyn cog_core::contract::work_item::WorkItemHandoff>>,
     skill_registry: Arc<RwLock<SkillRegistry>>,
     change_dir: std::path::PathBuf,
     prompt_manager: Option<Arc<dyn cog_core::PromptProvider>>,
@@ -189,8 +153,7 @@ impl EvolutionEngine {
         prompt_manager: Option<Arc<dyn cog_core::PromptProvider>>,
     ) -> Self {
         Self {
-            work_graph: None,
-            events: None,
+            work_handoff: None,
             skill_registry,
             change_dir: std::path::PathBuf::from("evolution-changes"),
             prompt_manager,
@@ -211,35 +174,30 @@ impl EvolutionEngine {
 
     /// 把判断交给名册的那个入口接上。
     ///
-    /// 传进来的是一份「首次使用时才解析」的句柄而不是编排器本身：这个引擎在
-    /// 插件 `init` 里构造，而编排器可能在它之后才发布。
+    /// 传进来的是一份「首次使用时才解析」的句柄而不是具体实现：这个引擎在
+    /// 插件 `init` 里构造，而交接服务可能在它之后才发布。
     pub fn with_work_graph(
         mut self,
-        graph: cog_core::LateService<dyn cog_core::OrchestratorControl>,
+        handoff: cog_core::LateService<dyn cog_core::contract::work_item::WorkItemHandoff>,
     ) -> Self {
-        self.work_graph = Some(Arc::new(LateWorkGraph(graph)));
+        self.work_handoff = Some(Arc::new(handoff));
         self
     }
 
-    pub fn with_events(mut self, events: cog_core::LateService<dyn cog_core::EventStore>) -> Self {
-        self.events = Some(events);
-        self
-    }
-
-    /// 直接接上一份任务图。给没有插件上下文的地方用（测试、独立装配）。
-    pub fn with_task_graph(
+    /// 直接接上一份交接实现（测试、独立装配）。
+    pub fn with_work_handoff(
         mut self,
-        graph: Arc<dyn cog_core::contract::work_item::WorkItemGraph>,
+        handoff: Arc<dyn cog_core::contract::work_item::WorkItemHandoff>,
     ) -> Self {
-        self.work_graph = Some(graph);
+        self.work_handoff = Some(handoff);
         self
     }
 
     /// 把一次判断交给名册上的员工，拿回它写的答复正文。
     ///
     /// 三处判断（技能改进、钩子合成、工具变体）形状相同：一段做法、一份材料、
-    /// 一个 JSON 形状的答案。做法进 `contract`，材料进请求，判据写在行上；
-    /// 谁接、怎么干、读没读工具，都是接活的人的事。
+    /// 一个 JSON 形状的答案。做法进 `contract`，材料进请求，判据随回执；谁接、
+    /// 怎么干、读没读工具，都是接活的人的事。
     async fn ask_employee(
         &self,
         item_id: String,
@@ -248,66 +206,27 @@ impl EvolutionEngine {
         acceptance: &str,
         timeout_secs: u64,
     ) -> SFResult<String> {
-        let Some(graph) = self.work_graph.as_ref() else {
+        let Some(handoff) = self.work_handoff.as_ref() else {
             return Err(cog_core::SFError::Agent(format!(
-                "evolution has no task graph in this process, so no employee could take {item_id}"
+                "evolution has no employee handoff in this process, so no employee could take {item_id}"
             )));
         };
         let mut input = serde_json::json!({ "task": request });
         input[cog_core::contract::prompt::PROMPT_CONTRACT_KEY] =
             serde_json::Value::String(contract.to_string());
-        let mut task = cog_core::Task::new(
-            item_id.clone(),
-            cog_core::TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
-            input,
-        );
-        task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
-            verified: true,
-            version: Some("1.0.0".into()),
-            note: Some("Evolution judgment; route to a standing employee".into()),
-            source: Some(cog_core::ActionPlannerSource::UserProvided),
-            confidence: None,
-            timestamp: Some(Utc::now()),
-        });
-        task.declared_duration_seconds = timeout_secs;
-        task.venue = Some("evolution".into());
-        task.add_how_it_ends(acceptance);
-        let goal = format!("Evolution judgment: {item_id}");
-        let task_id = task.id.clone();
-        let mut prepared = None;
-        let events = self.events.as_ref().and_then(|events| events.get());
-        if let Some(events) = events.as_ref() {
-            let event_id = events.next_event_id();
-            let row = cog_core::IntentRow::new("self_evolution", "evolution", "", &goal, None);
-            if events
-                .append(cog_core::intent_received_event(&row, &event_id))
-                .await
-                .is_ok()
-            {
-                if let Some((triage_id, event)) = cog_core::prepare_triage(
-                    Some(events),
-                    Some(&event_id),
-                    &task_id,
-                    "evolution",
-                    "evolution judgment submitted as a task",
-                ) {
-                    task.input["intent_id"] = serde_json::json!(triage_id);
-                    prepared = Some(event);
-                }
-            }
-        }
-        let outcome = cog_core::contract::work_item::run_work_item(
-            graph.as_ref(),
-            &goal,
-            task,
-            Some(std::time::Duration::from_secs(
-                timeout_secs.saturating_sub(10).max(1),
-            )),
-        )
-        .await;
-        cog_core::commit_prepared_triage(events.as_ref(), prepared).await;
-        let answer = outcome?;
-        Ok(cog_core::contract::work_item::answer_text(&answer))
+        let item = cog_core::contract::work_item::WorkItem::new(item_id, input)
+            .with_venue("evolution")
+            .with_acceptance(acceptance);
+        let wait = std::time::Duration::from_secs(timeout_secs.saturating_sub(10).max(1));
+        let receipt = tokio::time::timeout(wait, handoff.answer(item))
+            .await
+            .map_err(|_| {
+                cog_core::SFError::Agent(format!(
+                    "evolution judgment did not answer within {}s",
+                    wait.as_secs()
+                ))
+            })??;
+        Ok(cog_core::contract::work_item::answer_text(&receipt.answer))
     }
 
     /// 设置生成侧的行数上限，取落地侧读的同一个配置键所载的值。

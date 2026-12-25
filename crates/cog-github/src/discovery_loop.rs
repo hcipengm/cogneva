@@ -7,15 +7,14 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::GitHubIntegrationConfig;
-use cog_core::contract::work_item::PLATFORM_AGENT_TASK;
+use cog_core::contract::work_item::{WorkItem, WorkItemHandoff};
 use cog_core::{
-    ActionPlannerMeta, ActionPlannerSource, OrchestratorControl, SFError, Task, TaskStatus,
-    TaskType,
+    ActionPlannerMeta, ActionPlannerSource, OrchestratorControl, Task, TaskStatus, TaskType,
 };
 
 use crate::conversation::{ConversationState, IssueConversation};
@@ -34,22 +33,12 @@ pub const DISCOVERY_ROLE: &str = "issue_discovery";
 /// 发现循环这个机器员工的 agent_id：外部发现的到达与接手都记在它名下。
 pub const DISCOVERY_AGENT: &str = "github-discovery";
 
-/// What a single assess task declares it will take. Nothing ends the row at
-/// this number; it must still exceed the wait budget below, so the poller's
-/// "I stopped waiting" is the statement a round hears, not the row's.
-// cap: fixed — 必须长于下面的等待预算，这样轮询放弃先于任何对行的看法
-// keep: 删掉后轮询放弃晚于对行的看法，一行被判超时时任务还在等；由「必须长于等待预算」兜住
-const ASSESS_TASK_DECLARED_SECS: u64 = 120;
-/// How long the discovery loop blocks waiting for an assess verdict before it
+/// How long the discovery loop waits for a direct assess answer before it
 /// gives up and falls back to the local heuristic this round.
 // cap: fixed — 等这么久拿不到判词就落回本地启发式，这一轮不再等下去
 // keep: 删掉后拿不到判词就一直等，这一轮不落回本地启发式；由「拿不到就落回本地启发式」兜住
 // wall: 等=一次评估给出判词 / 等不到=这一轮落回本地启发式，不再等下去；判词没来不等于判词是「否」 / 续跑=能，下一轮重新等
 const ASSESS_WAIT_TIMEOUT_SECS: u64 = 100;
-/// Poll interval while waiting for the assess task to complete.
-// cap: fixed — 等待期间多久问一次
-// keep: 删掉后等待期间问得太密或太疏，判词到达与发现之间没有格；由「等待期间多久问一次」兜住
-const ASSESS_POLL_INTERVAL_MS: u64 = 500;
 /// Judgement-logic epoch mixed into the assess task id hash. Bump it when the
 /// judge prompt/logic changes, or after a bulk queue reset, to force one
 /// fresh judgement round; identical content under the same epoch reuses the
@@ -336,6 +325,8 @@ pub struct GitHubDiscoveryLoop {
     triage: IssueTriage,
     config: GitHubIntegrationConfig,
     orchestrator: Option<Arc<dyn OrchestratorControl>>,
+    /// 材料/判词活直接交给名册员工的交接面；评估可行动性不再建任务行。
+    work_handoff: Option<Arc<dyn WorkItemHandoff>>,
     reflection: Option<Arc<dyn cog_core::ReflectionEngine>>,
     /// 事件写口：每一次外部发现先落一条到达事实，派活后落一条接手事实。
     events: Option<Arc<dyn cog_core::EventStore>>,
@@ -746,6 +737,7 @@ impl GitHubDiscoveryLoop {
             triage,
             config,
             orchestrator,
+            work_handoff: None,
             reflection,
             events: None,
             discovery: IssueDiscovery::new(),
@@ -770,6 +762,12 @@ impl GitHubDiscoveryLoop {
             pool_success_epoch: 0,
             criteria_settled: false,
         }
+    }
+
+    /// 接上直接员工交接面：可行动性判断是一次材料调用，不是任务行。
+    pub fn with_work_handoff(mut self, handoff: Arc<dyn WorkItemHandoff>) -> Self {
+        self.work_handoff = Some(handoff);
+        self
     }
 
     /// 接上事件写口：外部发现的到达与接手都记在流上。
@@ -2287,12 +2285,12 @@ impl GitHubDiscoveryLoop {
         Ok(Some((conversation, comment_arrivals)))
     }
 
-    /// Decide actionability for one external intent. With an orchestrator wired,
-    /// a lightweight multimodal work item (`platform_agent_task`) reads the body,
-    /// the whole comment thread, and any fetched media blocks and returns a
-    /// semantic verdict (fix / clarify / skip / escalate). Without an
-    /// orchestrator, or after a transient assess failure, this degrades to the
-    /// local model-free rules heuristic so the loop stays autonomous.
+    /// Decide actionability for one external intent. With a work-item handoff
+    /// wired, a direct employee call reads the body, the whole comment thread,
+    /// and any fetched media blocks and returns a semantic verdict (fix /
+    /// clarify / skip / escalate). Without a handoff, or after a transient
+    /// assess failure, this degrades to the local model-free rules heuristic so
+    /// the loop stays autonomous.
     ///
     /// A **terminal** assess failure (quota, credentials, protocol) is not a
     /// transient one and must not degrade: the keyword heuristic cannot read a
@@ -2320,9 +2318,9 @@ impl GitHubDiscoveryLoop {
         let reply_thread = conversation.triage_context();
         let media = self.fetch_media_blocks(conversation).await;
 
-        if let Some(orchestrator) = &self.orchestrator {
+        if let Some(handoff) = &self.work_handoff {
             match self
-                .run_assess_task(orchestrator, intent, &reply_thread, &media)
+                .run_assess_task(handoff, intent, &reply_thread, &media)
                 .await
             {
                 Ok(decision) => {
@@ -2354,7 +2352,7 @@ impl GitHubDiscoveryLoop {
                 }
             }
         } else {
-            tracing::info!(%key, "no orchestrator; judging actionability with local rules heuristic");
+            tracing::info!(%key, "no employee handoff; judging actionability with local rules heuristic");
         }
 
         // No-LLM fallback: rules plus a readable-text heuristic. The label
@@ -2396,26 +2394,21 @@ impl GitHubDiscoveryLoop {
         blocks
     }
 
-    /// Submit the multimodal assess work item and block (poll the DAG) until its
-    /// JSON verdict rides back on `task.result`, then map it to a
-    /// [`TriageDecision`]. The task is injected `verified` so it bypasses
-    /// ActionPlanner decomposition and goes straight to a standing employee.
+    /// Hand the multimodal assess material to a standing employee directly and
+    /// map the reply to a [`TriageDecision`]. No task row is created: the item
+    /// carries the contract, material and acceptance, and the receipt carries
+    /// who answered and how long it took. The verdict is persisted under its
+    /// deterministic id so identical content survives restarts without paying
+    /// again.
     async fn run_assess_task(
         &self,
-        orchestrator: &Arc<dyn OrchestratorControl>,
+        handoff: &Arc<dyn WorkItemHandoff>,
         intent: &IntentContext<'_>,
         reply_thread: &str,
         media: &[serde_json::Value],
     ) -> Result<TriageDecision> {
         let kind = intent.kind;
         let number = intent.number;
-        // Deterministic id: platform + kind + number + content hash. Identical
-        // intent content maps to the same task id, so the orchestrator's
-        // idempotent insert dedupes repeat judgements and the poll below reads
-        // the existing verdict — no duplicate LLM spend. Content changes (new
-        // body/comment) produce a new hash and a fresh judgement. Issue/PR
-        // numbers collide across platforms, so the platform kind is part of
-        // the key.
         use sha2::Digest;
         let mut hasher = sha2::Sha256::new();
         hasher.update(ASSESS_JUDGE_EPOCH.as_bytes());
@@ -2434,17 +2427,9 @@ impl GitHubDiscoveryLoop {
             number,
             &digest[..16]
         );
-        // Restart-proof reuse: identical content was already judged, the
-        // verdict survived in the persistent store — zero LLM spend.
         if let Some(decision) = self.verdict_lookup(&task_id).await {
             return Ok(decision);
         }
-        let goal = format!(
-            "Assess actionability of {} #{}: {}",
-            kind.as_str(),
-            number,
-            intent.title
-        );
         let input = serde_json::json!({
             "contract": INTENT_ASSESS_CONTRACT,
             "task": {
@@ -2458,101 +2443,26 @@ impl GitHubDiscoveryLoop {
             },
             "media": media,
         });
-        let mut task = Task::new(
-            task_id.clone(),
-            TaskType::Custom(PLATFORM_AGENT_TASK.into()),
-            input,
+        let item = WorkItem::new(task_id.clone(), input)
+            .with_venue("github")
+            .with_acceptance(assess_acceptance(&task_id));
+        let wait = Duration::from_secs(ASSESS_WAIT_TIMEOUT_SECS);
+        let receipt = tokio::time::timeout(wait, handoff.answer(item))
+            .await
+            .map_err(|_| {
+                CogGitHubError::Provider(format!(
+                    "assess item {task_id} timed out after {ASSESS_WAIT_TIMEOUT_SECS}s"
+                ))
+            })??;
+        let decision = Self::verdict_to_decision(&receipt.answer);
+        self.verdict_store(task_id.clone(), decision.clone()).await;
+        tracing::info!(
+            %task_id,
+            worker = %receipt.worker,
+            elapsed_ms = receipt.elapsed_ms,
+            "assess work item answered"
         );
-        task.action_planner_meta = Some(ActionPlannerMeta {
-            verified: true,
-            version: Some("1.0.0".into()),
-            note: Some("Multimodal actionability verdict; route to a standing employee".into()),
-            source: Some(ActionPlannerSource::UserProvided),
-            confidence: None,
-            timestamp: Some(chrono::Utc::now()),
-        });
-        task.declared_duration_seconds = ASSESS_TASK_DECLARED_SECS;
-        task.venue = Some("github".into());
-        task.add_how_it_ends(assess_acceptance(&task_id));
-
-        let arrival_key = self.arrival_identity(&format!("assess:{task_id}"));
-        let arrival = self.record_arrival(&goal, &arrival_key).await;
-        let ids = cog_core::submit_triaged_task(
-            self.events.as_ref(),
-            orchestrator.as_ref(),
-            arrival.as_deref(),
-            &goal,
-            task,
-            DISCOVERY_AGENT,
-            "external intent actionability assess triaged as a task",
-        )
-        .await?;
-        let id = ids.into_iter().next().unwrap_or(task_id);
-
-        let deadline = Instant::now() + Duration::from_secs(ASSESS_WAIT_TIMEOUT_SECS);
-        loop {
-            // A failed read is not "the row is not there yet": waiting it out
-            // ends as a timeout, and a timeout says the judgement never came
-            // back -- when the truth is that nobody could read whether it had.
-            // Answering now keeps the reason; the caller treats it as the
-            // transient failure it is and re-judges next round.
-            let polled = match orchestrator.get_task_checked(&id).await {
-                Ok(task) => task,
-                Err(e) => {
-                    return Err(crate::error::CogGitHubError::Provider(format!(
-                        "assess task {id} could not be read: {e}"
-                    )));
-                }
-            };
-            if let Some(t) = polled {
-                match t.status {
-                    TaskStatus::Completed => {
-                        let verdict = t.result.unwrap_or_default();
-                        let decision = Self::verdict_to_decision(&verdict);
-                        self.verdict_store(id.clone(), decision.clone()).await;
-                        return Ok(decision);
-                    }
-                    TaskStatus::Failed => {
-                        let reason = t.error.unwrap_or_default();
-                        // 失败带类型时把类型原样带出来，别压成 Provider 的散文：
-                        // 上层只允许按类型判"这次失败重发是否可能成功"，读文本等于
-                        // 把判定权交给上游当天的措辞。没有类型可依才退回文本。
-                        return Err(match t.error_cause {
-                            Some(cause) => {
-                                CogGitHubError::Upstream(SFError::upstream_refused(cause, reason))
-                            }
-                            None => CogGitHubError::Provider(format!(
-                                "assess task {id} failed: {reason}"
-                            )),
-                        });
-                    }
-                    TaskStatus::Cancelled => {
-                        // Cancellation is a veto: with deterministic ids the
-                        // same content would otherwise hit the cancelled task
-                        // forever and fall back to the heuristic every round.
-                        // Skip until the intent content changes (new hash).
-                        // Persisted like any verdict so the veto survives
-                        // restarts.
-                        tracing::info!(
-                            %id,
-                            "assess task was cancelled; treating as skip until content changes"
-                        );
-                        let decision = TriageDecision::Skip {
-                            reason: "assess task cancelled".into(),
-                        };
-                        self.verdict_store(id.clone(), decision.clone()).await;
-                        return Ok(decision);
-                    }
-                    _ => {}
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err(crate::error::CogGitHubError::Provider(format!(
-                    "assess task {id} timed out after {ASSESS_WAIT_TIMEOUT_SECS}s"
-                )));
-            }
-            tokio::time::sleep(Duration::from_millis(ASSESS_POLL_INTERVAL_MS)).await;
-        }
+        Ok(decision)
     }
 
     /// Map the assessor's JSON verdict (`{decision, question, priority, reason}`)
@@ -3904,7 +3814,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         let id = loop_.intent_task_id(IntentKind::Issue, 77);
         orchestrator.with_unreadable_id(&id);
 
@@ -3953,6 +3864,7 @@ pub(crate) mod tests {
                 Some(orchestrator.clone()),
                 None,
             )
+            .with_work_handoff(orchestrator.clone())
         };
         let mut loop_ = build();
 
@@ -4094,7 +4006,8 @@ pub(crate) mod tests {
             config(),
             Some(typed.clone()),
             None,
-        );
+        )
+        .with_work_handoff(typed.clone());
         let title = "the issue list is slow".to_string();
         let body = "curl /health takes 500ms".to_string();
         let labels: Vec<String> = vec![];
@@ -4106,9 +4019,9 @@ pub(crate) mod tests {
             labels: &labels,
             author: "alice",
         };
-        let control: Arc<dyn OrchestratorControl> = typed;
+        let handoff: Arc<dyn WorkItemHandoff> = typed;
         let err = loop_
-            .run_assess_task(&control, &intent, "thread", &[])
+            .run_assess_task(&handoff, &intent, "thread", &[])
             .await
             .expect_err("a failed assess task yields no verdict");
         assert!(is_terminal_failure(&err), "{err}");
@@ -4128,63 +4041,15 @@ pub(crate) mod tests {
             config(),
             Some(prose.clone()),
             None,
-        );
-        let control: Arc<dyn OrchestratorControl> = prose;
+        )
+        .with_work_handoff(prose.clone());
+        let handoff: Arc<dyn WorkItemHandoff> = prose;
         let err = loop_
-            .run_assess_task(&control, &intent, "thread", &[])
+            .run_assess_task(&handoff, &intent, "thread", &[])
             .await
             .expect_err("a failed assess task yields no verdict");
         assert!(!is_terminal_failure(&err), "{err}");
-        assert!(matches!(err, CogGitHubError::Provider(_)), "{err}");
-    }
-
-    /// 那一行读不到时当场作答，不等到超时：等下去最后的判词是「判定没回来」，
-    /// 而真相是没人读得到它回来没有——两句话的错处不同，查到的东西也不同。
-    #[tokio::test]
-    async fn an_assess_task_that_cannot_be_read_answers_now_instead_of_timing_out() {
-        let provider: Arc<dyn CodePlatformProvider> = Arc::new(MockProvider {
-            issues: vec![],
-            comments: Mutex::new(vec![]),
-            ci_logs: vec![],
-            ci_runs: Mutex::new(vec![]),
-            ci_green_runs: Mutex::new(Vec::new()),
-            prs: vec![],
-            pr_details: HashMap::new(),
-        });
-        let orchestrator = Arc::new(MockOrchestrator::new().with_unreadable_graph());
-        let loop_ = GitHubDiscoveryLoop::new(
-            provider,
-            IssueTriage::rules_only(),
-            config(),
-            Some(orchestrator.clone()),
-            None,
-        );
-        let title = "the issue list is slow".to_string();
-        let body = "curl /health takes 500ms".to_string();
-        let labels: Vec<String> = vec![];
-        let intent = IntentContext {
-            kind: IntentKind::Issue,
-            number: 43,
-            title: &title,
-            body: &body,
-            labels: &labels,
-            author: "alice",
-        };
-        let control: Arc<dyn OrchestratorControl> = orchestrator;
-        let started = Instant::now();
-        let err = loop_
-            .run_assess_task(&control, &intent, "thread", &[])
-            .await
-            .expect_err("读不到那一行时没有判词");
-        assert!(
-            started.elapsed() < Duration::from_secs(ASSESS_WAIT_TIMEOUT_SECS),
-            "这一问读不到就该当场退，别把一整个等待窗口睡完"
-        );
-        let text = err.to_string();
-        assert!(
-            text.contains("could not be read"),
-            "判词要说的是「读不到」，不是「超时」：{text}"
-        );
+        assert!(matches!(err, CogGitHubError::Upstream(_)), "{err}");
     }
 
     #[test]
@@ -4355,6 +4220,7 @@ pub(crate) mod tests {
         /// the task as Failed so the fallback path can be exercised without
         /// waiting out the real poll timeout.
         assess_verdict: Mutex<Option<serde_json::Value>>,
+        assess_items: Mutex<Vec<WorkItem>>,
         /// 失败的任务记录上带的类型，模拟执行器把 `SFError` 的类型随记录落库。
         assess_failure_cause: Mutex<Option<UpstreamFailure>>,
         /// Result returned for a `pr_cross_validate` task. `None` reports the
@@ -4388,6 +4254,7 @@ pub(crate) mod tests {
                     "priority": 2,
                     "reason": "mock assessor: actionable",
                 }))),
+                assess_items: Mutex::new(Vec::new()),
                 cv_verdict: Mutex::new(Some(serde_json::json!({
                     "verdict": "pass",
                     "summary": "mock sandbox: diff applies, workspace tests pass",
@@ -4430,6 +4297,10 @@ pub(crate) mod tests {
         fn with_verdict(self, verdict: serde_json::Value) -> Self {
             *self.assess_verdict.lock().unwrap() = Some(verdict);
             self
+        }
+
+        pub(crate) fn assess_items(&self) -> Vec<WorkItem> {
+            self.assess_items.lock().unwrap().clone()
         }
 
         fn with_failed_assess(self) -> Self {
@@ -4643,27 +4514,7 @@ pub(crate) mod tests {
                 task.status = status;
                 return Some(task);
             }
-            if !id.contains("intent-assess") {
-                return None;
-            }
-            let verdict = self.assess_verdict.lock().unwrap().clone();
-            let mut task = Task::new(
-                id,
-                TaskType::Custom(PLATFORM_AGENT_TASK.into()),
-                serde_json::json!({}),
-            );
-            match verdict {
-                Some(result) => {
-                    task.status = TaskStatus::Completed;
-                    task.result = Some(result);
-                }
-                None => {
-                    task.status = TaskStatus::Failed;
-                    task.error = Some("mock assess failure".into());
-                    task.error_cause = *self.assess_failure_cause.lock().unwrap();
-                }
-            }
-            Some(task)
+            None
         }
         async fn schedule_task(&self, _t: &str) -> cog_core::SFResult<()> {
             unimplemented!()
@@ -4688,6 +4539,30 @@ pub(crate) mod tests {
         }
         async fn replay_dlq(&self, _t: &str) -> cog_core::SFResult<bool> {
             unimplemented!()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl WorkItemHandoff for MockOrchestrator {
+        async fn answer(
+            &self,
+            item: WorkItem,
+        ) -> cog_core::SFResult<cog_core::contract::work_item::WorkItemReceipt> {
+            self.assess_items.lock().unwrap().push(item.clone());
+            if let Some(cause) = *self.assess_failure_cause.lock().unwrap() {
+                return Err(SFError::upstream_refused(cause, "mock assess failure"));
+            }
+            let verdict = self.assess_verdict.lock().unwrap().clone();
+            let Some(answer) = verdict else {
+                return Err(SFError::Agent("mock assess failure".into()));
+            };
+            Ok(cog_core::contract::work_item::WorkItemReceipt {
+                id: item.id,
+                worker: "EMPLOYEE-MOCK".into(),
+                answer,
+                elapsed_ms: 0,
+                events: Vec::new(),
+            })
         }
     }
 
@@ -4940,19 +4815,25 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         let scanned = loop_.run_once().await.unwrap();
         assert_eq!(scanned, 1);
-        // With an orchestrator the loop first submits the multimodal assess
-        // task; a `fix` verdict then submits the real platform_issue_fix task.
-        let types = orchestrator.task_types.lock().unwrap();
-        assert!(
-            types.iter().any(|t| t == PLATFORM_AGENT_TASK),
-            "assess task should be submitted before acting; got {types:?}"
+        // The multimodal assess material is handed directly to an employee;
+        // its `fix` verdict then submits the real platform_issue_fix task.
+        assert_eq!(
+            orchestrator.assess_items().len(),
+            1,
+            "the assess material should be handed over before acting"
         );
+        let types = orchestrator.task_types.lock().unwrap();
         assert!(
             types.iter().any(|t| t == "platform_issue_fix"),
             "a fix verdict should submit the platform_issue_fix task; got {types:?}"
+        );
+        assert!(
+            !types.iter().any(|t| t == "platform_agent_task"),
+            "the assess material is not a task row; got {types:?}"
         );
 
         std::env::remove_var("COGNEVA_DATA_DIR");
@@ -4987,7 +4868,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         loop_.run_once().await.unwrap();
 
         let comments = provider.comments.lock().unwrap();
@@ -5000,8 +4882,8 @@ pub(crate) mod tests {
         );
         drop(comments);
 
+        assert_eq!(orchestrator.assess_items().len(), 1);
         let types = orchestrator.task_types.lock().unwrap();
-        assert!(types.iter().any(|t| t == PLATFORM_AGENT_TASK));
         assert!(
             !types.iter().any(|t| t == "platform_issue_fix"),
             "a clarify verdict must not submit a fix task; got {types:?}"
@@ -5041,7 +4923,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         // Watermark set ahead of the issue's updated_at: scan cannot see #77.
         loop_.discovery = IssueDiscovery::with_watermark(Utc::now() + chrono::Duration::seconds(1));
         // Expired terminal-failure backoff entry left by an earlier failed round.
@@ -5057,12 +4940,10 @@ pub(crate) mod tests {
         let scanned = loop_.run_once().await.unwrap();
         assert_eq!(scanned, 0, "watermark-filtered scan sees nothing");
 
-        let types = orchestrator.task_types.lock().unwrap();
         assert!(
-            types.iter().any(|t| t == PLATFORM_AGENT_TASK),
-            "due backoff issue should be re-fetched and judged again; got {types:?}"
+            !orchestrator.assess_items().is_empty(),
+            "due backoff issue should be re-fetched and judged again"
         );
-        drop(types);
         assert!(
             !loop_.terminal_backoff.contains_key("issue:77"),
             "successful retry should clear the backoff entry"
@@ -5112,13 +4993,12 @@ pub(crate) mod tests {
                 Some(orchestrator.clone()),
                 None,
             )
-            .with_pool_status_source(Arc::new(FixedPool(Some(
-                cog_core::LlmPoolStatus {
-                    unavailable: true,
-                    last_success_unix: epoch,
-                    ..Default::default()
-                },
-            ))));
+            .with_work_handoff(orchestrator.clone())
+            .with_pool_status_source(Arc::new(FixedPool(Some(cog_core::LlmPoolStatus {
+                unavailable: true,
+                last_success_unix: epoch,
+                ..Default::default()
+            }))));
             // 扫描水位已越过这条 issue：只有"提前重试"那条补取路径能把它捞回来。
             loop_.discovery =
                 IssueDiscovery::with_watermark(Utc::now() + chrono::Duration::seconds(1));
@@ -5132,25 +5012,19 @@ pub(crate) mod tests {
                 },
             );
             loop_.run_once().await.unwrap();
-            let submitted = orchestrator.task_types.lock().unwrap().clone();
+            let submitted = orchestrator.assess_items().len();
             let still_held = loop_.terminal_backoff.contains_key("issue:77");
             (submitted, still_held)
         };
 
         // 纪元比开窗时刻旧：没有新证据，窗照压。
         let (submitted, held) = mk(opened as i64 - 60).await;
-        assert!(
-            !submitted.iter().any(|t| t == PLATFORM_AGENT_TASK),
-            "没有更晚的成功实证时不该提前重试；got {submitted:?}"
-        );
+        assert_eq!(submitted, 0, "没有更晚的成功实证时不该提前重试");
         assert!(held, "窗未到期又没有被推翻，条目该留着");
 
         // 纪元比开窗时刻新：上游在窗开之后真的应答过，现在重试。
         let (submitted, held) = mk(opened as i64 + 60).await;
-        assert!(
-            submitted.iter().any(|t| t == PLATFORM_AGENT_TASK),
-            "池已实证应答就该立刻重判；got {submitted:?}"
-        );
+        assert!(submitted > 0, "池已实证应答就该立刻重判");
         assert!(!held, "重试成功后该清掉条目");
 
         std::env::remove_var("COGNEVA_DATA_DIR");
@@ -5183,11 +5057,16 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         loop_.run_once().await.unwrap();
 
+        assert_eq!(
+            orchestrator.assess_items().len(),
+            1,
+            "the assess material must have been attempted"
+        );
         let types = orchestrator.task_types.lock().unwrap();
-        assert!(types.iter().any(|t| t == PLATFORM_AGENT_TASK));
         assert!(
             types.iter().any(|t| t == "platform_issue_fix"),
             "heuristic fallback should still submit a fix for a clear issue; got {types:?}"
@@ -5233,14 +5112,16 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         loop_.run_once().await.unwrap();
 
-        let types = orchestrator.task_types.lock().unwrap();
-        assert!(
-            types.iter().any(|t| t == PLATFORM_AGENT_TASK),
-            "the assess task must have been attempted: {types:?}"
+        assert_eq!(
+            orchestrator.assess_items().len(),
+            1,
+            "the assess material must have been attempted"
         );
+        let types = orchestrator.task_types.lock().unwrap();
         assert!(
             !types.iter().any(|t| t == "platform_issue_fix"),
             "a terminal failure must not be answered with a heuristic fix: {types:?}"
@@ -5420,6 +5301,7 @@ pub(crate) mod tests {
             Some(orchestrator.clone()),
             None,
         )
+        .with_work_handoff(orchestrator.clone())
         .with_events(sink);
         loop_.run_once().await.unwrap();
         assert!(orchestrator.goals.lock().unwrap().is_empty());
@@ -5474,7 +5356,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         assert!(loop_.process_ci_failure(ci_event(1001)).await.unwrap());
         let goals = orchestrator.goals.lock().unwrap();
@@ -5509,7 +5392,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         assert!(!loop_.process_ci_failure(ci_event(1002)).await.unwrap());
         assert!(
@@ -5578,7 +5462,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         assert!(loop_.process_ci_failure(ci_event(1001)).await.unwrap());
         let goals = orchestrator.goals.lock().unwrap();
@@ -5612,7 +5497,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         assert!(loop_.process_ci_failure(ci_event(1001)).await.unwrap());
         let goals = orchestrator.goals.lock().unwrap();
@@ -5638,7 +5524,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         assert!(!loop_.process_ci_failure(ci_event(1001)).await.unwrap());
         assert!(orchestrator.goals.lock().unwrap().is_empty());
@@ -5664,7 +5551,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         assert!(!loop_.process_ci_failure(ci_event(1001)).await.unwrap());
         assert!(orchestrator.goals.lock().unwrap().is_empty());
@@ -5714,7 +5602,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         // 走整轮而不是直接调那趟：只测那趟的话，把调用点摘掉测试照样绿——
         // 而这件事的全部意义在于它每轮都发生。
@@ -5778,7 +5667,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         loop_.run_once().await.unwrap();
 
@@ -5830,7 +5720,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         loop_.run_once().await.unwrap();
 
@@ -5886,7 +5777,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         loop_.run_once().await.unwrap();
 
@@ -5938,7 +5830,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         loop_.run_once().await.unwrap();
 
@@ -5999,7 +5892,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         assert!(loop_.process_ci_failure(ci_event(1001)).await.unwrap());
 
@@ -6093,7 +5987,8 @@ pub(crate) mod tests {
             config(),
             Some(orch.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orch.clone());
 
         let as_control: Arc<dyn OrchestratorControl> = orch.clone();
         let settled = loop_.settle_filed_criteria(&as_control).await;
@@ -6167,7 +6062,8 @@ pub(crate) mod tests {
             config(),
             Some(orch.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orch.clone());
         let as_control: Arc<dyn OrchestratorControl> = orch.clone();
         // 整份行表读得出（那条候选还在名单里），只有逐行那一问答不上来。
         orch.with_unreadable_id("github-issue-7");
@@ -6216,7 +6112,8 @@ pub(crate) mod tests {
             config(),
             Some(orch.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orch.clone());
         let as_control: Arc<dyn OrchestratorControl> = orch.clone();
 
         let settled = loop_.settle_filed_criteria(&as_control).await;
@@ -6268,7 +6165,8 @@ pub(crate) mod tests {
             config(),
             Some(orch.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orch.clone());
         let as_control: Arc<dyn OrchestratorControl> = orch.clone();
 
         let settled = loop_.settle_superseded_ci_fixes(&as_control).await;
@@ -6302,7 +6200,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         loop_.run_once().await.unwrap();
         std::env::remove_var("COGNEVA_DATA_DIR");
 
@@ -6313,14 +6212,18 @@ pub(crate) mod tests {
                 "{kind} 交出去时没有判据，这一行永远关不掉"
             );
         }
-        let assess = filed
-            .iter()
-            .find(|(kind, _)| kind == PLATFORM_AGENT_TASK)
-            .expect("判定行要先交");
+        let assess = orchestrator
+            .assess_items()
+            .into_iter()
+            .next()
+            .expect("判定材料要先交");
         assert!(
-            assess.1[0].contains("判决"),
-            "判定行的完成是判决落库，不是判定任务自己跑完：{}",
-            assess.1[0]
+            assess
+                .acceptance
+                .iter()
+                .any(|criterion| criterion.contains("判决")),
+            "判定材料的判据要说清判决落库：{:?}",
+            assess.acceptance
         );
         let fix = filed
             .iter()
@@ -6352,7 +6255,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         assert!(loop_.process_ci_failure(ci_event(2002)).await.unwrap());
         assert!(!loop_.process_ci_failure(ci_event(2002)).await.unwrap());
@@ -6404,7 +6308,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         loop_.run_once().await.unwrap();
         let goals = orchestrator.goals.lock().unwrap().clone();
@@ -6438,7 +6343,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         loop_.run_once().await.unwrap();
         let goals = orchestrator.goals.lock().unwrap().clone();
@@ -6475,7 +6381,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         // First round files for run 5001, the only failure there is.
         loop_.run_once().await.unwrap();
@@ -6601,7 +6508,8 @@ pub(crate) mod tests {
             cfg,
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         // Round 1: the external bot PR is submitted for validation; no comment
         // until the sandbox task finishes. Clone under the lock so no guard is
@@ -6675,7 +6583,8 @@ pub(crate) mod tests {
             cfg,
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
 
         // 第一轮把它交出去，在途表里有它了。
         loop_.run_once().await.unwrap();
@@ -6745,7 +6654,8 @@ pub(crate) mod tests {
             cfg,
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         loop_.run_once().await.unwrap();
         let types = orchestrator.task_types.lock().unwrap();
         assert!(
@@ -6795,7 +6705,8 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_work_handoff(orchestrator.clone());
         no_workdir.run_once().await.unwrap();
         assert!(
             !orchestrator

@@ -44,7 +44,9 @@ impl cog_core::SystemPlugin for WikiPlugin {
             // 名下。编排器在这一刻还没解析，所以它是首次使用时才解析的句柄。
             let distiller = crate::WorkItemDistiller::new(
                 backend.clone(),
-                std::sync::Arc::new(crate::OrchestratorHandoff::new(ctx.clone())),
+                std::sync::Arc::new(cog_core::LateService::<
+                    dyn cog_core::contract::work_item::WorkItemHandoff,
+                >::new(ctx.clone())),
             );
             ctx.publish_service::<dyn cog_core::WikiDistiller>(std::sync::Arc::new(distiller));
             info!("WikiPlugin wiki distiller published");

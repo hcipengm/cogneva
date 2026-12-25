@@ -4787,9 +4787,7 @@ mod tests {
             cog_core::Task {
                 submitted_by: None,
                 id: "work-1".into(),
-                task_type: cog_core::TaskType::Custom(
-                    cog_core::contract::work_item::PLATFORM_AGENT_TASK.into(),
-                ),
+                task_type: cog_core::TaskType::Custom("work".into()),
                 status: cog_core::TaskStatus::Pending,
                 input: serde_json::json!({
                     "task": "把那一处改掉",

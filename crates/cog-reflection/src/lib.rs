@@ -583,7 +583,9 @@ impl ReflectionEngine {
     #[allow(clippy::too_many_arguments)]
     pub fn new_self_evolution(
         skill_registry: Arc<tokio::sync::RwLock<cog_core::SkillRegistry>>,
-        work_graph: Option<cog_core::LateService<dyn cog_core::OrchestratorControl>>,
+        work_graph: Option<
+            cog_core::LateService<dyn cog_core::contract::work_item::WorkItemHandoff>,
+        >,
         review_interval: std::time::Duration,
         memory_backend: Arc<dyn cog_core::MemoryBackend>,
         prompt_manager: Option<Arc<dyn cog_core::PromptProvider>>,
@@ -1650,9 +1652,9 @@ mod tests {
         assert_eq!(similar[0].id, l1.id);
     }
 
-    /// 一张按台词答复的任务图：引擎投什么活都回同一段正文。
+    /// 一张按台词答复的交接面：引擎交什么活都回同一段正文。
     ///
-    /// L1 的三处判断现在是「交给名册」，所以量它们的地方要量的是**投了多少件活**
+    /// L1 的三处判断现在是「直接交给名册」，所以量它们的地方要量的是**交了多少件**
     /// 和**交回来的答复怎么被读**，不再是「模型被叫了几次」。
     struct ScriptedGraph {
         submitted: Arc<tokio::sync::Mutex<u32>>,
@@ -1669,31 +1671,25 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl cog_core::contract::work_item::WorkItemGraph for ScriptedGraph {
-        async fn submit(
+    impl cog_core::contract::work_item::WorkItemHandoff for ScriptedGraph {
+        async fn answer(
             &self,
-            _goal: &str,
-            tasks: Vec<cog_core::Task>,
-        ) -> cog_core::SFResult<Vec<String>> {
+            item: cog_core::contract::work_item::WorkItem,
+        ) -> cog_core::SFResult<cog_core::contract::work_item::WorkItemReceipt> {
             *self.submitted.lock().await += 1;
-            Ok(tasks.into_iter().map(|task| task.id).collect())
-        }
-
-        async fn row(&self, _id: &str) -> cog_core::SFResult<Option<cog_core::Task>> {
-            let mut row = cog_core::Task::new(
-                "scripted",
-                cog_core::TaskType::Custom("scripted".into()),
-                serde_json::json!({}),
-            );
-            row.status = cog_core::TaskStatus::Completed;
-            row.result = Some(serde_json::json!({ "result": self.answer }));
-            Ok(Some(row))
+            Ok(cog_core::contract::work_item::WorkItemReceipt {
+                id: item.id,
+                worker: "agent-scripted".into(),
+                answer: serde_json::json!({ "result": self.answer }),
+                elapsed_ms: 0,
+                events: Vec::new(),
+            })
         }
     }
 
     fn graph_answering(
         answer: impl Into<String>,
-    ) -> Arc<dyn cog_core::contract::work_item::WorkItemGraph> {
+    ) -> Arc<dyn cog_core::contract::work_item::WorkItemHandoff> {
         Arc::new(ScriptedGraph::answering(answer))
     }
 
@@ -1710,7 +1706,7 @@ mod tests {
                 Arc::new(tokio::sync::RwLock::new(SkillRegistry::new())),
                 None,
             )
-            .with_task_graph(graph),
+            .with_work_handoff(graph),
         ));
         // Lower threshold so the test doesn't need many iterations.
         engine.tool_error_threshold = 2;
@@ -1765,7 +1761,7 @@ mod tests {
         ));
         let calls = graph.submitted.clone();
         engine.evolution = Some(Arc::new(
-            EvolutionEngine::new(registry, None).with_task_graph(graph),
+            EvolutionEngine::new(registry, None).with_work_handoff(graph),
         ));
         // Lower thresholds.
         engine.hook_recurrence_threshold = 2;
@@ -1889,7 +1885,7 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(SkillRegistry::new())),
             None,
         )
-        .with_task_graph(graph_answering(
+        .with_work_handoff(graph_answering(
             r#"{"name":"test_tool_v2","description":"Improved test tool","parameters":{"type":"object","properties":{}}}"#,
         ));
         evolution = evolution.with_tool_sink(tool_tx);
@@ -1922,7 +1918,7 @@ mod tests {
         let (hook_tx, mut hook_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
 
         let mut evolution = crate::evolution::EvolutionEngine::new(registry, None)
-            .with_task_graph(graph_answering(
+            .with_work_handoff(graph_answering(
                 r#"{"id":"test-hook","trigger":"on_task_fail","action":{"type":"log","level":"info"}}"#,
             ));
         evolution = evolution.with_hook_sink(hook_tx);
@@ -1970,7 +1966,7 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(SkillRegistry::new())),
             None,
         )
-        .with_task_graph(graph_answering(
+        .with_work_handoff(graph_answering(
             r#"{"name":"persisted_tool","description":"A tool","parameters":{"type":"object","properties":{}}}"#,
         ));
 
@@ -1995,7 +1991,7 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(SkillRegistry::new())),
             None,
         )
-        .with_task_graph(graph_answering(
+        .with_work_handoff(graph_answering(
             r#"{"name":"status_tool","description":"A tool","parameters":{"type":"object","properties":{}}}"#,
         ));
 
@@ -2024,7 +2020,7 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(SkillRegistry::new())),
             None,
         )
-        .with_task_graph(graph_answering(
+        .with_work_handoff(graph_answering(
             r#"{"name":"lifecycle_tool","description":"Lifecycle test tool","parameters":{"type":"object","properties":{}}}"#,
         ));
         evolution = evolution.with_tool_sink(tool_tx);
@@ -2065,7 +2061,7 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(SkillRegistry::new())),
             None,
         )
-        .with_task_graph(graph_answering(
+        .with_work_handoff(graph_answering(
             r#"{"id":"hook-status-test","trigger":"on_task_fail","action":{"type":"log"}}"#,
         ));
 

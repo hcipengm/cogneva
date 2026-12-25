@@ -383,13 +383,14 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
         // 名册入口在这里只是句柄：编排器由别的插件发布，可能在本插件 `start`
         // 之后才安装，所以解析推迟到第一次有人真的拿它投活。
         let work_graph =
-            cog_core::LateService::<dyn cog_core::OrchestratorControl>::new(ctx.clone());
+            cog_core::LateService::<dyn cog_core::contract::work_item::WorkItemHandoff>::new(
+                ctx.clone(),
+            );
         let evolution_engine: Option<Arc<crate::EvolutionEngine>> = if llm_provider.is_some() {
             let mut evolution =
                 crate::EvolutionEngine::new(skill_registry.clone(), Some(prompt_manager.clone()))
                     .with_change_dir(change_dir.clone())
-                    .with_work_graph(work_graph.clone())
-                    .with_events(cog_core::LateService::new(ctx.clone()));
+                    .with_work_graph(work_graph.clone());
             if let Some(ref root) = engine_root {
                 evolution = evolution.with_project_root(root.clone());
             }

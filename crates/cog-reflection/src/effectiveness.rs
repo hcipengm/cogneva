@@ -333,34 +333,28 @@ mod tests {
         }
     }
 
-    /// 一个只数「收到几件活」的任务图：精炼这一支现在是把判断交给名册，
-    /// 量的对象随之从「模型被叫了几次」变成「活投出去了几次」。
+    /// 一个只数「收到几件活」的交接面：精炼这一支现在是把判断直接交给名册，
+    /// 量的对象随之从「模型被叫了几次」变成「材料交出去了几次」。
     #[derive(Default)]
     struct CountingGraph {
         submitted: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait::async_trait]
-    impl cog_core::contract::work_item::WorkItemGraph for CountingGraph {
-        async fn submit(
+    impl cog_core::contract::work_item::WorkItemHandoff for CountingGraph {
+        async fn answer(
             &self,
-            _goal: &str,
-            tasks: Vec<cog_core::Task>,
-        ) -> cog_core::SFResult<Vec<String>> {
+            item: cog_core::contract::work_item::WorkItem,
+        ) -> cog_core::SFResult<cog_core::contract::work_item::WorkItemReceipt> {
             self.submitted
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(tasks.into_iter().map(|task| task.id).collect())
-        }
-
-        async fn row(&self, _id: &str) -> cog_core::SFResult<Option<cog_core::Task>> {
-            let mut row = cog_core::Task::new(
-                "counting",
-                cog_core::TaskType::Custom("counting".into()),
-                serde_json::json!({}),
-            );
-            row.status = cog_core::TaskStatus::Completed;
-            row.result = Some(serde_json::json!({ "result": "{}" }));
-            Ok(Some(row))
+            Ok(cog_core::contract::work_item::WorkItemReceipt {
+                id: item.id,
+                worker: "agent-counting".into(),
+                answer: serde_json::json!({ "result": "{}" }),
+                elapsed_ms: 0,
+                events: Vec::new(),
+            })
         }
     }
 
@@ -397,7 +391,7 @@ mod tests {
             let graph = Arc::new(CountingGraph::default());
             let evolution = Arc::new(
                 crate::evolution::EvolutionEngine::new(registry.clone(), None)
-                    .with_task_graph(graph.clone()),
+                    .with_work_handoff(graph.clone()),
             );
             tracker
                 .apply_action("real", registry.clone(), Some(evolution), refines)

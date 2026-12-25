@@ -38,13 +38,6 @@ pub fn declared_team(name: &str) -> SFResult<PgeMode> {
     }
 }
 
-/// 一件派给名册上任意员工的活。谁接都行——这件活由材料、做法与验收
-/// 判据说了算，不由接活的人的角色说了算。
-///
-/// 种类名在 `cog_core::contract::work_item`：交活的一方（场景，如 cog-github）
-/// 与接活的一方（这里）是两个 crate，两边各拼一次就会有一边改了另一边不认。
-pub use cog_core::contract::work_item::PLATFORM_AGENT_TASK;
-
 /// [`cog_core::TaskExecutor`] implementation that routes tasks through
 /// `SquadExecutor` on the single PGE execution graph for Agent-based collaboration.
 pub struct CollaborationExecutor {
@@ -396,6 +389,59 @@ impl Default for CollaborationExecutor {
 }
 
 #[async_trait]
+impl cog_core::contract::work_item::WorkItemHandoff for CollaborationExecutor {
+    async fn answer(
+        &self,
+        item: cog_core::contract::work_item::WorkItem,
+    ) -> SFResult<cog_core::contract::work_item::WorkItemReceipt> {
+        let Some(manager) = self.agent_manager.as_ref() else {
+            return Err(SFError::Agent(
+                "work-item handoff requires an agent manager".into(),
+            ));
+        };
+        let (agent_id, agent) = self.employee_for_item(manager.as_ref(), &item).await?;
+        crate::observable::global_observable().record_work_item_taken(&agent_id);
+        let _taking = TakeNote::new(&self.live_takes, &agent_id);
+        agent.reset().await?;
+        let mut events = agent.subscribe();
+        let started = std::time::Instant::now();
+        let answer = agent.prompt_for_task(&item.id, item.input.clone()).await;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let answer = answer?;
+        let mut run_events = Vec::new();
+        loop {
+            match events.try_recv() {
+                Ok(event) => {
+                    let end = matches!(event, cog_core::AgentEvent::AgentEnd { .. });
+                    run_events.push(event);
+                    if end {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+        let employee = self.employee_label(&agent_id).await;
+        info!(
+            work_item = %item.id,
+            venue = item.venue.as_deref().unwrap_or("-"),
+            agent_id = %agent_id,
+            %employee,
+            elapsed_ms,
+            "work item answered"
+        );
+        Ok(cog_core::contract::work_item::WorkItemReceipt {
+            id: item.id,
+            worker: agent_id,
+            answer,
+            elapsed_ms,
+            events: run_events,
+        })
+    }
+}
+
+#[async_trait]
 impl cog_core::TaskExecutor for CollaborationExecutor {
     fn supports(&self, task_type: &TaskType) -> bool {
         !matches!(task_type, TaskType::WasmSkill)
@@ -456,21 +502,6 @@ impl CollaborationExecutor {
     }
 
     async fn run_the_task(&self, task: &Task) -> SFResult<TaskResult> {
-        // A work item goes to an employee on the roster, not through the
-        // Squad→PGE→SelfReview codegen pipeline: the item says what to do with
-        // its material, and routing it through a squad would spend a full
-        // planner/generator/evaluator run on one answer.
-        //
-        // This kind, and the ones like it (`self_evolution`,
-        // `baseline_port_rework`), are platform-internal entry points: they are
-        // dispatched by name here, before anything consults the executor table,
-        // and they are not rows of it. A row says which kind of hand runs a
-        // sub-task; these say which of the platform's own flows produced a task.
-        if let TaskType::Custom(kind) = &task.task_type {
-            if kind == PLATFORM_AGENT_TASK {
-                return self.execute_agent_task(task).await;
-            }
-        }
         // is_executable == false means this is an original overall task
         // (placeholder injected by ActionPlanner) that needs decomposition.
         // is_executable == true means this is an atomic/executable task that
@@ -506,63 +537,22 @@ impl CollaborationExecutor {
         }
     }
 
-    /// Hand a work item to an employee on the roster and return its answer.
+    /// 把一件材料/判词活直接交给名册上的一位员工，拿回带署名与耗时的回执。
     ///
-    /// Nothing about the work is decided here. The input document carries the
-    /// material, what to do with it and how the answer will be judged — a
-    /// `contract` on it renders as the run's instructions — while the
-    /// employee brings the loop and the tools. A branch that knows how to judge
-    /// one kind of material is an executor with a name; a branch that forwards
-    /// a work item is dispatch, and dispatch belongs to whoever is on the
-    /// roster rather than to a role this crate would have to spell out.
-    async fn execute_agent_task(&self, task: &Task) -> SFResult<TaskResult> {
-        let Some(manager) = self.agent_manager.as_ref() else {
-            return Err(SFError::Agent(
-                "platform_agent_task requires an agent manager".into(),
-            ));
-        };
-
-        let (agent_id, agent) = self.employee_for(manager.as_ref(), task).await?;
-        // 记在接活的那一刻，不记在完成时：走了之后才失败的那一件同样占了这个
-        // 人的一次轮转，按结局记会把「他接了很多都没做完」读成「他没接活」。
-        crate::observable::global_observable().record_work_item_taken(&agent_id);
-        // 这一次交出去之后到这一轮结束之前，这个人手上都多一件：下一次挑人时
-        // 读的就是这个数。它随作用域结束而减掉，失败与提前返回都不漏。
-        let _taking = TakeNote::new(&self.live_takes, &agent_id);
-        // 这件活与这个人手上上一件活无关。对话里留着上一件活的材料与步骤，
-        // 这一轮模型就会拿它们当上下文：钱多付一遍，判词也可能被上一件带偏。
-        // 重置只清对话，不动它装配时带上的工具、钩子与账。
-        agent.reset().await?;
-        let answer = agent.prompt_for_task(&task.id, task.input.clone()).await?;
-        let employee = self.employee_label(&agent_id).await;
-        info!(
-            task_id = %task.id,
-            agent_id = %agent_id,
-            %employee,
-            "platform_agent_task answered"
-        );
-        Ok(TaskResult {
-            success: true,
-            output: answer,
-            // The executor of this task is a person on the roster, not the
-            // branch that routed it: a result that says `platform_agent_task`
-            // names the desk and loses who was sitting at it.
-            metadata: TaskResultMetadata::new(format!("agent:{agent_id}")),
-        })
-    }
-
-    /// The employee that takes this work item.
-    ///
-    /// The task's own `agent_id` names one — 认领就是写在这一格上的，所以这条行
-    /// 只要被认领过，接活的人就是干活的人。没有名字的行问 [`Self::claimant_for`]
-    /// 同一个答案：认领与执行不能是两个不同的判断，否则行上写着一个人、活却由
-    /// 另一个人跑。
-    async fn employee_for(
+    /// 这里不建任务行、不进任务图：材料与判据都在 `item` 里，员工带的是循环与
+    /// 工具。需要改世界的工作仍然走唯一 PGE 图。
+    async fn employee_for_item(
         &self,
         manager: &dyn cog_core::AgentManager,
-        task: &Task,
+        item: &cog_core::contract::work_item::WorkItem,
     ) -> SFResult<(String, Arc<dyn cog_core::Agent>)> {
-        if let Some(id) = named_employee(task) {
+        if let Some(id) = item
+            .input
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
             let agent = manager.get_agent(id).await?.ok_or_else(|| {
                 SFError::Agent(format!(
                     "the work names employee {id}, who is not on the roster"
@@ -571,7 +561,7 @@ impl CollaborationExecutor {
             return Ok((id.to_string(), agent));
         }
         let picked = self
-            .claimant_for(manager, task)
+            .pick_standing_worker(manager)
             .await
             .filter(|id| !id.trim().is_empty());
         let Some(agent_id) = picked else {
@@ -587,39 +577,8 @@ impl CollaborationExecutor {
         Ok((agent_id, agent))
     }
 
-    /// 这条活该交给谁——与派工侧认领时问的是同一个函数。
-    ///
-    /// 行上写了负责人（`owner_unit`，派工写下的工号）就是那个人：这是一次路由
-    /// 决定，重试的回程也得走它。不问他的话，第二次派工会挑另一个人，而认领
-    /// 判据会以「不归你」把这次派发挡回去——那条行就此停在待接，谁也不再试。
-    /// 那个人不在名册上（走了、或那是一把旧行上的座位名）时往下走，按旧口径挑。
-    ///
-    /// 行上写了名字就是那个人（认得他的名册行才算：写着一个已经走了的人的名字
-    /// 是「这条活没人」，不是「这个人」）。没写名字时挑**手头活最少**的常驻员工；
-    /// 手头一样少时按游标轮流，谁都不会因为排在名册第一行而永远先接。
-    ///
-    /// 只从常驻员工里挑。名册上还挂着为某件 DAG 任务现起的对象：它们正在那件
-    /// 任务的对话里，接过一件无关的活要么排在它后面，要么让两边读到彼此的步骤。
-    /// `owner_task` 为空的那些才是「活着的时间比任何一件活都长」的员工。
-    async fn claimant_for(
-        &self,
-        manager: &dyn cog_core::AgentManager,
-        task: &Task,
-    ) -> Option<String> {
-        if let Some(owner) = task.owner_unit.as_deref().map(str::trim) {
-            if !owner.is_empty() && matches!(manager.get_agent(owner).await, Ok(Some(_))) {
-                return Some(owner.to_string());
-            }
-        }
-        if let Some(id) = named_employee(task) {
-            // 名册上的一行不等于一个能接活的活对象：退役随时发生，名字还在纸上
-            // 的那个人可能刚好在这之前走了。那时他不是「这个人」，是「没人」。
-            return match manager.get_agent(id).await {
-                Ok(Some(_)) => Some(id.to_string()),
-                Ok(None) => None,
-                Err(_) => None,
-            };
-        }
+    /// 手头活最少的常驻员工；一样少时按游标轮流。
+    async fn pick_standing_worker(&self, manager: &dyn cog_core::AgentManager) -> Option<String> {
         let roster: Vec<_> = manager
             .list_workers()
             .await
@@ -642,6 +601,31 @@ impl CollaborationExecutor {
         let picked = candidates[*cursor % candidates.len()].agent_id.clone();
         *cursor = cursor.wrapping_add(1);
         Some(picked)
+    }
+
+    /// 这条活该交给谁——与派工侧认领时问的是同一个函数。
+    ///
+    /// 行上写了负责人（`owner_unit`，派工写下的工号）就是那个人；行上写了名字
+    /// 就是那个人（名册上得真有这个活对象）；没写名字时挑手头活最少的常驻员工，
+    /// 一样少时按游标轮流。
+    async fn claimant_for(
+        &self,
+        manager: &dyn cog_core::AgentManager,
+        task: &Task,
+    ) -> Option<String> {
+        if let Some(owner) = task.owner_unit.as_deref().map(str::trim) {
+            if !owner.is_empty() && matches!(manager.get_agent(owner).await, Ok(Some(_))) {
+                return Some(owner.to_string());
+            }
+        }
+        if let Some(id) = named_employee(task) {
+            return match manager.get_agent(id).await {
+                Ok(Some(_)) => Some(id.to_string()),
+                Ok(None) => None,
+                Err(_) => None,
+            };
+        }
+        self.pick_standing_worker(manager).await
     }
 
     /// Decomposition path: run the Planner and take its atomic task list as the
@@ -2249,7 +2233,7 @@ fn collect_strings(value: &serde_json::Value, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CollaborationExecutor, ProducerClass, PLATFORM_AGENT_TASK};
+    use super::{CollaborationExecutor, ProducerClass};
     use crate::checkout::{rendered_root, repo_root};
     use async_trait::async_trait;
     use cog_core::{AtomicTask, Observable, SFResult, Task, TaskType};
@@ -2705,128 +2689,6 @@ mod tests {
             rehosted.is_self_evolution(),
             "the marker must reach the rehosted task, or the actors' \
              self-evolution path silently stops firing"
-        );
-    }
-
-    /// 名册上有一个常驻员工，外加一本按任务回收的账。
-    ///
-    /// 这两条测的是**入口**上的回收：从 `TaskExecutor::execute` 出去的任何一条
-    /// 路，结束时都要按任务名放掉名下对象。员工分派这条路自己不起新对象，所以
-    /// 名册写死，账本只记回收。
-    struct RetirementRecorder {
-        inner: super::employee_dispatch_tests::RosterManager,
-        retired: std::sync::Mutex<Vec<String>>,
-    }
-
-    impl RetirementRecorder {
-        fn new(inner: super::employee_dispatch_tests::RosterManager) -> Self {
-            Self {
-                inner,
-                retired: std::sync::Mutex::new(Vec::new()),
-            }
-        }
-
-        fn retired(&self) -> Vec<String> {
-            self.retired
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl cog_core::AgentManager for RetirementRecorder {
-        async fn create_agent(
-            &self,
-            agent_id: &str,
-            role: &str,
-            llm: std::sync::Arc<dyn cog_core::LlmClient>,
-            task_id: Option<&str>,
-        ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
-            self.inner.create_agent(agent_id, role, llm, task_id).await
-        }
-
-        async fn retire_task_agents(&self, task_id: &str) -> cog_core::SFResult<usize> {
-            self.retired
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(task_id.to_string());
-            Ok(1)
-        }
-
-        async fn dispatch(&self, msg: cog_core::InboxMessage) -> cog_core::SFResult<()> {
-            self.inner.dispatch(msg).await
-        }
-
-        async fn list_workers(&self) -> cog_core::SFResult<Vec<cog_core::WorkerInfo>> {
-            self.inner.list_workers().await
-        }
-
-        async fn shutdown(&self) -> cog_core::SFResult<()> {
-            self.inner.shutdown().await
-        }
-
-        async fn get_agent(
-            &self,
-            agent_id: &str,
-        ) -> cog_core::SFResult<Option<std::sync::Arc<dyn cog_core::Agent>>> {
-            self.inner.get_agent(agent_id).await
-        }
-    }
-
-    fn work_item() -> cog_core::Task {
-        cog_core::Task::new(
-            "github-issue-56",
-            cog_core::TaskType::Custom(PLATFORM_AGENT_TASK.into()),
-            serde_json::json!({ "task": { "kind": "issue", "number": 56 } }),
-        )
-    }
-
-    /// 一次执行结束（无论成败）就把这次执行名下的对象放掉。
-    ///
-    /// 判的是**入口**，不是某一条路：分解、原子执行、员工分派都从
-    /// `TaskExecutor::execute` 出，而此前只有 DAG 的任务终态钩子会回收，
-    /// 分解链与自信号链根本不进任务表，它们的 agent 于是永远留在名册里。
-    /// 这条测试走的是最便宜的一条路（员工分派），红了说明回收不在入口上；
-    /// 它不区分「回收写在哪条路内部」——那正是要避免的形状。
-    #[tokio::test]
-    async fn a_run_that_finished_releases_the_task_agents_that_served_it() {
-        let employee = std::sync::Arc::new(super::employee_dispatch_tests::RecordingEmployee::new(
-            "fix",
-        ));
-        let manager = std::sync::Arc::new(RetirementRecorder::new(
-            super::employee_dispatch_tests::RosterManager::new(vec![("worker-0".into(), employee)]),
-        ));
-        let executor = CollaborationExecutor::new().with_agent_manager(manager.clone());
-
-        cog_core::TaskExecutor::execute(&executor, &work_item())
-            .await
-            .expect("名册上有人，一件活要有答复");
-
-        assert_eq!(
-            manager.retired(),
-            vec!["github-issue-56".to_string()],
-            "执行结束了，这次执行名下的对象必须按这个任务的名字被放掉"
-        );
-    }
-
-    /// 失败的那一次同样要放掉：出错的任务不会再回来用这些对象，留着它们只会
-    /// 让重跑接到一个停在半截的旧对象上，而重跑本该从续跑点恢复。
-    #[tokio::test]
-    async fn a_run_that_failed_releases_the_task_agents_that_served_it() {
-        let manager = std::sync::Arc::new(RetirementRecorder::new(
-            super::employee_dispatch_tests::RosterManager::new(Vec::new()),
-        ));
-        let executor = CollaborationExecutor::new().with_agent_manager(manager.clone());
-
-        cog_core::TaskExecutor::execute(&executor, &work_item())
-            .await
-            .expect_err("名册是空的，没有员工能接这件活");
-
-        assert_eq!(
-            manager.retired(),
-            vec!["github-issue-56".to_string()],
-            "失败也要按任务名放掉；回收挂在成功分支上就等于只有一半"
         );
     }
 
@@ -3555,6 +3417,7 @@ mod named_paths_tests {
 #[cfg(test)]
 mod employee_dispatch_tests {
     use super::*;
+    use cog_core::contract::work_item::WorkItemHandoff as _;
 
     /// 只答 `prompt` 的员工：`prompt_for_task` 的默认实现会转到这里，
     /// 所以「活有没有到这个人手上」与「他读到的是什么」都能在这里读到。
@@ -3764,11 +3627,11 @@ mod employee_dispatch_tests {
     }
 
     fn work_item(id: &str, input: serde_json::Value) -> cog_core::Task {
-        cog_core::Task::new(
-            id,
-            cog_core::TaskType::Custom(PLATFORM_AGENT_TASK.into()),
-            input,
-        )
+        cog_core::Task::new(id, cog_core::TaskType::Custom("work".into()), input)
+    }
+
+    fn handoff_item(id: &str, input: serde_json::Value) -> cog_core::contract::work_item::WorkItem {
+        cog_core::contract::work_item::WorkItem::new(id, input)
     }
 
     /// 指名交给某个员工：活到的是他，别人手上没有，结果里记的也是他。
@@ -3786,16 +3649,15 @@ mod employee_dispatch_tests {
         let executor = CollaborationExecutor::new().with_agent_manager(manager);
 
         let result = executor
-            .execute_agent_task(&work_item(
+            .answer(handoff_item(
                 "work-1",
                 serde_json::json!({"agent_id": "squad:max", "material": "a conversation"}),
             ))
             .await
             .expect("指名的人在名册上，这件活就要有人接");
 
-        assert_eq!(result.metadata.executor_id, "agent:squad:max");
-        assert_eq!(result.output["answer"], "grader");
-        assert!(result.success);
+        assert_eq!(result.worker, "squad:max");
+        assert_eq!(result.answer["answer"], "grader");
         let seen = max.seen();
         assert_eq!(seen.len(), 1);
         assert_eq!(
@@ -3821,7 +3683,7 @@ mod employee_dispatch_tests {
 
         for n in 0..4 {
             executor
-                .execute_agent_task(&work_item(
+                .answer(handoff_item(
                     &format!("work-{n}"),
                     serde_json::json!({"material": n}),
                 ))
@@ -3946,7 +3808,7 @@ mod employee_dispatch_tests {
             .with_agent_manager(std::sync::Arc::new(RosterManager::new(Vec::new())));
 
         let err = executor
-            .execute_agent_task(&work_item("work-1", serde_json::json!({})))
+            .answer(handoff_item("work-1", serde_json::json!({})))
             .await
             .expect_err("名册上一个人都没有，这件活接不了");
         assert!(err.to_string().contains("roster"), "{err}");
@@ -3972,7 +3834,7 @@ mod employee_dispatch_tests {
         let executor = CollaborationExecutor::new().with_agent_manager(manager);
 
         executor
-            .execute_agent_task(&work_item("work-1", serde_json::json!({})))
+            .answer(handoff_item("work-1", serde_json::json!({})))
             .await
             .expect("名册上有常驻员工，这件活就该有人接");
         assert!(borrowed.seen().is_empty(), "临时小队的对象不该接到这件活");
@@ -3989,7 +3851,7 @@ mod employee_dispatch_tests {
         );
         let err = CollaborationExecutor::new()
             .with_agent_manager(only_borrowed)
-            .execute_agent_task(&work_item("work-2", serde_json::json!({})))
+            .answer(handoff_item("work-2", serde_json::json!({})))
             .await
             .expect_err("名册上只有为任务现起的对象，没有员工");
         assert!(err.to_string().contains("standing employee"), "{err}");
@@ -4007,11 +3869,11 @@ mod employee_dispatch_tests {
         ));
 
         executor
-            .execute_agent_task(&work_item("work-1", serde_json::json!({"material": "a"})))
+            .answer(handoff_item("work-1", serde_json::json!({"material": "a"})))
             .await
             .expect("这件活该有人接");
         executor
-            .execute_agent_task(&work_item("work-2", serde_json::json!({"material": "b"})))
+            .answer(handoff_item("work-2", serde_json::json!({"material": "b"})))
             .await
             .expect("这件活该有人接");
 
@@ -4280,7 +4142,7 @@ mod employee_dispatch_tests {
         ));
 
         let err = executor
-            .execute_agent_task(&work_item(
+            .answer(handoff_item(
                 "work-1",
                 serde_json::json!({"agent_id": "squad:nobody"}),
             ))

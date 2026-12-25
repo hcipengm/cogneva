@@ -430,7 +430,7 @@ pub enum TaskType {
 /// 任务类型在线上是**一个词**：已知种类写已知拼法，开集种类写它自己的那个词。
 ///
 /// 不写成 `{"custom": "…"}`：类型是开集，但线上形状只有一种——说人话就是
-/// `"task_type": "platform_agent_task"`，读的人不必先判断这是不是带标签的对象。
+/// `"task_type": "self_evolution"`，读的人不必先判断这是不是带标签的对象。
 impl Serialize for TaskType {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

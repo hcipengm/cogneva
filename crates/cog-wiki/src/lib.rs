@@ -22,7 +22,7 @@ pub mod text_index;
 pub mod unified_knowledge_backend;
 pub mod vector_index;
 
-pub use distiller::{OrchestratorHandoff, WorkItemDistiller, WorkItemHandoff};
+pub use distiller::WorkItemDistiller;
 pub use doc_bundle::{BundleDocument, DesignDocBundle, BUNDLE_VERSION};
 pub use doc_sync_service::PendingDocSyncService;
 pub use indexer::{WikiIndexEntry, WikiIndexer};

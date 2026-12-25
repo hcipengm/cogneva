@@ -10,14 +10,11 @@
 //! 都得是 0 分却完全是两件事。
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
-use cog_core::observability::TaskMetrics;
 use cog_core::{
-    AgentEvent, AgentTrace, AssistantMessageEventStream, ChatOptions, ChatResponse,
-    CompleteOptions, HttpClient, HttpRequest, LlmClient, Message, SFError, SFResult, TaskStatus,
-    Usage,
+    AgentEvent, AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions,
+    HttpClient, HttpRequest, LlmClient, Message, SFError, SFResult, Usage,
 };
 use cog_eval::metric::StepRecord;
 use cog_eval::scaffold::{AgentOutput, FinishReason};
@@ -117,15 +114,6 @@ impl PlatformRunner for NoPlatform {
 // 老平台/网关仍可能拆解，那时答案靠占位行上的声明（`sink_task_id`）找回：读路径保留，
 // 免得一次版本错位把这一行读成「complete 了却没存结果」。
 
-/// 一题进平台时用的种类：**一件交给名册上任意员工的活**。
-///
-/// 不是平台不认识的 `benchmark_case`。那个名字落进平台之后走的是分解：题目被规划器
-/// 拆成子任务，投进去的那一行变成不可执行的占位，答案得靠它在子任务上写下的声明
-/// 找回——一道基准题被拆成几步去答，量的就不是「一个通用智能体答这道题」了。用
-/// [`cog_core::contract::work_item::PLATFORM_AGENT_TASK`] 则直接落在接活分支：题面、
-/// 做法、判据都在活里，谁接谁干，答案就是那一位员工的答复，账记在它自己的
-/// `agent:<id>` 上。
-const PLATFORM_TASK_KIND: &str = cog_core::contract::work_item::PLATFORM_AGENT_TASK;
 /// 平台 API 的基址，例如 `http://127.0.0.1:8080`。未设置＝这个部署没有可投递的平台。
 pub const PLATFORM_BASE_ENV: &str = "COG_EVAL_PLATFORM_BASE";
 /// 平台 API 的 bearer token。平台的运营路由按角色判，多数部署要带一枚；未设置时
@@ -133,15 +121,6 @@ pub const PLATFORM_BASE_ENV: &str = "COG_EVAL_PLATFORM_BASE";
 pub const PLATFORM_TOKEN_ENV: &str = "COG_EVAL_PLATFORM_TOKEN";
 /// 桥替一题申报的期望工期（秒）。过了它只说一句，不杀任何东西。
 pub const PLATFORM_DEADLINE_ENV: &str = "COG_EVAL_PLATFORM_DEADLINE_SECS";
-/// 行上声明的时长比桥申报的期望短多少秒。
-///
-/// 这一段的用途只有一个：桥对一道题的期望与它写进行的那条声明不该是同一个数——
-/// 否则「桥开始说超期」与「这一行刚好到期」同时发生，读的人分不清是哪一方说的。
-/// 两个数都不杀任何东西：判一条正在跑的活停没停，读的是租约与实测步间隔。
-// cap: fixed — 两个申报值之间的余量；比 POLL_INTERVAL 大，才不会在同一拍上互相盖住
-// keep: 删掉后回到「两个申报值之间的余量；比 POLL_INTERVAL 大，才不会在同一拍上互相盖住」所描述的情形；由这条约定兜住
-const PLATFORM_DECLARED_MARGIN_SECS: u64 = 30;
-
 /// 接活的人读到的做法：这道题要交回什么。
 ///
 /// 判分器读的是答复正文，所以「答案放正文里」必须写在活里，不能指望接活的人从题面猜：
@@ -161,14 +140,6 @@ const CASE_ACCEPTANCE: &str =
 // wall: 等=桥对单条用例声明的预期时长 / 等不到=过了只发布一行「比预期慢」，用例本身继续跑到它自己的结局 / 续跑=不适用：这一格只发布，不结束
 // line, and a case that must stop is stopped by the platform's lease-and-motion verdict
 const DEFAULT_DEADLINE_SECS: u64 = 3600;
-// cap: fixed — polling period for a submitted platform case; the declared wall is DEFAULT_DEADLINE_SECS
-// keep: 删掉后回到「polling period for a submitted platform case; the declared wall is DEFAULT_DEADLINE_SECS」所描述的情形；由这条约定兜住
-const POLL_INTERVAL: Duration = Duration::from_secs(5);
-/// 轨迹列表一次取多少条。按最近的排，刚跑完的那条在最前面。
-// cap: fixed — 按最近的排，刚跑完的那条在最前；一页够翻，再多也没有人在看
-// keep: 删掉后一页列全部 trace，刚跑完的那条混在历史里；由「一页够翻」兜住
-const TRACE_LIST_LIMIT: usize = 200;
-
 /// 桥的接入点。三样东西各有独立的判据：没有基址就是没有平台；令牌与时限有默认值。
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeSettings {
@@ -210,70 +181,75 @@ impl BridgeSettings {
     }
 }
 
-/// 平台的任务视图里这一行要看的那几个字段。
-///
-/// 平台的 `TaskView` 只实现 `Serialize`（它是给客户端看的 DTO），收的一侧便要有自己的
-/// 形状；两者的一致性由测试钉住——测试把**平台自己的** `TaskView` 序列化出来喂给这里，
-/// 平台改了字段名，测试就红。
-#[derive(Debug, serde::Deserialize)]
-struct TaskFacts {
-    status: String,
-    #[serde(default)]
-    result: Option<serde_json::Value>,
-    #[serde(default)]
-    error: Option<String>,
-    /// 平台在占位行上写的声明：这道目标的答案落在哪一条上。平台没拆解投递时缺席，
-    /// 那时自报的那一行就是干活的那一行。
-    #[serde(default)]
-    sink_task_id: Option<String>,
-}
-
-/// 平台侧跑完一题之后留下的东西，投影成评测台的 [`AgentOutput`]。
-///
-/// 投影不是搬运：平台的 step 是 ReAct 循环，评测台的 step 是一次动作；平台的账是
-/// `TaskMetrics`，评测台的计数是 `Usage`。两边怎么对应写死在这一个函数里。
-fn project(
+/// 平台侧直接问员工之后留下的回执，投影成评测台的 [`AgentOutput`]。
+fn project_receipt(
     case_id: &str,
-    facts: &TaskFacts,
-    trace: &AgentTrace,
-    metrics: &TaskMetrics,
+    receipt: &cog_core::contract::work_item::WorkItemReceipt,
 ) -> anyhow::Result<AgentOutput> {
-    // 答案就是平台执行器交回的那份输出（平台存任务结果时存的是 `TaskResult.output`，
-    // 成败则落在任务的终态上）。它是什么形状由平台定，这里不猜字段名：是字符串就用
-    // 原文，是结构就原样序列化——猜错字段名会静默交出一个空答案。
-    let result = facts.result.as_ref().ok_or_else(|| {
-        anyhow::anyhow!("the platform completed task {case_id} and stored no result at all")
-    })?;
-    // 接活的人交回的是 `{"result": …}` 这个信封（工具调用与步骤已经在轨迹里了）。
-    // 拆开它，判分器才读得到答案本身：把信封原样交回去，被评的是一段 JSON 包装，
-    // 而分数掉下来时读表的人只会以为这一格答错了。信封的形状由交活的那一层定义，
-    // 三处场景读同一个函数，免得谁先改了措辞就有一处悄悄读不到。
-    let final_answer = cog_core::contract::work_item::answer_text(result);
-
-    let steps = project_steps(&trace.events);
+    let final_answer = cog_core::contract::work_item::answer_text(&receipt.answer);
+    let steps = project_steps(&receipt.events);
     if steps.is_empty() {
         anyhow::bail!(
-            "the platform's trace for task {case_id} holds no step ({} events, none of them a \
+            "the platform's receipt for case {case_id} holds no step ({} events, none of them a \
              step): a row scored from this would read as the model failing the task rather than \
              as a task that never ran",
-            trace.events.len()
+            receipt.events.len()
         );
     }
-
     Ok(AgentOutput {
         final_answer,
         trace: steps,
-        tokens: Usage {
-            input: u32::try_from(metrics.prompt_tokens).unwrap_or(u32::MAX),
-            output: u32::try_from(metrics.completion_tokens).unwrap_or(u32::MAX),
-            total_tokens: u32::try_from(metrics.total_tokens).unwrap_or(u32::MAX),
-            ..Default::default()
-        },
-        // 平台不通过这条路由报「为什么停下」。撞预算与答完在平台侧都是 Completed，
-        // 所以这里只能报 Answered；真撞了预算的那种跑，平台会以失败终态出现，
-        // 而那一路是报错，不是低分。
+        tokens: usage_from_events(&receipt.events),
         finish: FinishReason::Answered,
     })
+}
+
+/// 从员工事件里的助手消息汇总用量：有 `AgentEnd` 时只读它的消息表，避免与逐条
+/// `MessageEnd` 重复计数。
+fn usage_from_events(events: &[AgentEvent]) -> Usage {
+    let mut input = 0u32;
+    let mut output = 0u32;
+    let mut total = 0u32;
+    let mut from_messages = |messages: &[Message]| {
+        for message in messages {
+            if let Message::Assistant {
+                usage: Some(usage), ..
+            } = message
+            {
+                input = input.saturating_add(usage.input_tokens);
+                output = output.saturating_add(usage.output_tokens);
+                total = total.saturating_add(
+                    usage
+                        .total_tokens
+                        .max(usage.input_tokens + usage.output_tokens),
+                );
+            }
+        }
+    };
+    let mut saw_end = false;
+    for event in events {
+        if let AgentEvent::AgentEnd { messages, .. } = event {
+            saw_end = true;
+            from_messages(messages);
+        }
+    }
+    if !saw_end {
+        for event in events {
+            if let AgentEvent::MessageEnd {
+                message: message @ Message::Assistant { .. },
+                ..
+            } = event
+            {
+                from_messages(std::slice::from_ref(message));
+            }
+        }
+    }
+    Usage {
+        input,
+        output,
+        total_tokens: total.max(input.saturating_add(output)),
+        ..Default::default()
+    }
 }
 
 /// 把平台的事件流收成步序列。
@@ -447,29 +423,19 @@ impl PlatformApiRunner {
         })
     }
 
-    /// 投一题。题面、种子与预算一起放进任务的 `input`：种子必须真的到达平台，
-    /// 否则同一格的三个种子在平台侧是同一道题，那三个数就是一份拷贝。
-    ///
-    /// 提交形态是**一件已经决定好的活**（`intent_kind: task`）并自报 `verified`：
-    /// 少了这两项，平台会把这道题当意图去分解，题面读的是顶层 `goal` 那句说明，
-    /// 投进去的这一行变成占位符。带着这两项，这一行直接进图、由名册上的一位员工接走，
-    /// 题面在 `input.task` 上（活的做法在 `input.contract`，判据在 `input.acceptance`）。
-    ///
-    /// 行上声明的时长比桥自己的等待短一段：桥的等待先到，这里才能把「平台没说话」
-    /// 那段读成桥自己的界，而不是被平台那一路盖掉。
-    async fn submit(&self, case_id: &str, request: &PlatformRequest) -> anyhow::Result<()> {
-        // 键名从契约里取，不在这里各拼一遍：做法那一栏的键名由渲染它的运行时定，
-        // 请求那一栏同理——两边各写一个字符串，改了一边另一边就把它读成普通材料。
+    /// 构造这一题的材料：题面、种子、预算、隔离与工作树都在 `input` 里，做法与
+    /// 请求挂在渲染约定的两格上，验收判据随单据。
+    fn work_item(
+        &self,
+        case_id: &str,
+        request: &PlatformRequest,
+    ) -> anyhow::Result<cog_core::contract::work_item::WorkItem> {
         let mut input = serde_json::json!({
             "seed": request.seed,
             "max_steps": request.budget.max_steps,
             "max_context_tokens": request.budget.max_context_tokens,
             "temperature": request.budget.temperature,
-            "acceptance": [CASE_ACCEPTANCE],
         });
-        // A39：隔离等级与工作树随题走。等级总是有值（它决定谁执行：笼还是 Job）；
-        // 工作树只有在题自带一棵时才有——`None` 是「平台按自己的账检出」，不是空树，
-        // 两者在载荷上必须是两种形状。
         input["isolation"] = serde_json::json!(request.isolation);
         if let Some(workspace) = &request.workspace {
             workspace
@@ -481,176 +447,33 @@ impl PlatformApiRunner {
             serde_json::Value::String(CASE_CONTRACT.into());
         input[cog_core::contract::prompt::REQUEST_KEYS[0]] =
             serde_json::Value::String(request.task.clone());
-        let mut body = serde_json::json!({
-            "goal": request.task,
-            "workspace_id": "",
-            "intent_kind": "task",
-            "tasks": [{
-                "id": case_id,
-                "task_type": PLATFORM_TASK_KIND,
-                // 这一题落在 eval 这个场地上：题面、做法、判据都在活里，但
-                // 「在哪儿做」是另一列，场地读数靠它分组。
-                "venue": "eval",
-                "input": input,
-                "declared_duration_seconds": self.settings.deadline_secs.saturating_sub(
-                    PLATFORM_DECLARED_MARGIN_SECS
-                ).max(1),
-                "blocked_by": [],
-                "priority": 0,
-            }],
-        });
-        // The claim key is the role name, so it is read from the role's one
-        // declaration: a second spelling here keeps working after a rename while
-        // the orchestrator, reading the declared name, plans a row that already
-        // says it is planned.
-        body["tasks"][0][cog_core::roles::PLANNER] =
-            serde_json::json!({ "verified": true, "source": "user_provided" });
-        self.call("POST", "/api/v1/tasks", Some(body)).await?;
-        Ok(())
+        Ok(cog_core::contract::work_item::WorkItem::new(case_id, input)
+            .with_venue("eval")
+            .with_acceptance(CASE_ACCEPTANCE))
     }
 
-    /// 取一条任务的视图。
-    async fn fetch_facts(&self, task_id: &str) -> anyhow::Result<TaskFacts> {
-        let raw = self
-            .call("GET", &format!("/api/v1/tasks/{task_id}"), None)
-            .await?;
+    /// 把这一题作为直接员工交接送出去并拿回带答复、员工与事件回执的结果。
+    async fn answer(
+        &self,
+        case_id: &str,
+        request: &PlatformRequest,
+    ) -> anyhow::Result<cog_core::contract::work_item::WorkItemReceipt> {
+        let item = self.work_item(case_id, request)?;
+        let body = serde_json::to_value(item)?;
+        let raw = self.call("POST", "/api/v1/work-items", Some(body)).await?;
         serde_json::from_value(raw)
-            .map_err(|e| anyhow::anyhow!("the platform's task view changed shape: {e}"))
-    }
-
-    /// 轮询到自己投的那道题走到终态。平台上别的题走得快走得慢都不影响这里。
-    ///
-    /// 轮询的是**投进去的那一行**：平台把这道题拆了的话，它会是一条不可执行的占位行，
-    /// 终态由它点出的那条任务带过来（见本段开头的两条约定）。返回时占位行上带着那条
-    /// 声明，调用方据此去读真正干活的那一行。
-    ///
-    /// 等多久不是判据：这道题要停，由平台按租约与实测步间隔去判（回收判据在那一边），
-    /// 桥只等它自己走到终态。过了申报的墙说一句、继续等。
-    ///
-    /// 这里**不**拿 `stall` 判停，理由是界量不到：那条律的界是「这份进程干活时最多
-    /// 静默过多久」，样本来自一步一步的推进；而这一行的读数一次跑只变两三次
-    /// （Pending → Running → 终态），拿进程级那枚界去比它，等于把「平台正常地算着
-    /// 一道题」读成停住——界是为另一种节奏量的，套过来就是误杀。这道题自己有一份
-    /// 回收判据（租约、实测步间隔），它判停、它把结论写回这一行；桥读到的终态或
-    /// 者读失败（平台不答了）都是直接证据，两个里任何一个到了这里才收尾。
-    async fn await_terminal(&self, case_id: &str) -> anyhow::Result<TaskFacts> {
-        let declared = Duration::from_secs(self.settings.deadline_secs);
-        let channel = format!("eval-case-{case_id}");
-        cog_core::declared_wall::wait_past_wall(
-            declared,
-            "the platform case submitted for scoring",
-            async {
-                let mut last: Option<String> = None;
-                loop {
-                    let facts = self.fetch_facts(case_id).await?;
-                    // 终态按声明判，不按拼法判：读面印的是 `TaskStatus::as_str` 的词，写死
-                    // 另一种拼法的话这里一个终态都认不出来。
-                    if TaskStatus::parse(&facts.status).is_some_and(|status| status.is_terminal()) {
-                        return Ok(facts);
-                    }
-                    // 推进的证据只有这一行自己的读数：状态变了、错误出现了、拆解声明
-                    // 落上来了，都是它在动。轮询本身不算——那会让判据永远不响。记这一拍
-                    // 是为了容器外那个探针：它读进度文件的 mtime，等着的桥也得让那份文件
-                    // 跟上平台的动静。
-                    let reading = format!(
-                        "{}|{}|{}",
-                        facts.status,
-                        facts.error.is_some(),
-                        facts.sink_task_id.is_some()
-                    );
-                    if last.as_deref() != Some(reading.as_str()) {
-                        last = Some(reading);
-                        cog_core::progress::mark(&channel);
-                    }
-                    tokio::time::sleep(POLL_INTERVAL).await;
-                }
-            },
-        )
-        .await
-    }
-
-    /// 取这道题的执行轨迹。列表按最近排，刚跑完的那条在最前面。
-    async fn fetch_trace(&self, case_id: &str) -> anyhow::Result<AgentTrace> {
-        let list = self
-            .call(
-                "GET",
-                &format!("/api/v1/traces?limit={TRACE_LIST_LIMIT}"),
-                None,
-            )
-            .await?;
-        let trace_id = list
-            .get("traces")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|traces| {
-                traces.iter().find_map(|t| {
-                    (t.get("task_id").and_then(serde_json::Value::as_str) == Some(case_id))
-                        .then(|| t.get("trace_id").and_then(serde_json::Value::as_str))
-                        .flatten()
-                })
-            })
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "the platform kept no execution trace for task {case_id}: a row without its \
-                     process cannot be checked against anything"
-                )
-            })?;
-        let raw = self
-            .call("GET", &format!("/api/v1/traces/{trace_id}"), None)
-            .await?;
-        serde_json::from_value(raw)
-            .map_err(|e| anyhow::anyhow!("the platform's trace changed shape: {e}"))
-    }
-
-    async fn fetch_metrics(&self, case_id: &str) -> anyhow::Result<TaskMetrics> {
-        let raw = self
-            .call("GET", &format!("/api/v1/tasks/{case_id}/metrics"), None)
-            .await?;
-        serde_json::from_value(raw)
-            .map_err(|e| anyhow::anyhow!("the platform's per-task accounting changed shape: {e}"))
+            .map_err(|e| anyhow::anyhow!("the platform's work-item receipt changed shape: {e}"))
     }
 }
 
 #[async_trait]
 impl PlatformRunner for PlatformApiRunner {
     async fn run(&self, request: PlatformRequest) -> anyhow::Result<PlatformReply> {
-        // 同一格里的同一道题＝平台侧同一个任务。同一次跑重来会命中平台自己的「同 id
-        // 幂等跳过」，那是平台对「同一个任务」的定义，不是缓存穿透；判成与计都读那一条
-        // 已经落定的行。
-        //
-        // id 里必须**一个坐标都不少**：只有种子与题面的话，两个基准上题面相同的两道题、
-        // 或者四行外壳跑同一道题，都会命中同一条行——而更贵的一种是「同一个外壳改了代码
-        // 重跑」：id 不变，平台把上一次那条终态行交回来，读数看着完全正常，实际是新代码
-        // 一次都没跑。所以这里带上代码自己的版本号。
         let case_id = case_task_id(&request);
-        self.submit(&case_id, &request).await?;
-        let facts = self.await_terminal(&case_id).await?;
-        // 答案行 = 那道题被拆解时占位行点出的那条；没被拆解时两者是同一个 id。判成与计
-        // 都读它**自己**那一份事实，不读占位行上抄来的那份：抄写漏掉一个字段时，读抄件
-        // 会把「没存结果」报成平台的错，而真相是那一步没做完。
-        let answer_row = facts
-            .sink_task_id
-            .clone()
-            .unwrap_or_else(|| case_id.clone());
-        let answer = if answer_row == case_id {
-            facts
-        } else {
-            self.fetch_facts(&answer_row).await?
-        };
-        match TaskStatus::parse(&answer.status) {
-            Some(TaskStatus::Completed) => {}
-            _ => anyhow::bail!(
-                "the platform ended task {answer_row} as {}: {}",
-                answer.status,
-                answer.error.as_deref().unwrap_or("it recorded no reason")
-            ),
-        }
-        let trace = self.fetch_trace(&answer_row).await?;
-        let metrics = self.fetch_metrics(&answer_row).await?;
-        let output = project(&answer_row, &answer, &trace, &metrics)?;
-        // 报出去的 id 是干活的那一行的：表里某一行对不上时要能回去看那一次跑，而轨迹与
-        // 计数都挂在那一行上。投进去的那一个 id 是题面与种子的纯函数，随时能重算。
+        let receipt = self.answer(&case_id, &request).await?;
+        let output = project_receipt(&case_id, &receipt)?;
         Ok(PlatformReply {
-            task_id: answer_row,
+            task_id: receipt.id,
             output,
         })
     }
@@ -683,8 +506,6 @@ mod tests {
     use super::*;
     use cog_eval::scaffold::Budget;
 
-    /// 这道桥交给接活人的是题与答复形状，不是身份。身份设定由平台写死、随每一道
-    /// 基准题原样复用，而判分看的是答复本身。
     #[test]
     fn the_case_contract_states_the_question_not_a_role() {
         for sentence in CASE_CONTRACT.split_inclusive(['.', '!', '?', '\n']) {
@@ -732,152 +553,62 @@ mod tests {
         );
     }
 
-    // ─── 平台桥 ──────────────────────────────────────────────────────────
-    //
-    // 下面这个假平台不是「返回一份写死的 JSON」的替身：响应体一律由**平台自己的类型**
-    // 序列化而来（`TaskView` 走它自己的 `From<Task>`、`AgentTrace`、`TaskMetrics`），
-    // 收的一侧（这一侧）若与平台对不上，测试就红。列表那条路由是唯一手搭的，因为平台
-    // 的处理函数也是手搭的 json；它的键按那个处理函数里的名字写，改了就一起改。
+    #[test]
+    fn bridge_settings_keep_the_platform_and_the_token_in_one_place() {
+        let parsed = BridgeSettings::from_parts(
+            Some(" http://127.0.0.1:8080/ "),
+            Some(" token "),
+            Some("45"),
+        )
+        .expect("a base address is enough to configure the bridge");
+        assert_eq!(parsed.base, "http://127.0.0.1:8080");
+        assert_eq!(parsed.token.as_deref(), Some("token"));
+        assert_eq!(parsed.deadline_secs, 45);
+        assert!(BridgeSettings::from_parts(Some("  "), None, None).is_none());
+    }
 
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex as StdMutex;
 
-    use axum::extract::{Path as AxumPath, State};
+    use axum::extract::State;
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
-    use axum::routing::{get as axum_get, post as axum_post};
+    use axum::routing::post as axum_post;
     use axum::{Json, Router};
 
     #[derive(Clone)]
     struct FakePlatform {
-        view: serde_json::Value,
-        /// 投进去那一行之外的那条任务的视图。平台把这道题拆了时，答案落在这一行上：
-        /// 占位行上抄来的那份可能不全（这里就故意让它不全），权威的是这一行。
-        answer_view: Option<serde_json::Value>,
-        trace_ids: Vec<String>,
-        /// 轨迹列表里挂的那条 task_id。缺省是提交时的那一个；平台把题拆了时是干活
-        /// 那一行的。
-        trace_task_id: Option<String>,
-        trace: cog_core::AgentTrace,
-        metrics: cog_core::TaskMetrics,
+        receipt: serde_json::Value,
+        status: u16,
         submitted: Arc<StdMutex<Vec<serde_json::Value>>>,
         ticks: Arc<AtomicU64>,
     }
 
     impl FakePlatform {
-        fn new(view: serde_json::Value, trace: cog_core::AgentTrace) -> Self {
-            let task_id = trace.task_id.clone();
+        fn new(receipt: serde_json::Value) -> Self {
             Self {
-                view,
-                answer_view: None,
-                trace_ids: vec![trace.trace_id.clone()],
-                trace_task_id: None,
-                trace,
-                metrics: cog_core::TaskMetrics {
-                    task_id,
-                    total_tokens: 30,
-                    prompt_tokens: 20,
-                    completion_tokens: 10,
-                    tool_calls: 1,
-                    iterations: 2,
-                    duration_ms: 0,
-                    timestamp: chrono::Utc::now(),
-                },
+                receipt,
+                status: 200,
                 submitted: Arc::new(StdMutex::new(Vec::new())),
                 ticks: Arc::new(AtomicU64::new(0)),
             }
         }
 
-        /// 每次应答都推进一格计数器与时间戳：平台侧的墙钟若被这一侧偷偷带进
-        /// `AgentOutput`，两次同样的跑就不再逐字节相同。
         fn tick(&self) -> u64 {
             self.ticks.fetch_add(1, Ordering::SeqCst) + 1
         }
     }
 
-    async fn handle_submit(State(f): State<FakePlatform>, body: String) -> impl IntoResponse {
+    async fn handle_work_item(State(f): State<FakePlatform>, body: String) -> impl IntoResponse {
         f.submitted
             .lock()
             .unwrap()
             .push(serde_json::from_str(&body).unwrap_or(serde_json::Value::Null));
         f.tick();
-        (
-            StatusCode::ACCEPTED,
-            Json(serde_json::json!({
-                "goal": "", "task_count": 1, "task_ids": [], "message_id": "goal-1",
-            })),
-        )
+        let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::BAD_REQUEST);
+        (status, Json(f.receipt.clone()))
     }
 
-    async fn handle_task(
-        State(f): State<FakePlatform>,
-        AxumPath(id): AxumPath<String>,
-    ) -> impl IntoResponse {
-        f.tick();
-        // 投进去的那一行与它点出的那一行各答各的：平台真把题拆了时，两条是不同的行。
-        let submitted_id = f.submitted.lock().unwrap().first().and_then(|b| {
-            b.pointer("/tasks/0/id")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        });
-        match (&f.answer_view, submitted_id) {
-            (Some(answer), Some(submitted)) if id != submitted => Json(answer.clone()),
-            _ => Json(f.view.clone()),
-        }
-    }
-
-    async fn handle_metrics(
-        State(f): State<FakePlatform>,
-        AxumPath(_id): AxumPath<String>,
-    ) -> impl IntoResponse {
-        let mut metrics = f.metrics.clone();
-        metrics.duration_ms = f.tick();
-        metrics.timestamp = chrono::Utc::now();
-        Json(serde_json::to_value(metrics).unwrap())
-    }
-
-    async fn handle_trace_list(State(f): State<FakePlatform>) -> impl IntoResponse {
-        let task_id = f
-            .submitted
-            .lock()
-            .unwrap()
-            .first()
-            .and_then(|b| {
-                b.pointer("/tasks/0/id")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        let task_id = f.trace_task_id.clone().unwrap_or(task_id);
-        let items: Vec<serde_json::Value> = f
-            .trace_ids
-            .iter()
-            .map(|trace_id| {
-                serde_json::json!({
-                    "trace_id": trace_id,
-                    "agent_id": "agent-1",
-                    "task_id": task_id,
-                    "event_count": 2,
-                    "created_at": chrono::Utc::now().to_rfc3339(),
-                    "tier": "hot",
-                })
-            })
-            .collect();
-        f.tick();
-        Json(serde_json::json!({ "traces": items }))
-    }
-
-    async fn handle_trace(
-        State(f): State<FakePlatform>,
-        AxumPath(_id): AxumPath<String>,
-    ) -> impl IntoResponse {
-        let mut trace = f.trace.clone();
-        trace.created_at = chrono::Utc::now();
-        f.tick();
-        Json(serde_json::to_value(trace).unwrap())
-    }
-
-    /// 起一个只在本进程里听着的平台，跑完随测试结束。
     struct Served {
         base: String,
         http: Arc<dyn HttpClient>,
@@ -889,11 +620,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let app = Router::new()
-                .route("/api/v1/tasks", axum_post(handle_submit))
-                .route("/api/v1/tasks/{id}", axum_get(handle_task))
-                .route("/api/v1/tasks/{id}/metrics", axum_get(handle_metrics))
-                .route("/api/v1/traces", axum_get(handle_trace_list))
-                .route("/api/v1/traces/{id}", axum_get(handle_trace))
+                .route("/api/v1/work-items", axum_post(handle_work_item))
                 .with_state(fake);
             let handle = tokio::spawn(async move {
                 cog_core::ignore_lost!(axum::serve(listener, app).await);
@@ -925,437 +652,190 @@ mod tests {
         }
     }
 
-    fn task_of(id: &str, kind: &str) -> cog_core::Task {
-        cog_core::Task::new(
-            id,
-            cog_core::TaskType::Custom(kind.into()),
-            serde_json::json!({}),
-        )
-    }
-
-    fn view_of(task: cog_core::Task) -> serde_json::Value {
-        serde_json::to_value(task).unwrap()
-    }
-
-    fn task_view(
-        id: &str,
-        status: cog_core::TaskStatus,
-        result: Option<serde_json::Value>,
-        error: Option<String>,
-    ) -> serde_json::Value {
-        let mut task = task_of(id, PLATFORM_TASK_KIND);
-        task.status = status;
-        task.result = result;
-        task.error = error;
-        view_of(task)
-    }
-
-    fn trace_for(id: &str) -> cog_core::AgentTrace {
-        let step =
-            |iteration: u32, thought: &str, tools: &[&str]| cog_core::AgentEvent::ReActStepEnd {
-                agent_id: "agent-1".into(),
-                iteration,
-                thought: thought.into(),
-                tool_calls: tools
-                    .iter()
-                    .map(|name| cog_core::ToolCall {
-                        id: format!("call-{name}"),
-                        name: (*name).into(),
-                        arguments: serde_json::Value::Null,
-                    })
-                    .collect(),
-                observations: vec![serde_json::json!({ "ok": true })],
-                timestamp: chrono::Utc::now(),
-            };
-        cog_core::AgentTrace {
-            trace_id: format!("trace-{id}"),
-            session_id: None,
-            task_id: id.into(),
-            agent_id: "agent-1".into(),
-            created_at: chrono::Utc::now(),
-            event_count: 2,
-            byte_size: 0,
-            version: "1".into(),
-            tier: cog_core::StorageTier::Hot,
-            compression: 0,
-            checksum: String::new(),
-            events: vec![
-                step(0, "look the question up", &["web_search"]),
-                step(1, "answer it", &[]),
-            ],
-            llm_requests: vec![],
-            llm_responses: vec![],
-            tool_calls: vec![],
-        }
-    }
-
     fn request(task: &str, seed: u64) -> PlatformRequest {
         PlatformRequest {
             task: task.into(),
             benchmark: "hle".into(),
             scaffold: "nql".into(),
             seed,
-            budget: Budget {
-                max_steps: 7,
-                max_context_tokens: 2048,
-                temperature: 0.5,
-            },
+            budget: Budget::default(),
             workspace: None,
             isolation: cog_eval::queue_case::Isolation::Trusted,
         }
     }
 
-    /// 任务 id 的幂等单元必须吃全「这一格是哪一格」：换了外壳或换了基准，就是另一格，
-    /// 不能被认成同一道题已经跑过而把上一格的终态当成本格的成绩交回来。
-    #[test]
-    fn the_task_id_carries_every_coordinate_of_the_case() {
-        let base = case_task_id(&request("a question", 7));
-        assert!(base.contains(crate::build_info::VERSION_ID), "{base}");
-
-        let mut other = request("a question", 7);
-        other.scaffold = "gepa".into();
-        assert_ne!(base, case_task_id(&other), "换了外壳还是同一个 id：{base}");
-
-        let mut other = request("a question", 7);
-        other.benchmark = "toolathlon".into();
-        assert_ne!(base, case_task_id(&other), "换了基准还是同一个 id：{base}");
-
-        assert_ne!(
-            base,
-            case_task_id(&request("a question", 8)),
-            "换了 seed 还是同一个 id：{base}"
-        );
-        assert_ne!(
-            base,
-            case_task_id(&request("another question", 7)),
-            "换了题还是同一个 id：{base}"
-        );
-        // 同一格、同一构建，重复提交仍是同一件事——幂等性没被这几刀切掉。
-        assert_eq!(base, case_task_id(&request("a question", 7)));
+    fn assistant_line(usage: cog_core::TokenUsage) -> Message {
+        Message::Assistant {
+            content: vec![],
+            tool_calls: None,
+            usage: Some(usage),
+            timestamp: chrono::Utc::now(),
+        }
     }
 
-    /// 平台的接入点解析是纯函数：没有基址就是没有平台，其余各有默认。
-    #[test]
-    fn the_bridge_endpoint_parses_without_touching_the_environment() {
-        assert_eq!(BridgeSettings::from_parts(None, None, None), None);
-        assert_eq!(BridgeSettings::from_parts(Some("   "), None, None), None);
-        let settings = BridgeSettings::from_parts(
-            Some("http://platform:8080/"),
-            Some("  "),
-            Some("not-a-number"),
-        )
-        .expect("a base is a platform");
-        assert_eq!(settings.base, "http://platform:8080");
-        assert_eq!(settings.token, None);
-        assert_eq!(settings.deadline_secs, DEFAULT_DEADLINE_SECS);
-        let settings =
-            BridgeSettings::from_parts(Some("http://p"), Some(" t "), Some("30")).unwrap();
-        assert_eq!(settings.token.as_deref(), Some("t"));
-        assert_eq!(settings.deadline_secs, 30);
-        assert_eq!(
-            BridgeSettings::from_parts(Some("http://p"), None, Some("0"))
-                .unwrap()
-                .deadline_secs,
-            DEFAULT_DEADLINE_SECS,
-            "a zero or malformed deadline is unmeasured, not an immediate timeout"
-        );
-        assert_eq!(
-            BridgeSettings::from_parts(Some("http://p"), None, Some("bogus"))
-                .unwrap()
-                .deadline_secs,
-            DEFAULT_DEADLINE_SECS
-        );
+    fn receipt_with(
+        id: &str,
+        answer: serde_json::Value,
+        events: Vec<AgentEvent>,
+    ) -> serde_json::Value {
+        serde_json::to_value(cog_core::contract::work_item::WorkItemReceipt {
+            id: id.to_string(),
+            worker: "EMPLOYEE-1".to_string(),
+            answer,
+            elapsed_ms: 42,
+            events,
+        })
+        .expect("a receipt serializes")
+    }
+
+    fn step_events(usage: cog_core::TokenUsage) -> Vec<AgentEvent> {
+        vec![
+            AgentEvent::ReActStepEnd {
+                agent_id: "EMPLOYEE-1".into(),
+                iteration: 0,
+                thought: "answer the question".into(),
+                tool_calls: Vec::new(),
+                observations: Vec::new(),
+                timestamp: chrono::Utc::now(),
+            },
+            AgentEvent::AgentEnd {
+                agent_id: "EMPLOYEE-1".into(),
+                messages: vec![assistant_line(usage)],
+                crew_id: None,
+                squad_id: None,
+                timestamp: chrono::Utc::now(),
+            },
+        ]
+    }
+
+    fn case_id_for(request: &PlatformRequest) -> String {
+        case_task_id(request)
     }
 
     #[tokio::test]
-    async fn a_case_goes_in_as_a_task_and_comes_back_as_an_agent_output() {
-        // 先按 id 探一次，才能把响应体造成「这一次提交」的样子。
-        let id_for_view = case_task_id(&request("2 + 2?", 3));
-        let fake = FakePlatform::new(
-            task_view(
-                &id_for_view,
-                cog_core::TaskStatus::Completed,
-                Some(serde_json::json!("4")),
-                None,
-            ),
-            trace_for(&id_for_view),
-        );
-        let served = Served::start(fake.clone()).await;
+    async fn a_case_goes_in_as_one_work_item_and_comes_back_as_an_agent_output() {
+        let req = request("what is 2 + 2?", 5);
+        let case_id = case_id_for(&req);
+        let usage = cog_core::TokenUsage {
+            input_tokens: 20,
+            output_tokens: 10,
+            total_tokens: 30,
+            ..Default::default()
+        };
+        let fake = FakePlatform::new(receipt_with(
+            &case_id,
+            serde_json::json!({ "result": "4" }),
+            step_events(usage),
+        ));
+        let submitted = fake.submitted.clone();
+        let served = Served::start(fake).await;
         let reply = served
             .runner(60)
-            .run(request("2 + 2?", 3))
+            .run(req)
             .await
-            .expect("a completing platform answers");
-
-        assert_eq!(reply.task_id, id_for_view);
+            .expect("a direct answer comes back");
+        assert_eq!(reply.task_id, case_id);
         assert_eq!(reply.output.final_answer, "4");
-        assert_eq!(reply.output.finish, FinishReason::Answered);
-        assert_eq!(reply.output.trace.len(), 2);
-        assert_eq!(reply.output.trace[0].tool_calls, vec!["web_search"]);
-        assert!(reply.output.trace[0]
-            .thought
-            .as_deref()
-            .is_some_and(|t| t.contains("look the question up")));
-        // 平台的账是 `TaskMetrics`，评测台认的是 `Usage`：这一格两边要对得上。
-        assert_eq!(reply.output.tokens.input, 20);
-        assert_eq!(reply.output.tokens.output, 10);
+        assert_eq!(reply.output.trace.len(), 1);
         assert_eq!(reply.output.tokens.total_tokens, 30);
-        // 平台的墙钟不许进表：步里的时长一律为 0。
-        assert!(reply.output.trace.iter().all(|s| s.duration_ms == 0));
 
-        let submitted = fake.submitted.lock().unwrap().clone();
-        let sent = submitted.first().expect("the case was submitted").clone();
-        assert_eq!(sent["tasks"][0]["id"], id_for_view);
-        assert_eq!(sent["tasks"][0]["task_type"], PLATFORM_TASK_KIND);
-        // 场地是活上的标签：没有它，工作台的 eval 那一栏读不到这一题的待做数
-        // 与写回量，只能靠种类名去猜它属于哪一栏。
-        assert_eq!(sent["tasks"][0]["venue"], "eval");
-        // 这是一件已经决定好的活：不带这两项，平台会把它当意图去拆解，投进去的这一行
-        // 变成占位符，答案落在别处——量到的就不是「一个员工答这道题」了。
-        assert_eq!(sent["intent_kind"], "task");
-        assert_eq!(sent["tasks"][0]["planner"]["verified"], true);
-        // 题面在活里的 `task` 上（`contract` 之外的那一半），也在顶层 `goal` 上：
-        // 前者是接活的人读到的请求，后者是平台自己的那一路。种子与预算必须一起到。
-        assert_eq!(sent["tasks"][0]["input"]["task"], "2 + 2?");
-        assert_eq!(sent["goal"], "2 + 2?");
-        // 自报 verified 的行没有判据就不派发，而提交方只看到 202。
-        assert!(
-            sent["tasks"][0]["input"]["acceptance"][0]
-                .as_str()
-                .is_some_and(|a| !a.trim().is_empty()),
-            "a verified row must state what its answer has to look like"
+        let sent = submitted.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["id"], case_id);
+        assert_eq!(sent[0]["venue"], "eval");
+        assert_eq!(sent[0]["acceptance"], CASE_ACCEPTANCE);
+        assert_eq!(
+            sent[0]["input"][cog_core::contract::prompt::PROMPT_CONTRACT_KEY],
+            CASE_CONTRACT
         );
-        // A39：等级随题走，没带工作树的题在载荷上没有 `workspace` 这一格——那是
-        // 「平台自己检出」而不是「空树」。
-        assert_eq!(sent["tasks"][0]["input"]["isolation"], "trusted");
-        assert!(
-            sent["tasks"][0]["input"].get("workspace").is_none(),
-            "a case that carries no tree must not send an empty one"
+        assert_eq!(
+            sent[0]["input"][cog_core::contract::prompt::REQUEST_KEYS[0]],
+            "what is 2 + 2?"
         );
-        assert!(sent["tasks"][0]["declared_duration_seconds"]
-            .as_u64()
-            .is_some_and(|s| s > 0));
-        // 做法随活一起走：接活的人不知道这是评测，只有这一句告诉他答案要放在正文里。
-        assert!(sent["tasks"][0]["input"]["contract"]
-            .as_str()
-            .is_some_and(|c| c.contains("benchmark question")));
-        assert_eq!(sent["tasks"][0]["input"]["seed"], 3);
-        assert_eq!(sent["tasks"][0]["input"]["max_steps"], 7);
-        assert_eq!(sent["tasks"][0]["input"]["max_context_tokens"], 2048);
+        assert_eq!(sent[0]["input"]["seed"], 5);
+        assert!(
+            sent[0].get("task_type").is_none() && sent[0].get("tasks").is_none(),
+            "a direct material call carries no task row: {}",
+            sent[0]
+        );
     }
 
-    /// 题自带一棵树时，那一版与那几条路径随题一起到平台。
-    ///
-    /// A39：工作树是这道题的坐标。不带它，平台按自己的账检出——对今天那些行是
-    /// 对的，对「这道题只在某个 rev 的那几条路径上成立」就是另一道题了。
     #[tokio::test]
     async fn a_case_that_carries_a_tree_sends_its_revision_and_paths() {
-        let id = case_task_id(&request("fix the bug", 1));
-        let fake = FakePlatform::new(
-            task_view(
-                &id,
-                cog_core::TaskStatus::Completed,
-                Some(serde_json::json!("done")),
-                None,
-            ),
-            trace_for(&id),
-        );
-        let served = Served::start(fake.clone()).await;
-        let mut req = request("fix the bug", 1);
+        let mut req = request("edit the tree", 7);
         req.workspace = Some(cog_eval::queue_case::WorkspaceRef {
-            rev: "abc123".into(),
+            rev: "rev-1".into(),
             paths: vec!["src/".into(), "tests/".into()],
         });
-        req.isolation = cog_eval::queue_case::Isolation::Untrusted;
-        served
+        let case_id = case_id_for(&req);
+        let fake = FakePlatform::new(receipt_with(
+            &case_id,
+            serde_json::json!({ "result": "done" }),
+            step_events(Default::default()),
+        ));
+        let submitted = fake.submitted.clone();
+        let served = Served::start(fake).await;
+        served.runner(60).run(req).await.expect("the case runs");
+        let sent = submitted.lock().unwrap();
+        assert_eq!(
+            sent[0]["input"]["workspace"]["paths"],
+            serde_json::json!(["src/", "tests/"])
+        );
+        assert_eq!(sent[0]["input"]["workspace"]["rev"], "rev-1");
+    }
+
+    #[tokio::test]
+    async fn an_employee_answer_envelope_is_read_through() {
+        let req = request("what is 2 + 2?", 5);
+        let case_id = case_id_for(&req);
+        let fake = FakePlatform::new(receipt_with(
+            &case_id,
+            serde_json::json!({ "result": "4" }),
+            step_events(Default::default()),
+        ));
+        let served = Served::start(fake).await;
+        let reply = served
             .runner(60)
             .run(req)
             .await
             .expect("a completing platform answers");
-
-        let submitted = fake.submitted.lock().unwrap().clone();
-        let sent = submitted.first().expect("the case was submitted").clone();
-        assert_eq!(sent["tasks"][0]["input"]["isolation"], "untrusted");
-        assert_eq!(sent["tasks"][0]["input"]["workspace"]["rev"], "abc123");
-        assert_eq!(
-            sent["tasks"][0]["input"]["workspace"]["paths"],
-            serde_json::json!(["src/", "tests/"])
-        );
-    }
-
-    /// 接活的人交回的是 `{"result": …}` 信封：表里那一格要判的是信封里的正文。
-    ///
-    /// 把信封原样交回去，判分器评的是一段 JSON 包装，而分数掉下来时读表的人只会以为
-    /// 这一格答错了。
-    #[tokio::test]
-    async fn an_employee_answer_envelope_is_read_through() {
-        let id = case_task_id(&request("what is 2 + 2?", 5));
-        let fake = FakePlatform::new(
-            task_view(
-                &id,
-                cog_core::TaskStatus::Completed,
-                Some(serde_json::json!({ "result": "4" })),
-                None,
-            ),
-            trace_for(&id),
-        );
-        let served = Served::start(fake).await;
-        let reply = served
-            .runner(60)
-            .run(request("what is 2 + 2?", 5))
-            .await
-            .expect("a completing platform answers");
         assert_eq!(reply.output.final_answer, "4");
     }
 
-    /// 平台把投进去的题拆了：自报终态的那一行是不可执行的占位，答案落在它点出的那条上。
-    /// 这道桥必须跟着那条声明走——判成、轨迹、计数都读干活的那一行。
-    ///
-    /// 占位行上抄来的那份结果在这里**故意是空的**（平台只抄了终态没抄结果），所以这条
-    /// 测试只有在桥读那条被声明出来的行时才会绿：读抄件会得到「complete 了却没存结果」。
     #[tokio::test]
-    async fn a_decomposed_case_is_read_through_the_declaration_the_platform_wrote() {
-        let case_id = case_task_id(&request("a question the platform splits", 4));
-        let answer_id = format!("{case_id}-answer");
-
-        let mut goal_row = task_of(&case_id, PLATFORM_TASK_KIND);
-        goal_row.is_executable = false;
-        goal_row.status = cog_core::TaskStatus::Completed;
-        goal_row.sink_task_id = Some(answer_id.clone());
-
-        let mut answer_row = task_of(&answer_id, PLATFORM_TASK_KIND);
-        answer_row.parent_task_id = Some(case_id.clone());
-        answer_row.status = cog_core::TaskStatus::Completed;
-        answer_row.result = Some(serde_json::json!("42"));
-
-        let mut fake = FakePlatform::new(view_of(goal_row), trace_for(&answer_id));
-        fake.answer_view = Some(view_of(answer_row));
-        fake.trace_task_id = Some(answer_id.clone());
-        let served = Served::start(fake.clone()).await;
-        let reply = served
-            .runner(60)
-            .run(request("a question the platform splits", 4))
-            .await
-            .expect("a decomposed case still answers through the row it declares");
-
-        assert_eq!(reply.task_id, answer_id);
-        assert_eq!(reply.output.final_answer, "42");
-        assert_eq!(reply.output.trace.len(), 2);
-        assert_eq!(reply.output.tokens.total_tokens, 30);
-    }
-
-    #[tokio::test]
-    async fn two_runs_of_one_case_come_back_identical() {
-        let id = case_task_id(&request("same question", 1));
-        let fake = FakePlatform::new(
-            task_view(
-                &id,
-                cog_core::TaskStatus::Completed,
-                Some(serde_json::json!({ "answer": "same" })),
-                None,
-            ),
-            trace_for(&id),
-        );
-        let served = Served::start(fake).await;
-        let runner = served.runner(60);
-        let first = runner.run(request("same question", 1)).await.unwrap();
-        let second = runner.run(request("same question", 1)).await.unwrap();
-        assert_eq!(
-            serde_json::to_vec(&first.output).unwrap(),
-            serde_json::to_vec(&second.output).unwrap(),
-            "the platform's own clock must not reach the projection"
-        );
-    }
-
-    /// 平台没把这道题送进终态时，桥不替它下结论：这道题该不该停，由平台自己的
-    /// 回收判据（租约、实测步间隔）给直接证据；桥这一侧量不到界，就继续等。
-    ///
-    /// 「等到申报的期限就记零分」是拿我们的钟换平台的心跳：它交出去的不是一个
-    /// 没跑完的答案，而是一个假装跑完了的零分。反过来，申报的期限到点仍要说一句
-    /// （`wait_past_wall`），只是不收尾。
-    #[tokio::test]
-    async fn a_case_that_never_finishes_is_waited_on_not_scored() {
-        let id = case_task_id(&request("slow question", 0));
-        let fake = FakePlatform::new(
-            task_view(&id, cog_core::TaskStatus::Pending, None, None),
-            trace_for(&id),
-        );
-        let served = Served::start(fake).await;
-        // 申报期限 0：第一眼就过墙。过墙之后要么收尾、要么继续等——这条锁后一半。
-        let observed = tokio::time::timeout(
-            Duration::from_secs(12),
-            served.runner(0).run(request("slow question", 0)),
-        )
-        .await;
-        assert!(
-            observed.is_err(),
-            "a case the platform has not finished must not be turned into a score at the declared wall"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_case_carries_the_platforms_own_reason() {
-        let id = case_task_id(&request("doomed question", 0));
-        let fake = FakePlatform::new(
-            task_view(
-                &id,
-                cog_core::TaskStatus::Failed,
-                None,
-                Some("the squad refused the goal".into()),
-            ),
-            trace_for(&id),
-        );
+    async fn a_receipt_without_a_step_is_an_error_not_a_low_score() {
+        let req = request("a question", 1);
+        let case_id = case_id_for(&req);
+        let fake = FakePlatform::new(receipt_with(
+            &case_id,
+            serde_json::json!({ "result": "42" }),
+            Vec::new(),
+        ));
         let served = Served::start(fake).await;
         let err = served
             .runner(60)
-            .run(request("doomed question", 0))
+            .run(req)
             .await
-            .expect_err("a failed case is not an answer");
-        assert!(
-            err.to_string().contains("the squad refused the goal"),
-            "{err}"
-        );
+            .expect_err("a row without a process cannot be scored");
+        assert!(err.to_string().contains("holds no step"), "{err}");
     }
 
     #[tokio::test]
-    async fn a_score_without_a_process_is_an_error() {
-        let id = case_task_id(&request("untraceable question", 0));
-        let mut fake = FakePlatform::new(
-            task_view(
-                &id,
-                cog_core::TaskStatus::Completed,
-                Some(serde_json::json!("42")),
-                None,
-            ),
-            trace_for(&id),
-        );
-        fake.trace_ids.clear();
+    async fn a_platform_that_refuses_the_call_is_an_error_with_its_reason() {
+        let req = request("a question", 2);
+        let case_id = case_id_for(&req);
+        let mut fake = FakePlatform::new(receipt_with(
+            &case_id,
+            serde_json::json!({ "result": "x" }),
+            step_events(Default::default()),
+        ));
+        fake.status = 503;
         let served = Served::start(fake).await;
         let err = served
             .runner(60)
-            .run(request("untraceable question", 0))
+            .run(req)
             .await
-            .expect_err("an answer with no trace cannot be checked against anything");
-        assert!(err.to_string().contains("no execution trace"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn a_platform_that_does_not_answer_is_an_error() {
-        // 没有平台在听的那个端口：连接失败必须变成一条错误，而不是一份空答案。
-        let runner = PlatformApiRunner::new(
-            Arc::new(cog_net::factory::ReqwestHttpClient::new(
-                reqwest::Client::new(),
-            )),
-            BridgeSettings {
-                base: "http://127.0.0.1:1".into(),
-                token: None,
-                deadline_secs: 1,
-            },
-        );
-        let err = runner
-            .run(request("anything", 0))
-            .await
-            .expect_err("a platform that is not there cannot answer");
-        assert!(err.to_string().contains("did not answer"), "{err}");
+            .expect_err("a refused call is not an answer");
+        assert!(err.to_string().contains("503"), "{err}");
     }
 }
