@@ -423,7 +423,9 @@ pub fn page_is_exhausted(page_len: usize, cursor: Option<&str>, head: Option<&st
 
 /// 可由服务端按同源折叠行直接给出 `state@cursor` 的投影名（大族冷启动用）。
 pub const PROJECTIONS: &[&str] = &[
-    "tasks",
+    // 任务族是小事实族（`TASK_FACT_KINDS`）：客户端从游标重放事实并折叠，不需要
+    // 整图派生帧。旧 WebUI 首连曾要 `projection: "tasks"`，拿到十几 MB 的全量任务
+    // 行后断开，把整张图的读取留在数据库 `ClientWrite` 上；这个投影不再提供。
     "workbench",
     "processes",
     "capabilities",
@@ -1233,7 +1235,11 @@ mod tests {
 
     #[test]
     fn a_projection_name_must_be_registered_and_rows_follow_the_workspace_scope() {
-        assert!(validate_projection("tasks").is_ok());
+        assert_eq!(
+            validate_projection("tasks").unwrap_err().code,
+            "unknown_projection",
+            "任务族从小事件族重放，不再有整图 tasks 投影"
+        );
         assert!(validate_projection("workbench").is_ok());
         assert!(validate_projection("processes").is_ok());
         assert!(validate_projection("capabilities").is_ok());
