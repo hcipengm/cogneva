@@ -5485,6 +5485,11 @@ impl RolloutExecutor {
         let mut cancelled_holding: Vec<String> = Vec::new();
         let now_unix = chrono::Utc::now().timestamp();
         for up in &ask.upstreams {
+            if up.platform == crate::config::CodePlatform::Gitee.slug() {
+                // Gitee has no CI check surface; a target handed in by an older
+                // dispatcher must not turn the pre-apply question into "not asked".
+                continue;
+            }
             let (verdict, reason, names, excluded, cancelled, machine) =
                 MainlineDeployer::platform_ci_verdict(&up.api_base, &up.repo, &ask.rev).await;
             if !machine.is_empty() {
