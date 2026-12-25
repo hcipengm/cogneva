@@ -237,6 +237,7 @@ mod tests {
             workspace_ids: workspaces.iter().map(|w| w.to_string()).collect(),
             permissions: vec![],
             roles: vec![],
+            doc_write_paths: vec![],
         }
     }
 
