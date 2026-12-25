@@ -535,6 +535,7 @@ impl cog_core::SystemPlugin for AgentPlugin {
                 message_events: ctx.consume_service::<dyn cog_core::EventStore>(),
                 intent_events: ctx.consume_service::<dyn cog_core::EventStore>(),
                 object_backend: ctx.consume_service::<dyn cog_core::ObjectBackend>(),
+                page_budget: Some(tool_registry.page_budget_handle()),
             },
         );
         info!(

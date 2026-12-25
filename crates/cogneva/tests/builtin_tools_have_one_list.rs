@@ -121,6 +121,7 @@ fn names_with(client: Option<Arc<dyn HttpClient>>, messaging: bool) -> Vec<Strin
             message_events: None,
             intent_events: None,
             object_backend: None,
+            page_budget: None,
         },
     );
     let mut names = registry.names();
