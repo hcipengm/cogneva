@@ -1057,11 +1057,19 @@ impl CollaborationExecutor {
                     // same failure. Counted so neither hides behind a
                     // successful-looking task result.
                     Err(cause) => {
-                        tracing::warn!(
-                            task_id=%task.id,
-                            outcome=cause.as_str(),
-                            "A run yielded no change artifact; nothing to land"
-                        );
+                        if task.is_self_evolution() {
+                            tracing::warn!(
+                                task_id=%task.id,
+                                outcome=cause.as_str(),
+                                "A run yielded no change artifact; nothing to land"
+                            );
+                        } else {
+                            tracing::debug!(
+                                task_id=%task.id,
+                                outcome=cause.as_str(),
+                                "a non-evolution run yielded no change artifact"
+                            );
+                        }
                         cause
                     }
                     Ok(changes) => {
@@ -1086,9 +1094,11 @@ impl CollaborationExecutor {
                     }
                 }
             };
-            crate::observable::global_observable()
-                .record_change_yield(outcome)
-                .await;
+            if task.is_self_evolution() {
+                crate::observable::global_observable()
+                    .record_change_yield(outcome)
+                    .await;
+            }
         }
 
         // The list is published even when it is empty. A successful run whose
