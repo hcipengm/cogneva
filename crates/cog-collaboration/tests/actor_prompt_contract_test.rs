@@ -432,6 +432,12 @@ async fn every_stable_half_carries_the_answer_shape_and_nothing_else() {
             ]
             .into_iter()
             .collect()
+        } else if role == "generator" {
+            // A generator hands back a change artifact; the plug for that
+            // artifact is its stable answer shape.
+            ["contract_version", "change_generation"]
+                .into_iter()
+                .collect()
         } else {
             ["contract_version", "output_schema", "response_format"]
                 .into_iter()
