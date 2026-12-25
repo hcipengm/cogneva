@@ -51,6 +51,14 @@ pub const PROJECTION_READERS: &[ProjectionReader] = &[
         rebuild_test: "crates/cog-storage/tests/a_change_account_rebuilds_from_the_stream.rs",
     },
     ProjectionReader {
+        table: "cog_metric_gauge_latest",
+        reader: "crates/cog-storage/src/postgres/metrics_backend.rs",
+        why_not_the_source: "每次抓取都要给出所有 gauge 序列的当前值；直接对千万行样本日志逐系列枚举最新行要数秒到数十秒，而写路径已经在同一事务里把最新值落到这张投影里。",
+        rebuilt_from: "由样本日志 `cog_metrics_samples` 中每个 gauge 序列（name, labels）的最新一行整表重算",
+        rebuild: "crates/cog-storage/src/postgres/metrics_backend.rs",
+        rebuild_test: "crates/cog-storage/tests/metrics_latest_reading.rs",
+    },
+    ProjectionReader {
         table: "cog_metric_counter_totals",
         reader: "crates/cog-storage/src/postgres/metrics_backend.rs",
         why_not_the_source: "这一行是被观测的进程自己累加的数，真源是 Prometheus 里那条序列；从真源读一次要走一趟网络、并且 Prometheus 不在时读不到，而屏上的每一次刷新都在问它。库里的这一份是投影，用 `cogneva rebuild-metric-projections` 可以按真源整表重写。",

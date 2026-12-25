@@ -59,6 +59,7 @@ use crate::metrics_sample_cap::DEPLOYMENT_LABEL;
 pub const COUNTER_TOTALS_TABLE: &str = "cog_metric_counter_totals";
 pub const HISTOGRAM_BUCKETS_TABLE: &str = "cog_metric_histogram_buckets";
 pub const HISTOGRAM_SUMS_TABLE: &str = "cog_metric_histogram_sums";
+pub const GAUGE_LATEST_TABLE: &str = "cog_metric_gauge_latest";
 
 /// Rows one statement may delete from the sample log.
 ///
@@ -254,6 +255,7 @@ pub struct MetricsRetirement {
     counter_totals: String,
     histogram_buckets: String,
     histogram_sums: String,
+    gauge_latest: String,
     retired_names: Vec<&'static str>,
 }
 
@@ -265,6 +267,7 @@ impl MetricsRetirement {
             counter_totals: COUNTER_TOTALS_TABLE.to_string(),
             histogram_buckets: HISTOGRAM_BUCKETS_TABLE.to_string(),
             histogram_sums: HISTOGRAM_SUMS_TABLE.to_string(),
+            gauge_latest: GAUGE_LATEST_TABLE.to_string(),
             retired_names: cog_core::RETIRED_METRIC_NAMES.to_vec(),
         }
     }
@@ -282,6 +285,12 @@ impl MetricsRetirement {
         self.counter_totals = counter_totals.into();
         self.histogram_buckets = histogram_buckets.into();
         self.histogram_sums = histogram_sums.into();
+        self
+    }
+
+    /// Point the gauge current-value projection at a test table.
+    pub fn with_gauge_latest(mut self, gauge_latest: impl Into<String>) -> Self {
+        self.gauge_latest = gauge_latest.into();
         self
     }
 
@@ -317,6 +326,9 @@ impl MetricsRetirement {
             counter_totals += self.delete_by_name(&self.counter_totals).await?;
             histogram_buckets += self.delete_by_name(&self.histogram_buckets).await?;
             histogram_sums += self.delete_by_name(&self.histogram_sums).await?;
+            // 当前值投影与样本日志是同一族的两种存法；删掉的投影行折回
+            // samples 这一格，不另开第五格（那会是既非哪个问题又非哪个问题的对角项）。
+            samples += self.delete_by_name(&self.gauge_latest).await?;
             loop {
                 let deleted = self.delete_log_batch().await?;
                 samples += deleted;
@@ -345,6 +357,9 @@ impl MetricsRetirement {
         samples += self
             .delete_superseded_shapes(&self.samples, ShapeClock::Column("timestamp"), Some("id"))
             .await?;
+        samples += self
+            .delete_superseded_shapes(&self.gauge_latest, ShapeClock::Column("timestamp"), None)
+            .await?;
 
         // 名册那一步与上面三条通道同一个归属：删多少折回它所在的那张表。
         counter_totals += self
@@ -358,6 +373,9 @@ impl MetricsRetirement {
             .await?;
         samples += self
             .delete_roster_orphans(&self.samples, ShapeClock::Column("timestamp"), Some("id"))
+            .await?;
+        samples += self
+            .delete_roster_orphans(&self.gauge_latest, ShapeClock::Column("timestamp"), None)
             .await?;
 
         Ok(RetirementOutcome {

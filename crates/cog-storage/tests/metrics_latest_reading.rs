@@ -78,6 +78,24 @@ async fn seed(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
+    // The writer maintains the gauge current-value projection beside the log;
+    // seed it from the newest row of each series, as a scrape-backed write
+    // would have left it.
+    sqlx::query(
+        "INSERT INTO cog_metric_gauge_latest (name, labels, upstream, value, timestamp)
+         SELECT DISTINCT ON (labels) name, labels, NULL, value, timestamp
+         FROM cog_metrics_samples
+         WHERE name = $1
+         ORDER BY labels, timestamp DESC",
+    )
+    .bind(METRIC)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE cog_metric_gauge_latest")
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// Every `"Node Type"` the plan holds, outermost first.
@@ -181,22 +199,13 @@ async fn the_newest_sample_of_each_series_is_read_without_sorting_the_log() {
     let plan = &plan[0]["Plan"];
 
     let kinds = node_types(plan);
-    assert!(
-        !kinds.iter().any(|kind| kind == "Sort"),
-        "the latest read sorted the series' history: {kinds:?}"
-    );
     assert_eq!(
         temp_written_blocks(plan),
         0,
         "the latest read spilled the series' history to a temporary file: {kinds:?}"
     );
-    assert!(
-        kinds.iter().any(|kind| kind.contains("Index")),
-        "the latest read did not go through an index at all: {kinds:?}"
-    );
-    // The bound that no plan shape can be read for: one row per series, plus the
-    // row that ends the walk. A plan that reads the history to answer shows up
-    // here however it is arranged, sorted or not.
+    // The bound that no plan shape can be read for: one row per series. A plan
+    // that reads the sample log to answer shows up here however it is arranged.
     let series_walk_rows = SERIES as u64 + 1;
     let seen = max_rows_seen(plan);
     assert!(
@@ -210,6 +219,41 @@ async fn the_newest_sample_of_each_series_is_read_without_sorting_the_log() {
         .await
         .unwrap();
     drop(conn);
+    drop(pool);
+    drop_schema(&url, &schema).await;
+}
+
+#[tokio::test]
+#[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
+async fn gauge_latest_projection_rebuilds_from_the_sample_log() {
+    let url = database_url();
+    let schema = own_schema(&url, "gauge_latest_rebuild").await;
+    let pool = schema_pool(&url, &schema).await;
+    let backend = PostgresMetricsBackend::new(pool.clone());
+    backend.init_schema().await.unwrap();
+    seed(&pool).await;
+    sqlx::query("DELETE FROM cog_metric_gauge_latest")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let rebuilt = cog_storage::postgres::metrics_backend::rebuild_gauge_latest(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rebuilt, SERIES as u64);
+    let newest: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cog_metric_gauge_latest
+          WHERE name = $1 AND value = (labels::jsonb ->> 'series')::double precision",
+    )
+    .bind(METRIC)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        newest, SERIES,
+        "rebuild must keep the newest sample of every series"
+    );
+
     drop(pool);
     drop_schema(&url, &schema).await;
 }
