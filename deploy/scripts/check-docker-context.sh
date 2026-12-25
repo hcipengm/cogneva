@@ -43,7 +43,11 @@ repo = Path(sys.argv[1]).resolve()
 
 # 不随 `--bin cogneva` 编译的内嵌，逐条写理由。加一条等于声明「这个文件不需要
 # 进镜像上下文」——它不会被编译器在这个方向上验证，所以理由必须自己站得住。
-ALLOWED = {}
+ALLOWED = {
+    # Included only from a #[cfg(test)] module in cog-storage to pin the gate's
+    # kind list; the release binary does not compile that module.
+    "deploy/scripts/check-identity-history.sh": "test-only include_str! in cog-storage",
+}
 
 
 def read_dockerignore(path: Path) -> list[str]:
