@@ -46,13 +46,6 @@
         "why": "它判的不是这一轮生成有多长，是两次事件之间隔了多久：上游一直在吐 token 就一直等，60 秒一个事件都没有才判这条流停住了。按总时长的那条墙（STREAM_TOTAL_TIMEOUT／chat_timeout／CHAT_CONSUME_TIMEOUT）已经拆掉——上游还在出东西的时候把它切断，作废的是已经推进的那一段。首事件之前放宽到 STREAM_FIRST_EVENT_GAP，因为长推理窗口本来就会安静很久。"
       },
       {
-        "id": "github-assess-timeout",
-        "file": "crates/cog-github/src/discovery_loop.rs",
-        "symbol": "ASSESS_TASK_DECLARED_SECS",
-        "value": "120s",
-        "why": "它是提交方写进任务契约的声明，不是平台手里的刀：crates/cog-core/src/contract/work_item.rs 写明平台不按任何已用时长掐一件正在跑的活，所以这个数只说明这张问票预期多久，删掉它只是抹掉一条可读的意图。真正决定放不放弃的是这一侧自己的耐心 ASSESS_WAIT_TIMEOUT_SECS——那也不是判决，交活的一方停止等待时活还在跑，结果照样落到行上。两者都不是「到点杀掉正在干活的进程」，不该按 declared_wall 改。"
-      },
-      {
         "id": "github-cross-validate-timeout",
         "file": "crates/cog-github/src/discovery_loop.rs",
         "symbol": "CROSS_VALIDATE_TASK_DECLARED_SECS",

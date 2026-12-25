@@ -2447,6 +2447,7 @@ impl GitHubDiscoveryLoop {
             .with_venue("github")
             .with_acceptance(assess_acceptance(&task_id));
         let wait = Duration::from_secs(ASSESS_WAIT_TIMEOUT_SECS);
+        // wall: 等=等名册员工交回 assess 回执 / 等不到=本次评估报超时、不写 verdict 缓存 / 续跑=能，员工那份活照旧跑完，下一轮可重新提交同一 id
         let receipt = tokio::time::timeout(wait, handoff.answer(item))
             .await
             .map_err(|_| {

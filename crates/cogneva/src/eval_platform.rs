@@ -743,7 +743,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["id"], case_id);
         assert_eq!(sent[0]["venue"], "eval");
-        assert_eq!(sent[0]["acceptance"], CASE_ACCEPTANCE);
+        assert_eq!(sent[0]["acceptance"], serde_json::json!([CASE_ACCEPTANCE]));
         assert_eq!(
             sent[0]["input"][cog_core::contract::prompt::PROMPT_CONTRACT_KEY],
             CASE_CONTRACT

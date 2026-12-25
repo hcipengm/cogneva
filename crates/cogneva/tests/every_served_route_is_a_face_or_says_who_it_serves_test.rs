@@ -46,6 +46,10 @@ const NOT_A_FACE: &[(&str, &str)] = &[
     ),
     ("protocol", "A2A / MCP 对端：名片、工具列表、消息流、RPC"),
     (
+        "work-items",
+        "员工交活回执口：POST /api/v1/work-items 由集群内员工执行器在答完一张工作票后回报，读者是执行器不是页面",
+    ),
+    (
         "webhooks",
         "GitHub / Gitee 的入站回调，发送方是代码托管平台",
     ),

@@ -289,12 +289,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         DISCOVERY_LOOP,
-        "async fn run_assess_task",
-        "get_task_checked",
-        "读不到被读成「还没跑完」，等到超时再把「判定没回来」当成答案",
-    ),
-    (
-        DISCOVERY_LOOP,
         "async fn poll_cross_validation",
         "get_task_checked",
         "读不到被读成「这一行不在了」，一次读失败静默地把这张 PR 的判词吞掉",

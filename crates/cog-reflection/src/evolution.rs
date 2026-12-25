@@ -218,6 +218,7 @@ impl EvolutionEngine {
             .with_venue("evolution")
             .with_acceptance(acceptance);
         let wait = std::time::Duration::from_secs(timeout_secs.saturating_sub(10).max(1));
+        // wall: 等=等名册员工交回判断答复 / 等不到=这次判断报错退出 / 续跑=能，员工那份活照旧跑完，下次判断可再问
         let receipt = tokio::time::timeout(wait, handoff.answer(item))
             .await
             .map_err(|_| {
