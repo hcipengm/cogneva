@@ -610,27 +610,13 @@ impl DagExecutorRuntime {
         self.plan_new_work(&ready_tasks).await;
         let budgets = self.planned_budgets().await;
         let mut budget_holds: HashMap<&'static str, u64> = HashMap::new();
-        let mut owner_is_agent: HashMap<String, bool> = HashMap::new();
         for task in ready_tasks {
-            // A task that names a unit waits for that unit to ask for it; see
-            // [`crate::ready_queue::carries_an_owner`]. A row whose owner is a
-            // live employee stays on the shared queue: `claimant_for` prefers
-            // that owner and the claim gate admits them, which is what lets a
-            // dispatched task's retry reach the same person again.
+            // A task that names the unit responsible for it waits for that unit
+            // to ask for it; see [`crate::ready_queue::carries_an_owner`]. It
+            // stays Pending, so it is offered again on the next pass.
             if crate::ready_queue::carries_an_owner(&task) {
-                let owner = task.owner_unit.as_deref().unwrap_or("").to_string();
-                let live = match owner_is_agent.get(&owner) {
-                    Some(live) => *live,
-                    None => {
-                        let live = self.orchestrator.owner_is_a_live_agent(&owner).await;
-                        owner_is_agent.insert(owner.clone(), live);
-                        live
-                    }
-                };
-                if !live {
-                    held_for_owner += 1;
-                    continue;
-                }
+                held_for_owner += 1;
+                continue;
             }
             if self.spent_its_budget(&task, budgets.as_ref()).await {
                 let stream = crate::ready_queue::ready_stream_for(&task, &self.config.workspace_id);
