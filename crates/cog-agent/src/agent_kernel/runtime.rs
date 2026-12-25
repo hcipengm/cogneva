@@ -920,8 +920,10 @@ fn assistant_text(msg: &Message) -> String {
 /// that is not part of the ReAct loop.
 const FINAL_DRAFT_INSTRUCTION: &str = "Your iteration budget for this run is spent: any tool call you \
      just issued was not executed, and no further call will be. Answer now from what is already in \
-     this conversation, as one JSON object in the shape your contract's output_schema gives. Fields \
-     you could not fill stay in the object with what you have and what is missing.";
+     this conversation. If your contract's output_schema gives a shape, answer as one JSON object in \
+     that shape; otherwise answer plainly in prose. Do not present a hand-written checklist, table or \
+     JSON plan as work items: work belongs on the task ledger via start_task. Fields you could not \
+     fill stay in the object with what you have and what is missing.";
 
 /// What the model is told when the reply it just wrote is refused.
 ///
