@@ -1763,7 +1763,7 @@ impl ConversationTurn for PlatformConversation {
                         let mut task = cog_core::Task::new(
                             format!("work-{}", uuid::Uuid::new_v4()),
                             cog_core::TaskType::Custom("work".into()),
-                            serde_json::json!({ "goal": turn_text, "task_kind": "work" }),
+                            serde_json::json!({ "goal": turn_text }),
                         );
                         task.note_missing_terminal();
                         task.workspace_id = std::env::var(cog_core::env::WORKSPACE_ID)
@@ -4219,7 +4219,6 @@ fn dispatch_handler(
                     let mut input = serde_json::json!({
                         "goal": goal,
                         "query": goal,
-                        "task_kind": "work",
                     });
                     if let Some(definition) = &definition {
                         input["definition"] = serde_json::json!(definition);
@@ -4604,7 +4603,6 @@ mod tests {
             "a chat-filed work item runs the shared PGE graph, not the direct-answer branch"
         );
         assert_eq!(mine.input["goal"], "把三处收进一处");
-        assert_eq!(mine.input["task_kind"], "work");
         // 两个入口都交同一个 `Task`：三格随行交，谁也不再往 `input` 里塞一份。
         let tools_source = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
