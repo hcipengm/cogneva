@@ -981,6 +981,25 @@ pub async fn send_message_handler(
         None
     };
 
+    // The arrival event id is the sentence's identity. It travels on the
+    // delivered prompt so the receiver's turn can cite the same fact, and it
+    // is appended only after delivery succeeds (a refused delivery is not an
+    // arrival). No second intent id is minted for this message.
+    let arrival = if kind == "prompt" && !body.trim().is_empty() {
+        let arrival = state
+            .intent_events
+            .as_ref()
+            .map(|events| events.next_event_id());
+        if let (Some(arrival_id), cog_core::InboxMessage::Prompt { intent, .. }) =
+            (arrival.as_ref(), &mut msg)
+        {
+            *intent = Some(arrival_id.clone());
+        }
+        arrival
+    } else {
+        None
+    };
+
     // A dropped `ask` on any of the returns below ends its stream, so a
     // refused delivery does not leave one behind.
     let delivered = match deliver(&state, &agent_id, msg).await {
@@ -1009,7 +1028,7 @@ pub async fn send_message_handler(
             None,
         );
         row.session = Some(format!("agent:{agent_id}"));
-        let _ = crate::intent::record(state.intent_events.as_ref(), row, None).await;
+        let _ = crate::intent::record(state.intent_events.as_ref(), row, arrival).await;
     }
 
     match ask {
