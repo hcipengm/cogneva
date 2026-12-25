@@ -67,7 +67,7 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         TASKS,
-        "pub async fn update_task_handler",
+        "pub(crate) async fn update_task_fields",
         "get_all_tasks_checked",
         "改一行答成「这行不存在」",
     ),

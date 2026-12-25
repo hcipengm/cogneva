@@ -6,7 +6,6 @@
 
 use cog_core::{StateBackend, TaskStatus};
 use cog_storage::PostgresStateBackend;
-use sqlx::PgPool;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -38,7 +37,8 @@ fn comparable(row: &serde_json::Value) -> serde_json::Value {
 #[ignore = "needs COGNEVA_TEST_DATABASE_URL and node --experimental-strip-types"]
 async fn task_facts_fold_identically_on_server_and_client() {
     let url = cog_test_support::database_url();
-    let pool = PgPool::connect(&url).await.expect("connect to test db");
+    let schema = cog_test_support::own_schema(&url, "task_fold_parity").await;
+    let pool = cog_test_support::schema_pool(&url, &schema).await;
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create task schema");
     cog_test_support::event_stream(&pool).await;
@@ -147,4 +147,5 @@ async fn task_facts_fold_identically_on_server_and_client() {
     cog_test_support::clear_task_ledger_for(&pool, WORKSPACE)
         .await
         .expect("cleanup");
+    cog_test_support::drop_schema(&url, &schema).await;
 }

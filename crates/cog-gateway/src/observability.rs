@@ -1706,6 +1706,23 @@ mod tests {
             Some(at) => &src[..at],
             None => src,
         };
+        let reader_start = production
+            .find("pub async fn read_token_usage")
+            .expect("the token usage read is in this file");
+        let reader = &production[reader_start..];
+        let reader = match reader.find("\n}\n") {
+            Some(end) => &reader[..end],
+            None => reader,
+        };
+        assert!(
+            reader.contains("token_usage_response(rolled)"),
+            "the shared read must project through the one place that builds the response"
+        );
+        assert!(
+            !reader.contains("to_rfc3339") && !reader.contains("TokenUsageResponse {"),
+            "the read builds the response itself; the range it echoes would be its own request \
+             window, which is not the range the rollup answered for"
+        );
         let handler_start = production
             .find("pub async fn token_usage_by_actor_handler")
             .expect("the token usage handler is in this file");
@@ -1715,13 +1732,8 @@ mod tests {
             None => handler,
         };
         assert!(
-            handler.contains("token_usage_response(rolled)"),
-            "the handler must project the read through the one place that builds the response"
-        );
-        assert!(
-            !handler.contains("to_rfc3339") && !handler.contains("TokenUsageResponse {"),
-            "the handler builds the response itself; the range it echoes would be its own request \
-             window, which is not the range the rollup answered for"
+            handler.contains("read_token_usage(&state, q.hours)"),
+            "the handler must delegate to the shared read, not build tokens on its own"
         );
     }
 
@@ -1962,6 +1974,23 @@ mod tests {
             Some(at) => &src[..at],
             None => src,
         };
+        let reader_start = production
+            .find("pub async fn read_token_series")
+            .expect("the token series read is in this file");
+        let reader = &production[reader_start..];
+        let reader = match reader.find("\n}\n") {
+            Some(end) => &reader[..end],
+            None => reader,
+        };
+        assert!(
+            reader.contains("token_series_response(series)"),
+            "the shared read must project through the one place that builds the response"
+        );
+        assert!(
+            !reader.contains("to_rfc3339") && !reader.contains("TokenSeriesResponse {"),
+            "the read builds the response itself; the range it echoes would be its own request \
+             window, which is not the range the rollup answered for"
+        );
         let handler_start = production
             .find("pub async fn token_series_handler")
             .expect("the series handler is in this file");
@@ -1971,13 +2000,8 @@ mod tests {
             None => handler,
         };
         assert!(
-            handler.contains("token_series_response(series)"),
-            "the handler must project the read through the one place that builds the response"
-        );
-        assert!(
-            !handler.contains("to_rfc3339") && !handler.contains("TokenSeriesResponse {"),
-            "the handler builds the response itself; the range it echoes would be its own request \
-             window, which is not the range the rollup answered for"
+            handler.contains("read_token_series(&state, q.hours)"),
+            "the handler must delegate to the shared read, not build rows on its own"
         );
     }
 

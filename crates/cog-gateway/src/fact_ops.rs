@@ -138,6 +138,34 @@ fn validate_task_lease(
     Ok(())
 }
 
+fn validate_task_completion_review(
+    attributes: &serde_json::Value,
+    _task_id: Option<&str>,
+) -> Result<(), OpError> {
+    let ok = attributes.get("ok").and_then(|v| v.as_bool());
+    let reason = attributes.get("reason").and_then(|v| v.as_str());
+    let terminal = attributes
+        .get("terminal_sha256")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if ok.is_none() || reason.is_none() || terminal.is_empty() {
+        return Err(OpError::new(
+            "invalid_completion_review",
+            "task.completion_reviewed needs ok, reason and terminal_sha256",
+        ));
+    }
+    if let Some(fingerprint) = attributes.get("change_fingerprint") {
+        if !fingerprint.is_null() && !fingerprint.is_string() {
+            return Err(OpError::new(
+                "invalid_completion_review",
+                "task.completion_reviewed change_fingerprint must be a string or null",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_task_transition(
     attributes: &serde_json::Value,
     _task_id: Option<&str>,
@@ -240,6 +268,13 @@ pub const WRITE_POLICIES: &[WritePolicy] = &[
         client_writable: false,
         validator: "task_transition_target",
         validate: validate_task_transition,
+    },
+    WritePolicy {
+        kind: "task.completion_reviewed",
+        step: "reviewed",
+        client_writable: false,
+        validator: "task_completion_review_verdict",
+        validate: validate_task_completion_review,
     },
     WritePolicy {
         kind: "task.terminal_revised",

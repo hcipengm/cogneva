@@ -182,8 +182,9 @@ pub async fn append_on(
     let workspace: Option<String> = if fields.workspace.is_none() {
         match fields.task_id.as_deref() {
             Some(task_id) => sqlx::query_scalar::<_, Option<String>>(
-                "SELECT workspace_id FROM task_definition_read \
-                  WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
+                "SELECT NULLIF(workspace, '') FROM cogneva_event \
+                  WHERE task_id = $1 AND kind IN ('task.defined', 'task_defined') \
+                  ORDER BY at DESC, seq DESC LIMIT 1",
             )
             .bind(task_id)
             .fetch_optional(&mut *conn)
