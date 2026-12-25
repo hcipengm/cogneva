@@ -132,7 +132,7 @@ pub fn compute(metric: &EvalMetric, _case: &EvalCase, result: &EvalResult) -> (f
         }
         EvalMetric::LayerSwitchLatency { threshold_ms } => {
             // 用平均 step 切换耗时作为代理
-            let v = trace_value(result, &["layer_switch", "latency_ms"]).unwrap_or_else(|| {
+            let v = trace_value(result, &["layer_switch", "latency_ms"]).unwrap_or({
                 if !result.steps.is_empty() {
                     result.duration_ms as f64 / result.steps.len() as f64
                 } else {

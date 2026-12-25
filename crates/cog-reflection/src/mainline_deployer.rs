@@ -968,7 +968,7 @@ fn reclaim_threshold(
         return None;
     }
     let accrued = growth.and_then(|(bytes, elapsed_secs)| {
-        (elapsed_secs > 0).then(|| bytes as f64 / elapsed_secs as f64 * window_secs as f64)
+        (elapsed_secs > 0).then_some(bytes as f64 / elapsed_secs as f64 * window_secs as f64)
     });
     let reserve = match (accrued, rev_footprint_bytes) {
         (None, None) => return None,

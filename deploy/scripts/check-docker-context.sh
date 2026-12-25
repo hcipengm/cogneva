@@ -44,9 +44,9 @@ repo = Path(sys.argv[1]).resolve()
 # 不随 `--bin cogneva` 编译的内嵌，逐条写理由。加一条等于声明「这个文件不需要
 # 进镜像上下文」——它不会被编译器在这个方向上验证，所以理由必须自己站得住。
 ALLOWED = {
-    # employee_events.rs 的单元测试读这份运维门的 SQL 与 kind 名单；测试模块
-    # 不编进 cogneva 二进制，镜像里没有它也不需要它。
-    "deploy/scripts/check-identity-history.sh": "test-only include_str; not compiled into the binary",
+    # Included only from a #[cfg(test)] module in cog-storage to pin the gate's
+    # kind list; the release binary does not compile that module.
+    "deploy/scripts/check-identity-history.sh": "test-only include_str! in cog-storage",
 }
 
 

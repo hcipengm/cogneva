@@ -995,6 +995,23 @@ pub async fn send_message_handler(
         }
     };
 
+    // A prompt is an arrival first: persist the raw words on the intent stream
+    // so the same triage/dedup path sees employee chat as it sees every other
+    // message. The employee's inbox row and attempt journal are separate
+    // durable copies; this one is what lets the task layer act on the sentence
+    // even if the employee never files a task itself.
+    if kind == "prompt" && !body.trim().is_empty() {
+        let mut row = cog_core::IntentRow::new(
+            "chat",
+            from_unit.clone(),
+            agent_id.clone(),
+            body.clone(),
+            None,
+        );
+        row.session = Some(format!("agent:{agent_id}"));
+        let _ = crate::intent::record(state.intent_events.as_ref(), row, None).await;
+    }
+
     match ask {
         None => {
             record_send(&state, &sent, SendOutcome::Queued, None, None).await;
@@ -1154,15 +1171,6 @@ pub const MAX_WAIT_SECS: u64 = 120;
 // cap: fixed — 预算里留给收尾的那一截
 // keep: 删掉后预算没有留给收尾的那一截，答案在收尾前一刻到达却没人接；由「预算里留给收尾的那一截」兜住
 pub const ASK_BUDGET_MARGIN_SECS: u64 = 5;
-
-/// 请求已经答完之后，那句迟到的回答还值得等多久。
-///
-/// 会话不是一次请求的附属品：员工跑一个回合要几十秒到几分钟，属主关掉页面
-/// 也不该让这句话消失。这个界只是让每条开着的回话流有一个尽头，不是让等不到
-/// 的回答变成失败——到点仍然沉默的行保持「没等到」不变。
-// cap: fixed — 迟到的回答最多再收这么久；到点这条流就结束
-// keep: 删掉后迟到的回答没有收尾时刻，这条流永远不结束；由「到点这条流就结束」兜住
-pub const LATE_ANSWER_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The consumer group the route reads its answers with.
 ///
@@ -1351,10 +1359,9 @@ fn spawn_late_collector(
                 serde_json::Value::String(text) => text.clone(),
                 other => other.to_string(),
             },
-            // Silence of every other kind has an outcome too, and the row has
-            // to carry it: the window this collector just waited out is also
-            // the life of the stream the answer would have arrived on, so from
-            // here on no answer can reach this row.
+            // A stream error is the only other ending here: this collector
+            // waits without a deadline, so the stream closing or failing is
+            // what makes the answer unreachable rather than a clock running out.
             other => return settle_no_answer(&state, row, &agent_id, other).await,
         };
         settle_late_answer(&state, row, &agent_id, &text).await;
@@ -1393,11 +1400,12 @@ async fn settle_late_answer(state: &GatewayState, row: Option<i64>, agent_id: &s
 /// run outlasts the wait, the sentence is never answered, and until now nothing
 /// said so: the delivery was recorded as a promise nobody would keep.
 ///
-/// Which outcome it settles as is the reason the answer is not here. Waiting
-/// the window out is `timed_out` -- nobody answered. A reply stream that broke,
-/// or an answer that could not be read, is `failed` -- those two are different
-/// things to a reader, and folding them together would send someone looking for
-/// a busy employee when the connection is what went away.
+/// Which outcome it settles as is the reason the answer is not here. A request
+/// that explicitly asked to wait out its own window and got nothing is
+/// `timed_out`; a reply stream that broke or an unreadable answer is `failed`.
+/// A prompt sent without a wait stays queued until its answer arrives or its
+/// stream ends -- there is no elapsed-time deadline that turns silence into
+/// failure.
 async fn settle_no_answer(
     state: &GatewayState,
     row: Option<i64>,
@@ -1826,10 +1834,39 @@ impl Ask {
         }
     }
 
+    /// Wait for an answer with no artificial deadline. A pending answer is
+    /// not failed because a clock elapsed: it stays reachable until the
+    /// answer arrives or the reply stream itself ends.
+    async fn next_answer_unbounded(&mut self) -> AskOutcome {
+        match futures::StreamExt::next(&mut self.reader).await {
+            Some(Ok((id, bytes))) => {
+                if let Err(e) = self
+                    .backend
+                    .ack(&self.stream, ASK_GROUP, std::slice::from_ref(&id))
+                    .await
+                {
+                    tracing::warn!(stream = %self.stream, error = %e, "cannot ack an answer");
+                }
+                serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .map(AskOutcome::Replied)
+                    .unwrap_or_else(|e| AskOutcome::Unreadable {
+                        error: e.to_string(),
+                    })
+            }
+            Some(Err(e)) => AskOutcome::StreamError {
+                error: e.to_string(),
+            },
+            None => AskOutcome::StreamError {
+                error: "the reply stream ended without a message".into(),
+            },
+        }
+    }
+
     /// Keep reading for an answer after the request that asked has been
-    /// answered, then end the stream whichever way this ends.
+    /// answered, without imposing a deadline, then end the stream whichever
+    /// way this ends.
     async fn await_late(mut self) -> AskOutcome {
-        let outcome = self.next_answer(LATE_ANSWER_WINDOW).await;
+        let outcome = self.next_answer_unbounded().await;
         self.close().await;
         outcome
     }

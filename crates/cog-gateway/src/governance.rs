@@ -771,7 +771,7 @@ impl FunnelSummary {
             passed,
             landed,
             landed_with_rev,
-            rev_coverage: (landed > 0).then(|| landed_with_rev as f64 / landed as f64),
+            rev_coverage: (landed > 0).then_some(landed_with_rev as f64 / landed as f64),
             llm_calls,
             cost_micros,
             cost_currency,
