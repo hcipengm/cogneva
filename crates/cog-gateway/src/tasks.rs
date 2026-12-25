@@ -688,6 +688,28 @@ fn submitted_tasks(
 /// the deterministic triage decision (`task`) whose causation points back to
 /// the arrival. Absent sink -> `record` counts it as unwired and returns None;
 /// the submission still proceeds.
+/// Record the one triage fact that ties an already-landed chat arrival to the
+/// task filed from it. The arrival row already exists on the intent stream;
+/// this only closes it, so the same sentence is not triaged a second time.
+async fn record_task_door_triage_for_arrival(
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    arrival: &str,
+    root_task_id: &str,
+    actor: &str,
+    delivers: &str,
+) -> Option<String> {
+    let (triage_id, event) = cog_core::prepare_triage_with_delivers(
+        events,
+        Some(arrival),
+        root_task_id,
+        actor,
+        "explicit task-door submission",
+        delivers,
+    )?;
+    cog_core::commit_prepared_triage(events, Some(event)).await;
+    Some(triage_id)
+}
+
 pub(crate) async fn record_task_door_arrival(
     events: Option<&Arc<dyn cog_core::EventStore>>,
     text: &str,
@@ -902,6 +924,15 @@ pub async fn create_task_handler(
     // 没有令牌的提交（平台自己的零凭证面）不编一个名字。
     let submitted_by = claims.as_ref().map(|axum::Extension(c)| c.sub.clone());
     let mut tasks = submitted_tasks(&req, &goal_id, submitted_by.as_deref())?;
+    let origin_arrival = tasks.iter().find_map(|task| {
+        task.input
+            .get("origin")
+            .and_then(|origin| origin.get("intent_id"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|arrival| !arrival.is_empty())
+            .map(str::to_string)
+    });
     if intent_kind == IntentKind::Task {
         if let Some(existing) = find_existing_task(&state, &req.workspace_id, &tasks).await {
             tracing::info!(
@@ -918,6 +949,17 @@ pub async fn create_task_handler(
             } else {
                 existing.terminal.clone()
             };
+            if let Some(arrival) = origin_arrival.as_deref() {
+                let delivers = existing.deliverable().as_str();
+                let _ = record_task_door_triage_for_arrival(
+                    state.intent_events.as_ref(),
+                    arrival,
+                    &existing.id,
+                    submitted_by.as_deref().unwrap_or(""),
+                    delivers,
+                )
+                .await;
+            }
             return Ok((
                 StatusCode::ACCEPTED,
                 Json(CreateTaskResponse {
@@ -946,7 +988,25 @@ pub async fn create_task_handler(
                 .map(str::to_string)
         })
     });
-    if let Some(text) = door_text {
+    if let Some(arrival) = origin_arrival.as_deref() {
+        let delivers = tasks
+            .first()
+            .map(|task| task.deliverable().as_str())
+            .unwrap_or(cog_core::Deliverable::Unstated.as_str());
+        if let Some(triage_id) = record_task_door_triage_for_arrival(
+            state.intent_events.as_ref(),
+            arrival,
+            &goal_id,
+            submitted_by.as_deref().unwrap_or(""),
+            delivers,
+        )
+        .await
+        {
+            for task in &mut tasks {
+                task.input["intent_id"] = serde_json::json!(triage_id);
+            }
+        }
+    } else if let Some(text) = door_text {
         let delivers = tasks
             .first()
             .map(|task| task.deliverable().as_str())

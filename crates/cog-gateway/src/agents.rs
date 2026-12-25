@@ -981,6 +981,28 @@ pub async fn send_message_handler(
         None
     };
 
+    // A prompt is an arrival first: persist the raw words on the intent stream
+    // and carry that arrival id on the delivered message, so the employee's
+    // own `start_task` can close this arrival's triage fact instead of a second
+    // watcher pass triaging the same sentence. If the employee does not file a
+    // task, the arrival stays open for the existing chat-intents watcher.
+    if kind == "prompt" && !body.trim().is_empty() {
+        let mut row = cog_core::IntentRow::new(
+            "chat",
+            from_unit.clone(),
+            agent_id.clone(),
+            body.clone(),
+            None,
+        );
+        row.session = Some(format!("agent:{agent_id}"));
+        if let Some(arrival) = crate::intent::record(state.intent_events.as_ref(), row, None).await
+        {
+            if let cog_core::InboxMessage::Prompt { intent, .. } = &mut msg {
+                *intent = Some(arrival);
+            }
+        }
+    }
+
     // A dropped `ask` on any of the returns below ends its stream, so a
     // refused delivery does not leave one behind.
     let delivered = match deliver(&state, &agent_id, msg).await {
@@ -994,23 +1016,6 @@ pub async fn send_message_handler(
             return response;
         }
     };
-
-    // A prompt is an arrival first: persist the raw words on the intent stream
-    // so the same triage/dedup path sees employee chat as it sees every other
-    // message. The employee's inbox row and attempt journal are separate
-    // durable copies; this one is what lets the task layer act on the sentence
-    // even if the employee never files a task itself.
-    if kind == "prompt" && !body.trim().is_empty() {
-        let mut row = cog_core::IntentRow::new(
-            "chat",
-            from_unit.clone(),
-            agent_id.clone(),
-            body.clone(),
-            None,
-        );
-        row.session = Some(format!("agent:{agent_id}"));
-        let _ = crate::intent::record(state.intent_events.as_ref(), row, None).await;
-    }
 
     match ask {
         None => {
