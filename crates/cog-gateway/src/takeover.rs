@@ -248,12 +248,12 @@ mod tests {
         for needle in [
             "/api/v1/evolution/changes",
             "/api/v1/evolution/rollback",
-            "/api/v1/evolution/metrics",
-            "/api/v1/evolution/events",
             "/api/v1/evolution/promotion/switch",
-            "/api/v1/evolution/promotions",
-            "/api/v1/evolution/promotion/trend",
-            "/api/v1/audit/events",
+            "/api/v1/evolution/stream",
+            "wsProjection('changes_console'",
+            "wsProjection('audit_events'",
+            "wsProjection('cluster_console'",
+            "wsProjection('processes'",
             "/approve",
         ] {
             assert!(html.contains(needle), "takeover page missing {needle}");
