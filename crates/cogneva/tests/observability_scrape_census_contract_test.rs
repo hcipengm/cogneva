@@ -142,6 +142,10 @@ const NOT_A_SERIES: &[(&str, &str)] = &[
         "the identity index table for the fact stream, not a series: the literal is a SQL table name in the writer and the migration",
     ),
     (
+        "cogneva_intent_triage",
+        "the arrival-to-triage claim table, not a series: the literal is a SQL table name in the writer, the migration and their tests",
+    ),
+    (
         "cogneva_event_",
         "the prefix the archive and the migration build a month partition name from, not a series: no scrape ever carries it",
     ),

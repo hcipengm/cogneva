@@ -10,6 +10,9 @@ use sqlx::PgConnection;
 /// 建出事件流：`117` 建表、`119` 把载荷变成 JSON、`124` 建出读者按名取的生成列。
 /// 迁移文件相对本 crate 的落点：一份路径只写一次，抄第二遍时改第一遍不会让第二遍红。
 const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
+/// The intent-triage uniqueness migration, named once so the two replay
+/// branches (fresh schema vs. already-migrated schema) cannot drift apart.
+const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
 
 /// The session advisory lock serialising migration replay in one database.
 ///
@@ -108,12 +111,12 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("ask for intent triage shape: {e}"))?;
         if !has_triage_table {
-            let sql = std::fs::read_to_string(dir.join("176_intent_triage_is_unique.up.sql"))
-                .unwrap_or_else(|e| panic!("176_intent_triage_is_unique.up.sql: {e}"));
+            let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
+                .unwrap_or_else(|e| panic!("{}: {e}", INTENT_TRIAGE_MIGRATION));
             sqlx::raw_sql(&sql)
                 .execute(&mut *conn)
                 .await
-                .map_err(|e| format!("apply 176_intent_triage_is_unique.up.sql: {e}"))?;
+                .map_err(|e| format!("apply {}: {e}", INTENT_TRIAGE_MIGRATION))?;
         }
         return Ok(());
     }
@@ -162,11 +165,11 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             .await
             .map_err(|e| format!("apply 168_task_ledger_cache.up.sql: {e}"))?;
     }
-    let sql = std::fs::read_to_string(dir.join("176_intent_triage_is_unique.up.sql"))
-        .unwrap_or_else(|e| panic!("176_intent_triage_is_unique.up.sql: {e}"));
+    let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
+        .unwrap_or_else(|e| panic!("{}: {e}", INTENT_TRIAGE_MIGRATION));
     sqlx::raw_sql(&sql)
         .execute(&mut *conn)
         .await
-        .map_err(|e| format!("apply 176_intent_triage_is_unique.up.sql: {e}"))?;
+        .map_err(|e| format!("apply {}: {e}", INTENT_TRIAGE_MIGRATION))?;
     Ok(())
 }
