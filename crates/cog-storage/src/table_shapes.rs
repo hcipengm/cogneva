@@ -1121,4 +1121,10 @@ pub const STREAM_READERS: &[StreamReader] = &[
         path: "crates/cog-storage/src/postgres/principle_ledger_store.rs",
         reads: "principle_judged",
     },
+    StreamReader {
+        function: "read_identity_history",
+        path: "crates/cog-storage/src/postgres/employee_events.rs",
+        reads:
+            "employee（employee_number_allocated、employee_retired、employee 的加入与 renamed 步）",
+    },
 ];
