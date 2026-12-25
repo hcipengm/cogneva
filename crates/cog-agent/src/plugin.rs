@@ -484,6 +484,7 @@ impl cog_core::SystemPlugin for AgentPlugin {
         // registry derives one page of a tool result from; changing a value
         // needs no new image.
         let agent_loop_config = crate::AgentLoopConfig::load()?;
+        let intent_events = ctx.consume_service::<dyn cog_core::EventStore>();
         let tool_registry = Arc::new(
             crate::ToolRegistry::new()
                 .with_sandbox_backend(sandbox_backend.clone())
@@ -533,7 +534,7 @@ impl cog_core::SystemPlugin for AgentPlugin {
                 // 无关的源码。后端在交给注册表时克隆了一份，这里再拿一份。
                 sandbox_backend: Some(sandbox_backend.clone()),
                 message_events: ctx.consume_service::<dyn cog_core::EventStore>(),
-                intent_events: ctx.consume_service::<dyn cog_core::EventStore>(),
+                intent_events: intent_events.clone(),
                 object_backend: ctx.consume_service::<dyn cog_core::ObjectBackend>(),
                 page_budget: Some(tool_registry.page_budget_handle()),
             },
@@ -690,6 +691,9 @@ impl cog_core::SystemPlugin for AgentPlugin {
         }
         if let Some(ref events) = tool_call_events {
             pool_builder = pool_builder.with_tool_call_events(events.clone());
+        }
+        if let Some(ref events) = intent_events {
+            pool_builder = pool_builder.with_intent_events(events.clone());
         }
         // Workers publish onto the cluster-wide bus (stream plugin) so live
         // observers see every turn/tool call in real time. Without the stream

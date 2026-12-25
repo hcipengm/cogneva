@@ -73,41 +73,7 @@ fn intent_instruction(turn: &str) -> String {
 /// 一个确定的字面量至少是确定的；让这条前置去猜意图，就等于把主判搬到一个更
 /// 便宜也更瞎的调用上。
 fn may_be_work(text: &str) -> bool {
-    const WORK_VERBS: &[&str] = &[
-        "改",
-        "修",
-        "做",
-        "建",
-        "删",
-        "加",
-        "查",
-        "写",
-        "跑",
-        "部署",
-        "提交",
-        "实现",
-        "补",
-        "清理",
-        "迁移",
-        "上线",
-        "重命名",
-        "替换",
-        "fix",
-        "change",
-        "add",
-        "build",
-        "deploy",
-        "implement",
-        "remove",
-        "update",
-        "write",
-        "run",
-        "ship",
-        "migrate",
-        "refactor",
-    ];
-    let lowered = text.to_lowercase();
-    WORK_VERBS.iter().any(|verb| lowered.contains(verb))
+    cog_agent::turn_triage::may_be_work(text)
 }
 
 /// 这一段对话在名册里属于哪个分组。

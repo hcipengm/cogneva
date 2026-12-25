@@ -11,9 +11,30 @@ use cog_agent::Agent;
 use cog_core::ToolRegistry as _;
 use cog_core::{
     AssistantMessageEvent, ChatOptions, ChatResponse, CompleteOptions, ContentBlock, EventStream,
-    InboxMessage, LlmClient, Message, RuntimeConfig, SFResult, StopReason, Tool, ToolCall,
-    ToolImplementation, Usage,
+    FactEvent, InboxMessage, LlmClient, Message, RuntimeConfig, SFResult, StopReason, Tool,
+    ToolCall, ToolImplementation, Usage,
 };
+
+#[derive(Default)]
+struct RecordedEvents {
+    rows: std::sync::Mutex<Vec<FactEvent>>,
+}
+
+#[async_trait]
+impl cog_core::EventStore for RecordedEvents {
+    fn writer(&self) -> &str {
+        "test"
+    }
+
+    fn next_event_id(&self) -> String {
+        format!("01TESTEVENT{:019}", self.rows.lock().unwrap().len())
+    }
+
+    async fn append(&self, event: FactEvent) -> SFResult<()> {
+        self.rows.lock().unwrap().push(event);
+        Ok(())
+    }
+}
 
 struct ScriptedLlm {
     calls: AtomicUsize,
@@ -151,6 +172,7 @@ async fn a_chat_turn_must_file_a_task_before_it_writes_the_tree() {
         task_runs.clone(),
     ));
 
+    let events = Arc::new(RecordedEvents::default());
     let agent = Agent::new(
         RuntimeConfig {
             agent_id: "employee-chat-gate".into(),
@@ -162,7 +184,8 @@ async fn a_chat_turn_must_file_a_task_before_it_writes_the_tree() {
             calls: AtomicUsize::new(0),
         }),
     )
-    .with_tools(tools);
+    .with_tools(tools)
+    .with_intent_events(events.clone());
     agent.start().await;
     agent
         .handle_inbox(InboxMessage::Prompt {
@@ -184,4 +207,20 @@ async fn a_chat_turn_must_file_a_task_before_it_writes_the_tree() {
         1,
         "only the edit after start_task may touch the tree; the pre-task edit has to be refused"
     );
+    let rows = events.rows.lock().unwrap();
+    let triaged: Vec<_> = rows
+        .iter()
+        .filter_map(|event| match &event.payload {
+            cog_core::EventPayload::IntentTriaged(fact) => Some(fact),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        triaged.len(),
+        1,
+        "the prompt arrival gets exactly one triage fact"
+    );
+    assert_eq!(triaged[0].decision, "task");
+    assert_eq!(triaged[0].task_id, "work-1");
+    assert_eq!(triaged[0].causation.as_deref(), Some("01ARRIVALCHAT"));
 }

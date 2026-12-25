@@ -101,95 +101,6 @@ pub enum AgentCommand {
 /// # Ok(())
 /// # }
 /// ```
-/// Marks this agent object as inside an inbox prompt turn for the whole run,
-/// and releases the mark on every exit path, including an early error return.
-struct PromptTurnGuard {
-    flag: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl PromptTurnGuard {
-    fn enter(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        Self { flag }
-    }
-}
-
-impl Drop for PromptTurnGuard {
-    fn drop(&mut self) {
-        self.flag.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-/// Keep the call's own hooks and wrap them with the chat-turn task gate.
-///
-/// An inbox prompt reaches an employee without a task id. A write tool in that
-/// turn changes a checkout the task graph has never heard of: refuse it until
-/// `start_task` has returned a task id for this turn. `start_task` itself is an
-/// Effect-class tool and is always let through, and read tools stay open so the
-/// employee can look before it files. Task-scoped runs are not gated: they
-/// already carry their task id.
-fn compose_prompt_gate_hooks(
-    hooks: AgentHooks,
-    in_prompt_turn: Arc<std::sync::atomic::AtomicBool>,
-    filed_tasks: Arc<std::sync::Mutex<Vec<String>>>,
-) -> AgentHooks {
-    let previous_before = hooks.before_tool_call.clone();
-    let previous_after = hooks.after_tool_call.clone();
-    let before_filed = filed_tasks.clone();
-    let after_filed = filed_tasks;
-    AgentHooks {
-        before_tool_call: Some(Arc::new(
-            move |tool: &str, arguments: &mut serde_json::Value| {
-                if in_prompt_turn.load(std::sync::atomic::Ordering::SeqCst)
-                    && tool != "start_task"
-                    && matches!(
-                        cog_core::attempt_journal::effect_of(tool),
-                        cog_core::attempt_journal::EffectClass::Write
-                    )
-                    && before_filed
-                        .lock()
-                        .map(|rows| rows.is_empty())
-                        .unwrap_or(true)
-                {
-                    return Err(cog_core::SFError::Validation(format!(
-                    "this chat turn has not filed a task on the task graph yet: call start_task                      first (with terminal/now/gap) and then {tool} — editing the workspace                      directly from the conversation is not a task"
-                )));
-                }
-                match previous_before.as_ref() {
-                    Some(previous) => previous(tool, arguments),
-                    None => Ok(()),
-                }
-            },
-        )),
-        after_tool_call: Some(Arc::new(
-            move |tool: &str,
-                  arguments: &serde_json::Value,
-                  result: &SFResult<serde_json::Value>| {
-                if tool == "start_task" {
-                    if let Ok(receipt) = result {
-                        if let Some(task_id) = receipt
-                            .get("task_id")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::trim)
-                            .filter(|id| !id.is_empty())
-                        {
-                            if let Ok(mut filed) = after_filed.lock() {
-                                if !filed.iter().any(|existing| existing == task_id) {
-                                    filed.push(task_id.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(previous) = previous_after.as_ref() {
-                    previous(tool, arguments, result);
-                }
-            },
-        )),
-        transform_context: hooks.transform_context,
-    }
-}
-
 pub struct Agent {
     config: RuntimeConfig,
     tools: ToolRegistry,
@@ -255,14 +166,8 @@ pub struct Agent {
     /// object was retired is given a new one instead of the dead consumer that
     /// would accept messages and answer none of them.
     retired: AtomicBool,
-    /// Task ids filed through `start_task` during the current chat prompt turn.
-    ///
-    /// A chat employee gets its words from a bare inbox prompt, not from a task
-    /// row. The task graph is still the only place work belongs, so a write
-    /// tool in that turn is refused until this fills.
-    prompt_filed_tasks: Arc<std::sync::Mutex<Vec<String>>>,
-    /// Whether this agent object is inside an inbox prompt run right now.
-    in_prompt_turn: Arc<std::sync::atomic::AtomicBool>,
+    /// Arrival facts sink handed to the runtime for turn-end `intent_triaged`.
+    intent_events: Option<Arc<dyn cog_core::EventStore>>,
 }
 
 struct AgentInner {
@@ -332,8 +237,7 @@ impl Agent {
             wait_for_idle_poll_ms: 50,
             last_restored_messages: AtomicUsize::new(usize::MAX),
             retired: AtomicBool::new(false),
-            prompt_filed_tasks: Arc::new(std::sync::Mutex::new(Vec::new())),
-            in_prompt_turn: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            intent_events: None,
         }
     }
 
@@ -494,6 +398,13 @@ impl Agent {
         self
     }
 
+    /// Configure the intent event stream used to close a prompt arrival's
+    /// triage fact when its turn ends.
+    pub fn with_intent_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
+        self.intent_events = Some(events);
+        self
+    }
+
     /// Configure the state backend for shared ContextBoard access.
     pub fn with_state_backend(mut self, backend: Arc<dyn cog_core::StateBackend>) -> Self {
         self.state_backend = Some(backend);
@@ -530,11 +441,7 @@ impl Agent {
         if let Some(ref pr) = self.plugin_registry {
             tools.set_plugin_registry(pr.clone());
         }
-        let hooks = compose_prompt_gate_hooks(
-            self.hooks.clone(),
-            self.in_prompt_turn.clone(),
-            self.prompt_filed_tasks.clone(),
-        );
+        let hooks = self.hooks.clone();
         let llm = self.llm.clone();
         let wal = self.wal.clone();
         let raw_logger = self.raw_logger.clone();
@@ -548,6 +455,7 @@ impl Agent {
         let metrics = self.metrics.clone();
         let tool_output_archive = self.tool_output_archive.clone();
         let tool_call_events = self.tool_call_events.clone();
+        let intent_events = self.intent_events.clone();
         // 名册交给运行时的循环：它自己的工号与名字从那一行读。登记在下面
         // 发生，晚于这里——运行时每轮开头才问一次，问到之前不编名字。
         let roster = self.registry.clone();
@@ -558,6 +466,9 @@ impl Agent {
             let mut agent_loop = AgentRuntime::new(config, loop_event_tx)
                 .with_tools(tools)
                 .with_hooks(hooks);
+            if let Some(ref events) = intent_events {
+                agent_loop = agent_loop.with_intent_events(events.clone());
+            }
             if let Some(ref roster) = roster {
                 agent_loop = agent_loop.with_roster(roster.clone());
             }
@@ -1204,11 +1115,7 @@ impl Agent {
         if let Some(ref pr) = self.plugin_registry {
             tools.set_plugin_registry(pr.clone());
         }
-        let hooks = compose_prompt_gate_hooks(
-            self.hooks.clone(),
-            self.in_prompt_turn.clone(),
-            self.prompt_filed_tasks.clone(),
-        );
+        let hooks = self.hooks.clone();
         let llm = self.llm.clone();
         let wal = self.wal.clone();
         let raw_logger = self.raw_logger.clone();
@@ -1221,6 +1128,7 @@ impl Agent {
         let metrics = self.metrics.clone();
         let tool_output_archive = self.tool_output_archive.clone();
         let tool_call_events = self.tool_call_events.clone();
+        let intent_events = self.intent_events.clone();
         // 与 `start` 同一条理由：恢复出来的这个对象也是名册上的同一个人。
         let roster = self.registry.clone();
 
@@ -1230,6 +1138,9 @@ impl Agent {
             let mut agent_loop = AgentRuntime::new(config, loop_event_tx)
                 .with_tools(tools)
                 .with_hooks(hooks);
+            if let Some(ref events) = intent_events {
+                agent_loop = agent_loop.with_intent_events(events.clone());
+            }
             if let Some(ref roster) = roster {
                 agent_loop = agent_loop.with_roster(roster.clone());
             }
@@ -1539,10 +1450,6 @@ impl Agent {
                     from_agent.as_deref(),
                     &spoken,
                 ));
-                if let Ok(mut filed) = self.prompt_filed_tasks.lock() {
-                    filed.clear();
-                }
-                let _prompt_turn = PromptTurnGuard::enter(self.in_prompt_turn.clone());
                 let out = self.prompt_for_intent(input, intent).await?;
                 if let Some(stream) = reply_stream {
                     publish_inbox_reply(self.message_backend.as_ref(), &stream, &out).await?;

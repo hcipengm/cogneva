@@ -357,6 +357,34 @@ pub enum RefusalPolicy {
 /// - State machine driven, each transition emits `AgentEvent`
 /// - Tool calls extracted from `ContentBlock::ToolCall` in the streaming response
 /// - Hooks allow customizing tool execution and context transformation
+/// Read the task identity out of a `start_task` receipt. Different entry
+/// paths return it as `task_id`, `task_ids[0]` or `goal_id`; all three name
+/// the same row the task graph just accepted.
+fn filed_task_id_from_receipt(value: &serde_json::Value) -> Option<String> {
+    value
+        .get("task_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            value
+                .get("task_ids")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|rows| rows.first())
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+        })
+        .or_else(|| {
+            value
+                .get("goal_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+        })
+        .map(str::to_string)
+}
+
 pub struct AgentRuntime {
     config: RuntimeConfig,
     state: RuntimeState,
@@ -417,6 +445,9 @@ pub struct AgentRuntime {
     /// 工具调用的事实落点。正文那份（`tool_output_archive`）是**载体**，这只是记录：
     /// 一次调用落一条 `tool_call` 事件，参数与结果存哈希，正文由载体按哈希取。
     tool_call_events: Option<Arc<dyn cog_core::EventStore>>,
+    /// Arrival facts sink: a conversation run's arrival is closed with its one
+    /// `intent_triaged` fact at the turn boundary.
+    intent_events: Option<Arc<dyn cog_core::EventStore>>,
     /// 工具执行之前那一问由谁回答，以及这一轮处在哪种模式下。
     ///
     /// 没有配置回答者时不是「不问」，而是「要问的那一步拒绝」：见
@@ -511,6 +542,10 @@ pub struct AgentRuntime {
     /// Held on the runtime rather than threaded through every call site because
     /// it is a property of the run, exactly like the usage totals beside it.
     run_task_id: Option<String>,
+    /// Task id filed by `start_task` during this run, used by the shared
+    /// effect gate so a conversation must put work on the task graph before a
+    /// write tool touches the tree.
+    run_filed_task: Option<String>,
     /// 上一次运行替哪件活干的（`begin_scoped_run` 收到的那一个）。
     ///
     /// 与上面那个不同：那个是「这一次运行」，运行结束就清；这个跨运行留着，
@@ -1247,10 +1282,12 @@ impl AgentRuntime {
             metrics: None,
             tool_output_archive: None,
             tool_call_events: None,
+            intent_events: None,
             permission: None,
             permission_mode: crate::permission::PermissionMode::Bypass,
             run_usage: RunUsage::default(),
             run_task_id: None,
+            run_filed_task: None,
             last_run_task: None,
             run_seen: false,
             resume_is_from_another_task: false,
@@ -1367,6 +1404,13 @@ impl AgentRuntime {
     /// 接上事件流的写入点：一次工具调用落一条事实。
     pub fn with_tool_call_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
         self.tool_call_events = Some(events);
+        self
+    }
+
+    /// Attach the intent stream that closes a conversation arrival's triage at
+    /// the end of `run_scoped_for_intent`.
+    pub fn with_intent_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
+        self.intent_events = Some(events);
         self
     }
 
@@ -1896,15 +1940,33 @@ impl AgentRuntime {
         input: serde_json::Value,
         llm: &dyn cog_core::LlmClient,
         run_task_id: Option<&str>,
-        _intent_id: Option<&str>,
+        intent_id: Option<&str>,
     ) -> SFResult<serde_json::Value> {
         // 这一次运行在飞期间，停机的那一侧会等它走到回合边界（见
         // `crate::drain`）。守卫活着就算在飞，落盘在 `Drop` 里，panic 与
         // 提前返回都算结束——否则一次失败的运行会让关停永远等不到零。
         let _in_flight = crate::drain::enter_run();
+        let turn_text = match &input {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
         let started = self.begin_scoped_run(run_task_id);
         let outcome = self.run_turns(input, llm, run_task_id).await;
-        self.finish_scoped_run(run_task_id, started, outcome).await
+        let filed = self.run_filed_task.clone();
+        let out = self.finish_scoped_run(run_task_id, started, outcome).await;
+        if out.is_ok() {
+            if let (Some(events), Some(arrival)) = (self.intent_events.as_ref(), intent_id) {
+                let _ = crate::turn_triage::record_turn_triage(
+                    events,
+                    arrival,
+                    &turn_text,
+                    filed.as_deref(),
+                    &self.config.agent_id,
+                )
+                .await;
+            }
+        }
+        out
     }
 
     /// Run one turn of a conversation the caller has already assembled.
@@ -2177,6 +2239,7 @@ impl AgentRuntime {
         // Set before the first call and cleared at the only exit, so a run that
         // was started without an identity cannot inherit the previous one.
         self.run_task_id = run_task_id.map(str::to_string);
+        self.run_filed_task = None;
         // 一换活，上一件活留在进程里的对话就不属于这一次了。
         //
         // 员工无状态：一轮结束进程里不留跨轮的上下文，下一次从账（尝试日志）、
@@ -2243,6 +2306,7 @@ impl AgentRuntime {
             }
         }
         self.run_task_id = None;
+        self.run_filed_task = None;
         outcome
     }
 
@@ -3513,49 +3577,65 @@ impl AgentRuntime {
                 // 会话号也一并宣告：后台命令跑完时要用它把通知送回那一段对话，
                 // 而那时这次调用早就结束了。没有会话号的一轮宣告空串——工具那边
                 // 读到的就是「没人说这是哪一段」，不会拿到上一轮的号。
-                let mut call = Box::pin(crate::tools::CALLER_SESSION.scope(
-                    self.call_session.clone().unwrap_or_default(),
-                    crate::tools::CALLER_AGENT_ID.scope(
-                        self.config.agent_id.clone(),
-                        self.tools.execute_scoped_streaming(
-                            &tc.name,
-                            tc.arguments.clone(),
-                            scope.as_ref(),
-                            Some(&sink),
+                let needs_task_first = run_task_id.is_none()
+                    && self.run_filed_task.is_none()
+                    && tc.name != "start_task"
+                    && matches!(
+                        cog_core::attempt_journal::effect_of(&tc.name),
+                        cog_core::attempt_journal::EffectClass::Write
+                    );
+                let checked = if needs_task_first {
+                    Err(ToolRunError::Failed(cog_core::SFError::Validation(format!(
+                        "this conversation turn has not filed a task on the task graph yet:                          call start_task first (with terminal/now/gap) and then {} — editing                          the workspace directly from the conversation is not a task",
+                        tc.name
+                    ))))
+                } else {
+                    let mut call = Box::pin(crate::tools::CALLER_SESSION.scope(
+                        self.call_session.clone().unwrap_or_default(),
+                        crate::tools::CALLER_AGENT_ID.scope(
+                            self.config.agent_id.clone(),
+                            self.tools.execute_scoped_streaming(
+                                &tc.name,
+                                tc.arguments.clone(),
+                                scope.as_ref(),
+                                Some(&sink),
+                            ),
                         ),
-                    ),
-                ));
-                let checked = loop {
-                    tokio::select! {
-                        res = &mut call => break res,
-                        Some(chunk) = update_rx.recv() => {
-                            note_tool_update(&mut partial, &chunk);
-                            if last_flush.elapsed() >= TOOL_UPDATE_FLUSH {
+                    ));
+                    let res = loop {
+                        tokio::select! {
+                            res = &mut call => break res,
+                            Some(chunk) = update_rx.recv() => {
+                                note_tool_update(&mut partial, &chunk);
+                                if last_flush.elapsed() >= TOOL_UPDATE_FLUSH {
+                                    self.flush_tool_update(&tc.id, &mut partial).await?;
+                                    last_flush = tokio::time::Instant::now();
+                                }
+                            }
+                            // Armed only while something is waiting to be shown: a
+                            // call that has said nothing needs no beat, and an idle
+                            // timer on every native call would be work for nobody.
+                            _ = tokio::time::sleep_until(last_flush + TOOL_UPDATE_FLUSH),
+                                if !partial.is_empty() => {
                                 self.flush_tool_update(&tc.id, &mut partial).await?;
                                 last_flush = tokio::time::Instant::now();
                             }
                         }
-                        // Armed only while something is waiting to be shown: a
-                        // call that has said nothing needs no beat, and an idle
-                        // timer on every native call would be work for nobody.
-                        _ = tokio::time::sleep_until(last_flush + TOOL_UPDATE_FLUSH),
-                            if !partial.is_empty() => {
-                            self.flush_tool_update(&tc.id, &mut partial).await?;
-                            last_flush = tokio::time::Instant::now();
-                        }
+                    };
+                    // The call is over; whatever it said last still has to reach
+                    // the reader, and it has to arrive before the end frame that
+                    // replaces it. Dropping the tool future first closes the only
+                    // sender left, so the drain below sees every chunk the call
+                    // ever sent.
+                    drop(call);
+                    drop(sink);
+                    drop(update_tx);
+                    while let Some(chunk) = update_rx.recv().await {
+                        note_tool_update(&mut partial, &chunk);
                     }
+                    self.flush_tool_update(&tc.id, &mut partial).await?;
+                    res
                 };
-                // The call is over; whatever it said last still has to reach the
-                // reader, and it has to arrive before the end frame that replaces
-                // it. Dropping the tool future first closes the only sender left,
-                // so the drain below sees every chunk the call ever sent.
-                drop(call);
-                drop(sink);
-                drop(update_tx);
-                while let Some(chunk) = update_rx.recv().await {
-                    note_tool_update(&mut partial, &chunk);
-                }
-                self.flush_tool_update(&tc.id, &mut partial).await?;
 
                 // A guardrail refusal is not a tool failure. A failed tool might
                 // succeed on a retry; a refusal cannot, because the rule that
@@ -3578,6 +3658,13 @@ impl AgentRuntime {
                     Err(ToolRunError::Failed(e)) => Err(e),
                 };
 
+                if tc.name == "start_task" {
+                    if let Ok(ref receipt) = result {
+                        if let Some(task_id) = filed_task_id_from_receipt(receipt) {
+                            self.run_filed_task = Some(task_id);
+                        }
+                    }
+                }
                 self.state = RuntimeState::Observing;
                 let is_error = result.is_err();
                 let observation = match (&result, &blocked) {

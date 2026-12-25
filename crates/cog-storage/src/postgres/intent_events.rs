@@ -28,30 +28,6 @@ const TRIAGED: &str = "intent_triaged";
 /// 任务定义不是接手事实：`task.defined` 自己也必须沿因果追到那条
 /// `intent_triaged`，再追到到达。把 `task.defined` 也算成「已接手」会让一条
 /// 跳过分诊的任务定义把到达从收件台上拿走，而这条到达永远没有 talk/task 判定。
-/// The arrival sources whose text is decided by the shared chat triage batch.
-///
-/// Free-text entries (conversation, A2A, employee messages, out-of-band coding
-/// sessions, MCP, external intel) have no deterministic writer of their own, so
-/// the signal watcher's batch is their triage path. Structured producers
-/// (task gate, GitHub/Gitee issues, face lifecycle, self-discovery, …) write
-/// their own deterministic `intent_triaged` when they file their task; their
-/// leftover arrivals are their own defect, not chat work to quote again.
-const FREE_TEXT_SOURCES: &[&str] = &[
-    "chat",
-    "a2a",
-    "cli",
-    "internal",
-    "agent",
-    "employee",
-    "inbox",
-    "claude-code",
-    "codex",
-    "kimi-code",
-    "mcp",
-    "external",
-    "external_intel",
-];
-
 const UNDISPATCHED: &str = "\
 SELECT i.event_id, i.attributes, i.at, i.session AS session \
   FROM cogneva_event i \
@@ -86,9 +62,9 @@ SELECT i.attributes, i.at, i.session \
 #[async_trait]
 impl IntentReader for IntentEventStore {
     async fn undispatched(&self, limit: i64) -> SFResult<Vec<IntentRow>> {
-        let free_text: Vec<String> = FREE_TEXT_SOURCES
-            .iter()
-            .map(|source| (*source).to_string())
+        let free_text: Vec<String> = cog_core::contract::intent_events::free_text_intent_sources()
+            .into_iter()
+            .map(str::to_string)
             .collect();
         let rows = sqlx::query(UNDISPATCHED)
             .bind(limit)
@@ -220,8 +196,9 @@ mod tests {
     #[test]
     fn the_chat_triage_reader_only_reads_free_text_sources() {
         assert!(UNDISPATCHED.contains("= ANY($2)"));
+        let free = cog_core::contract::intent_events::free_text_intent_sources();
         for source in ["chat", "agent", "a2a", "internal", "claude-code"] {
-            assert!(FREE_TEXT_SOURCES.contains(&source));
+            assert!(free.contains(&source));
         }
         for structured in [
             "self-discovery",
@@ -231,7 +208,7 @@ mod tests {
             "github",
             "task-door",
         ] {
-            assert!(!FREE_TEXT_SOURCES.contains(&structured));
+            assert!(!free.contains(&structured));
         }
     }
 
