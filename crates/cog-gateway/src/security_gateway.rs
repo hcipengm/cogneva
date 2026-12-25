@@ -8360,22 +8360,7 @@ async fn stream_forward(
         let request_body = Arc::new(body.clone());
 
         let start = std::time::Instant::now();
-        let builder = state
-            .stream_client
-            .post(&url)
-            .header("Content-Type", cog_core::CONTENT_TYPE_JSON)
-            .body(body);
-        // 凭证头按**被请求的那一面**，不按条目的准入面：一家会说几面的上游在
-        // anthropic 面上认 `x-api-key`、在 OpenAI 族两面认 Bearer，而这条请求
-        // 走的就是它被测出能接的那一面。按准入面发，跨面时会发错那一套头，
-        // 而发错头换回来的 401 会被读成"这家坏了"。
-        let builder = match style {
-            cog_core::ANTHROPIC_API_STYLE => builder
-                .header("x-api-key", &upstream.api_key)
-                .header("anthropic-version", "2023-06-01"),
-            _ => builder.bearer_auth(&upstream.api_key),
-        };
-        let resp = match builder.send().await {
+        let resp = match send_llm_post(&state, &url, upstream, style, body).await {
             Ok(resp) => resp,
             Err(e) => {
                 last_err = format!("连接上游 {base} 失败: {e}");
@@ -8661,7 +8646,10 @@ async fn record_upstream_failure(
         ],
     )
     .await;
-    if source == FAILURE_SOURCE_CALLER {
+    // 只有上游回了话并拒绝（有 `refusal_kind`）才压住探测凭据。传输层失败
+    // 说明的是这一条路没通，不是上游拒了这件活；把连接失败也算进来，一次
+    // 网络抖动就会让随后连通了的探测拿不到恢复凭据，只因为它在 300 秒窗口内。
+    if source == FAILURE_SOURCE_CALLER && refusal_kind.is_some() {
         state
             .last_caller_failure_unix
             .store(Utc::now().timestamp(), Ordering::SeqCst);
@@ -9070,6 +9058,60 @@ fn face_url(style: &str, base_url: &str) -> String {
     }
 }
 
+/// 向指定协议面发一次带凭证的 POST；请求体已经是定稿字节，重试时原样再发。
+fn post_llm_upstream(
+    state: &AppState,
+    url: &str,
+    upstream: &LlmUpstream,
+    face: &str,
+    body: Vec<u8>,
+) -> reqwest::RequestBuilder {
+    let builder = state
+        .stream_client
+        .post(url)
+        .header("Content-Type", cog_core::CONTENT_TYPE_JSON)
+        .body(body);
+    // 凭证头按**被请求的那一面**，不按条目的准入面：一家会说几面的上游在
+    // anthropic 面上认 `x-api-key`、在 OpenAI 族两面认 Bearer，而这条请求
+    // 走的就是它被测出能接的那一面。按准入面发，跨面时会发错那一套头，
+    // 而发错头换回来的 401 会被读成"这家坏了"。
+    match face {
+        cog_core::ANTHROPIC_API_STYLE => builder
+            .header("x-api-key", &upstream.api_key)
+            .header("anthropic-version", "2023-06-01"),
+        _ => builder.bearer_auth(&upstream.api_key),
+    }
+}
+
+/// 一次传输层失败（首字节前、没有 HTTP 响应）不能给上游定性：池里的空闲
+/// 连接由对端按自己的节奏关闭，复用到刚被关掉的那一条与上游真的不可达在
+/// `send()` 的 Err 上是同一句话。错误发生后 reqwest 已把那条连接从池里拿掉，
+/// 所以同一条请求原样再发一次会走一条新连接；重试仍失败才计入上游失败。
+async fn send_llm_post(
+    state: &AppState,
+    url: &str,
+    upstream: &LlmUpstream,
+    face: &str,
+    body: Vec<u8>,
+) -> Result<reqwest::Response, reqwest::Error> {
+    match post_llm_upstream(state, url, upstream, face, body.clone())
+        .send()
+        .await
+    {
+        Ok(resp) => Ok(resp),
+        Err(first) => {
+            tracing::warn!(
+                upstream = %upstream.base_url,
+                error = %first,
+                "LLM 上游连接失败，换一条新连接重试一次"
+            );
+            post_llm_upstream(state, url, upstream, face, body)
+                .send()
+                .await
+        }
+    }
+}
+
 /// 最小连通性探测：max_tokens=1 的单轮 ping，只认 HTTP 状态码。
 /// 不带 tools（探测目标是"这家还能不能用"，能力准入另有探测）。
 async fn probe_upstream(state: &AppState, upstream: &LlmUpstream) -> Result<(), UpstreamRefusal> {
@@ -9103,19 +9145,9 @@ async fn probe_face(
             "messages": [{"role": "user", "content": "ping"}],
         })
     };
-    let builder = state
-        .stream_client
-        .post(&url)
-        .header("Content-Type", cog_core::CONTENT_TYPE_JSON)
-        .json(&payload);
-    let builder = match face {
-        cog_core::ANTHROPIC_API_STYLE => builder
-            .header("x-api-key", &upstream.api_key)
-            .header("anthropic-version", "2023-06-01"),
-        _ => builder.bearer_auth(&upstream.api_key),
-    };
-    let resp = builder
-        .send()
+    let body = serde_json::to_vec(&payload)
+        .map_err(|e| UpstreamRefusal::transport(format!("探测请求序列化失败: {e}")))?;
+    let resp = send_llm_post(state, &url, upstream, face, body)
         .await
         .map_err(|e| UpstreamRefusal::transport(format!("连接失败: {e}")))?;
     let status = resp.status();
@@ -17715,6 +17747,41 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         assert!(
             !state.pool_down.load(Ordering::SeqCst),
             "探测窗内没有真实请求被拒，这一次 ping 就是恢复证据；不认它，池会停在不可用上没人能解除"
+        );
+    }
+
+    /// 传输层失败不是上游拒绝：连通性回来后的探测必须能当恢复凭据。
+    ///
+    /// 现场（2026-12-25）：DeepSeek 唯一在供的那一家碰上一次网络抖动，随后
+    /// Kimi 在配额窗里，池被锁存；探测已经通了，却只因为 300 秒内那次连接失败
+    /// 被算作"真实请求被拒"而不认，任务多停了一整个探测间隔。
+    #[tokio::test]
+    async fn a_transport_failure_does_not_block_probe_recovery_evidence() {
+        let alive = spawn_stub_upstream(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"pong"}}]}"#,
+        )
+        .await;
+        let state = test_state(vec![stub_upstream(&alive, "m1")]);
+        let u = state.config.llm_upstreams[0].clone();
+
+        record_upstream_failure(&state, &u, FAILURE_SOURCE_CALLER, None, None, None).await;
+        assert_eq!(
+            state.last_caller_failure_unix.load(Ordering::SeqCst),
+            0,
+            "连接失败没有上游拒绝可读，不许写成一次 caller refusal"
+        );
+        refresh_pool_state(&state).await;
+        assert!(
+            state.pool_down.load(Ordering::SeqCst),
+            "唯一的在供上游进了嫌疑窗，池先判不可用"
+        );
+
+        probe_suspect_upstreams(&state).await;
+        refresh_pool_state(&state).await;
+        assert!(
+            !state.pool_down.load(Ordering::SeqCst),
+            "探测通过且没有上游拒绝挡着，这次通就是恢复凭据"
         );
     }
 
