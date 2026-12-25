@@ -166,7 +166,24 @@ pub async fn submit_triaged_tasks(
             task.input["intent_id"] = serde_json::json!(arrival);
         }
     }
-    let ids = submit_to_graph(orchestrator, goal, tasks).await?;
+    let ids = match submit_to_graph(orchestrator, goal, tasks).await {
+        Ok(ids) => ids,
+        Err(error) => {
+            // A repeated structured submission (same deterministic task id)
+            // must still close its new arrival: the task is already on the
+            // graph, so this arrival's triage points at it. Leaving the arrival
+            // untriaged is how a duplicate write becomes an undispached row.
+            let existing = orchestrator
+                .get_task_checked(triage_task_id)
+                .await
+                .ok()
+                .flatten();
+            if existing.is_none() {
+                return Err(error);
+            }
+            Vec::new()
+        }
+    };
     commit_prepared_triage(events, prepared.map(|(_, event)| event)).await;
     Ok(ids)
 }

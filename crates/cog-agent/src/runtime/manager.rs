@@ -141,6 +141,8 @@ pub struct GlobalAgentManager {
     tool_output_archive: Option<Arc<dyn crate::archive::ToolOutputArchive>>,
     /// 工具调用的事实落点。与归档并存：一个是记录，一个是正文载体。
     tool_call_events: Option<Arc<dyn cog_core::EventStore>>,
+    /// Arrival facts sink handed to each worker's runtime for turn-end triage.
+    intent_events: Option<Arc<dyn cog_core::EventStore>>,
     /// How often every worker renews its registration.
     ///
     /// Read from the `agent` section at startup and handed to each spawned
@@ -197,6 +199,7 @@ impl GlobalAgentManager {
             wal_missing_reported: AtomicBool::new(false),
             tool_output_archive: None,
             tool_call_events: None,
+            intent_events: None,
             heartbeat_interval_secs: None,
             roster_observer: None,
         }
@@ -393,6 +396,13 @@ impl GlobalAgentManager {
         self
     }
 
+    /// Give every worker's runtime the intent stream that closes prompt
+    /// arrivals with their turn-end triage fact.
+    pub fn with_intent_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
+        self.intent_events = Some(events);
+        self
+    }
+
     /// Spawn a new worker agent, register it globally, and start its inbox consumer.
     /// # Arguments
     /// * `agent_id` — unique worker identifier
@@ -454,6 +464,9 @@ impl GlobalAgentManager {
             }
             if let Some(ref events) = self.tool_call_events {
                 a = a.with_tool_call_events(events.clone());
+            }
+            if let Some(ref events) = self.intent_events {
+                a = a.with_intent_events(events.clone());
             }
             if let Some(ref ar) = self.tool_output_archive {
                 a = a.with_tool_output_archive(ar.clone());
@@ -735,6 +748,9 @@ impl cog_core::AgentManager for GlobalAgentManager {
             }
             if let Some(ref cp) = self.checkpoint_store {
                 a = a.with_checkpoint_store(cp.clone());
+            }
+            if let Some(ref events) = self.intent_events {
+                a = a.with_intent_events(events.clone());
             }
             if let Some(ref ar) = self.tool_output_archive {
                 a = a.with_tool_output_archive(ar.clone());

@@ -20,54 +20,212 @@ use crate::SFResult;
 pub const SOURCE_DOC_DECLARATION: &str = "doc-declaration";
 pub const SOURCE_DEBT: &str = "debt";
 
+/// How the shared chat triage batch treats an arrival source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntentTriageRoute {
+    /// The source's text is judged by the shared conversation/chat triage batch:
+    /// the receiver turn decides it, and `signal_watcher` batches anything left.
+    FreeText,
+    /// The source already writes deterministic triage when it files its task;
+    /// its arrivals are never quoted again as chat work.
+    Structured,
+}
+
+/// One registered arrival source and its triage route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntentSourceSpec {
+    pub name: &'static str,
+    pub triage: IntentTriageRoute,
+}
+
 /// The registered entry adapters: every source name an adapter may write into
-/// `intent_received`. A producer outside this table is counted under
-/// `unattributed` rather than silently kept as a new series.
-pub const REGISTERED_INTENT_SOURCES: &[&str] = &[
-    "chat",
-    "task-door",
-    "a2a",
-    "cli",
-    "internal",
-    "agent",
-    "github",
-    "gitee",
-    "face-drift",
-    "face-lifecycle",
-    "reflection",
-    "evolution",
-    "memory-extract",
-    "self-discovery",
-    "promotion-eval",
-    "wiki-distill",
-    "signal-watcher",
-    "landing",
-    "mainline-deployer",
-    "baseline-port",
-    "outward",
-    "doc-sync-conflict",
-    "claude-code",
-    "codex",
-    "kimi-code",
-    "mcp",
-    "external",
-    "external_intel",
-    "employee",
-    "inbox",
-    "taste",
-    "wiki-maintainer",
-    "doc-declaration",
-    "debt",
-    "self_signal",
-    "self_audit",
-    "ci_fix",
-    "issue_fix",
-    "pr_intent",
-    "baseline_rework",
-    "change_rework",
-    "self_evolution",
-    "principle",
+/// `intent_received`, together with the single triage route it takes. A
+/// producer outside this table is counted under `unattributed` rather than
+/// silently kept as a new series.
+pub const REGISTERED_INTENT_SOURCES: &[IntentSourceSpec] = &[
+    IntentSourceSpec {
+        name: "chat",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "task-door",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "a2a",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "cli",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "internal",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "agent",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "github",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "gitee",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "face-drift",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "face-lifecycle",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "reflection",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "evolution",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "memory-extract",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "self-discovery",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "promotion-eval",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "wiki-distill",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "signal-watcher",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "landing",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "mainline-deployer",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "baseline-port",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "outward",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "doc-sync-conflict",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "claude-code",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "codex",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "kimi-code",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "mcp",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "external",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "external_intel",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "employee",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "inbox",
+        triage: IntentTriageRoute::FreeText,
+    },
+    IntentSourceSpec {
+        name: "taste",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "wiki-maintainer",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "doc-declaration",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "debt",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "self_signal",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "self_audit",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "ci_fix",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "issue_fix",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "pr_intent",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "baseline_rework",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "change_rework",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "self_evolution",
+        triage: IntentTriageRoute::Structured,
+    },
+    IntentSourceSpec {
+        name: "principle",
+        triage: IntentTriageRoute::Structured,
+    },
 ];
+
+/// The free-text sources whose arrivals the shared chat triage batch reads,
+/// derived from the same declaration that registers them.
+pub fn free_text_intent_sources() -> Vec<&'static str> {
+    REGISTERED_INTENT_SOURCES
+        .iter()
+        .filter(|spec| spec.triage == IntentTriageRoute::FreeText)
+        .map(|spec| spec.name)
+        .collect()
+}
 
 /// Process-wide arrival counters shared by every crate that records an
 /// `intent_received` fact, not just the gateway entry.
@@ -101,9 +259,14 @@ pub fn is_registered_intent_source(source: &str) -> bool {
     if source.is_empty() {
         return false;
     }
-    REGISTERED_INTENT_SOURCES.contains(&source)
+    REGISTERED_INTENT_SOURCES
+        .iter()
+        .any(|spec| spec.name == source)
         || source.split_once(':').is_some_and(|(family, rest)| {
-            !rest.trim().is_empty() && REGISTERED_INTENT_SOURCES.contains(&family)
+            !rest.trim().is_empty()
+                && REGISTERED_INTENT_SOURCES
+                    .iter()
+                    .any(|spec| spec.name == family)
         })
 }
 
@@ -461,8 +624,8 @@ mod tests {
     /// counted as unattributed rather than becoming a new series.
     #[test]
     fn a_registered_source_keeps_its_label_and_an_unknown_one_is_unattributed() {
-        for source in REGISTERED_INTENT_SOURCES {
-            assert_eq!(intent_source_label(source), *source);
+        for spec in REGISTERED_INTENT_SOURCES {
+            assert_eq!(intent_source_label(spec.name), spec.name);
         }
         assert_eq!(intent_source_label("outward:rust"), "outward:rust");
         assert_eq!(intent_source_label("mystery-adapter"), "unattributed");
