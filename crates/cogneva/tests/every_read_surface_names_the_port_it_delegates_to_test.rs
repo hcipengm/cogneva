@@ -6,8 +6,9 @@
 //!
 //! 没有这次改动这条会红：62 个读口没有任何一份普查。
 
+use crate::common::lex::{blank, Dialect};
 use crate::common::routes::repo_root;
-use crate::common::rust_production::production_texts;
+use crate::common::rust_production::{production_text, production_texts};
 use cogneva::read_surfaces::READ_SURFACES;
 
 const READ_PREFIXES: &[&str] = &[
@@ -51,7 +52,10 @@ fn every_read_surface_is_censused_and_still_calls_the_port_it_names() {
     let root = repo_root();
     let mut problems = Vec::new();
     let mut found: Vec<(String, String)> = Vec::new();
-    for (path, text) in production_texts(&root) {
+    for (path, raw) in production_texts(&root) {
+        // Only production code, with comments and string literals blanked: a
+        // marker quoted in a test anchor or an error string is not a declaration.
+        let text = blank(&production_text(&raw), Dialect::Rust);
         let relative = path
             .strip_prefix(&root)
             .unwrap_or(&path)
