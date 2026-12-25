@@ -804,6 +804,17 @@ impl CodePlatform {
             CodePlatform::Gitee => crate::GITEE_PLATFORM,
         }
     }
+
+    /// Whether this platform reports CI check runs the deployer can ask about.
+    ///
+    /// Gitee is a source mirror here; its API has no check-runs surface and the
+    /// gateway's Gitee token is rate-limited/app-scoped. Requiring a verdict
+    /// from it turns every green GitHub revision into "no CI verdict" as soon
+    /// as that API answers 401/404, so the CI gate asks only platforms that
+    /// actually run CI.
+    pub fn has_ci_checks(self) -> bool {
+        matches!(self, CodePlatform::Github)
+    }
 }
 
 /// 一个被跟踪的上游：平台 + `owner/repo`。同一仓库在两端镜像时配两项，
@@ -1481,6 +1492,12 @@ mod tests {
 
     /// 滚动门禁要读该 rev 的 CI 结论，所以跟踪项必须带上读得到的基址；
     /// 段字段优先，其次该平台自己的 env 覆盖（部署里设的正是 env）。
+    #[test]
+    fn only_platforms_with_ci_are_asked_for_a_ci_verdict() {
+        assert!(CodePlatform::Github.has_ci_checks());
+        assert!(!CodePlatform::Gitee.has_ci_checks());
+    }
+
     #[test]
     fn upstreams_carry_the_platform_api_base() {
         let root: serde_json::Value = serde_json::from_str(

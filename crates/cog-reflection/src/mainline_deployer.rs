@@ -3499,6 +3499,26 @@ fn landing_evidence_script(workspaces: &crate::workspace::WorkspaceManager) -> s
     )
 }
 
+/// The CI-capable upstreams handed to the rollout Job, in
+/// `platform|api_base|repo` form. Gitee is tracked for git but has no CI to
+/// ask; leaving it out keeps the Job's pre-apply check from turning a
+/// rate-limited Gitee API into a hold.
+fn ci_upstream_specs(upstreams: &[crate::config::UpstreamTrackConfig]) -> Vec<String> {
+    upstreams
+        .iter()
+        .filter(|up| up.platform.has_ci_checks())
+        .filter_map(|up| {
+            let base = up
+                .api_base
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let repo = up.repo.trim().trim_end_matches(".git");
+            Some(format!("{}|{}|{}", up.platform.slug(), base, repo))
+        })
+        .collect()
+}
+
 impl MainlineDeployer {
     pub fn new(
         cfg: MainlineDeployerConfig,
@@ -5970,6 +5990,11 @@ impl MainlineDeployer {
         }
         let mut out = Vec::new();
         for up in &self.cfg.upstreams {
+            if !up.platform.has_ci_checks() {
+                // 这个平台不跑 CI（Gitee 只是源码镜像）：不向它问判词，也不把
+                // 它的 404/限流写成一条把整版判成「未判」的原因。
+                continue;
+            }
             let platform = up.platform.slug();
             let Some(base) = up
                 .api_base
@@ -6044,6 +6069,11 @@ impl MainlineDeployer {
         let mut cancelled: Vec<CancelledCheck> = Vec::new();
         let mut reasons: Vec<(&'static str, CiNoVerdictReason)> = Vec::new();
         for up in &self.cfg.upstreams {
+            if !up.platform.has_ci_checks() {
+                // 这个平台不跑 CI（Gitee 只是源码镜像）：不向它问判词，也不把
+                // 它的 404/限流写成一条把整版判成「未判」的原因。
+                continue;
+            }
             let platform = up.platform.slug();
             let Some(base) = up
                 .api_base
@@ -6088,10 +6118,10 @@ impl MainlineDeployer {
                 reasons.push((platform, r));
             }
         }
-        // 两个上游平台都要有答案：一个平台明确绿，另一个平台仍在跑、读不到
-        // 或答了个读不懂的响应时，这一版还不能算验过。结构性沉默（NoRuns）与
-        // 配了却没有基址、根本不发请求的上游（BadApiBase）不是对这一版的反对票，
-        // 它们的沉默另记在原因读数里。
+        // 每个有 CI 能力的平台（目前只有 GitHub；Gitee 只是源码镜像，不进这一问）
+        // 都要有答案：一个平台明确绿，另一个仍在跑、读不到或答了个读不懂的响应时，
+        // 这一版还不能算验过。结构性沉默（NoRuns）与配了却没有基址、根本不发请求
+        // 的上游（BadApiBase）不是对这一版的反对票，它们的沉默另记在原因读数里。
         let verdict = if verdicts.iter().any(|v| !*v) {
             Some(false)
         } else if verdicts.is_empty()
@@ -11019,20 +11049,7 @@ impl MainlineDeployer {
         // 跑出结论。Job 自己拿着同一份上游清单在动手之前复问一次，判据走同一个
         // `platform_ci_verdict`——不在滚动侧另写一份折叠规则。配置为空时一个字也
         // 不传：没有上游就没有可问的东西，Job 不该凭空造一个答案。
-        let ci_upstreams: Vec<String> = self
-            .cfg
-            .upstreams
-            .iter()
-            .filter_map(|up| {
-                let base = up
-                    .api_base
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                let repo = up.repo.trim().trim_end_matches(".git");
-                Some(format!("{}|{}|{}", up.platform.slug(), base, repo))
-            })
-            .collect();
+        let ci_upstreams = ci_upstream_specs(&self.cfg.upstreams);
         if !ci_upstreams.is_empty() {
             args.push("--rev".into());
             args.push(rev.to_string());
@@ -22343,8 +22360,8 @@ exec {real} "$@"
                 },
                 // 必然没人监听的端口：与那次真网关 401 在「这一问没有发生」上同形。
                 UpstreamCiTarget {
-                    platform: "gitee".into(),
-                    api_base: "http://127.0.0.1:1/gitee".into(),
+                    platform: "github".into(),
+                    api_base: "http://127.0.0.1:1/github".into(),
                     repo: "owner/repo".into(),
                 },
             ],
@@ -22355,6 +22372,26 @@ exec {real} "$@"
             "一端读完并放行，另一端问不到：这一版是被核对过的，不该按停整条主线"
         );
         handle.await.unwrap();
+    }
+
+    /// Gitee 没有 check-runs 面：目标列表里只拿着它时，这一问根本不发生，
+    /// 也不按「问不到」扣住（退回旧派发侧的兼容路径）。
+    #[tokio::test]
+    async fn a_gitee_target_is_not_asked_for_a_verdict() {
+        let executor = RolloutExecutor::new("kubectl", "cogneva", 0, 1, 1, 1);
+        let ask = UpstreamCiAsk {
+            rev: "abc123".into(),
+            upstreams: vec![UpstreamCiTarget {
+                platform: "gitee".into(),
+                api_base: "http://127.0.0.1:1/gitee".into(),
+                repo: "owner/repo".into(),
+            }],
+        };
+        assert_eq!(
+            executor.ask_upstreams(&ask).await,
+            None,
+            "Gitee has no CI surface, so an unreachable endpoint must not become a hold"
+        );
     }
 
     /// 另一端**还在跑**：仍然扣。跑着的那条检查可能翻红，而翻红是这一版的属性——
@@ -22377,8 +22414,8 @@ exec {real} "$@"
                     repo: "owner/repo".into(),
                 },
                 UpstreamCiTarget {
-                    platform: "gitee".into(),
-                    api_base: format!("http://{running}/gitee"),
+                    platform: "github".into(),
+                    api_base: format!("http://{running}/github"),
                     repo: "owner/repo".into(),
                 },
             ],
@@ -22390,12 +22427,10 @@ exec {real} "$@"
         running_handle.await.unwrap();
     }
 
-    /// 另一端答了放行、这一端问不到：主线照常前进，但这一端的沉默仍然要入账。
-    ///
-    /// 放行是对的，那条坏掉的路不因此变好，而它唯一的读数就是原因计数器——不记，
-    /// 「一端一直 401、主线靠另一端前进」在读数面上就是一行都没有。
+    /// Gitee 没有 CI 面，配置里留着它也不进入判词、不产生沉默原因；GitHub 判绿
+    /// 就是这一版的结论。
     #[tokio::test]
-    async fn a_silent_upstream_is_still_counted_when_another_upstream_answered() {
+    async fn a_non_ci_platform_is_not_counted_as_a_silent_ci_upstream() {
         use cog_core::metric_names::MAINLINE_CI_NO_VERDICT_REASON_TOTAL;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -22434,10 +22469,30 @@ exec {real} "$@"
                     .unwrap_or("<没有 reason>")
             })
             .collect();
+        assert!(
+            gitee.is_empty(),
+            "Gitee 不参与 CI 判词，不该留下 bad_api_base 之类的沉默读数：{rows:?}"
+        );
+    }
+
+    #[test]
+    fn the_rollout_job_is_handed_only_ci_capable_upstreams() {
+        let upstreams = vec![
+            crate::config::UpstreamTrackConfig {
+                platform: crate::config::CodePlatform::Github,
+                repo: "owner/repo".into(),
+                api_base: Some("http://gw:8081/github".into()),
+            },
+            crate::config::UpstreamTrackConfig {
+                platform: crate::config::CodePlatform::Gitee,
+                repo: "owner/repo".into(),
+                api_base: Some("http://gw:8081/gitee".into()),
+            },
+        ];
         assert_eq!(
-            gitee,
-            vec!["bad_api_base"],
-            "整轮折出了结论不等于每个上游都开了口：{rows:?}"
+            ci_upstream_specs(&upstreams),
+            vec!["github|http://gw:8081/github|owner/repo".to_string()],
+            "Gitee has no CI check surface and must not become a hold in the Job"
         );
     }
 
@@ -23965,8 +24020,8 @@ exec {real} "$@"
             None
         );
 
-        // 一轮里两条上游都没说话：原因各记一次，各带自己的平台。这个倍数是可核的，
-        // 但只自上游列表最后一次变更起成立。
+        // 一轮里所有 CI 上游（只有 GitHub；Gitee 不是 CI 面）都没说话：原因记一次，
+        // 带自己的平台。
         let mut cfg = upstream_config(root, Path::new("/nonexistent"));
         cfg.upstreams[0].api_base = Some("http://127.0.0.1:1/github".into());
         cfg.upstreams[1].api_base = Some("http://127.0.0.1:1/gitee".into());
@@ -24003,10 +24058,8 @@ exec {real} "$@"
         assert_eq!(count("github", "http_auth_rejected"), 1.0, "{rows:?}");
         assert_eq!(count("github", "unusable_body"), 1.0, "{rows:?}");
         assert_eq!(count("github", "bad_api_base"), 1.0, "{rows:?}");
-        // 并行那一轮两条上游各沉默一次：按 reason 求和是 2，按 (平台, reason) 问则是
-        // 各 1。这一对断言就是「常数淹不掉真原因」的证据。
+        // Gitee 不是 CI 面，那一轮没有向它发问。
         assert_eq!(count("github", "connect_failed"), 1.0, "{rows:?}");
-        assert_eq!(count("gitee", "connect_failed"), 1.0, "{rows:?}");
         let gitee: Vec<&str> = rows
             .iter()
             .filter(|r| r.labels.get(crate::LABEL_PLATFORM).map(String::as_str) == Some("gitee"))
@@ -24017,11 +24070,7 @@ exec {real} "$@"
                     .unwrap_or("<没有 reason>")
             })
             .collect();
-        assert_eq!(
-            gitee,
-            vec!["connect_failed"],
-            "只有并行那一轮问过 gitee: {rows:?}"
-        );
+        assert!(gitee.is_empty(), "Gitee 不参与 CI 判词: {rows:?}");
         // 兜底那一次读的 404 不许改写原因，否则主人就跟着最后一次失败跑了。
         assert!(
             rows.iter()
@@ -24029,15 +24078,14 @@ exec {real} "$@"
                     != Some("http_not_found")),
             "{rows:?}"
         );
-        // 七个 reason 各一行，加并行那一轮多出来的第二个平台，共八行。
+        // 七个 reason 各一行：只有 GitHub 这一个 CI 面。
         assert_eq!(
             rows.len(),
-            8,
+            7,
             "标签域是闭集，多出来的行不属于这个读数: {rows:?}"
         );
 
-        // 两个读数的关系：七轮没有结论 ⇒ 七次 no_evidence；原因比它多出来的那一次
-        // 就是并行沉默的第二条上游。
+        // 两个读数的关系：七轮没有结论 ⇒ 七次 no_evidence，原因合计七次。
         let verdict_rows = metrics
             .query_counter_totals(MAINLINE_CI_VERDICT_TOTAL.as_str())
             .await
@@ -24049,9 +24097,9 @@ exec {real} "$@"
         assert_eq!(no_evidence, Some(7.0), "{verdict_rows:?}");
         let reason_total: f64 = rows.iter().map(|r| r.value).sum();
         assert_eq!(
-            reason_total, 8.0,
-            "这一组每一轮都全部沉默，所以每轮贡献「沉默的上游数」条原因；有上游答了的那几轮 \
-             也照记，只是不再等于 no_evidence 的倍数: {rows:?}"
+            reason_total, 7.0,
+            "每一轮只有一个 CI 面沉默，贡献一条原因；有上游答了的那几轮也照记，只是不再 \
+             等于 no_evidence 的倍数: {rows:?}"
         );
     }
 
