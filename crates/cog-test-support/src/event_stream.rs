@@ -102,6 +102,19 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("apply {file}: {e}"))?;
         }
+        let has_triage_table: bool =
+            sqlx::query_scalar("SELECT to_regclass('cogneva_intent_triage') IS NOT NULL")
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|e| format!("ask for intent triage shape: {e}"))?;
+        if !has_triage_table {
+            let sql = std::fs::read_to_string(dir.join("176_intent_triage_is_unique.up.sql"))
+                .unwrap_or_else(|e| panic!("176_intent_triage_is_unique.up.sql: {e}"));
+            sqlx::raw_sql(&sql)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| format!("apply 176_intent_triage_is_unique.up.sql: {e}"))?;
+        }
         return Ok(());
     }
 
@@ -149,5 +162,11 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             .await
             .map_err(|e| format!("apply 168_task_ledger_cache.up.sql: {e}"))?;
     }
+    let sql = std::fs::read_to_string(dir.join("176_intent_triage_is_unique.up.sql"))
+        .unwrap_or_else(|e| panic!("176_intent_triage_is_unique.up.sql: {e}"));
+    sqlx::raw_sql(&sql)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| format!("apply 176_intent_triage_is_unique.up.sql: {e}"))?;
     Ok(())
 }

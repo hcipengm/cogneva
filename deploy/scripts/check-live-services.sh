@@ -277,6 +277,7 @@ live_check db 'Live-DB stream: a_principle_verdict_rebuilds_from_the_stream' car
 # 派生的任务行带上 `input.intent_id` 之后它不再出现在「未派生」里。这三件都只能
 # 对着真库问——夹具里那张表可以长得一样，而两条 SQL 的 `->>` 与生成列是库的事。
 live_check db 'Live-DB intent receipt desk' cargo test -p cog-storage --test intent_receipt_desk -- --ignored
+live_check db 'Live-DB intent triage is unique' cargo test -p cog-storage --test intent_triage_is_unique_test -- --ignored
 live_check db 'Live-DB bodies in the backup package' cargo test -p cogneva --test backup_large_objects -- --ignored
 live_check db 'Live-DB body as a large object' cargo test -p cog-storage --test body_as_large_object -- --ignored
 live_check db 'Live-DB erasure' cargo test -p cog-storage --test erasure_keeps_the_event_and_drops_the_body -- --ignored
