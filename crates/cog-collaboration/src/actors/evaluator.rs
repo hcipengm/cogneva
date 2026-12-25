@@ -236,7 +236,10 @@ impl EvaluatorActor {
                     .map(|i| CriterionVerdict {
                         id: i.id.clone(),
                         ok: false,
-                        reason: format!("the criterion review did not reach a model: {e}"),
+                        reason: format!(
+                            "{} {e}",
+                            cog_core::contract::outcome::CRITERION_REVIEW_UNJUDGED_PREFIX
+                        ),
                         design_docs_read: Vec::new(),
                     })
                     .collect();

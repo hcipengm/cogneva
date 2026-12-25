@@ -1700,7 +1700,7 @@ impl ConversationTurn for PlatformConversation {
                             .input
                             .get("criterion_review_refused")
                             .is_some_and(|value| !value.is_null());
-                        if !verdict.ok {
+                        if !verdict.ok && !verdict.unjudged() {
                             if !task.input.is_object() {
                                 task.input = serde_json::json!({});
                             }
@@ -1711,7 +1711,7 @@ impl ConversationTurn for PlatformConversation {
                                 );
                             }
                             let _ = self.orchestrator.replace_task(task).await;
-                        } else if had_marker {
+                        } else if verdict.ok && had_marker {
                             if let Some(object) = task.input.as_object_mut() {
                                 object.remove("criterion_review_refused");
                             }

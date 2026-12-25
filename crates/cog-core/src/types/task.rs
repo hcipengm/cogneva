@@ -1404,9 +1404,21 @@ impl Task {
     /// the batch. The reason stays on the task; it is not cancelled because the
     /// work itself is still owed.
     pub fn is_blocked_out_of_batch(&self) -> bool {
-        self.input
+        let Some(marker) = self
+            .input
             .get("criterion_review_refused")
-            .is_some_and(|value| !value.is_null())
+            .filter(|value| !value.is_null())
+        else {
+            return false;
+        };
+        // A review that never reached a model did not judge the criterion;
+        // leave the row eligible so the next pass can review it instead of
+        // parking it out of every batch forever.
+        !marker
+            .get("reason")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .starts_with(crate::contract::outcome::CRITERION_REVIEW_UNJUDGED_PREFIX)
     }
 
     /// 这条任务自动声明的可观察面；没有声明时是空列表。
@@ -3221,5 +3233,33 @@ mod tests {
             "orchestrator:results:ws-1",
             "改这条名字等于让执行器把结果发进一条没人订阅的流"
         );
+    }
+}
+
+#[cfg(test)]
+mod criterion_review_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn an_unreached_review_does_not_park_the_task_out_of_batch() {
+        let mut task = Task::new(
+            "t-1".to_string(),
+            TaskType::Custom("platform_agent_task".to_string()),
+            serde_json::json!({}),
+        );
+        task.input["criterion_review_refused"] = serde_json::json!({
+            "reason": format!(
+                "{} process_shutting_down",
+                crate::contract::outcome::CRITERION_REVIEW_UNJUDGED_PREFIX
+            )
+        });
+        assert!(
+            !task.is_blocked_out_of_batch(),
+            "a review that never reached a model is not a refusal of the criterion"
+        );
+
+        task.input["criterion_review_refused"] =
+            serde_json::json!({"reason": "the terminal names an activity"});
+        assert!(task.is_blocked_out_of_batch());
     }
 }

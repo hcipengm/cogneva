@@ -1603,6 +1603,11 @@ impl RalphLoop {
             if verdict.ok && !had_marker {
                 continue;
             }
+            if verdict.unjudged() {
+                // Review never reached a model: not a verdict on the criterion,
+                // so do not park the row out of every batch.
+                continue;
+            }
             let mut updated = task;
             if verdict.ok {
                 if let Some(object) = updated.input.as_object_mut() {
@@ -4527,11 +4532,30 @@ mod tests {
         }
 
         loop_.sync_criterion_review_refusals(&[refused(true)]).await;
+        {
+            let locked = backend.task.lock().unwrap();
+            let task = locked.as_ref().unwrap();
+            assert!(
+                !task.is_blocked_out_of_batch(),
+                "a later passing review must release the task from the batch block"
+            );
+        }
+
+        let unjudged = CriterionVerdict {
+            id: "item-1".into(),
+            ok: false,
+            reason: format!(
+                "{} process_shutting_down",
+                cog_core::contract::outcome::CRITERION_REVIEW_UNJUDGED_PREFIX
+            ),
+            design_docs_read: Vec::new(),
+        };
+        loop_.sync_criterion_review_refusals(&[unjudged]).await;
         let locked = backend.task.lock().unwrap();
         let task = locked.as_ref().unwrap();
         assert!(
             !task.is_blocked_out_of_batch(),
-            "a later passing review must release the task from the batch block"
+            "a review that could not reach a model must not park the task out of every batch"
         );
     }
 
