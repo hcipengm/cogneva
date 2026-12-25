@@ -383,8 +383,6 @@ async fn project_contract_the_ungrouped_bucket_takes_no_new_tasks() {
 #[tokio::test]
 async fn project_contract_reading_an_unknown_project_is_not_found() {
     let state = state().await;
-    let app = app(&state);
-    let token = router_state::admin_bearer(&state, "project-contract").await;
 
     let error = project_wbs(&state, admin_caller(), "no-such-project")
         .await
@@ -441,8 +439,6 @@ async fn project_contract_workspace_isolation() {
         ids.push(created["id"].as_str().expect("id").to_string());
     }
     let (alpha, beta) = (ids[0].clone(), ids[1].clone());
-
-    let tenant = router_state::admin_bearer_scoped_to(&state, "tenant-alpha", &["alpha"]).await;
 
     let owned = vec!["alpha".to_string()];
     let tenant_caller = cog_gateway::fact_ops::Caller {

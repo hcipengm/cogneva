@@ -156,24 +156,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "健康四格一起落到 0，读成「四个都没病」",
     ),
     (
-        LIB,
-        "async fn supervisor_queue_stats_handler",
-        "get_ready_tasks_checked",
-        "待办队列答成「早就排空了」",
-    ),
-    (
-        LIB,
-        "async fn supervisor_queue_stats_handler",
-        "dlq_len_from_reading(",
-        "死信队列画成一只干净的队列",
-    ),
-    (
-        LIB,
-        "async fn supervisor_status_handler",
-        "health_report_from_reading(",
-        "健康四格一起落到 0，读成「四个都没病」",
-    ),
-    (
         EXECUTOR,
         "async fn owner_from_graph",
         "get_graph_checked",

@@ -186,8 +186,6 @@ async fn a_deployment_that_never_ran_an_eval_lists_nothing_and_names_its_directo
         }),
         data_dir.clone(),
     );
-    let token = router_state::admin_bearer(&state, "eval-report-empty").await;
-
     let listing = cog_gateway::eval_reports::read_eval_reports(&state, None)
         .await
         .expect("没跑过评测不是读失败");

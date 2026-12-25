@@ -1368,58 +1368,6 @@ pub async fn events_handler(
     Ok(Json(events))
 }
 
-// ─── Events Live (WebSocket) ───
-
-use axum::extract::ws::{Message as WsMessage, WebSocket};
-
-async fn handle_events_live_ws(
-    mut socket: WebSocket,
-    gateway: Arc<dyn cog_core::ObservabilityGateway>,
-    filter: cog_core::EventFilter,
-    level_filter: Option<String>,
-) {
-    let mut stream = match gateway.subscribe_events(filter).await {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = socket
-                .send(WsMessage::Text(
-                    format!("{{\"error\":\"failed to subscribe: {e}\"}}").into(),
-                ))
-                .await;
-            return;
-        }
-    };
-
-    let level = level_filter.as_deref();
-    while let Some(result) = stream.next().await {
-        match result {
-            Ok(event) => {
-                if !event_matches_level(&event, level) {
-                    continue;
-                }
-                let json = match serde_json::to_string(&event) {
-                    Ok(j) => j,
-                    Err(e) => {
-                        tracing::warn!("event serialization error: {e}");
-                        continue;
-                    }
-                };
-                if socket.send(WsMessage::Text(json.into())).await.is_err() {
-                    break; // Client disconnected
-                }
-            }
-            Err(e) => {
-                tracing::warn!("event stream error: {e}");
-                let _ = socket
-                    .send(WsMessage::Text(
-                        format!("{{\"error\":\"stream error: {e}\"}}").into(),
-                    ))
-                    .await;
-            }
-        }
-    }
-}
-
 // ─── Task Checkpoint ───
 
 // ─── Snapshot URL ───
