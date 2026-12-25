@@ -98,8 +98,7 @@ fn built_in_plan_contract() -> serde_json::Value {
                 "literal": "string: the measurable literal the declared surface must show when done"
             },
             "blocked_by": ["string: ids of tasks that must finish first, empty if none"],
-            "acceptance": ["string: this sub-task's own criteria, each checkable true/false"],
-            "delivers": "string: what this sub-task hands back, one of plan|change|judgement|answer|work_product"
+            "acceptance": ["string: this sub-task's own criteria, each checkable true/false"]
         }],
         "definition": "string: what counts as this kind of work and what counts as done for it — one paragraph the judge reads; do not restate the steps",
         "items": [{
@@ -113,7 +112,6 @@ fn built_in_plan_contract() -> serde_json::Value {
             "event_id": "string: the arrival event id from the conversation intents input; answer every intent once",
             "decision": "string: talk when the message asks for no work, task when it asks for work",
             "reason": "string: why this decision was made",
-            "delivers": "string: plan|change|judgement|answer|work_product|unstated when decision is task",
             "task_id": "string: the task id this intent is handled by when decision is task; empty for talk"
         }],
         "design_doc_draft": {
@@ -242,11 +240,11 @@ fn attach_triage_id_to_subtask(result: &mut serde_json::Value, task_id: &str, tr
 }
 
 /// 从 planner 的同一次回答里取出每条意图的分诊结论：
-/// `(event_id, decision, reason, task_id, delivers)`。判成 talk 时不挂任务。
+/// `(event_id, decision, reason, task_id)`。判成 talk 时不挂任务。
 pub(crate) fn intent_decisions(
     result: &serde_json::Value,
     batch_task_id: &str,
-) -> Vec<(String, String, String, String, String)> {
+) -> Vec<(String, String, String, String)> {
     result
         .get("intents")
         .and_then(|v| v.as_array())
@@ -263,24 +261,16 @@ pub(crate) fn intent_decisions(
                         .and_then(|v| v.as_str())
                         .unwrap_or("planner triage")
                         .to_string();
-                    let (task_id, delivers) = if decision == "task" {
-                        let delivers = row
-                            .get("delivers")
+                    let task_id = if decision == "task" {
+                        row.get("task_id")
                             .and_then(|v| v.as_str())
-                            .and_then(cog_core::Deliverable::from_word)
-                            .unwrap_or(cog_core::Deliverable::Unstated);
-                        (
-                            row.get("task_id")
-                                .and_then(|v| v.as_str())
-                                .filter(|t| !t.trim().is_empty())
-                                .unwrap_or(batch_task_id)
-                                .to_string(),
-                            delivers.as_str().to_string(),
-                        )
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or(batch_task_id)
+                            .to_string()
                     } else {
-                        (String::new(), String::new())
+                        String::new()
                     };
-                    Some((event_id, decision, reason, task_id, delivers))
+                    Some((event_id, decision, reason, task_id))
                 })
                 .collect()
         })
@@ -343,7 +333,7 @@ impl PlannerActor {
             return;
         };
         let decisions = intent_decisions(result, &task.id);
-        for (event_id, decision, reason, task_id, delivers) in decisions {
+        for (event_id, decision, reason, task_id) in decisions {
             if let Ok(Some(existing)) = writer.intent_triage_event_id(&event_id).await {
                 if decision == "task" {
                     attach_triage_id_to_subtask(result, &task_id, &existing);
@@ -351,12 +341,11 @@ impl PlannerActor {
                 continue;
             }
             let mut triage_id = None;
-            for mut event in cog_core::intent_triaged_events_with_delivers(
+            for mut event in cog_core::intent_triaged_events(
                 std::slice::from_ref(&event_id),
                 &decision,
                 &reason,
                 &task_id,
-                &delivers,
                 cog_core::roles::PLANNER,
                 chrono::Utc::now(),
             ) {
@@ -824,7 +813,7 @@ mod tests {
     fn planner_triage_answers_become_intent_decisions_and_talk_has_no_task() {
         let result = serde_json::json!({
             "intents": [
-                {"event_id": "e1", "decision": "task", "reason": "asks for a fix", "delivers": "change"},
+                {"event_id": "e1", "decision": "task", "reason": "asks for a fix"},
                 {"event_id": "e2", "decision": "talk", "reason": "answered already", "task_id": "ignored"},
                 {"event_id": "e3", "decision": "other", "reason": "invalid"}
             ]
@@ -837,14 +826,12 @@ mod tests {
                     "e1".to_string(),
                     "task".to_string(),
                     "asks for a fix".to_string(),
-                    "batch-task".to_string(),
-                    "change".to_string()
+                    "batch-task".to_string()
                 ),
                 (
                     "e2".to_string(),
                     "talk".to_string(),
                     "answered already".to_string(),
-                    String::new(),
                     String::new()
                 )
             ]
@@ -896,10 +883,6 @@ mod tests {
                 "planner contract must request {key} for every sub-task"
             );
         }
-        assert!(
-            contract["intents"][0]["delivers"].is_string(),
-            "planner contract must ask each triaged task what it delivers"
-        );
         let item = &contract["items"][0];
         for key in ["id", "terminal", "now", "gap"] {
             assert!(

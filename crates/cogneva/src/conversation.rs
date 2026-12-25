@@ -1741,14 +1741,8 @@ impl ConversationTurn for PlatformConversation {
                         None => (String::new(), "conversation:no-work"),
                     };
                     let verdict = turn_verdict.lock().ok().and_then(|slot| slot.clone());
-                    let mut delivers_for_triage = String::new();
                     let (mut decision, reason) = match verdict {
-                        Some(verdict) => {
-                            if let Some(word) = verdict.delivers {
-                                delivers_for_triage = word;
-                            }
-                            (verdict.decision, verdict.reason)
-                        }
+                        Some(verdict) => (verdict.decision, verdict.reason),
                         None => {
                             // 模型没有留下判词：平台按「有没有派活」给保底读法，并标明是保底。
                             if task_id.is_empty() {
@@ -1768,15 +1762,10 @@ impl ConversationTurn for PlatformConversation {
                     if decision == "task" && task_id.is_empty() {
                         let mut task = cog_core::Task::new(
                             format!("work-{}", uuid::Uuid::new_v4()),
-                            cog_core::TaskType::Custom(
-                                cog_core::contract::work_item::PLATFORM_AGENT_TASK.into(),
-                            ),
-                            serde_json::json!({ "goal": turn_text }),
+                            cog_core::TaskType::Custom("work".into()),
+                            serde_json::json!({ "goal": turn_text, "task_kind": "work" }),
                         );
                         task.note_missing_terminal();
-                        if !delivers_for_triage.is_empty() {
-                            task.input["delivers"] = serde_json::json!(delivers_for_triage);
-                        }
                         task.workspace_id = std::env::var(cog_core::env::WORKSPACE_ID)
                             .ok()
                             .map(|workspace| workspace.trim().to_string())
@@ -1801,9 +1790,6 @@ impl ConversationTurn for PlatformConversation {
                                 "the verdict was task but the missing-terminal row did not land"
                             ),
                         }
-                    }
-                    if delivers_for_triage.is_empty() && decision == "task" {
-                        delivers_for_triage = "unstated".to_string();
                     }
                     let reason = reason.as_str();
                     let decision = decision.as_str();
@@ -1833,12 +1819,11 @@ impl ConversationTurn for PlatformConversation {
                         {
                             continue;
                         }
-                        let events = cog_core::intent_triaged_events_with_delivers(
+                        let events = cog_core::intent_triaged_events(
                             std::slice::from_ref(&identity),
                             decision,
                             reason,
                             &task_id,
-                            &delivers_for_triage,
                             actor,
                             chrono::Utc::now(),
                         );
@@ -2556,7 +2541,6 @@ impl ControlPlaneOp {
                                 "terminal": {"type": "string", "description": "做完之后世界的自然语言描述"},
                                 "now": {"type": "string", "description": "树上此刻的样子"},
                                 "gap": {"type": "string", "description": "终态减现在"},
-                                "delivers": {"type": "string", "enum": ["plan", "change", "judgement", "answer", "work_product", "unstated"]},
                                 "scope": {"type": "string", "description": "要改变的面、路径、对象、查询或世界状态"},
                                 "literal": {"type": "string", "description": "声明面在完成时必须出现的可测字面量"},
                                 (cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY): {
@@ -2666,7 +2650,6 @@ type Door = (Arc<dyn cog_core::HttpClient>, String);
 struct TurnVerdict {
     decision: String,
     reason: String,
-    delivers: Option<String>,
 }
 
 /// 判词工具：只把模型的判定收进这一轮的槽，不写库——轮末连同建出的根任务一起写成
@@ -2695,26 +2678,11 @@ fn record_decision_tool(slot: Arc<std::sync::Mutex<Option<TurnVerdict>>>) -> Too
                     "record_decision: reason is required; an empty reason is not a verdict".into(),
                 ));
             }
-            let delivers = args
-                .get("delivers")
-                .and_then(|value| value.as_str())
-                .map(str::trim)
-                .filter(|word| !word.is_empty());
-            if let Some(word) = delivers {
-                if cog_core::Deliverable::from_word(word).is_none() {
-                    return Err(SFError::Validation(
-                        "record_decision: delivers must be one of plan|change|judgement|answer|work_product|unstated".into(),
-                    ));
-                }
-            }
             *slot.lock().map_err(|_| {
                 SFError::Validation("record_decision: the verdict slot is poisoned".into())
             })? = Some(TurnVerdict {
                 decision: decision.to_string(),
                 reason: reason.to_string(),
-                delivers: delivers
-                    .and_then(cog_core::Deliverable::from_word)
-                    .map(|word| word.as_str().to_string()),
             });
             Ok(serde_json::json!({ "recorded": true, "decision": decision }))
         })
@@ -2727,8 +2695,7 @@ fn record_decision_tool(slot: Arc<std::sync::Mutex<Option<TurnVerdict>>>) -> Too
             "type": "object",
             "properties": {
                 "decision": { "type": "string", "enum": ["task", "talk"] },
-                "reason": { "type": "string", "description": "判成哪一种的理由；必填。" },
-                "delivers": { "type": "string", "enum": ["plan", "change", "judgement", "answer", "work_product", "unstated"], "description": "task 的交付物声明" }
+                "reason": { "type": "string", "description": "判成哪一种的理由；必填。" }
             },
             "required": ["decision", "reason"]
         }),
@@ -4156,20 +4123,18 @@ async fn ensure_owner_triage(
     arrival: Option<&str>,
     actor: &str,
     task_id: &str,
-    delivers: &str,
 ) -> Option<String> {
     let arrival = arrival?;
     if let Some(existing) = slot.lock().ok().and_then(|guard| guard.clone()) {
         return Some(existing);
     }
     let events = events?;
-    let (triage_id, event) = cog_core::prepare_triage_with_delivers(
+    let (triage_id, event) = cog_core::prepare_triage(
         Some(events),
         Some(arrival),
         task_id,
         actor,
         "conversation dispatched a task",
-        delivers,
     )?;
     cog_core::commit_prepared_triage(Some(events), Some(event)).await;
     if let Ok(mut guard) = slot.lock() {
@@ -4251,17 +4216,13 @@ fn dispatch_handler(
                     let terminal = text("terminal");
                     let now = text("now");
                     let gap = text("gap");
-                    let delivers = item
-                        .get("delivers")
-                        .and_then(|value| value.as_str())
-                        .or_else(|| args.get("delivers").and_then(|value| value.as_str()))
-                        .and_then(cog_core::Deliverable::from_word);
-                    let mut input = serde_json::json!({ "query": goal });
+                    let mut input = serde_json::json!({
+                        "goal": goal,
+                        "query": goal,
+                        "task_kind": "work",
+                    });
                     if let Some(definition) = &definition {
                         input["definition"] = serde_json::json!(definition);
-                    }
-                    if let Some(delivers) = delivers {
-                        input["delivers"] = serde_json::json!(delivers.as_str());
                     }
                     for key in ["scope", "literal"] {
                         if let Some(value) = item
@@ -4287,9 +4248,7 @@ fn dispatch_handler(
                     // 五格的中心是 `Task`：三格直接挂在任务上，不经值对象再从 `input` 拷。
                     let mut task = cog_core::Task::new(
                         id.clone(),
-                        cog_core::TaskType::Custom(
-                            cog_core::contract::work_item::PLATFORM_AGENT_TASK.into(),
-                        ),
+                        cog_core::TaskType::Custom("work".into()),
                         input,
                     )
                     .with_cells(terminal, now, gap);
@@ -4347,17 +4306,12 @@ fn dispatch_handler(
                 let goal_for_submit = goal.clone();
                 let goal_for_warn = goal_id.clone();
                 let triage_task_id = ids.first().cloned().unwrap_or_else(|| goal_id.clone());
-                let delivers = tasks
-                    .first()
-                    .map(|task| task.deliverable().as_str().to_string())
-                    .unwrap_or_else(|| "unstated".to_string());
                 let triage_id = ensure_owner_triage(
                     &owner_triage,
                     events.as_ref(),
                     arrival.as_deref(),
                     &actor,
                     &triage_task_id,
-                    &delivers,
                 )
                 .await;
                 tokio::spawn(async move {
@@ -4386,14 +4340,12 @@ fn dispatch_handler(
             let id_for_submit = goal_id.clone();
             let submitter = orchestrator.clone();
             let goal_for_submit = goal.clone();
-            let delivers = row.deliverable().as_str().to_string();
             let triage_id = ensure_owner_triage(
                 &owner_triage,
                 events.as_ref(),
                 arrival.as_deref(),
                 &actor,
                 &id_for_submit,
-                &delivers,
             )
             .await;
             tokio::spawn(async move {
@@ -4646,6 +4598,13 @@ mod tests {
         assert_eq!(rows.len(), 2, "两条 items 应当在图上各成一件活");
         let mine = rows.iter().find(|t| t.id == "mine").expect("mine");
         assert_eq!(mine.terminal, "b 收好了", "三格在任务的一等字段上");
+        assert_eq!(
+            mine.task_type,
+            cog_core::TaskType::Custom("work".into()),
+            "a chat-filed work item runs the shared PGE graph, not the direct-answer branch"
+        );
+        assert_eq!(mine.input["goal"], "把三处收进一处");
+        assert_eq!(mine.input["task_kind"], "work");
         // 两个入口都交同一个 `Task`：三格随行交，谁也不再往 `input` 里塞一份。
         let tools_source = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -6770,7 +6729,6 @@ mod record_decision_tests {
             Some("01ARRIVAL"),
             "conversation",
             "goal-1",
-            "change",
         )
         .await
         .expect("the first call records the triage fact");
@@ -6780,7 +6738,6 @@ mod record_decision_tests {
             Some("01ARRIVAL"),
             "conversation",
             "goal-2",
-            "change",
         )
         .await
         .expect("the second call reuses the recorded fact");
@@ -6820,7 +6777,6 @@ mod record_decision_tests {
             Some(TurnVerdict {
                 decision: "talk".into(),
                 reason: "这一句只是问一句".into(),
-                delivers: None,
             })
         );
         assert!(

@@ -130,14 +130,7 @@ pub async fn file_structured_entry_to_backend(
     events
         .append(cog_core::intent_received_event(&row, &event_id))
         .await?;
-    let prepared = cog_core::prepare_triage_with_delivers(
-        Some(events),
-        Some(&event_id),
-        &task.id,
-        actor,
-        reason,
-        task.deliverable().as_str(),
-    );
+    let prepared = cog_core::prepare_triage(Some(events), Some(&event_id), &task.id, actor, reason);
     if let Some((triage_id, _)) = prepared.as_ref() {
         task.input["intent_id"] = serde_json::json!(triage_id);
     }

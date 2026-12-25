@@ -1298,7 +1298,6 @@ impl Agent {
     ) -> crate::self_review::SelfReviewLoop {
         crate::self_review::SelfReviewLoop::new(config.clone())
             .with_actor(self.review_actor())
-            .with_deliverable(self.config.deliverable)
             .with_stated_directions(self.config.stated_directions.clone())
     }
 

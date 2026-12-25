@@ -32,7 +32,7 @@ fn both_a2a_entries_record_an_arrival_and_never_create_a_task() {
     );
     for forbidden in [
         "Task::goal_row(",
-        "prepare_triage_with_delivers(",
+        "prepare_triage(",
         "submit_goal_auto(",
         "submit_triaged_task",
         "accept_goal(",

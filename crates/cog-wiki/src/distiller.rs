@@ -80,13 +80,12 @@ impl WorkItemHandoff for OrchestratorHandoff {
                 .await
                 .is_ok()
             {
-                if let Some((triage_id, event)) = cog_core::prepare_triage_with_delivers(
+                if let Some((triage_id, event)) = cog_core::prepare_triage(
                     Some(&events),
                     Some(&event_id),
                     &task_id,
                     "wiki-distill",
                     "wiki distillation work item submitted as a task",
-                    task.deliverable().as_str(),
                 ) {
                     task.input["intent_id"] = serde_json::json!(triage_id);
                     prepared = Some(event);

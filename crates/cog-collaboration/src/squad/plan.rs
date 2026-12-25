@@ -291,7 +291,6 @@ mod tests {
             input: serde_json::json!({ "query": "do it" }),
             blocked_by: Vec::new(),
             acceptance: Vec::new(),
-            delivers: None,
         }
     }
 

@@ -19,7 +19,6 @@ fn triage(event_id: &str, arrival: &str, task_id: &str) -> FactEvent {
     let mut event = FactEvent::new(EventPayload::IntentTriaged(IntentTriagedFact {
         decision: "task".into(),
         reason: "probe".into(),
-        delivers: "unstated".into(),
         task_id: task_id.into(),
         causation: Some(arrival.into()),
         actor: "probe".into(),

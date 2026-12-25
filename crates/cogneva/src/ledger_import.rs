@@ -269,13 +269,12 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
                 events
                     .append(cog_core::intent_received_event(&intent, &arrival_id))
                     .await?;
-                let prepared = cog_core::prepare_triage_with_delivers(
+                let prepared = cog_core::prepare_triage(
                     Some(&events),
                     Some(&arrival_id),
                     &task.id,
                     "ledger-import",
                     "ledger import row triaged as a task",
-                    task.deliverable().as_str(),
                 );
                 if let Some((triage_id, _)) = prepared.as_ref() {
                     task.input["intent_id"] = serde_json::json!(triage_id);

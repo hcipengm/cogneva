@@ -412,13 +412,12 @@ impl PromotionEval {
         } else {
             None
         };
-        let prepared = cog_core::prepare_triage_with_delivers(
+        let prepared = cog_core::prepare_triage(
             self.events.as_ref(),
             arrival.as_deref(),
             &task_id,
             "promotion-eval",
             "promotion eval A/B submitted as a task",
-            task.deliverable().as_str(),
         );
         if let Some((triage_id, _)) = prepared.as_ref() {
             task.input["intent_id"] = serde_json::json!(triage_id);

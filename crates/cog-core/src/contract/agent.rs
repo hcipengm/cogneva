@@ -88,43 +88,15 @@ pub struct RuntimeConfig {
     /// `None` 表示这个 agent 不属于任何任务（常驻角色、临时评测），它的调用
     /// 就按运行 id 记——不编一个任务名，编出来的会读成一件真花过钱的任务。
     pub owner_task_id: Option<String>,
-    /// 这份活交什么（见 [`crate::Task::deliverable`]）。
-    ///
-    /// 运行时手里只有这份 config，没有任务对象，而「这次运行该不该动手、该按什么
-    /// 判」是任务说的。所以拿到任务的那一层（认领、派单、小队建角色）把它抄进来；
-    /// 抄的人只有一处入口，判的人只有这一位——按角色名判时，同一个人换个任务就被
-    /// 判错。
-    ///
-    /// 缺省是 `Unstated`：没有声明就是「没说」，那就不拿「树没动」当它没进展的
-    /// 证据。这不等于它不会写——它照样能写，只是不会因为没写被收住。用具名状态而
-    /// 不是默认的 `WorkProduct`，是为了让「没人说」与「有人说是工作产物」在读数里
-    /// 分得开。
-    pub deliverable: crate::Deliverable,
-    /// 上面那一格的来源属于哪一类（见 [`crate::DeclarationState`]）。
-    ///
-    /// 与 `deliverable` 是同一份声明的两半：这一格说「这个结论从哪儿来」，那一格
-    /// 说「结论是什么」。两格一起写，写的人只有拿到任务的那一层；分开放是因为
-    /// 运行期的读数要按来源计数，而结论本身回答不了「是没人说、还是说了读不出来」。
-    ///
-    /// 缺省 `Unstated`：没人说。它不等于「说了是工作产物」——那会把一个拼错的词
-    /// 算进「生产者说过了」里。
-    pub deliverable_state: crate::DeclarationState,
     /// 有人就这件活说过的方向，原文照录（见 [`crate::Task::stated_directions`]）。
     ///
-    /// 与 `deliverable` 同一个理由、同一条路：运行时没有任务对象，「这一轮什么算好」
+    /// 运行时没有任务对象，「这一轮什么算好」
     /// 里那些来自人的话只有拿到任务的那一层抄得进来。判别的时候贴在判据后面，判据
     /// 本身不动——方向改的是「往哪儿算好」，不是「什么算完整」。
     ///
     /// 空表示没人就这件活说过方向。空不是「没有偏好」：它只说明这一条通道上没人
     /// 开口，而不是说人没有意见。
     pub stated_directions: Vec<String>,
-}
-
-impl RuntimeConfig {
-    /// 这一轮是否被预期会改工作树。读声明，不另存一份布尔。
-    pub fn declares_change(&self) -> bool {
-        self.deliverable.declares_change()
-    }
 }
 
 impl Default for RuntimeConfig {
@@ -155,8 +127,6 @@ impl Default for RuntimeConfig {
             crew_id: None,
             squad_id: None,
             owner_task_id: None,
-            deliverable: crate::Deliverable::Unstated,
-            deliverable_state: crate::DeclarationState::Unstated,
             stated_directions: Vec::new(),
         }
     }
@@ -588,31 +558,16 @@ pub trait AgentManager: Send + Sync {
         task_id: Option<&str>,
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>>;
 
-    /// [`Self::create_agent`], plus what the task says about the run's shape.
-    ///
-    /// 「这件活交什么」只有拿着任务的那一层答得出来（[`crate::Task::deliverable`]），
-    /// 而判它的是运行时。缺省实现忽略这一位、退化成 [`Self::create_agent`]：一个
-    /// 还不知道怎么用它的管理器不会因此编造答案，只是那位 agent 拿着 `Unstated`
-    /// 跑——而这正是没有声明时的行为。真正把它传进运行时的管理器要覆盖它。
-    ///
-    /// `stated_directions` 是同一份声明的另一半：有人就这件活说过的方向（见
-    /// [`crate::Task::stated_directions`]）。它和 `deliverable` 一起传，是因为两者
-    /// 回答的是同一次运行的两个问题——「交什么」与「往哪儿算好」——只传前一个
-    /// 的话，判活的标准仍是没人说话的那一份。
-    ///
-    /// `deliverable` 传的是整份声明而不是结论：[`crate::DeliverableDeclaration`]
-    /// 带着来源，运行时靠它把「生产者说的」「平台推的」「没人说」「说了读不出来」
-    /// 分成四个可计数的来源。只传结论的话，这四个到了运行时就只剩一个。
+    /// [`Self::create_agent`], plus the directions a person stated for the work.
     async fn create_agent_declaring(
         &self,
         agent_id: &str,
         role: &str,
         llm: std::sync::Arc<dyn crate::llm::LlmClient>,
         task_id: Option<&str>,
-        deliverable: crate::DeliverableDeclaration,
         stated_directions: Vec<String>,
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>> {
-        let _ = (deliverable, stated_directions);
+        let _ = stated_directions;
         self.create_agent(agent_id, role, llm, task_id).await
     }
 

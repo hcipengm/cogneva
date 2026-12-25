@@ -1,6 +1,6 @@
 use cog_core::{
-    execute_structured, ChatOptions, ChatResponse, Deliverable, LlmClient, Message, ResponseFormat,
-    SFError, SFResult, SelfReviewConfig, SelfReviewResult, ThinkingLevel,
+    execute_structured, ChatOptions, ChatResponse, LlmClient, Message, ResponseFormat, SFError,
+    SFResult, SelfReviewConfig, SelfReviewResult, ThinkingLevel,
 };
 
 /// Observation of an agent output.
@@ -174,15 +174,8 @@ pub fn self_review_actor(role: &str) -> String {
 pub struct SelfReviewLoop {
     pub config: SelfReviewConfig,
     actor: String,
-    /// 这份活交什么，由它挑判据（见 [`SelfReviewLoop::judging_rubric`]）。
-    ///
-    /// 与 `actor` 分开记，因为两者答的不是同一问：`actor` 答「谁在花这笔钱」，
-    /// 这一格答「被审的是什么物」。原先判据从 `actor` 里的角色名取，同一个人换
-    /// 件活就判错——被判的是物，标准就该跟着物走。
-    deliverable: Deliverable,
     /// 有人就这份活说过的方向，原文照录（见 `cog_core::Task::stated_directions`）。
     ///
-    /// 与 `deliverable` 分开：`deliverable` 说这份活交什么物、由它挑判据；
     /// 这一格说「往哪儿算好」——外部提交的偏好与判据改写，是判据**之外**的
     /// 一份标准。空表示没人就这份活说过方向，不是「人没有偏好」。
     stated_directions: Vec<String>,
@@ -201,7 +194,6 @@ impl SelfReviewLoop {
         Self {
             config,
             actor: DEFAULT_SELF_REVIEW_ACTOR.to_string(),
-            deliverable: Deliverable::Unstated,
             stated_directions: Vec::new(),
             task: None,
         }
@@ -221,20 +213,6 @@ impl SelfReviewLoop {
     pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
         self.actor = actor.into();
         self
-    }
-
-    /// 这份活交什么（见 [`cog_core::Task::deliverable`]）。判据按它挑。
-    ///
-    /// 不设时是 `Unstated`——没有声明不是「按最常见的形状判」：判据要求评判先
-    /// 从原文探明它是五种里的哪一种，并说出依据；探不明才是这一格里唯一的 unmet。
-    pub fn with_deliverable(mut self, deliverable: Deliverable) -> Self {
-        self.deliverable = deliverable;
-        self
-    }
-
-    /// 这一次用的是哪一种判据，以及它有没有人说出来。
-    pub fn rubric_source(&self) -> Deliverable {
-        self.deliverable
     }
 
     /// Charge this review's spend to `task`, so "what did this change cost"
@@ -705,91 +683,28 @@ impl SelfReviewLoop {
     /// What the text under judgement is, and therefore what a `met` means for
     /// it.
     ///
-    /// The first version of this review handed every actor the same standard:
-    /// the task's own acceptance criteria. For the planner that is the wrong
-    /// standard outright -- those criteria describe the deliverable, and a plan
-    /// is not the deliverable. Measured on ten consecutive production verdicts,
-    /// half of them faulted the plan for "never stating a verdict" or "not
-    /// executing", which is what a plan is not supposed to do. A review that
-    /// asks a plan to answer the task cannot be passed by any plan, and a gate
-    /// that never opens teaches its readers to ignore it.
-    ///
-    /// The text is chosen by what the work delivers, not by who delivers it.
+    /// The rubric judges the text against the task specification. It does not
+    /// assume which form the output takes: a plan, a change, a judgement and an
+    /// answer are all judged by the requirements the specification states.
     ///
     /// It has to stay byte-identical across calls, because it is the head of
     /// the request and the only part an upstream prefix cache can hold across
     /// tasks. Anything a person said about this particular piece of work is
     /// appended after it by [`SelfReviewLoop::rubric`], never folded into it.
-    /// `Unstated` gets wording of its own, and the first thing it asks
-    /// for is the step nobody took: say which of the five this text is, from the
-    /// text, and quote what decided it. Handing it the work-product wording
-    /// would have made "nobody said" and "somebody said work product" the same
-    /// treatment, which is the collapse the field exists to prevent.
-    fn judging_rubric(deliverable: Deliverable) -> &'static str {
-        match deliverable {
-            Deliverable::Plan => {
-                "The text under judgement is a PLAN: a decomposition of a task into sub-tasks. \
-                 A plan is not expected to answer the task or to carry out any step -- that is \
-                 what its sub-tasks are for -- so \"it does not give the answer\", \"it does not \
-                 execute anything\" and \"it defers the work to its sub-tasks\" are not defects \
-                 in a plan and must not be scored as such.\n\n\
-                 List every requirement the specification states. For each one decide:\n\
-                 - met: some sub-task's acceptance criteria carry this requirement, and the words \
-                 that carry it are in the text. Quote them.\n\
-                 - unmet: no sub-task carries it, or the sub-tasks contradict it or each other.\n\
-                 - undetermined: a plan cannot show it either way.\n\n\
-                 Every row also quotes the sentence of the specification that states the \
-                 requirement, in `spec_quote`, verbatim. A row whose quote is not found in the \
-                 specification is a row the review made up, and it counts against the review, \
-                 not against the text.\n\n\
-                 Quote the text, do not paraphrase it: every `met` is checked character for \
-                 character against the text, whitespace aside, and a quote that is not there is \
-                 not a `met`."
-            }
-            Deliverable::Judgement => {
-                "The text under judgement is a JUDGEMENT about someone else's work. Judge it as \
-                 a judgement: whether it names what it assessed, states a verdict, and says what \
-                 the verdict rests on. Whether the work itself is good is not this text's \
-                 question.\n\n\
-                 List every requirement the specification states. For each one decide met, unmet \
-                 or undetermined, and for `met` quote the words of the text that carry it, \
-                 character for character, whitespace aside. Every row also quotes the sentence of \
-                 the specification that states the requirement, in `spec_quote`, verbatim; a \
-                 quote that is not in the specification does not count."
-            }
-            Deliverable::Answer => {
-                "The text under judgement is a FINAL ANSWER to the task. List every requirement \
-                 the specification states. For each one decide met, unmet or undetermined, and \
-                 for `met` quote the words of the text that carry it, character for character, \
-                 whitespace aside. Every row also quotes the sentence of the specification that \
-                 states the requirement, in `spec_quote`, verbatim; a quote that is not in the \
-                 specification does not count."
-            }
-            // 没人说过交什么，就不许当成最常见的那一种判：那会让「没人说」与「有人说是
-            // 产物」在待遇上同形，而那正是这个字段被加进来的理由。这一格要判的第一件事
-            // 是**先探明它是什么**，把判断依据（原文的哪几个字）说出来；判据本身仍是规格。
-            Deliverable::Unstated => {
-                "Nobody said what this work delivers, and this review must not assume the \
-                 commonest kind. First say which of the five it is -- a plan, a change, a \
-                 judgement, an answer, or a work product -- quoting the words of the text that \
-                 made you decide, and judge the text as that kind. A text whose words do not \
-                 settle the question is the one thing this rubric calls unmet: name the part \
-                 that reads two ways and what the task would have to say to settle it.\n\n\
-                 List every requirement the specification states. For each one decide met, unmet \
-                 or undetermined, and for `met` quote the words of the text that carry it, \
-                 character for character, whitespace aside. Every row also quotes the sentence of \
-                 the specification that states the requirement, in `spec_quote`, verbatim; a \
-                 quote that is not in the specification does not count."
-            }
-            Deliverable::Change | Deliverable::WorkProduct => {
-                "The text under judgement is a WORK PRODUCT the task asked for. List every \
-                 requirement the specification states. For each one decide met, unmet or \
-                 undetermined, and for `met` quote the words of the text that carry it, \
-                 character for character, whitespace aside. Every row also quotes the sentence of \
-                 the specification that states the requirement, in `spec_quote`, verbatim; a \
-                 quote that is not in the specification does not count."
-            }
-        }
+    fn judging_rubric() -> &'static str {
+        "The text under judgement is the output of this task. List every requirement \
+         the specification states. For each one decide:\n\
+         - met: the text satisfies this requirement; quote the words that carry it.\n\
+         - unmet: the text omits it or contradicts it.\n\
+         - undetermined: the text alone cannot show it either way.\n\n\
+         Every row also quotes the sentence of the specification that states the \
+         requirement, in `spec_quote`, verbatim. A row whose quote is not found in the \
+         specification is a row the review made up, and it counts against the review, \
+         not against the text. Do not fault the text for work the specification assigns \
+         to other tasks or roles.\n\n\
+         Quote the text, do not paraphrase it: every `met` is checked character for \
+         character against the text, whitespace aside, and a quote that is not there is \
+         not a `met`."
     }
 
     /// 这一轮交给判官的标准：判据本身在前，有人就这份活说过的话逐字贴在后。
@@ -798,7 +713,7 @@ impl SelfReviewLoop {
     /// 不同，贴在它后面，换了方向只坏在尾上。方向只引用、不归纳——提交者的理由是全部
     /// 输入，判官读到的要是原话；它也不取代上面的要求，两份标准各管各的。
     fn rubric(&self) -> std::borrow::Cow<'static, str> {
-        let base = SelfReviewLoop::judging_rubric(self.deliverable);
+        let base = SelfReviewLoop::judging_rubric();
         if self.stated_directions.is_empty() {
             return std::borrow::Cow::Borrowed(base);
         }
@@ -1800,60 +1715,6 @@ mod tests {
         assert_eq!(llm.calls(), 0, "空标准不该买到一次调用");
     }
 
-    /// 判据跟着被审的东西走：计划不因为「没有回答任务」被扣分。
-    ///
-    /// 实测十次生产判词里有一半是在说「这是计划，不是答案」——拿交付物的标准
-    /// 去判计划，计划永远过不了，这道门也就永远开不了。
-    #[test]
-    fn a_plan_is_judged_as_a_plan() {
-        let plan = SelfReviewLoop::judging_rubric(Deliverable::Plan);
-        assert!(
-            plan.contains("is not expected to answer the task"),
-            "计划这条判据必须把「没有回答任务」划出缺陷之外：{plan}"
-        );
-        assert!(
-            !SelfReviewLoop::judging_rubric(Deliverable::WorkProduct)
-                .contains("is not expected to answer the task"),
-            "生成物就是答案，不能沿用计划那条豁免"
-        );
-        assert!(
-            SelfReviewLoop::judging_rubric(Deliverable::Judgement).contains("JUDGEMENT"),
-            "判词按判词判"
-        );
-        assert!(
-            SelfReviewLoop::judging_rubric(Deliverable::Answer).contains("FINAL ANSWER"),
-            "结论按结论判"
-        );
-    }
-
-    /// 没人说过交什么，判据不许兜底成最常见的那一种形状。
-    ///
-    /// 「信息不足」是一等状态，有去处：先探明它是什么，把依据说出来。兜底会让
-    /// 「没人说」与「有人说是产物」得到同一套待遇，而这两件事在读数上分得开，
-    /// 正是这个字段存在的全部理由。
-    #[test]
-    fn an_unstated_deliverable_is_probed_rather_than_defaulted() {
-        let unstated = SelfReviewLoop::judging_rubric(Deliverable::Unstated);
-        let work_product = SelfReviewLoop::judging_rubric(Deliverable::WorkProduct);
-        assert_ne!(
-            unstated, work_product,
-            "没人说过却按最常见的那种形状判：两个不同的输入得到同一套待遇，读数上再也分不开"
-        );
-        assert!(
-            unstated.contains("Nobody said what this work delivers"),
-            "这一格的第一件事是承认没人说过：{unstated}"
-        );
-        assert!(
-            unstated.contains("quoting the words of the text"),
-            "探明之后要说出依据，否则「探明了」与「猜的」同形：{unstated}"
-        );
-        // 判据仍是规格：探明形状不改变量它的尺子。
-        assert!(
-            unstated.contains("spec_quote"),
-            "探明形状不该把规格那条尺子弄丢：{unstated}"
-        );
-    }
-
     /// 有人就这份活说过的方向，要真的到得了判官手里，而且不顶替判据。
     ///
     /// 改之前人说的话只变成一件新活：判这份活的尺子不带它，于是「按我的偏好算好」
@@ -1881,7 +1742,7 @@ mod tests {
                 .to_string()
         }
 
-        let head = SelfReviewLoop::judging_rubric(Deliverable::Unstated);
+        let head = SelfReviewLoop::judging_rubric();
         let silent = rubric_under(Vec::new()).await;
         assert_eq!(
             silent, head,
@@ -1916,39 +1777,26 @@ mod tests {
              {"requirement":"names a sub-task","spec_quote":"t1 and t2 must be done","status":"met","evidence":"t1: read the file"}]}"#;
         const SPEC: &str = "t1 and t2 must be done";
 
-        async fn payload_under(actor: &str, deliverable: Deliverable) -> (String, Deliverable) {
+        async fn payload_under(actor: &str) -> String {
             let llm = TableLlm::new(TABLE);
             let loop_ = SelfReviewLoop::new(SelfReviewConfig {
                 revise: false,
                 spec: Some(SPEC.into()),
                 ..Default::default()
             })
-            .with_actor(actor)
-            .with_deliverable(deliverable);
-            let source = loop_.rubric_source();
+            .with_actor(actor);
             loop_
                 .review("t1: read the file, then t2: deploy", &llm)
                 .await
                 .unwrap();
-            (llm.payloads().pop().expect("一次评判一次请求"), source)
+            llm.payloads().pop().expect("一次评判一次请求")
         }
 
-        let (planner, _) = payload_under("self_review:planner", Deliverable::Plan).await;
-        let (generator, source) = payload_under("self_review:generator", Deliverable::Plan).await;
+        let planner = payload_under("self_review:planner").await;
+        let generator = payload_under("self_review:generator").await;
         assert_eq!(
             planner, generator,
-            "同一个声明、两个标签接手，判据正文必须逐字相同；标签只该决定花销记在谁头上"
-        );
-        assert!(
-            planner.contains("is not expected to answer the task"),
-            "这条活声明的是计划，判据就得是计划那条：{planner}"
-        );
-        assert_eq!(source, Deliverable::Plan);
-
-        let (other, _) = payload_under("self_review:planner", Deliverable::Judgement).await;
-        assert_ne!(
-            other, planner,
-            "同一份活声明成别的物，判据必须跟着变——否则「按物判」只是换了块牌子"
+            "两个标签接手同一份活，判据正文必须逐字相同；标签只该决定花销记在谁头上"
         );
     }
 

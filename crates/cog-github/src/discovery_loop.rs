@@ -961,16 +961,11 @@ impl GitHubDiscoveryLoop {
             return;
         };
         for arrival in arrivals {
-            for event in cog_core::intent_triaged_events_with_delivers(
+            for event in cog_core::intent_triaged_events(
                 std::slice::from_ref(arrival),
                 decision,
                 reason,
                 task_id,
-                if decision == "task" {
-                    cog_core::Deliverable::Change.as_str()
-                } else {
-                    ""
-                },
                 DISCOVERY_AGENT,
                 chrono::Utc::now(),
             ) {

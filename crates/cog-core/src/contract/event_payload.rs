@@ -194,7 +194,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         fields: &[
             ("decision", "task / talk"),
             ("reason", "判成哪一种的理由；必填"),
-            ("delivers", "判成 task 时交付物声明；talk 时为空"),
         ],
     },
     PayloadField {

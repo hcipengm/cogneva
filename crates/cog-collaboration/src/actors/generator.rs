@@ -133,25 +133,8 @@ impl GeneratorActor {
         let mut contract = serde_json::json!({});
 
         let is_self_evolution = task.is_self_evolution();
-
-        let writes_the_tree = is_self_evolution
-            || matches!(
-                task.deliverable(),
-                cog_core::Deliverable::Change | cog_core::Deliverable::WorkProduct
-            );
-        if writes_the_tree {
-            contract["change_generation"] = change_generation_contract();
-        } else if self.output_schema.is_none() && self.prompt_skill.is_none() {
-            // Built-in contract for standard execution. Lowest precedence:
-            // operator schema > prompt skill > built-in. Only the answer's shape:
-            // the plan and the goal are the work, and the deliverable is what
-            // this actor was called to produce.
-            contract["response_format"] = serde_json::json!("json");
-            contract["output_schema"] = serde_json::json!({
-                "content": "string: the produced result — the actual answer or deliverable for the goal",
-                "artifacts": [{"name": "string", "content": "string", "artifact_type": "string"}]
-            });
-        }
+        let writes_the_tree = true;
+        contract["change_generation"] = change_generation_contract();
 
         // A configured output schema takes precedence over built-in prompt
         // contracts: operators own the contract.
@@ -1045,7 +1028,7 @@ index 0000000..2222222\n--- /dev/null\n+++ b/prompts/notes.md\n@@ -0,0 +1,2 @@\n
         let task = Task::new(
             "ordinary-task",
             cog_core::TaskType::Custom("work".into()),
-            serde_json::json!({"goal": "fix the thing", "delivers": "change"}),
+            serde_json::json!({"goal": "fix the thing"}),
         );
         let actor = GeneratorActor::new(Arc::new(TreeAgent { seen: seen.clone() }));
         let plan = serde_json::json!({"definition": "fix it", "items": []});

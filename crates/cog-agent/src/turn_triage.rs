@@ -79,17 +79,11 @@ pub async fn record_turn_triage(
             "employee chat turn answered without filing work",
         ),
     };
-    let delivers = if decision == "task" {
-        cog_core::Deliverable::Unstated.as_str()
-    } else {
-        ""
-    };
-    for event in cog_core::intent_triaged_events_with_delivers(
+    for event in cog_core::intent_triaged_events(
         std::slice::from_ref(&arrival.to_string()),
         decision,
         reason,
         task_id,
-        delivers,
         actor,
         Utc::now(),
     ) {

@@ -77,15 +77,10 @@ fn note_tool_update(partial: &mut String, chunk: &str) {
 
 /// 这条运行该不该被「一直在读、没动过树」收住。
 ///
-/// 先得这件活自己声称要动这棵树：没有这份声明时，「工作树没动」不构成任何证据
-/// ——评审、规划、一段对话本来就不该动它，拿这一条去收它们，等于把「它做了本职
-/// 工作」读成「它没有进展」。声明随任务来（`Task::deliverable`），不随接手
-/// 的人的角色来：同一个工程师换了件活，答案跟着那件活变。
-///
-/// 再加上已经提醒过两次、之后又走满一整段调用没写过一次，才算绕圈。判据里没有
-/// 钟：一次跑得很久的调用只算一次，在干活的长活不会被这一条收走。
-fn circling_unproductively(config: &cog_core::RuntimeConfig, progress: &CheckoutProgress) -> bool {
-    config.declares_change() && progress.circling()
+/// 已经提醒过两次、之后又走满一整段调用没写过一次，才算绕圈。判据里没有钟：
+/// 一次跑得很久的调用只算一次，在干活的长活不会被这一条收走。
+fn circling_unproductively(progress: &CheckoutProgress) -> bool {
+    progress.circling()
 }
 
 /// What the model is told when the checkout has not moved for a long stretch.
@@ -2336,7 +2331,6 @@ impl AgentRuntime {
                 tool_calls,
             },
             crate::observable::RunDecision {
-                declaration: self.config.deliverable_state,
                 ceiling: self.ceiling_source,
             },
         );
@@ -3904,7 +3898,7 @@ impl AgentRuntime {
             // 不是在探索，是在绕圈。收住它的判据是调用次数，不是跑了多久——一次长
             // 编译按次只算一次，不会被这一条收走。名字说的是事实：这段调用里一次
             // 都没动过工作树。
-            if circling_unproductively(&self.config, &progress) {
+            if circling_unproductively(&progress) {
                 self.state = RuntimeState::Complete;
                 tracing::warn!(
                     agent_id = %self.config.agent_id,
@@ -5692,7 +5686,6 @@ mod tests {
                     tool_calls: 5,
                 },
                 crate::observable::RunDecision {
-                    declaration: cog_core::DeclarationState::Unstated,
                     ceiling: crate::observable::CeilingSource::Unmeasured,
                 },
             );
@@ -9800,24 +9793,9 @@ mod tests {
         serde_json::json!({ "command": "sed -i 's/a/b/' crates/x.rs" })
     }
 
-    /// 「工作树没动」只对**声称要动它**的那件活是证据，与接手的人的角色无关。
-    ///
-    /// 判据换输入就换答案：同一份「提醒过两次、之后又走满一整段只读」的证据，
-    /// 加上声明就该收，撤回声明就该放。角色名在这里不起作用——一位 generator 跑
-    /// 一段读取结论的活，与一位工程师跑一件要交改动的活，各自按任务判。
+    /// 「工作树没动」只对已经反复提醒、又走满一整段只读的运行是证据。
     #[test]
-    fn only_a_task_that_declares_a_change_can_be_stopped_for_not_making_one() {
-        let declaring = cog_core::RuntimeConfig {
-            agent_id: "kai-a9ab11fc".into(),
-            role: cog_core::roles::PLANNER.into(),
-            deliverable: cog_core::Deliverable::Change,
-            ..Default::default()
-        };
-        let quiet = cog_core::RuntimeConfig {
-            deliverable: cog_core::Deliverable::Unstated,
-            ..declaring.clone()
-        };
-
+    fn a_read_only_stretch_can_be_stopped_for_not_making_a_change() {
         let mut progress = CheckoutProgress::default();
         for _ in 0..CALLS_WITHOUT_CHANGE {
             progress.note_call("run_command", &read_call());
@@ -9828,18 +9806,14 @@ mod tests {
         }
         assert!(progress.take_note().is_some(), "两次提醒都要响");
         // 第二次提醒把这一段清零了：此刻新的一段才刚开始，不是绕圈。
-        assert!(!circling_unproductively(&declaring, &progress));
+        assert!(!circling_unproductively(&progress));
         for _ in 0..CALLS_WITHOUT_CHANGE {
             progress.note_call("run_command", &read_call());
         }
 
         assert!(
-            circling_unproductively(&declaring, &progress),
-            "声称要动这棵树、提醒过两次、之后又走满一整段只读：这就是绕圈"
-        );
-        assert!(
-            !circling_unproductively(&quiet, &progress),
-            "没有声明要动树时，「树没动」不构成证据：读结论的活本就不该动它"
+            circling_unproductively(&progress),
+            "提醒过两次、之后又走满一整段只读：这就是绕圈"
         );
     }
 

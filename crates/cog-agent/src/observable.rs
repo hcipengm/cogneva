@@ -126,17 +126,9 @@ pub struct AgentObservable {
     /// no queue depth changes. The caller learns it from the tool result and
     /// nobody else would ever learn it at all, which is what this is for.
     inbox_ask_total: Mutex<HashMap<&'static str, u64>>,
-    /// 每一轮跑完时，这件活的声明来自哪一类，按来源计数。
-    ///
-    /// 与 [`RoleCalibration`] 分开：那个按角色名数结局，这个数的是「这轮待遇
-    /// 由什么决定」里属于活自己的那一半。四态全部计数，包括 `Unreadable`——
-    /// 「说了但读不出来」单列一格，才看得出有多少活带着一句没人读懂的话在跑。
-    decisions_by_declaration: Mutex<HashMap<cog_core::DeclarationState, u64>>,
     /// 每一轮跑完时，轮次上限是哪一个来源给的，按来源计数。
     ///
-    /// 与 `decisions_by_declaration` 并列而不是交叉成一张表：交叉之后每一格
-    /// 都是一小撮运行，而这两个问题各自有各自的读者——一个问「活自己说了没」，
-    /// 一个问「上限是操作者钉的还是实测出来的」。交叉表只会同时答不上来。
+    /// 按上限来源计数：这个问题问的是「上限是操作者钉的还是实测出来的」。
     decisions_by_ceiling: Mutex<HashMap<CeilingSource, u64>>,
     /// How many tasks the pool may run at once, how many workers it holds, and
     /// the measured capacity those two are converging on.
@@ -493,25 +485,18 @@ pub struct RunCost {
 ///
 /// 与结局、花销一起在 [`AgentObservable::record_run`] 的同一处写，而不是由调用方
 /// 顺手另记一笔：那一笔漏掉时，来源计数会安静地小于运行总数，而「小于」在读数面
-/// 上看不出是漏记还是这部分运行本来就不存在。传一个值而不是两个可选参数，也让
-/// 「这一轮没说」只能是一个明确的 `Unstated`，不能是忘了传。
+/// 上看不出是漏记还是这部分运行本来就不存在。
 #[derive(Debug, Clone, Copy)]
 pub struct RunDecision {
-    /// 这件活的声明来自哪一类。
-    pub declaration: cog_core::DeclarationState,
     /// 轮次上限是哪个来源给的。
     pub ceiling: CeilingSource,
 }
 
 #[cfg(test)]
 impl RunDecision {
-    /// 单元测试里不关心待遇时的取值：没有声明，也没有设轮次上限。
-    ///
-    /// 只在本 crate 的测试里可用；其它 crate 的测试要自己写出那两个值，
-    /// 因为那里的运行通常正是在验证其中一个。
-    pub const fn no_declaration() -> Self {
+    /// 单元测试里不关心待遇时的取值：没有设轮次上限。
+    pub const fn no_ceiling() -> Self {
         Self {
-            declaration: cog_core::DeclarationState::Unstated,
             ceiling: CeilingSource::Unmeasured,
         }
     }
@@ -672,12 +657,6 @@ impl AgentObservable {
         self.run_count.fetch_add(1, Ordering::Relaxed);
         // 「这轮待遇由谁决定」在同一处记账：漏记时来源计数会小于运行总数，
         // 而分开记的两个调用点迟早会有一个被绕过。
-        *self
-            .decisions_by_declaration
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(decision.declaration)
-            .or_insert(0) += 1;
         *self
             .decisions_by_ceiling
             .lock()
@@ -978,17 +957,6 @@ impl Observable for AgentObservable {
         // 写「见过的那些格」而不是每次都写全零：一个从没出现过的来源在这一刻
         // 是零，但 scrape 之间它可能刚发生又刚翻页，写零会把「发生过」抹成
         // 「没发生」。没写过的那一格读作「这进程里没发生过」，这正是对的。
-        for (state, count) in self
-            .decisions_by_declaration
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-        {
-            metrics.push(
-                RawMetric::new("agent_runs_by_declaration", *count as f64)
-                    .with_label(crate::LABEL_DECLARATION, state.as_str()),
-            );
-        }
         for (source, count) in self
             .decisions_by_ceiling
             .lock()
@@ -1246,19 +1214,15 @@ impl Observable for AgentObservable {
 mod tests {
     use super::*;
 
-    /// 一律按「活自己声明了什么、上限谁给的」记账：三样决定者的第一样与第三样
-    /// 每轮都要在读数里留下自己那一格。
+    /// 每轮都要在读数里留下自己那一格上限来源。
     ///
     /// 漏记是这条读数的坏法：某一格变小，在读数面上与「这种运行本来就更少」
     /// 长得一样。所以两个方向都判——每个来源的格子数对得上，且加起来等于运行
     /// 总数，没有哪一轮漏报了自己的决定。
     #[tokio::test]
-    async fn every_run_names_the_declaration_and_the_ceiling_that_decided_it() {
+    async fn every_run_names_the_ceiling_that_decided_it() {
         let o = AgentObservable::new();
-        let decided = |declaration, ceiling| RunDecision {
-            declaration,
-            ceiling,
-        };
+        let decided = |ceiling| RunDecision { ceiling };
         o.record_run(
             "employee-1",
             "generator",
@@ -1268,7 +1232,7 @@ mod tests {
                 steps: 9,
                 tool_calls: 3,
             },
-            decided(cog_core::DeclarationState::Stated, CeilingSource::Operated),
+            decided(CeilingSource::Operated),
         );
         o.record_run(
             "employee-1",
@@ -1279,7 +1243,7 @@ mod tests {
                 steps: 9,
                 tool_calls: 3,
             },
-            decided(cog_core::DeclarationState::Stated, CeilingSource::Operated),
+            decided(CeilingSource::Operated),
         );
         o.record_run(
             "employee-1",
@@ -1290,10 +1254,7 @@ mod tests {
                 steps: 12,
                 tool_calls: 2,
             },
-            decided(
-                cog_core::DeclarationState::Unstated,
-                CeilingSource::Unmeasured,
-            ),
+            decided(CeilingSource::Unmeasured),
         );
 
         let metrics = o.collect_metrics("").await.expect("collect_metrics");
@@ -1305,10 +1266,6 @@ mod tests {
                 .collect()
         };
 
-        let declarations = by_label("agent_runs_by_declaration", crate::LABEL_DECLARATION);
-        assert_eq!(declarations.get("stated"), Some(&2.0), "{declarations:?}");
-        assert_eq!(declarations.get("unstated"), Some(&1.0), "{declarations:?}");
-
         let ceilings = by_label("agent_runs_by_ceiling", crate::LABEL_CEILING_SOURCE);
         assert_eq!(ceilings.get("operated"), Some(&2.0), "{ceilings:?}");
         assert_eq!(ceilings.get("unmeasured"), Some(&1.0), "{ceilings:?}");
@@ -1318,12 +1275,10 @@ mod tests {
             .find(|m| m.name == "agent_run_count")
             .map(|m| m.value)
             .expect("agent_run_count");
-        let declared: f64 = declarations.values().sum();
         let decided_by: f64 = ceilings.values().sum();
         assert_eq!(
-            (declared, decided_by),
-            (runs, runs),
-            "有运行没记下自己的决定：运行 {runs}，按声明记下 {declared}，按上限来源记下 {decided_by}"
+            decided_by, runs,
+            "有运行没记下自己的决定：运行 {runs}，按上限来源记下 {decided_by}"
         );
     }
 
@@ -1571,7 +1526,7 @@ mod tests {
                 steps: 21,
                 tool_calls: 12,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
 
         let (runs, successes, exhausted) = readings(&o).await;
@@ -1599,7 +1554,7 @@ mod tests {
                 steps: 21,
                 tool_calls: 12,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
 
         let (runs, successes, exhausted) = readings(&o).await;
@@ -1620,7 +1575,7 @@ mod tests {
                 steps: 7,
                 tool_calls: 2,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
 
         let (runs, successes, exhausted) = readings(&o).await;
@@ -1646,7 +1601,7 @@ mod tests {
                     steps: 21,
                     tool_calls: 12,
                 },
-                RunDecision::no_declaration(),
+                RunDecision::no_ceiling(),
             );
         }
         o.record_run(
@@ -1658,7 +1613,7 @@ mod tests {
                 steps: 7,
                 tool_calls: 2,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
 
         let metrics = o.collect_metrics("D1").await.expect("collect_metrics");
@@ -1697,7 +1652,7 @@ mod tests {
                     steps: 21,
                     tool_calls: 12,
                 },
-                RunDecision::no_declaration(),
+                RunDecision::no_ceiling(),
             );
         }
         o.note_budget_exhausted("generator");
@@ -1710,7 +1665,7 @@ mod tests {
                 steps: 21,
                 tool_calls: 12,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
 
         let metrics = o.collect_metrics("D1").await.expect("collect_metrics");
@@ -1748,7 +1703,7 @@ mod tests {
                 steps: 3,
                 tool_calls: 2,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
         o.record_run(
             "employee-1",
@@ -1759,7 +1714,7 @@ mod tests {
                 steps: 3,
                 tool_calls: 2,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
         o.record_run(
             "employee-1",
@@ -1770,7 +1725,7 @@ mod tests {
                 steps: 9,
                 tool_calls: 3,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
         // A budget ending must not land on this series: the two are different
         // findings and a reader that cannot separate them cannot act on either.
@@ -1783,7 +1738,7 @@ mod tests {
                 steps: 21,
                 tool_calls: 12,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
 
         let metrics = o.collect_metrics("D1").await.expect("collect_metrics");
@@ -1819,7 +1774,7 @@ mod tests {
                 steps: 7,
                 tool_calls: 2,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
         o.record_run(
             "employee-1",
@@ -1830,7 +1785,7 @@ mod tests {
                 steps: 21,
                 tool_calls: 12,
             },
-            RunDecision::no_declaration(),
+            RunDecision::no_ceiling(),
         );
 
         let mut names: Vec<String> = o
@@ -1856,7 +1811,6 @@ mod tests {
                 "agent_iteration_budget_exhausted_no_deliverable",
                 "agent_run_count",
                 "agent_runs_by_ceiling",
-                "agent_runs_by_declaration",
                 "agent_success_count",
                 "agent_total_steps",
                 "agent_total_tool_calls",
