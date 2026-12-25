@@ -55,7 +55,7 @@ fn the_listing_is_served_behind_the_login_and_reads_the_transcript() {
         "{SOCKET} 没有处理 chat_sessions 投影：页面没有地方问「我有哪些会话」"
     );
     assert!(
-        socket.contains("crate::sessions::read_session_list(&state, owner"),
+        socket.contains("crate::sessions::read_session_list(state, owner"),
         "{SOCKET} 的 chat_sessions 投影不走共享读法：名单与投影会各说各话"
     );
     let facts = read_repo(FACT_OPS);
