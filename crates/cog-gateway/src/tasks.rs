@@ -688,7 +688,15 @@ pub(crate) async fn record_task_door_arrival(
     said_by: &str,
     root_task_id: &str,
 ) -> Option<(String, String)> {
-    let row = cog_core::IntentRow::new("task-door", said_by, "", text, None);
+    // The cluster-internal task door is zero-credential, so `submitted_by`
+    // arrives empty. The envelope still needs a non-empty speaker; name the
+    // door itself rather than inventing a person.
+    let speaker = if said_by.trim().is_empty() {
+        "task-door"
+    } else {
+        said_by.trim()
+    };
+    let row = cog_core::IntentRow::new("task-door", speaker, "", text, None);
     // Call `record` even when the sink is absent: an entry that exists in a
     // process without an event stream must count as unwired, not disappear.
     let arrival = crate::intent::record(events, row, None).await?;
@@ -2300,6 +2308,44 @@ mod tests {
             cog_core::EventPayload::IntentTriaged(fact) => {
                 assert_eq!(fact.decision, "task");
                 assert_eq!(fact.task_id, "goal-1");
+                assert_eq!(fact.causation.as_deref(), Some(arrival.as_str()));
+            }
+            other => panic!("{}", other.kind()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_zero_credential_task_door_names_itself_as_speaker() {
+        struct Rec(std::sync::Mutex<Vec<cog_core::FactEvent>>);
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for Rec {
+            fn writer(&self) -> &str {
+                "test"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01DOOR{:020}", self.0.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.0.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        let rec = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
+        let sink: Arc<dyn cog_core::EventStore> = rec.clone();
+        let (arrival, _) =
+            record_task_door_arrival(Some(&sink), "改好这件事", "", "goal-1", "unstated")
+                .await
+                .expect("zero-credential door still records its arrival");
+        let rows = rec.0.lock().unwrap();
+        match &rows[0].payload {
+            cog_core::EventPayload::IntentRecorded(row) => {
+                assert_eq!(row.said_by, "task-door");
+                assert_eq!(row.source, "task-door");
+            }
+            other => panic!("{}", other.kind()),
+        }
+        match &rows[1].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
                 assert_eq!(fact.causation.as_deref(), Some(arrival.as_str()));
             }
             other => panic!("{}", other.kind()),
