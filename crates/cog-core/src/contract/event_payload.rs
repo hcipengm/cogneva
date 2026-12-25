@@ -256,6 +256,22 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
+        kind: "task.completion_reviewed",
+        step: "reviewed",
+        version: 1,
+        fields: &[
+            ("ok", "终态在编辑后的世界上是否成立"),
+            ("reason", "判词的理由；不成立时就是缺什么"),
+            ("terminal_sha256", "判词所对的终态原文哈希"),
+            (
+                "change_fingerprint",
+                "这一份可观察变更的内容指纹；null 是没有算到",
+            ),
+            ("items", "逐条 {id, ok, reason} 证据"),
+            ("verdict", "evaluator 的完整判词 JSON"),
+        ],
+    },
+    PayloadField {
         kind: "task.attempted",
         step: "started",
         version: 1,
@@ -388,6 +404,15 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
             ("role", "岗位"),
             ("number", "工号；第一次注册时给出"),
             ("hostname", "所在机器"),
+        ],
+    },
+    PayloadField {
+        kind: "employee",
+        step: "renamed",
+        version: 1,
+        fields: &[
+            ("previous_name", "改名前用的名字（旧名必须留在流里）"),
+            ("next_name", "改名后用的名字"),
         ],
     },
     PayloadField {

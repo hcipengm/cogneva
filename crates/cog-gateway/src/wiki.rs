@@ -30,9 +30,10 @@ fn claims_ref(claims: &Option<axum::Extension<cog_core::Claims>>) -> Option<&cog
 /// Login/permission rules are the same ones the rest of the platform uses: the
 /// `AgentWrite` permission (granted to operator roles, not visitors).
 #[allow(clippy::result_large_err)]
-fn authorized_writeback_agent(
-    claims: &Option<axum::Extension<cog_core::Claims>>,
-) -> Result<&str, Response> {
+fn authorized_writeback_agent<'a>(
+    claims: &'a Option<axum::Extension<cog_core::Claims>>,
+    doc_path: &str,
+) -> Result<&'a str, Response> {
     let Some(c) = claims_ref(claims) else {
         cog_core::contract::event_doc_sync::record_rejection("identity");
         return Err((
@@ -59,6 +60,21 @@ fn authorized_writeback_agent(
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error": "this principal has no write permission for documents"})),
+        )
+            .into_response());
+    }
+    if !c.doc_write_paths.is_empty()
+        && !c
+            .doc_write_paths
+            .iter()
+            .any(|grant| cog_core::contract::observable_surface::selector_matches(grant, doc_path))
+    {
+        cog_core::contract::event_doc_sync::record_rejection("permission");
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("this principal has no write permission for {doc_path}")
+            })),
         )
             .into_response());
     }
@@ -694,7 +710,7 @@ pub async fn doc_sync_writeback_handler(
         )
             .into_response();
     }
-    let agent = match authorized_writeback_agent(&claims) {
+    let agent = match authorized_writeback_agent(&claims, &req.doc_path) {
         Ok(agent) => agent,
         Err(response) => return response,
     };
@@ -763,7 +779,7 @@ pub async fn doc_sync_principle_writeback_handler(
     claims: Option<axum::Extension<cog_core::Claims>>,
     Json(req): Json<PrincipleWritebackRequest>,
 ) -> Response {
-    let agent = match authorized_writeback_agent(&claims) {
+    let agent = match authorized_writeback_agent(&claims, &req.doc_path) {
         Ok(agent) => agent,
         Err(response) => return response,
     };
@@ -987,7 +1003,9 @@ mod tests {
     async fn a_writeback_needs_an_authenticated_principal_with_write_permission() {
         let none: Option<axum::Extension<cog_core::Claims>> = None;
         assert_eq!(
-            authorized_writeback_agent(&none).unwrap_err().status(),
+            authorized_writeback_agent(&none, "specs/design.md")
+                .unwrap_err()
+                .status(),
             StatusCode::UNAUTHORIZED
         );
         let mut visitor = claims(&[]);
@@ -995,12 +1013,31 @@ mod tests {
         visitor.permissions = vec![cog_core::Permission::AgentRead];
         let visitor = Some(axum::Extension(visitor));
         assert_eq!(
-            authorized_writeback_agent(&visitor).unwrap_err().status(),
+            authorized_writeback_agent(&visitor, "specs/design.md")
+                .unwrap_err()
+                .status(),
             StatusCode::FORBIDDEN
         );
         let mut writer = claims(&[]);
         writer.permissions = vec![cog_core::Permission::AgentWrite];
         let writer = Some(axum::Extension(writer));
-        assert_eq!(authorized_writeback_agent(&writer).unwrap(), "u1");
+        assert_eq!(
+            authorized_writeback_agent(&writer, "specs/design.md").unwrap(),
+            "u1"
+        );
+        let mut scoped = claims(&[]);
+        scoped.permissions = vec![cog_core::Permission::AgentWrite];
+        scoped.doc_write_paths = vec!["specs/**".into()];
+        let scoped = Some(axum::Extension(scoped));
+        assert_eq!(
+            authorized_writeback_agent(&scoped, "specs/design.md").unwrap(),
+            "u1"
+        );
+        assert_eq!(
+            authorized_writeback_agent(&scoped, "internal-docs/design.md")
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
     }
 }

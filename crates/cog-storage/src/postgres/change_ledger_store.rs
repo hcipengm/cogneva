@@ -1414,8 +1414,8 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
                                                  l.first_seen_at ASC, \
                                                  l.kind ASC, l.scope ASC, l.literal ASC) AS by_band \
                                FROM change_ledger l \
-                              WHERE l.state = '{state:pending}'\
-                                AND l.retire_reason IS NULL\
+                              WHERE l.state = '{state:pending}' \
+                                AND l.retire_reason IS NULL \
                                 AND l.kind <> 'task'\
                        ) ranked \
                  ) l \

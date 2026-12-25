@@ -32,7 +32,9 @@ SUBCOMMANDS:
     record-writeback-conflict [--database-url <url>]
         Read one conflict JSON object on stdin and append its doc_sync fact.
     record-writeback-heartbeat
-        Stamp the host writeback runner heartbeat file with the current time.";
+        Stamp the host writeback runner heartbeat file with the current time.
+    record-writeback-failure
+        Read the failure reason on stdin and record one failed writeback pass.";
 
 fn resolve_database_url(flag: Option<&str>) -> SFResult<String> {
     if let Some(url) = flag.map(str::trim).filter(|s| !s.is_empty()) {
@@ -101,6 +103,24 @@ async fn build_wiki_backend() -> SFResult<Arc<dyn WikiBackend>> {
     Ok(Arc::new(cog_wiki::WikiManager::new(backend)))
 }
 
+fn wait_proposal_matches(task: &cog_core::Task, doc_path: &str, sha256: &str) -> bool {
+    let waiting = task.input.get("wait_reason").and_then(|v| v.as_str())
+        == Some("awaiting_design_doc_projection");
+    let matching_doc = task
+        .input
+        .get("wait_proposal")
+        .and_then(|p| p.get("doc_path"))
+        .and_then(|v| v.as_str())
+        == Some(doc_path);
+    let matching_sha = task
+        .input
+        .get("wait_proposal")
+        .and_then(|p| p.get("proposed_sha256"))
+        .and_then(|v| v.as_str())
+        == Some(sha256);
+    waiting && matching_doc && matching_sha
+}
+
 async fn release_waiting_tasks(
     pool: &sqlx::PgPool,
     doc_path: &str,
@@ -115,15 +135,7 @@ async fn release_waiting_tasks(
     let backend = cog_storage::PostgresStateBackend::new(pool.clone());
     let tasks = backend.dag_get_all_tasks(&workspace).await?;
     for mut task in tasks {
-        let waiting = task.input.get("wait_reason").and_then(|v| v.as_str())
-            == Some("awaiting_design_doc_projection");
-        let matching_doc = task
-            .input
-            .get("wait_proposal")
-            .and_then(|p| p.get("doc_path"))
-            .and_then(|v| v.as_str())
-            == Some(doc_path);
-        if !(waiting && matching_doc) {
+        if !wait_proposal_matches(&task, doc_path, sha256) {
             continue;
         }
         if let Some(obj) = task.input.as_object_mut() {
@@ -169,6 +181,9 @@ async fn project_bundle(database_url: &str) -> Result<(), Box<dyn std::error::Er
         // A projected revision whose bytes match a pending writeback proposal
         // is that proposal committed in the private repository: close the chain
         // before recording the projection.
+        let committed_proposal = state.writebacks.iter().any(|wb| {
+            wb.state == "pending" && wb.doc_path == doc.doc_path && wb.proposed_sha256 == doc.sha256
+        });
         for wb in state.writebacks.iter().filter(|wb| {
             wb.state == "pending" && wb.doc_path == doc.doc_path && wb.proposed_sha256 == doc.sha256
         }) {
@@ -190,13 +205,17 @@ async fn project_bundle(database_url: &str) -> Result<(), Box<dyn std::error::Er
             cog_storage::record_doc_sync(&pool, &writer, committed).await?;
         }
         let event_id = cog_storage::record_doc_sync(&pool, &writer, fact).await?;
-        if let Err(error) =
-            release_waiting_tasks(&pool, &doc.doc_path, &doc.source_rev, &doc.sha256).await
-        {
-            eprintln!(
-                "wiki project-bundle: could not release waiting tasks for {}: {error}",
-                doc.doc_path
-            );
+        // Only the content a writeback proposal produced releases its waiting
+        // tasks; a forward projection of another revision must leave them held.
+        if committed_proposal {
+            if let Err(error) =
+                release_waiting_tasks(&pool, &doc.doc_path, &doc.source_rev, &doc.sha256).await
+            {
+                eprintln!(
+                    "wiki project-bundle: could not release waiting tasks for {}: {error}",
+                    doc.doc_path
+                );
+            }
         }
         println!(
             "projected\t{}\t{}\t{}\t{}",
@@ -235,6 +254,41 @@ fn decode_pending_content(doc_path: &str, bytes: &[u8]) -> Result<String, String
     }
     String::from_utf8(bytes.to_vec())
         .map_err(|e| format!("{doc_path}: proposed design document is not UTF-8: {e}"))
+}
+
+fn record_writeback_failure_at(
+    path: &str,
+    reason: &str,
+) -> Result<cog_core::contract::event_doc_sync::DesignDocWritebackFailure, Box<dyn std::error::Error>>
+{
+    let reason = reason.trim();
+    let reason = if reason.is_empty() {
+        "writeback runner failed without a reason"
+    } else {
+        reason
+    };
+    let mut failure: cog_core::contract::event_doc_sync::DesignDocWritebackFailure =
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+    failure.count = failure.count.saturating_add(1);
+    failure.at = chrono::Utc::now().to_rfc3339();
+    failure.reason = reason.to_string();
+    cog_core::atomic_write::write_bytes(
+        std::path::Path::new(path),
+        &serde_json::to_vec(&failure)?,
+        cog_core::atomic_write::Durability::SameKernel,
+    )?;
+    Ok(failure)
+}
+
+async fn record_writeback_failure() -> Result<(), Box<dyn std::error::Error>> {
+    let mut reason = String::new();
+    std::io::stdin().read_to_string(&mut reason)?;
+    let path = cog_core::contract::event_doc_sync::design_doc_writeback_failure_path();
+    record_writeback_failure_at(&path, &reason)?;
+    Ok(())
 }
 
 async fn pending_writebacks(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -406,6 +460,7 @@ async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             | "pending-writebacks"
             | "record-writeback-conflict"
             | "record-writeback-heartbeat"
+            | "record-writeback-failure"
     ) {
         let mut database_url: Option<String> = None;
         let mut i = 1;
@@ -426,6 +481,7 @@ async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "pending-writebacks" => pending_writebacks(&url).await,
             "record-writeback-conflict" => record_writeback_conflict(&url).await,
             "record-writeback-heartbeat" => record_writeback_heartbeat().await,
+            "record-writeback-failure" => record_writeback_failure().await,
             _ => unreachable!(),
         };
     }
@@ -445,6 +501,23 @@ mod tests {
     use super::decode_pending_content;
 
     #[test]
+    fn writeback_failures_increment_and_keep_the_last_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("writeback.failure");
+        let path = path.to_str().unwrap();
+        let first = super::record_writeback_failure_at(path, "kubectl exec failed").unwrap();
+        assert_eq!(first.count, 1);
+        assert_eq!(first.reason, "kubectl exec failed");
+        assert!(chrono::DateTime::parse_from_rfc3339(&first.at).is_ok());
+        let second = super::record_writeback_failure_at(path, "   ").unwrap();
+        assert_eq!(second.count, 2);
+        assert_eq!(second.reason, "writeback runner failed without a reason");
+        let stored: cog_core::contract::event_doc_sync::DesignDocWritebackFailure =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(stored.count, 2);
+    }
+
+    #[test]
     fn a_pending_design_document_is_utf8_and_a_sealed_principle_is_unwrapped() {
         assert_eq!(
             decode_pending_content("internal-docs/x.md", b"# body").unwrap(),
@@ -462,6 +535,41 @@ mod tests {
             "principle body"
         );
         assert!(decode_pending_content("principles/x.md", b"not json").is_err());
+    }
+
+    #[test]
+    fn a_waiting_task_is_released_only_for_the_proposed_bytes() {
+        let mut task = cog_core::Task::new(
+            "t-wait",
+            cog_core::TaskType::DagNode,
+            serde_json::json!({
+                "wait_reason": "awaiting_design_doc_projection",
+                "wait_proposal": {
+                    "doc_path": "internal-docs/x.md",
+                    "proposed_sha256": "sha-proposed",
+                },
+            }),
+        );
+        assert!(super::wait_proposal_matches(
+            &task,
+            "internal-docs/x.md",
+            "sha-proposed"
+        ));
+        assert!(
+            !super::wait_proposal_matches(&task, "internal-docs/x.md", "sha-other"),
+            "a projection of other bytes must not release the wait or bind the wrong reference"
+        );
+        assert!(!super::wait_proposal_matches(
+            &task,
+            "internal-docs/y.md",
+            "sha-proposed"
+        ));
+        task.input["wait_reason"] = serde_json::json!("something-else");
+        assert!(!super::wait_proposal_matches(
+            &task,
+            "internal-docs/x.md",
+            "sha-proposed"
+        ));
     }
 
     #[test]

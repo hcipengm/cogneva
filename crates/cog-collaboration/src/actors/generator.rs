@@ -132,10 +132,14 @@ impl GeneratorActor {
         // its own verdict, so restating them here would only say them twice.
         let mut contract = serde_json::json!({});
 
-        // Inject self-evolution change-generation instructions when requested.
         let is_self_evolution = task.is_self_evolution();
 
-        if is_self_evolution {
+        let writes_the_tree = is_self_evolution
+            || matches!(
+                task.deliverable(),
+                cog_core::Deliverable::Change | cog_core::Deliverable::WorkProduct
+            );
+        if writes_the_tree {
             contract["change_generation"] = change_generation_contract();
         } else if self.output_schema.is_none() && self.prompt_skill.is_none() {
             // Built-in contract for standard execution. Lowest precedence:
@@ -198,9 +202,10 @@ impl GeneratorActor {
         // 定义的来源是计划，不是任务输入：同一份计划下的每一片都按同一条完成标准做。
         state_the_completion_standard(&mut ctx, plan);
         let input = crate::actors::actor_input(task, contract, ctx);
-        // 自进化的一轮要在收尾时问工作树「它改了什么」，问不到就得让这一轮
-        // 重来一次；重来的请求是这一次的请求加一句，所以留一份。别的角色不留。
-        let repair_base = is_self_evolution.then(|| input.clone());
+        // A round that writes the tree must be able to say what it changed;
+        // when the checkout is readable but untouched, the round is asked once
+        // more with the same request plus one sentence, so keep that base.
+        let repair_base = writes_the_tree.then(|| input.clone());
 
         let mut output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
@@ -258,23 +263,23 @@ impl GeneratorActor {
                 output = crate::squad::pge::parse_generator_output(&value);
             }
         }
-        // Last: whatever artifact the round ends up with is the one the tree is asked about.
-        if is_self_evolution {
-            let (out, source, checkout_read) =
-                prefer_workspace_change(self.agent.as_ref(), &task.id, output).await;
-            output = match (source, repair_base) {
-                // 只有「检出读得到且读回来没有改动」才重问。一个根本读不到的
-                // 检出（这一轮没有工作区、读失败）与一个没有改动的检出，在产物
-                // 来源上同形——都退回模型给的 diff。前者的成因是这里没有树可写，
-                // 再问一次仍然没有树可写，只会白付一通生成。
-                (Some(crate::observable::CHANGE_DIFF_SOURCE_MODEL), Some(base))
-                    if checkout_read =>
-                {
-                    self.repair_untouched_checkout(task, base, out).await
-                }
-                _ => out,
-            };
-        }
+        // Last: whatever artifact the round ends up with is the one the tree is asked
+        // about. This is not limited to self-evolution: every change artifact must
+        // come from the checkout the run actually edited, not from prose the model
+        // typed from memory, whenever that checkout is readable.
+        let (out, source, checkout_read) =
+            prefer_workspace_change(self.agent.as_ref(), &task.id, output).await;
+        output = match (source, repair_base) {
+            // 只有「检出读得到且读回来没有改动」才重问。一个根本读不到的
+            // 检出（这一轮没有工作区、读失败）与一个没有改动的检出，在产物
+            // 来源上同形——都退回模型给的 diff。前者的成因是这里没有树可写，
+            // 再问一次仍然没有树可写，只会白付一通生成。只有自进化任务会带
+            // repair_base；其它任务保留原答复，不为此多买一次生成。
+            (Some(crate::observable::CHANGE_DIFF_SOURCE_MODEL), Some(base)) if checkout_read => {
+                self.repair_untouched_checkout(task, base, out).await
+            }
+            _ => out,
+        };
         output
     }
 
@@ -928,5 +933,130 @@ index 0000000..2222222\n--- /dev/null\n+++ b/prompts/notes.md\n@@ -0,0 +1,2 @@\n
                 "这一份不该排出原则块：{input}"
             );
         }
+    }
+
+    /// 真实工作树读到改动时，非自进化任务也采纳树里的 diff，而不是模型凭记忆写的补丁。
+    #[tokio::test]
+    async fn any_change_round_takes_its_diff_from_the_checkout_when_the_tree_has_one() {
+        struct TreeAgent {
+            seen: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+        }
+        #[async_trait::async_trait]
+        impl cog_core::Agent for TreeAgent {
+            async fn prompt(
+                &self,
+                input: serde_json::Value,
+            ) -> cog_core::SFResult<serde_json::Value> {
+                *self.seen.lock().unwrap() = Some(input);
+                Ok(serde_json::json!({
+                    "content": "added the reader",
+                    "artifacts": [{
+                        "name": "changes.diff",
+                        "artifact_type": "change",
+                        "content": "diff --git a/wrong/path.rs b/wrong/path.rs\n--- a/wrong/path.rs\n+++ b/wrong/path.rs\n@@ -1 +1 @@\n-old\n+new\n"
+                    }]
+                }))
+            }
+            async fn workspace_change(
+                &self,
+                _task_id: &str,
+                _exclude: &[String],
+            ) -> cog_core::SFResult<Option<String>> {
+                Ok(Some(TREE_DIFF.into()))
+            }
+            async fn start(&self) {}
+            async fn snapshot(
+                &self,
+                _task_id: String,
+            ) -> cog_core::SFResult<cog_core::snapshot::AgentCheckpoint> {
+                unimplemented!()
+            }
+            async fn restore(
+                &self,
+                _snapshot: &cog_core::snapshot::AgentCheckpoint,
+            ) -> cog_core::SFResult<()> {
+                unimplemented!()
+            }
+            async fn continue_(
+                &self,
+                _input: serde_json::Value,
+            ) -> cog_core::SFResult<serde_json::Value> {
+                unimplemented!()
+            }
+            async fn steer(&self, _instruction: String) -> cog_core::SFResult<()> {
+                unimplemented!()
+            }
+            async fn abort(&self) -> cog_core::SFResult<()> {
+                unimplemented!()
+            }
+            async fn reset(&self) -> cog_core::SFResult<()> {
+                unimplemented!()
+            }
+            async fn state(&self) -> cog_core::SFResult<cog_core::AgentState> {
+                unimplemented!()
+            }
+            async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
+                unimplemented!()
+            }
+            async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
+                unimplemented!()
+            }
+            fn subscribe(&self) -> tokio::sync::broadcast::Receiver<cog_core::AgentEvent> {
+                unimplemented!()
+            }
+            async fn chat_stream(
+                &self,
+                _messages: &[cog_core::Message],
+                _options: &cog_core::ChatOptions,
+            ) -> cog_core::SFResult<cog_core::AssistantMessageEventStream> {
+                unimplemented!()
+            }
+            async fn complete_stream(
+                &self,
+                _prompt: &str,
+                _options: &cog_core::CompleteOptions,
+            ) -> cog_core::SFResult<cog_core::AssistantMessageEventStream> {
+                unimplemented!()
+            }
+            async fn read_board(
+                &self,
+                _task_id: &str,
+                _field: &str,
+            ) -> cog_core::SFResult<Option<String>> {
+                unimplemented!()
+            }
+            async fn write_board(
+                &self,
+                _task_id: &str,
+                _field: &str,
+                _value: &str,
+            ) -> cog_core::SFResult<()> {
+                unimplemented!()
+            }
+            async fn receive_message(
+                &self,
+                _msg: cog_core::InboxMessage,
+            ) -> cog_core::SFResult<()> {
+                unimplemented!()
+            }
+        }
+
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let task = Task::new(
+            "ordinary-task",
+            cog_core::TaskType::Custom("work".into()),
+            serde_json::json!({"goal": "fix the thing", "delivers": "change"}),
+        );
+        let actor = GeneratorActor::new(Arc::new(TreeAgent { seen: seen.clone() }));
+        let plan = serde_json::json!({"definition": "fix it", "items": []});
+        let output = actor
+            .generate(&task, &plan, 1, PreviousAttempt::default(), None)
+            .await;
+        assert_eq!(output.artifacts[0].content, TREE_DIFF);
+        let request = seen.lock().unwrap().clone().expect("the prompt was sent");
+        assert!(
+            request["contract"].get("change_generation").is_some(),
+            "a change task must be asked to take its artifact from the checkout: {request}"
+        );
     }
 }

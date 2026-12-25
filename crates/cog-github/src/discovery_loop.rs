@@ -779,19 +779,26 @@ impl GitHubDiscoveryLoop {
     }
 
     /// 一次外部发现的到达：先落事实，再派活。写不进去返回 `None`，派活照常。
-    async fn record_arrival(&self, text: &str) -> Option<String> {
+    ///
+    /// 同一个外部身份（平台 + issue/PR 号或一次发现的 key）只会写一条到达：
+    /// 重启或重投后先读身份槽，拿到已经落下的那条事件 id，而不是再写一行。
+    async fn record_arrival(&self, text: &str, idempotency_key: &str) -> Option<String> {
         let events = self.events.as_ref()?;
+        if let Ok(Some(existing)) = events.event_id_for_idempotency(idempotency_key).await {
+            return Some(existing);
+        }
         let event_id = events.next_event_id();
         // Source is the provider's platform kind: GitHub and Gitee are equal
         // external-repository entries, and arrivals must name which one they
         // came from.
-        let row = cog_core::IntentRow::new(
+        let mut row = cog_core::IntentRow::new(
             self.provider.platform_kind(),
             DISCOVERY_AGENT,
             "",
             text,
             None,
         );
+        row.idempotency_key = Some(idempotency_key.to_string());
         match events
             .append(cog_core::intent_received_event(&row, &event_id))
             .await
@@ -805,6 +812,12 @@ impl GitHubDiscoveryLoop {
                 None
             }
         }
+    }
+
+    /// 这个平台上的一个外部身份。GitHub 与 Gitee 各自命名自己的身份，同号
+    /// 不会在两个平台上撞成同一条到达。
+    fn arrival_identity(&self, identity: &str) -> String {
+        format!("{}:{identity}", self.provider.platform_kind())
     }
 
     /// Record the first discovery of an external intent that triage judged as
@@ -826,24 +839,13 @@ impl GitHubDiscoveryLoop {
         if self.talked.contains(&key) {
             return;
         }
+        let arrival_key = self.arrival_identity(&format!("{key}:talk"));
+        let Some(event_id) = self.record_arrival(text, &arrival_key).await else {
+            return;
+        };
         let Some(events) = self.events.as_ref() else {
             return;
         };
-        let event_id = events.next_event_id();
-        let row = cog_core::IntentRow::new(
-            self.provider.platform_kind(),
-            DISCOVERY_AGENT,
-            "",
-            text,
-            None,
-        );
-        if let Err(error) = events
-            .append(cog_core::intent_received_event(&row, &event_id))
-            .await
-        {
-            tracing::warn!(%key, %error, "external talk arrival did not land");
-            return;
-        }
         for event in cog_core::intent_triaged_events(
             std::slice::from_ref(&event_id),
             "talk",
@@ -2089,7 +2091,8 @@ impl GitHubDiscoveryLoop {
             &fix_url,
         ));
 
-        let arrival = self.record_arrival(&goal).await;
+        let arrival_key = self.arrival_identity(&format!("ci:{}:fix", event.run_id));
+        let arrival = self.record_arrival(&goal, &arrival_key).await;
         let task_ids = cog_core::submit_triaged_task(
             self.events.as_ref(),
             orchestrator.as_ref(),
@@ -2477,7 +2480,8 @@ impl GitHubDiscoveryLoop {
         task.venue = Some("github".into());
         task.add_how_it_ends(assess_acceptance(&task_id));
 
-        let arrival = self.record_arrival(&goal).await;
+        let arrival_key = self.arrival_identity(&format!("assess:{task_id}"));
+        let arrival = self.record_arrival(&goal, &arrival_key).await;
         let ids = cog_core::submit_triaged_task(
             self.events.as_ref(),
             orchestrator.as_ref(),
@@ -2768,7 +2772,9 @@ impl GitHubDiscoveryLoop {
             issue.number,
         ));
 
-        let arrival = self.record_arrival(&goal).await;
+        let arrival_key =
+            self.arrival_identity(&format!("{}:fix", IntentKind::Issue.key(issue.number)));
+        let arrival = self.record_arrival(&goal, &arrival_key).await;
         let task_ids = cog_core::submit_triaged_task(
             self.events.as_ref(),
             orchestrator.as_ref(),
@@ -2925,7 +2931,8 @@ impl GitHubDiscoveryLoop {
             }),
         );
 
-        let arrival = self.record_arrival(&goal).await;
+        let arrival_key = self.arrival_identity(&format!("{}:fix", IntentKind::Pr.key(pr.number)));
+        let arrival = self.record_arrival(&goal, &arrival_key).await;
         let task_ids = cog_core::submit_triaged_task(
             self.events.as_ref(),
             orchestrator.as_ref(),
@@ -3170,7 +3177,11 @@ impl GitHubDiscoveryLoop {
             });
             task.declared_duration_seconds = CROSS_VALIDATE_TASK_DECLARED_SECS;
 
-            let arrival = self.record_arrival(&goal).await;
+            let arrival_key = self.arrival_identity(&format!(
+                "pr-cross-validate:{}:{}:{}",
+                pr.number, handle, detail.head_sha
+            ));
+            let arrival = self.record_arrival(&goal, &arrival_key).await;
             match cog_core::submit_triaged_task(
                 self.events.as_ref(),
                 orchestrator.as_ref(),
@@ -4738,7 +4749,7 @@ pub(crate) mod tests {
         )
         .with_events(sink);
         let arrival = loop_
-            .record_arrival("CI run 7 failed on main")
+            .record_arrival("CI run 7 failed on main", "github:ci:7:test")
             .await
             .expect("the arrival lands");
         loop_.record_triage(Some(arrival.clone()), "task-7").await;
@@ -4759,6 +4770,71 @@ pub(crate) mod tests {
             }
             other => panic!("{}", other.kind()),
         }
+    }
+
+    /// The same external item (same platform identity) lands one arrival even
+    /// after the process forgets its in-memory guards: the identity slot answers
+    /// with the event id that already landed.
+    #[tokio::test]
+    async fn the_same_external_item_lands_one_arrival_across_restarts() {
+        #[derive(Default)]
+        struct KeyedEvents {
+            rows: std::sync::Mutex<Vec<cog_core::FactEvent>>,
+            keys: std::sync::Mutex<HashMap<String, String>>,
+        }
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for KeyedEvents {
+            fn writer(&self) -> &str {
+                "probe"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01KEYED{}", self.rows.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                let id = event.event_id.clone().unwrap_or_default();
+                let key = event.payload.idempotency_key();
+                if !key.is_empty() {
+                    self.keys.lock().unwrap().entry(key).or_insert(id);
+                }
+                self.rows.lock().unwrap().push(event);
+                Ok(())
+            }
+            async fn event_id_for_idempotency(
+                &self,
+                key: &str,
+            ) -> cog_core::SFResult<Option<String>> {
+                Ok(self.keys.lock().unwrap().get(key).cloned())
+            }
+        }
+        let events = Arc::new(KeyedEvents::default());
+        let sink: Arc<dyn cog_core::EventStore> = events.clone();
+        let loop_ = GitHubDiscoveryLoop::new(
+            Arc::new(MockProvider {
+                issues: vec![],
+                comments: Mutex::new(vec![]),
+                ci_logs: vec![],
+                ci_runs: Mutex::new(vec![]),
+                ci_green_runs: Mutex::new(Vec::new()),
+                prs: vec![],
+                pr_details: HashMap::new(),
+            }),
+            IssueTriage::rules_only(),
+            config(),
+            None,
+            None,
+        )
+        .with_events(sink);
+        let key = loop_.arrival_identity("issue:7:fix");
+        let first = loop_
+            .record_arrival("Fix github issue #7", &key)
+            .await
+            .expect("first discovery lands");
+        let again = loop_
+            .record_arrival("Fix github issue #7", &key)
+            .await
+            .expect("same identity finds the arrival");
+        assert_eq!(first, again);
+        assert_eq!(events.rows.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

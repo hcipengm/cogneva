@@ -1633,6 +1633,8 @@ spec:
           name: data
         - mountPath: /etc/patroni
           name: config
+        - mountPath: /dev/shm
+          name: shm
       - args:
         - wal-archive-server
         env:
@@ -1717,6 +1719,9 @@ spec:
       - configMap:
           name: cogneva-json
         name: cogneva-config
+      - emptyDir:
+          medium: Memory
+        name: shm
   volumeClaimTemplates:
   - metadata:
       labels:
@@ -2284,7 +2289,25 @@ spec:
               fieldPath: spec.nodeName
         image: registry.example.invalid/cogneva:render-golden
         imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: health
+          periodSeconds: 20
+          timeoutSeconds: 10
         name: node-access
+        ports:
+        - containerPort: 9101
+          name: health
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: health
+          periodSeconds: 10
+          timeoutSeconds: 10
         resources:
           limits:
             cpu: 100m
@@ -2298,6 +2321,13 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /health/live
+            port: health
+          periodSeconds: 5
+          timeoutSeconds: 5
         volumeMounts:
         - mountPath: /etc/cogneva/node-access
           name: node-access-root
@@ -5205,7 +5235,7 @@ spec:
             - mountPath: /worker-offsite
               name: worker-offsite
           nodeSelector:
-            cogneva.site: worker
+            cogneva.io/site: worker
           restartPolicy: Never
           securityContext:
             runAsGroup: 1001
@@ -5303,7 +5333,7 @@ spec:
             - mountPath: /worker-objects
               name: worker-objects
           nodeSelector:
-            cogneva.site: worker
+            cogneva.io/site: worker
           restartPolicy: Never
           securityContext:
             runAsGroup: 1001

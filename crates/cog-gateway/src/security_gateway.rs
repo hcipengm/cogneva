@@ -6109,48 +6109,34 @@ async fn refresh_window_pace(state: &AppState, readings: &[UpstreamReading]) -> 
     let mut by_upstream = std::collections::HashMap::new();
     let mut rulers = Vec::with_capacity(readings.len());
     for reading in readings {
-        // 上游自己的 /usages 端点是候选尺子：按拍限速
-        // ≤1 次/分钟/上游抓一次；只有 window 长度、limit 与 reset 三个都自述时
-        // 才落成第四档 source=usages_endpoint 的窗口，缺字段的读数只留在解析器
-        // 的具名问题里，绝不拿默认值补。
-        if let Some(upstream) = state
+        // 上游自己的 /usages 端点只贡献**边界证据**：窗口长度与复位时刻。
+        // 它报的是百分比（Kimi 实测 limit="100" 表示 100%，used="17" 表示 17%），
+        // 百分比不是 token 容量，永远不进 capacity_tokens；探测路径也不落任何
+        // 容量行，容量只由下面 measure_window 按账本实测口径（撞墙行烧穿求和 /
+        // 本窗实际烧掉 / 历史实测值）产出。按拍限速 ≤1 次/分钟/上游，拍到的那
+        // 一拍更新进程内证据，拍与拍之间读最近一次读数。
+        let usages_evidence = match state
             .config
             .llm_upstreams
             .iter()
             .find(|u| LlmHealthTable::key(u) == reading.key)
         {
-            if let Some(ruler) = crate::usages_endpoint::probe(
-                &state.client,
-                &reading.key,
-                &upstream.base_url,
-                &upstream.api_key,
-                &upstream.api_style,
-            )
-            .await
-            {
-                if let Some((window_secs, limit_tokens, reset_unix)) =
-                    crate::usages_endpoint::usable_ruler(&ruler)
-                {
-                    let stored = cog_core::StoredWindow {
-                        upstream: reading.key.clone(),
-                        capacity_tokens: limit_tokens,
-                        window_secs,
-                        boundary_unix: reset_unix,
-                        source: crate::window_pace::BoundarySource::UsagesEndpoint
-                            .as_str()
-                            .to_string(),
-                        declared_reset_unix: Some(reset_unix),
-                    };
-                    if let Err(e) = store.record_window(&stored).await {
-                        tracing::warn!(
-                            upstream = %reading.key,
-                            error = %e,
-                            "窗口配速：上游 /usages 读数没落库"
-                        );
-                    }
+            Some(upstream) => {
+                let probed = crate::usages_endpoint::probe(
+                    &state.client,
+                    &reading.key,
+                    &upstream.base_url,
+                    &upstream.api_key,
+                    &upstream.api_style,
+                )
+                .await;
+                match probed {
+                    Some(ruler) => ruler.boundary_evidence(),
+                    None => crate::usages_endpoint::latest_evidence(&reading.key),
                 }
             }
-        }
+            None => None,
+        };
         // 一家的额度可能被不止一把尺子管着（5 小时的突发上限套在 7 天的总量
         // 里），而池的和是**按成员**加的：一家只能进一次和。加两把会把同一个
         // 账户算两遍，加最新那次拒绝点名的那把则让界取决于最近撞的是哪堵墙
@@ -6178,6 +6164,9 @@ async fn refresh_window_pace(state: &AppState, readings: &[UpstreamReading]) -> 
         if let Some(reported) = reading.quota_window_secs.filter(|secs| *secs > 0) {
             window_lengths.push(reported);
         }
+        if let Some((probe_secs, _)) = usages_evidence.filter(|(secs, _)| *secs > 0) {
+            window_lengths.push(probe_secs);
+        }
         window_lengths.sort_unstable();
         window_lengths.dedup();
         // 每一个 `continue` 都是一家的额度没进池和。记下它是哪一种缺席：三处的
@@ -6201,12 +6190,16 @@ async fn refresh_window_pace(state: &AppState, readings: &[UpstreamReading]) -> 
             } else {
                 (None, None)
             };
+            let usages_reset_unix = usages_evidence
+                .filter(|(secs, _)| *secs == window_secs)
+                .map(|(_, reset)| reset);
             let Some((measured, exhausted)) = measure_window(
                 state,
                 store.as_ref(),
                 &reading.key,
                 window_secs,
                 quota_reset_unix,
+                usages_reset_unix,
                 refusal_kind,
             )
             .await
@@ -6387,12 +6380,14 @@ type MeasuredWindowReading = (crate::window_pace::MeasuredWindow, bool);
 /// 量到的东西要落库：只在内存里暂存的话，下一次滚动升级就把它清零，而配速会静默
 /// 停止——没有任何读数会说"界没了"。库里的行是这份测量的正本，进程内那张表只是
 /// 它的缓存。
+#[allow(clippy::too_many_arguments)]
 async fn measure_window(
     state: &AppState,
     store: &dyn cog_core::LlmUsageLedger,
     key: &str,
     window_secs: u64,
     quota_reset_unix: Option<i64>,
+    usages_reset_unix: Option<i64>,
     refusal_kind: Option<RefusalKind>,
 ) -> Option<MeasuredWindowReading> {
     let now_unix = chrono::Utc::now().timestamp();
@@ -6459,19 +6454,20 @@ async fn measure_window(
         last_quota_refusal_unix: reading.last_quota_refusal_unix,
         quota_cycle_observed: refusal_kind == Some(RefusalKind::QuotaCycle),
         quota_reset_unix,
+        usages_reset_unix,
         last_resume_unix: reading.last_resume_unix,
         last_ok_unix: reading.last_ok_unix,
         burned_window_tokens: reading.burned_window_tokens,
         window_secs,
         now_unix,
     };
-    let Some((end, _)) = crate::window_pace::window_boundary(evidence) else {
+    let Some((end, boundary_source)) = crate::window_pace::window_boundary(evidence) else {
         return latched.map(|measured| (measured, exhausted(measured)));
     };
     // 有已定性的撞墙行时用它围出来的和（同一处证据、少一次查询）；没有时按恢复
     // 时刻把这一窗围起来求和。上界钉在恢复时刻，所以复位之后再算还是同一个数，
     // 不会滑进新的一窗。
-    let capacity = match reading.last_quota_refusal_unix {
+    let burned_capacity = match reading.last_quota_refusal_unix {
         Some(_) => reading.burned_window_tokens,
         None => {
             let since = end.saturating_sub(window_secs as i64);
@@ -6487,6 +6483,17 @@ async fn measure_window(
                 }
             }
         }
+    };
+    // /usages 端点只给了边界，容量仍按实测口径：新的一窗可能才刚开始烧，
+    // 不能因为这一拍烧得少就把上一窗实测到的容量降下去，取两者中更大的。
+    let capacity = if boundary_source == crate::window_pace::BoundarySource::UsagesEndpointMeasured
+    {
+        match latched {
+            Some(prior) if prior.is_usable() => burned_capacity.max(prior.capacity_tokens),
+            _ => burned_capacity,
+        }
+    } else {
+        burned_capacity
     };
     let (measured, boundary) =
         crate::window_pace::measured_window_with_boundary(evidence, capacity, latched)?;
@@ -6511,7 +6518,7 @@ async fn measure_window(
             // 上游自己说的复位时刻，原样落库；它可能被上面判为不属于这次撞墙
             // （另一个周期的残留、解析事故），那一格与 boundary_unix 不同就是在说
             // 这件事。没说过就是 NULL——不拿边界顶上。
-            declared_reset_unix: quota_reset_unix,
+            declared_reset_unix: quota_reset_unix.or(usages_reset_unix),
         };
         if let Err(e) = store.record_window(&stored).await {
             tracing::warn!(

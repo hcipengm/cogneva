@@ -773,6 +773,46 @@ pub(crate) async fn append_transition(
     Ok(seq)
 }
 
+/// Append one completion-review verdict fact inside the caller's transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn append_completion_reviewed(
+    conn: &mut PgConnection,
+    workspace_id: &str,
+    task_id: &str,
+    actor: &str,
+    ok: bool,
+    reason: &str,
+    terminal_sha256: &str,
+    change_fingerprint: Option<&str>,
+    items: Vec<cog_core::types::task::CompletionReviewItem>,
+    verdict: &serde_json::Value,
+) -> Result<(), SFError> {
+    let fact = cog_core::types::task::CompletionReviewedFact {
+        ok,
+        reason: reason.to_string(),
+        terminal_sha256: terminal_sha256.to_string(),
+        change_fingerprint: change_fingerprint.map(str::to_string),
+        items,
+        verdict: verdict.clone(),
+        task_id: task_id.to_string(),
+        workspace_id: workspace_id.to_string(),
+        actor: actor.to_string(),
+    };
+    let key = fact.idempotency_key();
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("task.completion_reviewed:{key}").as_bytes());
+    let event_id: String = digest
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<String>()
+        .chars()
+        .take(26)
+        .collect();
+    let payload = cog_core::EventPayload::TaskCompletionReviewed(fact);
+    let fields = payload.envelope(&event_id, "storage", chrono::Utc::now());
+    super::event_log::append_on(conn, &fields).await
+}
+
 /// 一条定义事件的 id：由「任务身份＋第几版」哈希出 26 位。
 ///
 /// 与转移同一条派生法：同一个任务的第 N 版定义重放得到同一个主键；不同版不会

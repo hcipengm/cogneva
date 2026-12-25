@@ -192,6 +192,11 @@ pub struct Claims {
     pub workspace_ids: Vec<String>,
     pub permissions: Vec<Permission>,
     pub roles: Vec<Role>,
+    /// Document paths this principal may write back, using the same selector
+    /// syntax as observable surfaces. Empty inherits the role's write rule
+    /// over the registered document roots; non-empty narrows it to these grants.
+    #[serde(default)]
+    pub doc_write_paths: Vec<String>,
 }
 
 impl Claims {

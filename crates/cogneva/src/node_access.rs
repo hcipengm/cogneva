@@ -12,8 +12,6 @@
 //! The token is copied with the kubeconfig and refreshed on a fixed cadence so
 //! a rotated projected token does not leave the host holding a stale credential.
 
-// file-axis: one-axis — 触发: `run_from_env` 的同一次周期同步；写入与刷新同一个进程
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -24,6 +22,10 @@ use cog_core::atomic_write::{write_bytes, Durability};
 use cog_core::topology::{SERVICE_ACCOUNT_DIR, SERVICE_HOST_ENV, SERVICE_PORT_ENV};
 use serde_json::json;
 
+use crate::node_access_discovery::{
+    discover_once, health_metrics, health_ready, write_status, HealthSnapshot, HEALTH_PORT,
+};
+
 /// Host directory holding the node-access kubeconfig and CA copy. It lives
 /// under the declared configuration root so moving the root moves this too.
 pub fn host_dir() -> String {
@@ -33,6 +35,10 @@ pub fn host_dir() -> String {
 pub const KUBECONFIG_FILE: &str = "kubeconfig";
 /// CA copy filename inside [`host_dir`].
 pub const CA_FILE: &str = "ca.crt";
+/// Projected ServiceAccount token filename inside the source directory.
+pub const TOKEN_FILE: &str = "token";
+/// Projected ServiceAccount namespace filename inside the source directory.
+pub const NAMESPACE_FILE: &str = "namespace";
 /// Rancher's k3s configuration directory on the host.
 pub const RANCHER_K3S_DIR: &str = "/etc/rancher/k3s";
 /// Root's home directory on the host; the DaemonSet mounts this directory so
@@ -66,12 +72,6 @@ pub struct SyncOutcome {
     pub ca_changed: bool,
     pub links_created: Vec<PathBuf>,
     pub links_preserved: Vec<PathBuf>,
-}
-
-impl SyncOutcome {
-    fn changed(&self) -> bool {
-        self.kubeconfig_changed || self.ca_changed || !self.links_created.is_empty()
-    }
 }
 
 /// Render the kubeconfig document the host consumes.
@@ -204,12 +204,15 @@ pub fn sync_once(
     kube_dir: &Path,
     server: &str,
 ) -> Result<SyncOutcome> {
-    let token = trimmed_text(&read_required(&source_dir.join("token"), "token")?, "token")?;
+    let token = trimmed_text(
+        &read_required(&source_dir.join(TOKEN_FILE), "token")?,
+        "token",
+    )?;
     let namespace = trimmed_text(
-        &read_required(&source_dir.join("namespace"), "namespace")?,
+        &read_required(&source_dir.join(NAMESPACE_FILE), "namespace")?,
         "namespace",
     )?;
-    let ca = read_required(&source_dir.join("ca.crt"), "ca.crt")?;
+    let ca = read_required(&source_dir.join(CA_FILE), "ca.crt")?;
 
     fs::create_dir_all(target_dir).with_context(|| format!("create {}", target_dir.display()))?;
     fs::set_permissions(target_dir, fs::Permissions::from_mode(0o700))
@@ -243,54 +246,99 @@ fn env_path(name: &str, default: impl Into<PathBuf>) -> PathBuf {
 }
 
 /// Entry point for the `node-access` subcommand.
+fn health_router(state: std::sync::Arc<std::sync::RwLock<HealthSnapshot>>) -> axum::Router {
+    use axum::routing::get;
+    axum::Router::new()
+        .route(
+            "/health/live",
+            get(crate::node_access_discovery::health_live),
+        )
+        .route("/health/ready", get(health_ready))
+        .route(
+            cog_core::contract::observability::METRICS_PATH,
+            get(health_metrics),
+        )
+        .with_state(state)
+}
+
 pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let source = env_path(SOURCE_DIR_ENV, SERVICE_ACCOUNT_DIR);
     let target = env_path(TARGET_DIR_ENV, host_dir());
     let host = std::env::var(SERVICE_HOST_ENV).context("KUBERNETES_SERVICE_HOST is not set")?;
     let port = std::env::var(SERVICE_PORT_ENV).context("KUBERNETES_SERVICE_PORT is not set")?;
     let server = api_server_url(&host, &port)?;
+    let node = std::env::var(cog_core::env::NODE_NAME).unwrap_or_default();
 
-    let initial = sync_once(
-        &source,
-        &target,
-        Path::new(RANCHER_K3S_DIR),
-        Path::new(&root_kube_dir()),
-        &server,
-    )
-    .context("initial node-access kubeconfig sync failed")?;
-    tracing::info!(
-        source = %source.display(),
-        target = %target.display(),
-        server = %server,
-        kubeconfig_changed = initial.kubeconfig_changed,
-        ca_changed = initial.ca_changed,
-        links_created = initial.links_created.len(),
-        links_preserved = initial.links_preserved.len(),
-        "node-access kubeconfig published"
-    );
+    let health = std::sync::Arc::new(std::sync::RwLock::new(HealthSnapshot::default()));
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, HEALTH_PORT))
+        .await
+        .with_context(|| format!("bind node-access health port {HEALTH_PORT}"))?;
+    let router = health_router(health.clone());
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, router).await {
+            tracing::error!(error = %error, "node-access health server stopped");
+        }
+    });
 
     loop {
-        tokio::time::sleep(REFRESH_INTERVAL).await;
-        match sync_once(
+        let sync_result = sync_once(
             &source,
             &target,
             Path::new(RANCHER_K3S_DIR),
             Path::new(&root_kube_dir()),
             &server,
-        ) {
-            Ok(outcome) if outcome.changed() => {
-                tracing::info!(
-                    kubeconfig_changed = outcome.kubeconfig_changed,
-                    ca_changed = outcome.ca_changed,
-                    links_created = outcome.links_created.len(),
-                    "node-access kubeconfig refreshed"
-                );
+        );
+        let (kubeconfig_ok, sync_error) = match sync_result {
+            Ok(outcome) => {
+                if outcome.kubeconfig_changed
+                    || outcome.ca_changed
+                    || !outcome.links_created.is_empty()
+                {
+                    tracing::info!(
+                        kubeconfig_changed = outcome.kubeconfig_changed,
+                        ca_changed = outcome.ca_changed,
+                        links_created = outcome.links_created.len(),
+                        links_preserved = outcome.links_preserved.len(),
+                        "node-access kubeconfig published"
+                    );
+                }
+                (true, None)
             }
-            Ok(_) => {}
             Err(error) => {
-                tracing::warn!(error = %error, "node-access kubeconfig refresh failed; keeping the previous copy");
+                tracing::warn!(error = %error, "node-access kubeconfig sync failed");
+                (false, Some(format!("{error:#}")))
             }
+        };
+
+        let mut report = discover_once(&source, &server, &node, kubeconfig_ok).await;
+        if let Some(error) = sync_error {
+            report.errors.push(format!("kubeconfig: {error}"));
+            report.ready = false;
         }
+        if let Err(error) = write_status(&target, &report) {
+            tracing::warn!(error = %error, "node-access status file could not be written");
+            report.errors.push(format!("status: {error:#}"));
+            report.ready = false;
+        }
+        let snapshot = HealthSnapshot::from(&report);
+        if let Ok(mut guard) = health.write() {
+            *guard = snapshot.clone();
+        }
+        if report.ready {
+            tracing::info!(
+                node = %node,
+                postgres_primary = report.postgres.primary.len(),
+                latest_task_event_at = report.tasks.latest_task_event_at.map(|t| t.to_rfc3339()),
+                "node-access discovery ready"
+            );
+        } else {
+            tracing::warn!(
+                node = %node,
+                errors = %report.errors.join("; "),
+                "node-access discovery not ready"
+            );
+        }
+        tokio::time::sleep(REFRESH_INTERVAL).await;
     }
 }
 

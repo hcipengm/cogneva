@@ -75,6 +75,7 @@ struct CallContext {
     session: String,
     task: String,
     model: String,
+    prompt_manifest: Option<String>,
 }
 
 fn call_context(options: &ChatOptions) -> CallContext {
@@ -86,7 +87,21 @@ fn call_context(options: &ChatOptions) -> CallContext {
         session: get(cog_core::LLM_SESSION_HEADER),
         task: get(cog_core::LLM_TASK_HEADER),
         model: options.model.clone().unwrap_or_default(),
+        prompt_manifest: None,
     }
+}
+
+fn call_context_with_manifest(
+    inner: &Arc<dyn LlmClient>,
+    obs: &LlmObservable,
+    messages: &[Message],
+    options: &ChatOptions,
+) -> CallContext {
+    let mut ctx = call_context(options);
+    if obs.call_events().is_some() {
+        ctx.prompt_manifest = inner.prompt_manifest_for(messages, options);
+    }
+    ctx
 }
 
 /// 把这一发的事实写成事件流上的一行（成功才写；失败那一面由 `record_error` 记）。
@@ -123,8 +138,9 @@ async fn record_call_row(
         result: "ok".to_string(),
         input_tokens: response.usage.input as u64,
         output_tokens: response.usage.output as u64,
-        cached_tokens: 0,
-        cache_created_tokens: None,
+        cached_tokens: response.usage.cache_read as u64,
+        cache_created_tokens: (response.usage.cache_write > 0)
+            .then_some(response.usage.cache_write as u64),
         origin: ctx.origin.clone(),
         owner: if ctx.owner.is_empty() {
             None
@@ -163,7 +179,7 @@ async fn record_call_row(
         refused_scope: None,
         finish_reason: None,
         ttft_ms: None,
-        prompt_manifest: None,
+        prompt_manifest: ctx.prompt_manifest.clone(),
         prompt_dropped: None,
         at: chrono::Utc::now(),
     };
@@ -235,7 +251,7 @@ impl LlmClient for ObservedLlmClient {
             Ok(stream) => Ok(observed_stream(
                 stream,
                 self.obs.clone(),
-                call_context(options),
+                call_context_with_manifest(&self.inner, &self.obs, messages, options),
                 start,
             )),
             Err(e) => {
@@ -279,7 +295,8 @@ impl LlmClient for ObservedLlmClient {
             Ok(response) => {
                 let latency_ms = start.elapsed().as_millis() as u64;
                 self.record_response(&response, latency_ms);
-                record_call_row(&self.obs, &call_context(options), &response, latency_ms).await;
+                let ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+                record_call_row(&self.obs, &ctx, &response, latency_ms).await;
                 Ok(response)
             }
             Err(e) => {
@@ -291,6 +308,10 @@ impl LlmClient for ObservedLlmClient {
 
     async fn health_check(&self) -> bool {
         self.inner.health_check().await
+    }
+
+    fn prompt_manifest_for(&self, messages: &[Message], options: &ChatOptions) -> Option<String> {
+        self.inner.prompt_manifest_for(messages, options)
     }
 }
 
@@ -318,6 +339,8 @@ mod tests {
             usage: Usage {
                 input: 5,
                 output: 7,
+                cache_read: 3,
+                cache_write: 2,
                 ..Usage::default()
             },
             stop_reason: StopReason::Stop,
@@ -388,6 +411,12 @@ mod tests {
         assert_eq!(rows[0].actor, "agent:planner");
         assert_eq!(rows[0].model, "a-model");
         assert_eq!(rows[0].input_tokens, 5);
+        assert_eq!(rows[0].cached_tokens, 3);
+        assert_eq!(rows[0].cache_created_tokens, Some(2));
+        assert_eq!(
+            rows[0].prompt_manifest.as_deref(),
+            Some("{\"segments\":[]}")
+        );
     }
 
     #[async_trait]
@@ -452,6 +481,14 @@ mod tests {
 
         async fn health_check(&self) -> bool {
             true
+        }
+
+        fn prompt_manifest_for(
+            &self,
+            _messages: &[Message],
+            _options: &ChatOptions,
+        ) -> Option<String> {
+            Some("{\"segments\":[]}".into())
         }
     }
 

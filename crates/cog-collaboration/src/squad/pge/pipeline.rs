@@ -102,11 +102,35 @@ pub struct PgePipelineResult {
 /// times. Only when local repair is exhausted does it perform a global reset
 /// (re-run the Planner); the loop itself has no attempt cap — its exits are the
 /// terminal holding, a deterministic environment failure, or the stall detector.
-#[derive(Debug)]
+/// The intake a planner-written design-document draft goes through before
+/// generation. Returning `Ok(true)` holds the task until projection; `Ok(false)`
+/// means the task already carries the verified reference and may proceed.
+#[async_trait::async_trait]
+pub trait DesignDocDraftHandler: Send + Sync {
+    async fn handle(
+        &self,
+        draft: &crate::squad::pge::types::DesignDocDraft,
+    ) -> cog_core::SFResult<bool>;
+}
+
 pub struct PgePipeline {
     config: PgePipelineConfig,
     archive: Option<GenerationArchive>,
     surface_adapters: cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+    design_doc_draft_handler: Option<std::sync::Arc<dyn DesignDocDraftHandler>>,
+}
+
+impl std::fmt::Debug for PgePipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgePipeline")
+            .field("config", &self.config)
+            .field("surface_adapters", &self.surface_adapters)
+            .field(
+                "design_doc_draft_handler",
+                &self.design_doc_draft_handler.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// Where each stage of a task's run is written down as it is produced.
@@ -176,7 +200,17 @@ impl PgePipeline {
             archive: None,
             surface_adapters:
                 cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+            design_doc_draft_handler: None,
         }
+    }
+
+    /// Attach the intake for a planner-written design-document draft.
+    pub fn with_design_doc_draft_handler(
+        mut self,
+        handler: std::sync::Arc<dyn DesignDocDraftHandler>,
+    ) -> Self {
+        self.design_doc_draft_handler = Some(handler);
+        self
     }
 
     /// Register the observation adapters this run resolves declared surfaces through.
@@ -186,6 +220,16 @@ impl PgePipeline {
     ) -> Self {
         self.surface_adapters = adapters;
         self
+    }
+
+    /// The registered observation adapters this pipeline judges surfaces with.
+    ///
+    /// The pre-batch criterion review uses the same registry as completion
+    /// judgement, so a custom adapter cannot pass one gate and fail the other.
+    pub fn surface_adapters(
+        &self,
+    ) -> &cog_core::contract::observable_surface::SurfaceAdapterRegistry {
+        &self.surface_adapters
     }
 
     /// Write every stage product to `store` the moment it is produced.
@@ -472,6 +516,23 @@ impl PgePipeline {
                 &sub_task.input,
             ));
         }
+        if surfaces.is_empty()
+            && matches!(
+                task.deliverable(),
+                cog_core::Deliverable::Change | cog_core::Deliverable::WorkProduct
+            )
+        {
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: format!(
+                    "unmeasured: a {} deliverable needs an observable surface declaration",
+                    task.deliverable().as_str()
+                ),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
+        }
         if let Some(reason) = registry.unmeasured_reason(&surfaces) {
             return EvaluationResult {
                 verdict: Verdict::Fail,
@@ -582,16 +643,8 @@ impl PgePipeline {
                 details: None,
             };
         }
-        let mut change_input = String::new();
-        for artifact in &generation.artifacts {
-            if artifact.is_change() {
-                change_input.push_str(&artifact.content);
-            }
-        }
         let change_fingerprint = if !surfaces.is_empty() {
             Some(cog_core::contract::observable_surface::combined_fingerprint(&observations))
-        } else if !change_input.is_empty() {
-            Some(cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input))
         } else {
             None
         };
@@ -607,11 +660,21 @@ impl PgePipeline {
                 })
                 .unwrap_or_default();
             if let Some(cached) = context.get("cached_completion_review") {
+                let cache_task_id = context
+                    .get("_completion_task_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or(&task.id);
+                let cache_terminal = context
+                    .get("_completion_terminal")
+                    .and_then(|v| v.as_str())
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or(&task.terminal);
                 let same_identity =
                     cog_core::contract::observable_surface::cached_completion_review_matches(
                         cached,
-                        &task.id,
-                        &task.terminal,
+                        cache_task_id,
+                        cache_terminal,
                         &fingerprint,
                     );
                 let baseline_untouched =
@@ -755,6 +818,40 @@ impl PgePipeline {
             // 计划一拿到就记下来：生成是这条链上最贵、也最可能没被问到的那一通，
             // 运行死在两者之间时，已经付过费的计划不该在下一趟里再买一次。
             self.archive_plan(task, attempt, &plan).await;
+
+            if let Some(draft) = plan.design_doc_draft.clone() {
+                let generation = GeneratorOutput::none();
+                let waiting = match self.design_doc_draft_handler.as_ref() {
+                    Some(handler) => handler.handle(&draft).await,
+                    None => Err(cog_core::SFError::Config(
+                        "planner wrote a design doc draft but no writeback handler is configured"
+                            .into(),
+                    )),
+                };
+                match waiting {
+                    Ok(true) => {
+                        return Self::terminal_result(
+                            attempt,
+                            plan,
+                            generation,
+                            Some("awaiting_design_doc_projection".into()),
+                            history,
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        return Self::terminal_result(
+                            attempt,
+                            plan,
+                            generation,
+                            Some(cog_core::contract::outcome::environment_error_content(
+                                format!("design doc writeback failed: {error}"),
+                            )),
+                            history,
+                        );
+                    }
+                }
+            }
 
             // Stage 2: Generator (initial attempt).
             let prev_eval_json = last_evaluation
@@ -1302,6 +1399,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_change_without_an_observable_surface_fails_as_unmeasured() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!(PANIC_ON_PROMPT),
+        }));
+        let task = cog_core::Task::new(
+            "undeclared-surface-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "goal": "change crates",
+                "delivers": "change",
+            }),
+        );
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+            design_doc_draft: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("done"),
+            artifacts: vec![crate::squad::pge::types::Artifact {
+                name: "change.diff".into(),
+                content:
+                    "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n"
+                        .into(),
+                artifact_type: "change".into(),
+            }],
+        };
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change crates",
+            &plan,
+            &task,
+            &generation,
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict.feedback.starts_with("unmeasured:"),
+            "a change without a declared surface must not fall back to the diff: {}",
+            verdict.feedback
+        );
+    }
+
+    #[tokio::test]
     async fn a_change_outside_the_declared_surface_fails_before_the_evaluator() {
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!(PANIC_ON_PROMPT),
@@ -1360,13 +1507,42 @@ mod tests {
             response: serde_json::json!(PANIC_ON_PROMPT),
         }));
         let diff = "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
-        let fingerprint = cog_core::contract::observable_surface::normalized_diff_fingerprint(diff);
+        let surface = serde_json::from_value(serde_json::json!({
+            "kind": "code_tree",
+            "selector": "crates",
+            "adapter": "git_diff"
+        }))
+        .unwrap();
+        let artifacts = vec![(
+            "change.diff".to_string(),
+            "change".to_string(),
+            diff.to_string(),
+        )];
+        let world = cog_core::contract::observable_surface::SurfaceWorld {
+            artifacts: &artifacts,
+            before: None,
+            after: None,
+            root: None,
+            task_input: &serde_json::json!({}),
+        };
+        let fingerprint = cog_core::contract::observable_surface::observation_fingerprint(
+            &[surface],
+            &world,
+            &cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+        )
+        .unwrap()
+        .unwrap();
         let task = cog_core::Task::new(
             "cached-task",
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({
                 "goal": "change crates",
                 "delivers": "change",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates",
+                    "adapter": "git_diff"
+                }],
             }),
         )
         .with_cells("the world holds the change", "old world", "missing");
@@ -1437,6 +1613,11 @@ mod tests {
             serde_json::json!({
                 "goal": "change crates",
                 "delivers": "change",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates",
+                    "adapter": "git_diff"
+                }],
             }),
         )
         .with_cells("the world holds the change", "old world", "missing");
@@ -1650,7 +1831,31 @@ mod tests {
             }),
         }));
         let diff = "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
-        let fingerprint = cog_core::contract::observable_surface::normalized_diff_fingerprint(diff);
+        let surface = serde_json::from_value(serde_json::json!({
+            "kind": "code_tree",
+            "selector": "crates",
+            "adapter": "git_diff"
+        }))
+        .unwrap();
+        let artifacts = vec![(
+            "change.diff".to_string(),
+            "change".to_string(),
+            diff.to_string(),
+        )];
+        let world = cog_core::contract::observable_surface::SurfaceWorld {
+            artifacts: &artifacts,
+            before: None,
+            after: None,
+            root: None,
+            task_input: &serde_json::json!({}),
+        };
+        let fingerprint = cog_core::contract::observable_surface::observation_fingerprint(
+            &[surface],
+            &world,
+            &cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+        )
+        .unwrap()
+        .unwrap();
         let task = cog_core::Task::new(
             "cached-baseline-task",
             cog_core::TaskType::Custom("test".into()),
@@ -1658,6 +1863,11 @@ mod tests {
                 "goal": "change crates",
                 "delivers": "change",
                 "scope": "crates/x",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates/x",
+                    "adapter": "git_diff"
+                }],
             }),
         )
         .with_cells("the world holds the change", "old world", "missing");
@@ -2978,6 +3188,64 @@ mod tests {
         MockAgent {
             response: serde_json::json!(PANIC_ON_PROMPT),
         }
+    }
+
+    #[derive(Debug)]
+    struct RecordingDraftHandler {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl DesignDocDraftHandler for RecordingDraftHandler {
+        async fn handle(
+            &self,
+            draft: &crate::squad::pge::types::DesignDocDraft,
+        ) -> cog_core::SFResult<bool> {
+            assert_eq!(draft.doc_path, "internal-docs/2026-12-24_draft.md");
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_planner_draft_holds_before_generation_without_asking_the_generator() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pipeline = PgePipeline::new(config()).with_design_doc_draft_handler(
+            std::sync::Arc::new(RecordingDraftHandler {
+                calls: calls.clone(),
+            }),
+        );
+        let generator = GeneratorActor::new(std::sync::Arc::new(never_asked()));
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(never_asked()));
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+            design_doc_draft: Some(crate::squad::pge::types::DesignDocDraft {
+                doc_path: "internal-docs/2026-12-24_draft.md".into(),
+                content: "# Terminal\n\nthe finished world".into(),
+                base_rev: String::new(),
+                base_sha256: String::new(),
+            }),
+        };
+        let task = test_task("draft a terminal design doc");
+        let result = pipeline
+            .execute_declared_scope(&task, serde_json::json!({}), &plan, &generator, &evaluator)
+            .await;
+        assert_eq!(
+            result.terminal_reason.as_deref(),
+            Some("awaiting_design_doc_projection")
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "the draft went through the writeback handler exactly once"
+        );
     }
 
     /// 生成在评估之前就记下来了。

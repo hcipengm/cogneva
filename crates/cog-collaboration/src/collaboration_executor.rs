@@ -896,6 +896,31 @@ impl CollaborationExecutor {
         if let Some(ref backend) = self.state_backend {
             squad_executor = squad_executor.with_state_backend(backend.clone());
         }
+        if let (Some(objects), Some(service), Some(backend)) = (
+            self.object_backend.as_ref(),
+            self.doc_sync_service.as_ref(),
+            self.state_backend.as_ref(),
+        ) {
+            let workspace = task
+                .workspace_id
+                .clone()
+                .or_else(|| {
+                    std::env::var(cog_core::env::WORKSPACE_ID)
+                        .ok()
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                })
+                .unwrap_or_else(|| "default".to_string());
+            squad_executor = squad_executor.with_design_doc_draft_handler(Arc::new(
+                crate::design_doc_draft::AtomicDesignDocDraftHandler::for_task(
+                    objects.clone(),
+                    service.clone(),
+                    backend.clone(),
+                    workspace,
+                    task,
+                ),
+            ));
+        }
         if let Some(ralph) = self.ralph {
             squad_executor = squad_executor.with_ralph_config(ralph);
         }
@@ -1702,23 +1727,6 @@ impl CollaborationExecutor {
         let Some(draft) = plan.design_doc_draft else {
             return Ok(());
         };
-        let doc_path = draft.doc_path.trim();
-        if doc_path.starts_with("principles/") {
-            return Err(SFError::Validation(format!(
-                "planner design doc draft {doc_path:?} must use the sealed-bundle principle path"
-            )));
-        }
-        if !(doc_path.starts_with("internal-docs/") || doc_path.starts_with("specs/")) {
-            return Err(SFError::Validation(format!(
-                "planner design doc draft {doc_path:?} is outside internal-docs/ and specs/"
-            )));
-        }
-        let content = draft.content.trim();
-        if content.is_empty() {
-            return Err(SFError::Validation(format!(
-                "planner design doc draft {doc_path:?} has no content"
-            )));
-        }
         let objects = self.object_backend.as_ref().ok_or_else(|| {
             SFError::Config(
                 "planner wrote a design doc draft but object storage is not configured".into(),
@@ -1730,45 +1738,10 @@ impl CollaborationExecutor {
                     .into(),
             )
         })?;
-        let digest = cog_core::contract::dataset::sha256_of(content.as_bytes());
-        let object_ref = format!("doc-sync/{digest}");
-        objects.put(&object_ref, content.as_bytes()).await?;
-        let base_rev = if draft.base_rev.trim().is_empty() {
-            "absent"
-        } else {
-            draft.base_rev.trim()
-        };
-        let empty_sha = cog_core::contract::dataset::sha256_of(b"");
-        let base_sha = if draft.base_sha256.trim().is_empty() {
-            empty_sha.as_str()
-        } else {
-            draft.base_sha256.trim()
-        };
-        let agent = task
-            .claimed_by()
-            .or_else(|| task.input.get("agent_id").and_then(|v| v.as_str()))
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(cog_core::roles::PLANNER);
-        let facts = service
-            .submit_design_writeback(
-                doc_path,
-                content,
-                base_rev,
-                base_sha,
-                &object_ref,
-                Some(agent),
-                Some(&task.id),
-            )
-            .await?;
-        let Some(fact) = facts
-            .iter()
-            .find(|fact| fact.action == "writeback_proposed")
-        else {
-            return Err(SFError::Validation(format!(
-                "writeback proposal for {doc_path} returned no writeback_proposed fact"
-            )));
-        };
+        let agent = crate::design_doc_draft::writeback_agent(task);
+        let fact =
+            crate::design_doc_draft::submit_proposal(objects, service, &task.id, &agent, &draft)
+                .await?;
         for atomic in tasks.iter_mut() {
             if !atomic.input.is_object() {
                 atomic.input = serde_json::json!({});
@@ -1776,7 +1749,7 @@ impl CollaborationExecutor {
             if let Some(object) = atomic.input.as_object_mut() {
                 object.insert(
                     "wait_reason".into(),
-                    serde_json::json!("awaiting_design_doc_projection"),
+                    serde_json::json!(crate::design_doc_draft::WAIT_REASON),
                 );
                 object.insert(
                     "wait_proposal".into(),
@@ -1868,6 +1841,17 @@ impl CollaborationExecutor {
         if acceptance.is_empty() {
             return None;
         }
+        let join_cells = |pick: fn(&cog_core::contract::task_cells::TaskCells) -> &str| {
+            items
+                .iter()
+                .map(|item| pick(item).trim())
+                .filter(|cell| !cell.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let terminal = acceptance.join("\n");
+        let now = join_cells(|item| &item.now);
+        let gap = join_cells(|item| &item.gap);
         Some(AtomicTask {
             id: "whole".into(),
             name: goal.to_string(),
@@ -1882,9 +1866,9 @@ impl CollaborationExecutor {
                 "definition": definition,
                 "items": items,
             }),
-            terminal: String::new(),
-            now: String::new(),
-            gap: String::new(),
+            terminal,
+            now,
+            gap,
             output_entities: Vec::new(),
             // not-a-bound: 0 是「还没估过」的哨兵，不是时长界
             estimated_seconds: 0,
@@ -2320,6 +2304,9 @@ mod tests {
         let whole = CollaborationExecutor::whole_atomic_task(&plan, "把三处收进一处")
             .expect("a definition with one judged item must yield a whole task");
         assert_eq!(whole.acceptance, vec!["只剩一处".to_string()]);
+        assert_eq!(whole.terminal, "只剩一处");
+        assert_eq!(whole.now, "三处");
+        assert_eq!(whole.gap, "两处");
         assert_eq!(whole.input["definition"], definition);
         assert_eq!(whole.input["items"].as_array().map(Vec::len), Some(1));
         assert_eq!(whole.skill_id.as_deref(), Some(cog_core::roles::GENERATOR));

@@ -317,6 +317,11 @@ impl AnthropicProvider {
 
 #[async_trait]
 impl LLMProvider for AnthropicProvider {
+    fn prompt_manifest_for(&self, messages: &[Message], options: &ChatOptions) -> Option<String> {
+        let body = self.build_request_body(messages, options);
+        cog_core::prompt_manifest(&serde_json::to_vec(&body).ok()?)
+    }
+
     async fn chat_stream(
         &self,
         messages: &[Message],
@@ -495,6 +500,18 @@ impl LLMProvider for AnthropicProvider {
                                     .and_then(|v| v.as_u64())
                                     .unwrap_or(0)
                                     as u32;
+                                if let Some(cached) = usage
+                                    .get("cache_read_input_tokens")
+                                    .and_then(|v| v.as_u64())
+                                {
+                                    response.usage.cache_read = cached as u32;
+                                }
+                                if let Some(created) = usage
+                                    .get("cache_creation_input_tokens")
+                                    .and_then(|v| v.as_u64())
+                                {
+                                    response.usage.cache_write = created as u32;
+                                }
                             }
                         }
                     }
@@ -717,6 +734,18 @@ impl LLMProvider for AnthropicProvider {
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0)
                                 as u32;
+                            if let Some(cached) = usage
+                                .get("cache_read_input_tokens")
+                                .and_then(|v| v.as_u64())
+                            {
+                                response.usage.cache_read = cached as u32;
+                            }
+                            if let Some(created) = usage
+                                .get("cache_creation_input_tokens")
+                                .and_then(|v| v.as_u64())
+                            {
+                                response.usage.cache_write = created as u32;
+                            }
                         }
                     }
                     "message_stop" => {
@@ -1011,6 +1040,23 @@ mod tests {
             ..Default::default()
         };
         provider.build_request_body(msgs, &options)
+    }
+
+    #[test]
+    fn prompt_manifest_is_built_from_the_wire_body() {
+        let provider = AnthropicProvider::new(test_model(), "key");
+        let options = ChatOptions {
+            model: Some("k3".into()),
+            tools: Some(vec![one_tool()]),
+            ..Default::default()
+        };
+        let manifest = provider
+            .prompt_manifest_for(&conversation(), &options)
+            .expect("provider builds a manifest");
+        let body = provider.build_request_body(&conversation(), &options);
+        let expected = cog_core::prompt_manifest(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(manifest, expected);
+        assert!(manifest.contains("\"segments\""));
     }
 
     /// 调用点什么都没说时，这个协议面照样标断点。

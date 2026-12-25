@@ -415,7 +415,15 @@ fn self_evolution_task(goal: &str) -> Task {
     Task::new(
         format!("task-{}", uuid::Uuid::new_v4()),
         TaskType::Custom("self_evolution".into()),
-        serde_json::json!({ "goal": goal, "evolution_mode": "generate_change" }),
+        serde_json::json!({
+            "goal": goal,
+            "evolution_mode": "generate_change",
+            "observable_surfaces": [{
+                "kind": "change",
+                "selector": "docs/quickstart.md",
+                "adapter": "git_diff"
+            }]
+        }),
     )
 }
 

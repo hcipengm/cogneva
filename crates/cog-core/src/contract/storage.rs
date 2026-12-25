@@ -915,6 +915,19 @@ pub trait StateBackend: Send + Sync {
         Err(SFError::NotImplemented("record_edit_completion".into()))
     }
 
+    /// Latest editor-completion verdict fact for a task, when the store can
+    /// read the event stream. Used to reuse a failed (or passed) judgment for
+    /// the same `(task_id, terminal_sha256, change_fingerprint)` instead of
+    /// buying another evaluator call. Default `None` for stores that do not
+    /// keep the stream.
+    async fn latest_completion_review(
+        &self,
+        _workspace_id: &str,
+        _task_id: &str,
+    ) -> SFResult<Option<serde_json::Value>> {
+        Ok(None)
+    }
+
     /// Single-task compare-and-swap on status: replace the stored task with
     /// `updated` only if its current status is in `expected`. Returns
     /// `TaskFailed` (with the current status in the message) without writing

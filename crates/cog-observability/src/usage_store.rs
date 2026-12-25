@@ -499,6 +499,19 @@ CREATE TABLE IF NOT EXISTS gateway_llm_window (
 -- "it named no instant", which is the shape measured on 2026-10-19; filling it
 -- with the boundary would turn "nobody said" into "it said exactly this".
 ALTER TABLE gateway_llm_window ADD COLUMN IF NOT EXISTS declared_reset_unix BIGINT;
+-- Retire the rows the `/usages` probe wrote before 2026-12-24: they stored the
+-- endpoint's percentage limit (`"limit": "100"` = 100%) as `capacity_tokens`.
+-- That was never a measurement; the endpoint now supplies boundary evidence
+-- only and measured rows land under `usages_endpoint_measured`, so the old
+-- spelling is never written again. Conditional so the steady-state start only
+-- reads the table and takes no write lock.
+DO $retire$
+BEGIN
+    IF EXISTS (SELECT 1 FROM gateway_llm_window WHERE source = 'usages_endpoint') THEN
+        DELETE FROM gateway_llm_window WHERE source = 'usages_endpoint';
+    END IF;
+END
+$retire$;
 -- Installs that predate the window length being part of the key carry a
 -- primary key on `upstream` alone, which silently forbids a second ruler.
 DO $mig$

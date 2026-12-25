@@ -1103,10 +1103,76 @@ impl StateBackend for PostgresStateBackend {
             Some(&detail),
         )
         .await?;
+        let terminal_sha = cog_core::contract::observable_surface::terminal_sha256(&task.terminal);
+        let reason = verdict
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let change_fingerprint = verdict
+            .get("change_fingerprint")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let items: Vec<cog_core::types::task::CompletionReviewItem> = verdict
+            .get("items")
+            .and_then(|v| v.as_array())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        Some(cog_core::types::task::CompletionReviewItem {
+                            id: row.get("id")?.as_str()?.to_string(),
+                            ok: row.get("ok")?.as_bool()?,
+                            reason: row
+                                .get("reason")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        task_ledger::append_completion_reviewed(
+            &mut tx,
+            workspace_id,
+            task_id,
+            actor,
+            ok,
+            &reason,
+            &terminal_sha,
+            change_fingerprint.as_deref(),
+            items,
+            verdict,
+        )
+        .await?;
         tx.commit()
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    async fn latest_completion_review(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+    ) -> SFResult<Option<serde_json::Value>> {
+        let attrs: Option<String> = sqlx::query_scalar(
+            "SELECT attributes FROM cogneva_event \
+              WHERE kind = 'task.completion_reviewed' AND task_id = $1 \
+                AND ($2 = '' OR workspace = $2) \
+              ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(task_id)
+        .bind(workspace_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read completion review fact: {e}")))?;
+        let Some(attrs) = attrs else {
+            return Ok(None);
+        };
+        let value: serde_json::Value = serde_json::from_str(&attrs)
+            .map_err(|e| SFError::Database(format!("decode completion review fact: {e}")))?;
+        Ok(Some(value.get("verdict").cloned().unwrap_or(value)))
     }
 
     async fn dag_transition_task(

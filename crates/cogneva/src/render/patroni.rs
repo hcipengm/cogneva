@@ -397,6 +397,15 @@ fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
                         "volumeMounts": [
                             {"name": "data", "mountPath": "/home/postgres"},
                             {"name": "config", "mountPath": "/etc/patroni"},
+                            // PostgreSQL's dynamic shared memory lives on /dev/shm.
+                            // Without a volume of its own the container falls back to
+                            // the container runtime's default tmpfs, which is far
+                            // smaller than the pod's memory limit and truncates
+                            // parallel-query segments and the shared-memory calls
+                            // staged there. The memory-backed emptyDir has no fixed
+                            // sizeLimit: it is bounded by the pod's own memory limit,
+                            // never by a number declared here.
+                            {"name": "shm", "mountPath": "/dev/shm"},
                         ],
                     }, {
                         "name": "wal-archive",
@@ -442,6 +451,7 @@ fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
                     "volumes": [
                         {"name": "config", "configMap": {"name": "patroni-config"}},
                         {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
+                        {"name": "shm", "emptyDir": {"medium": "Memory"}},
                     ],
                 },
             },
@@ -634,5 +644,35 @@ mod tests {
         assert!(volumes
             .iter()
             .any(|v| v["configMap"]["name"] == "cogneva-json"));
+    }
+
+    #[test]
+    fn postgres_gets_memory_backed_dev_shm_without_a_declared_size_limit() {
+        let docs = render(&inputs(Profile::Multi)).unwrap();
+        let sts = find(&docs, "StatefulSet", "patroni").expect("patroni StatefulSet");
+        let pod = &sts["spec"]["template"]["spec"];
+        let volumes = pod["volumes"].as_array().unwrap();
+        let shm = volumes
+            .iter()
+            .find(|v| v["name"] == "shm")
+            .expect("the pod declares a /dev/shm volume");
+        assert_eq!(shm["emptyDir"]["medium"], "Memory");
+        assert!(
+            shm["emptyDir"].get("sizeLimit").is_none(),
+            "no fixed sizeLimit: tmpfs is bounded by the pod memory limit, not a hand-set number"
+        );
+        let postgres = pod["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "patroni")
+            .expect("patroni container");
+        let mounts = postgres["volumeMounts"].as_array().unwrap();
+        assert!(
+            mounts
+                .iter()
+                .any(|m| m["name"] == "shm" && m["mountPath"] == "/dev/shm"),
+            "the postgres container mounts the memory volume at /dev/shm"
+        );
     }
 }

@@ -1940,9 +1940,21 @@ fn caller_named_reply_stream(msg: &cog_core::InboxMessage) -> Option<&str> {
 /// 是运行身份（见 `cog_agent::tools::CALLER_AGENT_ID`）。
 fn clear_caller_named_sender(msg: &mut cog_core::InboxMessage) {
     match msg {
-        cog_core::InboxMessage::Prompt { from_agent, .. }
-        | cog_core::InboxMessage::Continue { from_agent, .. }
-        | cog_core::InboxMessage::Steering { from_agent, .. } => *from_agent = None,
+        cog_core::InboxMessage::Prompt {
+            from_agent, intent, ..
+        }
+        | cog_core::InboxMessage::Continue {
+            from_agent, intent, ..
+        }
+        | cog_core::InboxMessage::Steering {
+            from_agent, intent, ..
+        } => {
+            *from_agent = None;
+            // The arrival id is minted by the sending adapter, never supplied
+            // by the caller: a forged one would link this message's triage to
+            // someone else's arrival.
+            *intent = None;
+        }
         cog_core::InboxMessage::Abort | cog_core::InboxMessage::Reset => {}
     }
 }
@@ -3209,15 +3221,17 @@ mod tests {
                 goal: serde_json::json!("run the tests"),
                 reply_stream: None,
                 from_agent: Some("E0412".into()),
-                intent: None,
+                intent: Some("forged-arrival".into()),
             },
             InboxMessage::Continue {
                 instruction: "keep going".into(),
                 from_agent: Some("E0412".into()),
+                intent: Some("forged-arrival".into()),
             },
             InboxMessage::Steering {
                 instruction: "hold off".into(),
                 from_agent: Some("E0412".into()),
+                intent: Some("forged-arrival".into()),
             },
         ] {
             clear_caller_named_sender(&mut msg);
@@ -3225,6 +3239,16 @@ mod tests {
                 msg.from_agent(),
                 None,
                 "a caller cannot put words in an employee's mouth: {msg:?}"
+            );
+            let intent = match &msg {
+                InboxMessage::Prompt { intent, .. }
+                | InboxMessage::Continue { intent, .. }
+                | InboxMessage::Steering { intent, .. } => intent.clone(),
+                _ => None,
+            };
+            assert_eq!(
+                intent, None,
+                "a forged arrival id would link the message to someone else's arrival"
             );
         }
     }

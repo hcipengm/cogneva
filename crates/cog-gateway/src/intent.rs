@@ -29,10 +29,8 @@ use tracing::warn;
 /// `received` 只是分母——没有它，「失败 3 次」说不出是千分之三还是全部。
 #[derive(Debug, Default)]
 pub struct IntentWrites {
-    pub received: AtomicU64,
     pub failures: AtomicU64,
     pub unwired: AtomicU64,
-    pub unattributed: AtomicU64,
 }
 
 pub fn counters() -> &'static IntentWrites {
@@ -51,7 +49,7 @@ pub fn readings() -> Vec<cog_core::observability::RawMetric> {
     vec![
         cog_core::observability::RawMetric::new(
             RECEIVED_TOTAL,
-            c.received.load(Ordering::Relaxed) as f64,
+            cog_core::contract::intent_events::intent_received_total() as f64,
         ),
         cog_core::observability::RawMetric::new(
             FAILURES_TOTAL,
@@ -63,7 +61,7 @@ pub fn readings() -> Vec<cog_core::observability::RawMetric> {
         ),
         cog_core::observability::RawMetric::new(
             UNATTRIBUTED_TOTAL,
-            c.unattributed.load(Ordering::Relaxed) as f64,
+            cog_core::contract::intent_events::intent_unattributed_total() as f64,
         ),
     ]
 }
@@ -84,10 +82,6 @@ pub async fn record(
         return None;
     }
     let c = counters();
-    c.received.fetch_add(1, Ordering::Relaxed);
-    if !cog_core::is_registered_intent_source(&row.source) {
-        c.unattributed.fetch_add(1, Ordering::Relaxed);
-    }
     match sink {
         Some(sink) => {
             if event_id.is_none() {
@@ -121,6 +115,7 @@ pub async fn record(
             Some(event_id)
         }
         None => {
+            cog_core::contract::intent_events::note_intent_received(&row.source);
             c.unwired.fetch_add(1, Ordering::Relaxed);
             warn!(
                 source = %row.source,
@@ -263,6 +258,22 @@ mod tests {
         assert_eq!(rows[0].text, "把这批门禁的归属改回来");
     }
 
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_unregistered_source_is_counted_by_the_arrival_fact() {
+        let _gate = one_at_a_time();
+        let recorder = Arc::new(Recorder::default());
+        let sink: Arc<dyn cog_core::EventStore> = recorder.clone();
+        let before = cog_core::contract::intent_events::intent_unattributed_total();
+        let row = cog_core::IntentRow::new("mystery-adapter", "owner", "", "do it", None);
+        record(Some(&sink), row, None).await;
+        let after = cog_core::contract::intent_events::intent_unattributed_total();
+        assert!(
+            after > before,
+            "an unregistered source must move the counter"
+        );
+    }
+
     /// 空白的一句不是到达；写不进去记成失败，不让它静默变成「没有说过」。
     #[allow(clippy::await_holding_lock)] // 测试串行化：这道守卫故意跨 await 持有
     #[tokio::test]
@@ -273,9 +284,12 @@ mod tests {
             fail: true,
         });
         let sink: Arc<dyn cog_core::EventStore> = recorder.clone();
-        let before = counters().received.load(Ordering::Relaxed);
+        let before = cog_core::contract::intent_events::intent_received_total();
         record(Some(&sink), chat_row("s1", "owner", "luna-1", "   "), None).await;
-        assert_eq!(counters().received.load(Ordering::Relaxed), before);
+        assert_eq!(
+            cog_core::contract::intent_events::intent_received_total(),
+            before
+        );
         let failures = counters().failures.load(Ordering::Relaxed);
         record(
             Some(&sink),

@@ -640,6 +640,64 @@ impl<T: cog_core::PrincipleLedgerStore + ?Sized> RefusalLedger for T {
     }
 }
 
+/// The file-writing calls whose target paths the frozen-document rule judges.
+///
+/// The host gate reads `file_path`/`notebook_path` on write/edit calls and
+/// never judges a read: a document being frozen is a rule about editing it in
+/// place, not about reading its bytes. Cogneva's own file tools name the field
+/// `path` and `apply_patch` carries the paths in the patch text, so those are
+/// read here through the same rule.
+fn frozen_doc_write_subjects(tool: &cog_core::ToolCall) -> Vec<String> {
+    let name = tool.name.trim().to_ascii_lowercase();
+    let keys: &[&str] = match name.as_str() {
+        "edit" | "write" | "multiedit" | "notebookedit" => &["file_path", "notebook_path"],
+        "edit_file" | "write_file" => &["path"],
+        "apply_patch" => &["patch"],
+        _ => return Vec::new(),
+    };
+    keys.iter()
+        .filter_map(|key| tool.arguments.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+/// First shape match other than the frozen-document path rule, which is
+/// scoped to write calls by [`frozen_doc_write_subjects`].
+fn first_span_without_frozen(text: &str) -> Option<(&'static str, String)> {
+    if let Some(span) = deferral_span(text) {
+        return Some(("DEFERRAL_SHAPES", span));
+    }
+    let named = strip_named_spans(text);
+    for (name, pattern) in ALL_SHAPES {
+        if *name == "FROZEN_DOC_RE" {
+            continue;
+        }
+        let subject = if *name == "AI_TRAILER_RE" {
+            text
+        } else {
+            named.as_str()
+        };
+        if let Some(found) = compile(pattern).ok().and_then(|re| re.find(subject)) {
+            return Some((name, found.as_str().to_string()));
+        }
+    }
+    if let Some(c) = text.chars().find(|c| CIRCLED_CHARS.contains(c)) {
+        return Some(("CIRCLED_CHARS", c.to_string()));
+    }
+    None
+}
+
+fn frozen_doc_span(text: &str) -> Option<(&'static str, String)> {
+    compile(FROZEN_DOC_RE)
+        .ok()
+        .and_then(|re| re.find(text))
+        .map(|found| ("FROZEN_DOC_RE", found.as_str().to_string()))
+}
+
+fn frozen_doc_path_only_match(text: &str) -> Option<(&'static str, String)> {
+    frozen_doc_span(text)
+}
+
 #[async_trait::async_trait]
 impl cog_core::Guardrail for PrincipleShapeGuard {
     async fn check_input(&self, _messages: &[cog_core::Message]) -> cog_core::GuardResult {
@@ -679,7 +737,18 @@ impl cog_core::Guardrail for PrincipleShapeGuard {
             Some(path) if path.ends_with(SELF_EDIT_PATH_SUFFIX) => vec![path.to_string()],
             _ => subjects(tool),
         };
-        let matched = judged.into_iter().find_map(|subject| first_span(&subject));
+        // The host refuses an in-place edit of a frozen document; reading it
+        // (read_file, read_design_doc, a cat through the shell, grep) is not an
+        // edit and must pass. Only the paths a write call is about are judged
+        // by this shape.
+        let matched = frozen_doc_write_subjects(tool)
+            .into_iter()
+            .find_map(|subject| frozen_doc_path_only_match(&subject))
+            .or_else(|| {
+                judged
+                    .into_iter()
+                    .find_map(|subject| first_span_without_frozen(&subject))
+            });
         match matched {
             Some((shape, span)) => {
                 self.report(shape, &span).await;
@@ -1335,6 +1404,67 @@ mod tests {
                 guard.check_tool_call(&clean).await,
                 cog_core::GuardResult::Pass
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn frozen_document_rule_blocks_writes_but_not_reads() {
+        use cog_core::Guardrail;
+        let guard = PrincipleShapeGuard::new();
+        let call = |name: &str, arguments: serde_json::Value| cog_core::ToolCall {
+            id: "x".into(),
+            name: name.into(),
+            arguments,
+        };
+        for (tool, args) in [
+            (
+                "read_file",
+                serde_json::json!({"path": "internal-docs/2026-01-01_x.md"}),
+            ),
+            (
+                "read_design_doc",
+                serde_json::json!({"doc_path": "internal-docs/2026-01-01_x.md"}),
+            ),
+            (
+                "run_command",
+                serde_json::json!({"command": "cat internal-docs/2026-01-01_x.md"}),
+            ),
+            (
+                "grep",
+                serde_json::json!({"pattern": "终态", "path": "internal-docs/2026-01-01_x.md"}),
+            ),
+        ] {
+            assert_eq!(
+                guard.check_tool_call(&call(tool, args)).await,
+                cog_core::GuardResult::Pass,
+                "{tool} reads the frozen document and must not be refused"
+            );
+        }
+        for (tool, args) in [
+            (
+                "Edit",
+                serde_json::json!({"file_path": "internal-docs/2026-01-01_x.md", "old_string": "a", "new_string": "b"}),
+            ),
+            (
+                "write_file",
+                serde_json::json!({"path": "internal-docs/2026-01-01_x.md", "content": "b"}),
+            ),
+            (
+                "edit_file",
+                serde_json::json!({"path": "internal-docs/2026-01-01_x.md", "old_string": "a", "new_string": "b"}),
+            ),
+            (
+                "apply_patch",
+                serde_json::json!({"patch": "diff --git a/internal-docs/2026-01-01_x.md b/internal-docs/2026-01-01_x.md\n--- a/internal-docs/2026-01-01_x.md\n+++ b/internal-docs/2026-01-01_x.md\n@@ -1 +1 @@\n-a\n+b\n"}),
+            ),
+        ] {
+            match guard.check_tool_call(&call(tool, args)).await {
+                cog_core::GuardResult::Block { rule, .. } => assert_eq!(
+                    rule, "principle_shapes:FROZEN_DOC_RE",
+                    "{tool} edits a frozen document and must be refused by that rule"
+                ),
+                other => panic!("{tool} edit should be blocked, got {other:?}"),
+            }
         }
     }
 

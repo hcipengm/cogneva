@@ -1104,10 +1104,43 @@ impl RalphLoop {
         // 审不过的处理是**把那条挡在批外**，不是整批退回：一条描述写坏不该让其余
         // 各条一起停下。被挡的那几条带着判词留在这里、条目开着——它们的差距从此写着
         // 「终态不成立：哪一问」。只有一条都审不过时，才带着判词去问属主。
+        let requires_observable_surface = request
+            .get("delivers")
+            .and_then(serde_json::Value::as_str)
+            .and_then(cog_core::Deliverable::from_word)
+            .is_some_and(|deliverable| {
+                matches!(
+                    deliverable,
+                    cog_core::Deliverable::Change | cog_core::Deliverable::WorkProduct
+                )
+            })
+            || request
+                .get(cog_core::types::task::INPUT_DECLARES_CHANGE)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        let missing_surface_findings =
+            |items: &[cog_core::contract::task_cells::TaskCells],
+             surfaces: &[cog_core::contract::observable_surface::ObservableSurface]|
+             -> Option<Vec<crate::squad::pge::types::CriterionVerdict>> {
+                if !requires_observable_surface || !surfaces.is_empty() || items.is_empty() {
+                    return None;
+                }
+                let reason = "unmeasured: a change or work_product deliverable needs an observable_surfaces declaration (kind/selector/adapter) in sub_tasks[].input.observable_surfaces with a measurable expected_literal".to_string();
+                Some(
+                    items
+                        .iter()
+                        .map(|item| crate::squad::pge::types::CriterionVerdict {
+                            id: item.id.clone(),
+                            ok: false,
+                            reason: reason.clone(),
+                            design_docs_read: Vec::new(),
+                        })
+                        .collect(),
+                )
+            };
         let planned_once = match (planner_for_review, planned_once) {
             (Some(planner), Some(plan)) => {
-                let surface_registry =
-                    cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
+                let surface_registry = pipeline.surface_adapters().clone();
                 let mut surfaces =
                     cog_core::contract::observable_surface::surfaces_from_input(&request);
                 for sub_task in &plan.sub_tasks {
@@ -1115,16 +1148,21 @@ impl RalphLoop {
                         &sub_task.input,
                     ));
                 }
-                let mut findings = evaluator
-                    .review_criteria_with_surfaces(
-                        goal,
-                        &plan.items,
-                        plan.definition.as_deref(),
-                        &surfaces,
-                        &surface_registry,
-                        &planned_design_docs,
-                    )
-                    .await;
+                let mut findings = match missing_surface_findings(&plan.items, &surfaces) {
+                    Some(findings) => findings,
+                    None => {
+                        evaluator
+                            .review_criteria_with_surfaces(
+                                goal,
+                                &plan.items,
+                                plan.definition.as_deref(),
+                                &surfaces,
+                                &surface_registry,
+                                &planned_design_docs,
+                            )
+                            .await
+                    }
+                };
                 if findings.iter().any(|f| !f.ok) {
                     // 退回 planner 改一次：把不成立的那几条作为反馈问一次。
                     let feedback = findings
@@ -1156,16 +1194,21 @@ impl RalphLoop {
                             ),
                         );
                     }
-                    findings = evaluator
-                        .review_criteria_with_surfaces(
-                            goal,
-                            &revised.items,
-                            revised.definition.as_deref(),
-                            &revised_surfaces,
-                            &surface_registry,
-                            &planned_design_docs,
-                        )
-                        .await;
+                    findings = match missing_surface_findings(&revised.items, &revised_surfaces) {
+                        Some(findings) => findings,
+                        None => {
+                            evaluator
+                                .review_criteria_with_surfaces(
+                                    goal,
+                                    &revised.items,
+                                    revised.definition.as_deref(),
+                                    &revised_surfaces,
+                                    &surface_registry,
+                                    &planned_design_docs,
+                                )
+                                .await
+                        }
+                    };
                     self.sync_criterion_review_refusals(&findings).await;
                     if findings.iter().any(|f| !f.ok) {
                         let refused: Vec<String> = findings
@@ -1327,12 +1370,30 @@ impl RalphLoop {
                 (self.state_backend.as_ref(), self.task_id.as_ref())
             {
                 if let Ok(Some(stored)) = backend.dag_get_task(&self.workspace_id, task_id).await {
-                    if let Some(review) = stored
+                    let mut cached = stored
                         .result
                         .as_ref()
                         .and_then(|result| result.get("completion_review"))
-                    {
-                        input["cached_completion_review"] = review.clone();
+                        .cloned();
+                    if cached.is_none() {
+                        match backend
+                            .latest_completion_review(&self.workspace_id, task_id)
+                            .await
+                        {
+                            Ok(found) => cached = found,
+                            Err(e) => {
+                                tracing::warn!(
+                                    task_id,
+                                    error = %e,
+                                    "could not read the completion review fact; this round re-asks the evaluator"
+                                );
+                            }
+                        }
+                    }
+                    if let Some(review) = cached {
+                        input["cached_completion_review"] = review;
+                        input["_completion_task_id"] = serde_json::json!(task_id);
+                        input["_completion_terminal"] = serde_json::json!(&stored.terminal);
                         input["_completion_terminal_sha"] =
                             serde_json::json!(terminal_sha256(&stored.terminal));
                     }
@@ -1409,7 +1470,13 @@ impl RalphLoop {
             }
             let feedback = pge_result.final_evaluation.feedback.clone();
             if completion_review_is_a_work_verdict(&pge_result) {
-                self.record_completion_review(&pge_result, passed).await;
+                self.record_completion_review_with(
+                    &pge_result,
+                    passed,
+                    pipeline.surface_adapters(),
+                    &context,
+                )
+                .await;
             }
 
             let analysis = if passed {
@@ -1561,7 +1628,24 @@ impl RalphLoop {
         }
     }
 
+    #[cfg(test)]
     async fn record_completion_review(&self, result: &PgePipelineResult, passed: bool) {
+        self.record_completion_review_with(
+            result,
+            passed,
+            &cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+            &serde_json::json!({}),
+        )
+        .await;
+    }
+
+    async fn record_completion_review_with(
+        &self,
+        result: &PgePipelineResult,
+        passed: bool,
+        registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+        context: &serde_json::Value,
+    ) {
         let (Some(task_id), Some(backend)) = (self.task_id.as_deref(), self.state_backend.as_ref())
         else {
             return;
@@ -1647,12 +1731,6 @@ impl RalphLoop {
             };
             object.insert("items".into(), serde_json::Value::Array(items));
         }
-        let mut change_input = String::new();
-        for artifact in &result.final_generation.artifacts {
-            if artifact.is_change() {
-                change_input.push_str(&artifact.content);
-            }
-        }
         let mut surfaces = task.observable_surfaces();
         for sub_task in &result.final_plan.sub_tasks {
             surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
@@ -1673,20 +1751,16 @@ impl RalphLoop {
             .collect();
         let world = cog_core::contract::observable_surface::SurfaceWorld {
             artifacts: &artifacts,
-            before: None,
-            after: None,
+            before: context.get("surface_before"),
+            after: context.get("surface_after"),
             root: None,
             task_input: &task.input,
         };
-        let registry =
-            cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
         let fingerprint = if surfaces.is_empty() {
-            (!change_input.is_empty()).then(|| {
-                cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input)
-            })
+            None
         } else {
             match cog_core::contract::observable_surface::observation_fingerprint(
-                &surfaces, &world, &registry,
+                &surfaces, &world, registry,
             ) {
                 Ok(fingerprint) => fingerprint,
                 Err(reason) => {
@@ -2251,16 +2325,18 @@ mod tests {
             // 判据审问的是另一件事：这段终态立不立得住。夹具按**被问到的那个问题**答，
             // 而不是把「这一次判定通过」原样丢回去——那一份里面没有 `verdicts`，
             // 审读它等于每条终态都不成立，于是每一次计划都被判回属主。
-            let asks_about_terminals = input
-                .get("instructions")
+            let instructions = input
+                .get("contract")
+                .and_then(|contract| contract.get("instructions"))
+                .or_else(|| input.get("instructions"))
                 .and_then(|v| v.as_str())
-                .is_some_and(|s| s.contains("Judge against this run's working tree"));
+                .unwrap_or("");
+            let asks_about_terminals =
+                instructions.contains("Judge against this run's working tree");
             // 夹具自己写了判词的（审不过的那几条反例），照它写的答。
             let has_own_verdicts = self.response.get("verdicts").is_some();
-            let asks_completion = input
-                .get("instructions")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| s.contains("Judge whether each terminal description is true"));
+            let asks_completion =
+                instructions.contains("Judge whether each terminal description is true");
             if asks_completion && !has_own_verdicts {
                 // 完成判：夹具按它脚本里的 verdict 答「到没到」。
                 let ok = self
@@ -4557,6 +4633,97 @@ mod tests {
             terminal_sha256("the world holds the change")
         );
         assert_eq!(actor, "ralph:task-completion");
+    }
+
+    #[tokio::test]
+    async fn completion_review_uses_the_pipeline_surface_registry() {
+        use cog_core::contract::observable_surface::{
+            ObservableSurface, SurfaceAdapter, SurfaceAdapterRegistry, SurfaceObservation,
+            SurfaceWorld,
+        };
+        #[derive(Debug)]
+        struct CustomAdapter;
+        impl SurfaceAdapter for CustomAdapter {
+            fn name(&self) -> &str {
+                "custom"
+            }
+            fn observe(
+                &self,
+                _surface: &ObservableSurface,
+                _world: &SurfaceWorld<'_>,
+            ) -> Result<SurfaceObservation, String> {
+                Ok(SurfaceObservation {
+                    canonical: "after".into(),
+                    fingerprint: "fp".into(),
+                    changed: true,
+                    changed_in_scope: true,
+                    detail: None,
+                })
+            }
+        }
+        let backend = Arc::new(BoardMockBackend::new());
+        let mut task = Task::new(
+            "task-custom-surface",
+            TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({
+                "goal": "finish the work",
+                "observable_surfaces": [{
+                    "kind": "object",
+                    "selector": "key",
+                    "adapter": "custom"
+                }]
+            }),
+        );
+        task.terminal = "the object holds key".into();
+        backend.task.lock().unwrap().replace(task);
+        let loop_ = RalphLoop::new()
+            .with_task("task-custom-surface")
+            .with_history_store("task-custom-surface".into(), backend.clone());
+        let result = PgePipelineResult {
+            attempts: 1,
+            passed: true,
+            final_plan: PlannerOutput {
+                summary: "plan".into(),
+                plan: serde_json::json!({}),
+                sub_tasks: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                targets: Vec::new(),
+                items: Vec::new(),
+                definition: None,
+                design_doc_draft: None,
+            },
+            final_generation: crate::squad::pge::types::GeneratorOutput {
+                content: serde_json::json!("done"),
+                artifacts: Vec::new(),
+            },
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Pass,
+                feedback: "read the object".into(),
+                score: Some(100),
+                criteria: Vec::new(),
+                details: None,
+            },
+            history: Vec::new(),
+            terminal_reason: None,
+        };
+        let mut registry = SurfaceAdapterRegistry::empty();
+        registry.register(Arc::new(CustomAdapter));
+        loop_
+            .record_completion_review_with(&result, true, &registry, &serde_json::json!({}))
+            .await;
+        let writes = backend.completions.lock().unwrap();
+        let expected =
+            cog_core::contract::observable_surface::combined_fingerprint(&[SurfaceObservation {
+                canonical: "after".into(),
+                fingerprint: "fp".into(),
+                changed: true,
+                changed_in_scope: true,
+                detail: None,
+            }]);
+        assert_eq!(
+            writes[0].4["change_fingerprint"], expected,
+            "a custom adapter registered on the pipeline must be usable by the completion fact too"
+        );
     }
 
     #[tokio::test]

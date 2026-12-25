@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -34,8 +34,7 @@ pub fn global_observable() -> Arc<AgentObservable> {
 }
 
 /// Agent-level observable state.
-/// Tracks how the agent's runs ended, so the iteration ceiling can be derived
-/// from what this role has actually delivered.
+/// Tracks how the agent's runs ended and what the process is doing.
 #[derive(Default)]
 pub struct AgentObservable {
     run_count: AtomicU64,
@@ -50,28 +49,6 @@ pub struct AgentObservable {
     /// which is a closed set the code names — not a task id or a path, which
     /// would grow without bound.
     role_calibrations: Arc<Mutex<HashMap<String, RoleCalibration>>>,
-    /// Iterations consumed by the most recent runs that delivered on their own,
-    /// one window for the process and one for each employee.
-    ///
-    /// The treatment rule is that a piece of work is treated by what it declares,
-    /// by the measured delivery record of the person taking it, and by the
-    /// operator's explicit override — so the person's own finished runs answer
-    /// first. The process window stays as the fallback for an employee with no
-    /// record of its own: a new hire has none, and reading that as `unmeasured`
-    /// would hand every first run no ceiling at all.
-    ///
-    /// The two windows stay distinguishable in the reading (`measured_own` /
-    /// `measured_process`): "measured from this person" and "measured from the
-    /// process" are different claims, and a single `measured` label would make
-    /// them look the same.
-    ///
-    /// Neither is keyed by role: a role is a free label on the roster, and the
-    /// same work must not run under a different ceiling because a different name
-    /// was written on the worker. The per-employee map is bounded by the live
-    /// roster — [`Self::publish_roster`] drops the windows of employees that are
-    /// no longer there — so employee churn cannot grow it without bound.
-    delivered_iterations: Arc<Mutex<VecDeque<u32>>>,
-    delivered_iterations_by_agent: Arc<Mutex<HashMap<String, VecDeque<u32>>>>,
     /// The agents the manager currently holds, one entry per live object.
     ///
     /// Published by the manager on every change and read at scrape time, so the
@@ -380,13 +357,6 @@ fn lifetime_label(task_scoped: bool) -> &'static str {
 /// One live agent as the manager holds it.
 #[derive(Clone)]
 struct RosterEntry {
-    /// The employee this object is, not the label on it.
-    ///
-    /// Carried so the budget sample can be pruned to the employees that are
-    /// still here. Without it the per-employee windows would outlive every
-    /// employee that ever ran, and a long-lived process would accumulate one
-    /// window per name it has ever seen.
-    agent_id: String,
     role: String,
     created_at: std::time::Instant,
     /// Whether this object is scoped to a task or lives as long as the process.
@@ -398,26 +368,7 @@ struct RosterEntry {
     task_scoped: bool,
 }
 
-/// How many of the most recent completed runs feed the process's budget.
-///
-/// A window rather than a lifetime archive on purpose: the ceiling is meant to
-/// track the workload as it is now, and a run from a month ago under a
-/// different model says nothing about how much work a run needs today.
-// cap: fixed — 窗口跟的是现在的负载；一个月前另一个模型下的一轮跑，说不了今天的活要多少
-// keep: 删掉后窗口无界，一个月前另一个模型的运行也来定今天的预算；由「窗口跟现在的负载」兜住
-const BUDGET_SAMPLE_WINDOW: usize = 64;
-
 /// How a role's own finished runs ended.
-///
-/// The iteration budget used to be one literal for every role, which can only
-/// be right by accident: set too low, a run that was still working is cut off
-/// mid-exploration and returns nothing (measured: 6 of 8 generator runs stopped
-/// at exactly the ceiling with tool calls still pending, against a 25% delivery
-/// rate); set too high, every run pays for slack it does not use. How much work
-/// a run needs is observable from the runs that complete, which is where the
-/// ceiling comes from — but those runs are counted once for the process
-/// ([`AgentObservable::delivered_iterations`]) and only their *endings* are
-/// split by label here.
 #[derive(Default)]
 struct RoleCalibration {
     /// Runs of this role that were cut off at the ceiling. A run that stops
@@ -504,19 +455,12 @@ impl RunOutcome {
 
 /// 这一轮跑的轮次上限是谁给的。
 ///
-/// 操作者在配置面上钉的数、接手这个人自己的交卷读数、这个人还没有自己的读数时
-/// 这个进程的交卷读数，三样各成一格；外加一格表示三边都没有。分开不是为了好看：
-/// 「量到的是这个人的」与「量到的是这个进程的，而这个人还没有」是两个不同的结论，
-/// 而「量不到」是第三个。上限停在某个数上时，读者要能说出它是哪一样给的。
+/// 只有一格操作者在配置面上明确写下的数，和一格「没人写」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CeilingSource {
-    /// 操作者钉在配置面上的数。实测读数只报它绑不绑，不改它。
+    /// 操作者明确写在配置面上的上限。
     Operated,
-    /// 没人钉数，接手这个人自己的交卷运行给出的值。
-    MeasuredOwn,
-    /// 没人钉数，这个人还没有自己的交卷样本；这个进程的交卷运行给出的值。
-    MeasuredProcess,
-    /// 没人钉数，这个进程也还没有一条交卷样本：量不到，所以这一轮无上限。
+    /// 没人写上限：这一轮没有轮数天花板。
     Unmeasured,
 }
 
@@ -525,8 +469,6 @@ impl CeilingSource {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Operated => "operated",
-            Self::MeasuredOwn => "measured_own",
-            Self::MeasuredProcess => "measured_process",
             Self::Unmeasured => "unmeasured",
         }
     }
@@ -563,7 +505,7 @@ pub struct RunDecision {
 
 #[cfg(test)]
 impl RunDecision {
-    /// 单元测试里不关心待遇时的取值：没有声明，也没有实测样本。
+    /// 单元测试里不关心待遇时的取值：没有声明，也没有设轮次上限。
     ///
     /// 只在本 crate 的测试里可用；其它 crate 的测试要自己写出那两个值，
     /// 因为那里的运行通常正是在验证其中一个。
@@ -614,17 +556,13 @@ impl AgentObservable {
     /// the list makes the manager the single owner of the truth and the scrape
     /// a plain view of it.
     ///
-    /// The same publish is what bounds the per-employee budget windows: the
-    /// roster is the set of employees that are still here, so a window for an id
-    /// the roster no longer names is a window nothing can ever read again.
     pub fn publish_roster(
         &self,
         entries: impl IntoIterator<Item = (String, String, std::time::Instant, bool)>,
     ) {
         let next: Vec<RosterEntry> = entries
             .into_iter()
-            .map(|(agent_id, role, created_at, task_scoped)| RosterEntry {
-                agent_id,
+            .map(|(_agent_id, role, created_at, task_scoped)| RosterEntry {
                 role,
                 created_at,
                 task_scoped,
@@ -638,15 +576,6 @@ impl AgentObservable {
             for entry in &next {
                 roles.insert((entry.role.clone(), entry.task_scoped), ());
             }
-        }
-        {
-            let live: std::collections::HashSet<&str> =
-                next.iter().map(|entry| entry.agent_id.as_str()).collect();
-            let mut samples = self
-                .delivered_iterations_by_agent
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            samples.retain(|agent, _| live.contains(agent.as_str()));
         }
         *self
             .roster
@@ -730,16 +659,11 @@ impl AgentObservable {
 
     /// Record a high-level agent run (called by AgentRuntime::run).
     ///
-    /// `agent` is the employee that ran; the window kept under its id is what the
-    /// next run of the same employee starts its ceiling from. `role` labels the
-    /// ending counts only: a role is a free label, and a run counted under a
-    /// different name must not land in a different window from the same run
-    /// counted under this one. `cost.iterations` is in the same unit the ceiling
-    /// is expressed in — not `steps`, which counts assistant turns and would
-    /// silently rescale every reading it fed.
+    /// `role` labels the ending counts only: a role is a free label and does not
+    /// decide any treatment. `cost.iterations` is the run length in turns.
     pub fn record_run(
         &self,
-        agent: &str,
+        _agent: &str,
         role: &str,
         outcome: RunOutcome,
         cost: RunCost,
@@ -767,27 +691,6 @@ impl AgentObservable {
             .fetch_add(cost.steps as u64, Ordering::Relaxed);
         self.total_tool_calls
             .fetch_add(cost.tool_calls as u64, Ordering::Relaxed);
-
-        if outcome == RunOutcome::Delivered {
-            {
-                let mut sample = self
-                    .delivered_iterations
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                push_bounded(&mut sample, cost.iterations);
-            }
-            // The employee's own window is the one its next ceiling reads first.
-            // Kept per id (not per role) so a different person taking the same
-            // work starts from their own record, not from the previous holder's.
-            let mut windows = self
-                .delivered_iterations_by_agent
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            push_bounded(
-                windows.entry(agent.to_string()).or_default(),
-                cost.iterations,
-            );
-        }
 
         let mut calibrations = self
             .role_calibrations
@@ -825,108 +728,6 @@ impl AgentObservable {
             .entry(role.to_string())
             .or_default()
             .exhausted_runs += 1;
-    }
-
-    /// The iteration ceiling to run this piece of work under, given the value a
-    /// caller would use with no evidence behind it (`seed`: the operator's
-    /// config).
-    ///
-    /// There are exactly two sources for a ceiling — the operator's number and
-    /// this process's own measurements — and neither is keyed by a label. A role
-    /// is a free tag on the roster; keying the ceiling by it meant the same work
-    /// handed to a worker under another name ran under another ceiling, which is
-    /// the label deciding behaviour.
-    ///
-    /// Only one of the two can answer at a time. A stated seed stands — it is the
-    /// operator's own decision for this deployment, and moving a number without
-    /// evidence would be guesswork with extra steps. Only where nobody stated
-    /// one (`u32::MAX`) does the measurement answer, and the ceiling it gives is
-    /// the shape the work usually takes plus one more typical run's worth of
-    /// room:
-    ///
-    /// - the floor of experience is the ninetieth percentile of what has been
-    ///   delivered, not the longest of it. A ceiling that will not admit the
-    ///   shape this work is known to need is a defect, and ninety in a hundred
-    ///   delivered runs is that shape. Taking the maximum makes a single outlier
-    ///   the ceiling for every run until it ages out of the sample window, which
-    ///   is the opposite of following the workload: measured on 2026-11-06 over
-    ///   215 delivered generator runs in 24 hours, the median was 5 iterations,
-    ///   the ninetieth percentile 32, the maximum 169. The 9.8% of runs above 32
-    ///   carried 24.6% of every generator call, and the runs that spent a whole
-    ///   3600s task budget without producing an artifact sat at 63 — above the
-    ///   percentile, far below the maximum. A ceiling at the maximum was ~183 and
-    ///   bound nothing; at the percentile it is ~46 and binds exactly on the tail
-    ///   where the spend stops buying deliveries.
-    /// - the headroom is what keeps the ceiling from being a claim about the
-    ///   past. A ceiling set exactly to the percentile cuts off the first run
-    ///   that is slightly harder than anything seen, and that cut is total: the
-    ///   run returns nothing and has already spent everything. One typical work
-    ///   unit (the mean) of slack absorbs that variance, and a run that is cut
-    ///   off still gets the forced final ask rather than nothing at all.
-    ///
-    /// Both terms are observed, so the ceiling follows the workload instead of
-    /// needing to be retuned by hand whenever the workload changes.
-    ///
-    /// An unstated ceiling (`u32::MAX`, "no ceiling stated here") is not a
-    /// decision to be unbounded — it is the caller having no number. Leaving it
-    /// as the answer silences the calibration in exactly the deployment that
-    /// needs it most: the one that never states a ceiling. Measured on
-    /// 2026-11-06, where nothing states one: a single generator run on one
-    /// change reached 149 turns, and 98 runs of a million tokens or more were
-    /// 60% of the agent bill, while every change that has ever completed did so
-    /// on its first ralph iteration (60 of 60 over 14 days). The spend was
-    /// going to retries that never turned into deliveries, and the only number
-    /// anyone had measured was never consulted.
-    pub fn iteration_budget_for(&self, seed: u32, agent: &str) -> u32 {
-        self.iteration_budget_decision_for(seed, agent).0
-    }
-
-    /// 同上，并交出「这个数是谁给的」。
-    ///
-    /// 与 [`Self::iteration_budget_for`] 是同一次判断，不是两次：分两处各算一遍，
-    /// 读数上标的来源与实际用的上限迟早会各自演化，而这一对读数存在的意义正是
-    /// 让读者能指出「这一轮的上限是谁给的」。
-    ///
-    /// 三个来源按顺序问：操作者钉的数（`operated`），接手这个人自己的交卷运行
-    /// （`measured_own`），这才进场的人还没有自己的样本时退回这个进程的
-    /// （`measured_process`）。退到进程样本这一步不改变「待遇跟着人走」：自己的
-    /// 样本一出现，下一轮就换成它。
-    ///
-    /// `Unmeasured` 不是第四个来源，是三个人都没有：没人钉数，这个进程也还没有
-    /// 一条交卷样本。此时返回的上限就是那个「没人说」的记号，这一轮无上限——读数上
-    /// 必须能与「实测给出 u32::MAX」分开，后者不可能发生，但前者必须看得见。
-    pub fn iteration_budget_decision_for(&self, seed: u32, agent: &str) -> (u32, CeilingSource) {
-        // Any value other than `u32::MAX` is the operator's own decision for this
-        // deployment and stands as written. It used to be raised whenever the
-        // measurement was larger, back when the seed could also arrive from a
-        // role's skill row — a number written for a label, which the work was
-        // allowed to outgrow. The only seed left is the process-wide config: a
-        // statement about this deployment, which a measurement may report on (the
-        // exhausted-runs reading says when it is binding) but not silently
-        // overrule.
-        if seed != u32::MAX {
-            return (seed, CeilingSource::Operated);
-        }
-        let own = {
-            let windows = self
-                .delivered_iterations_by_agent
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            windows.get(agent).cloned()
-        };
-        if let Some(own) = own.filter(|window| !window.is_empty()) {
-            let sample: Vec<u32> = own.into_iter().collect();
-            return (calibrated_ceiling(sample), CeilingSource::MeasuredOwn);
-        }
-        let sample = self
-            .delivered_iterations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if sample.is_empty() {
-            return (seed, CeilingSource::Unmeasured);
-        }
-        let sample: Vec<u32> = sample.iter().copied().collect();
-        (calibrated_ceiling(sample), CeilingSource::MeasuredProcess)
     }
 
     /// This process's window measurements, for a runtime to hold.
@@ -1134,38 +935,6 @@ impl ContextWindowProbe {
     }
 }
 
-/// Push `value` into `window`, dropping the oldest entry once it is full.
-fn push_bounded(window: &mut VecDeque<u32>, value: u32) {
-    if window.len() == BUDGET_SAMPLE_WINDOW {
-        window.pop_front();
-    }
-    window.push_back(value);
-}
-
-/// The ceiling a sample of delivered runs supports: the ninetieth percentile
-/// (how long this work usually takes) plus one typical run (the mean, room for
-/// work slightly harder than anything seen). Both terms move with the sample.
-fn calibrated_ceiling(mut sample: Vec<u32>) -> u32 {
-    let admitted = ninetieth_percentile(&mut sample);
-    let sum: u32 = sample.iter().sum();
-    let typical = sum.div_ceil(sample.len() as u32);
-    admitted.saturating_add(typical)
-}
-
-/// The ninetieth percentile of a sample of delivered run lengths, nearest rank.
-///
-/// Nearest rank rather than an interpolated one: the answer is the length of a
-/// run that actually happened, so it can be compared against an `iterations`
-/// reading without inventing a run nobody ran. With ten samples or fewer this is
-/// the maximum — that few runs cannot tell a tail from the shape of the work —
-/// so it only departs from the maximum once the window holds enough runs for the
-/// two to mean different things.
-fn ninetieth_percentile(sample: &mut [u32]) -> u32 {
-    sample.sort_unstable();
-    let rank = (9 * sample.len()).div_ceil(10).max(1);
-    sample[rank - 1]
-}
-
 #[async_trait]
 impl Observable for AgentObservable {
     async fn collect_metrics(&self, _dimension: &str) -> SFResult<Vec<RawMetric>> {
@@ -1202,9 +971,9 @@ impl Observable for AgentObservable {
             self.total_tool_calls.load(Ordering::Relaxed) as f64,
         ));
 
-        // 每一轮跑完都记下待遇的两半由谁决定：活自己声明的是哪一态，轮次上限由
-        // 操作者钉的数还是这个进程的实测样本给出。运行总数是分母——这两族逐个
-        // 来源加起来应当等于它，少了就是有运行没记下自己的决定。
+        // 每一轮跑完都记下待遇的两半由谁决定：活自己声明的是哪一态，轮次上限
+        // 是操作者明确写下的数还是没写。运行总数是分母——这两族逐个来源加起来
+        // 应当等于它，少了就是有运行没记下自己的决定。
         //
         // 写「见过的那些格」而不是每次都写全零：一个从没出现过的来源在这一刻
         // 是零，但 scrape 之间它可能刚发生又刚翻页，写零会把「发生过」抹成
@@ -1499,10 +1268,7 @@ mod tests {
                 steps: 9,
                 tool_calls: 3,
             },
-            decided(
-                cog_core::DeclarationState::Stated,
-                CeilingSource::MeasuredOwn,
-            ),
+            decided(cog_core::DeclarationState::Stated, CeilingSource::Operated),
         );
         o.record_run(
             "employee-1",
@@ -1513,10 +1279,7 @@ mod tests {
                 steps: 9,
                 tool_calls: 3,
             },
-            decided(
-                cog_core::DeclarationState::Stated,
-                CeilingSource::MeasuredOwn,
-            ),
+            decided(cog_core::DeclarationState::Stated, CeilingSource::Operated),
         );
         o.record_run(
             "employee-1",
@@ -1547,7 +1310,7 @@ mod tests {
         assert_eq!(declarations.get("unstated"), Some(&1.0), "{declarations:?}");
 
         let ceilings = by_label("agent_runs_by_ceiling", crate::LABEL_CEILING_SOURCE);
-        assert_eq!(ceilings.get("measured_own"), Some(&2.0), "{ceilings:?}");
+        assert_eq!(ceilings.get("operated"), Some(&2.0), "{ceilings:?}");
         assert_eq!(ceilings.get("unmeasured"), Some(&1.0), "{ceilings:?}");
 
         let runs = metrics
@@ -1561,50 +1324,6 @@ mod tests {
             (declared, decided_by),
             (runs, runs),
             "有运行没记下自己的决定：运行 {runs}，按声明记下 {declared}，按上限来源记下 {decided_by}"
-        );
-    }
-
-    /// 上限的来源与上限本身是同一次判定：没人钉数、也没有交卷样本时，上限是
-    /// 「没有」，读数是 `unmeasured`，不是「实测给出一个很大的数」。
-    #[test]
-    fn an_empty_sample_with_no_stated_ceiling_reads_as_unmeasured() {
-        let o = AgentObservable::new();
-        assert_eq!(
-            o.iteration_budget_decision_for(u32::MAX, "employee-1"),
-            (u32::MAX, CeilingSource::Unmeasured)
-        );
-        assert_eq!(
-            o.iteration_budget_decision_for(25, "employee-1"),
-            (25, CeilingSource::Operated)
-        );
-
-        o.record_run(
-            "employee-1",
-            "generator",
-            RunOutcome::Delivered,
-            RunCost {
-                iterations: 6,
-                steps: 9,
-                tool_calls: 3,
-            },
-            RunDecision {
-                declaration: cog_core::DeclarationState::Unstated,
-                ceiling: CeilingSource::Unmeasured,
-            },
-        );
-        let (value, source) = o.iteration_budget_decision_for(u32::MAX, "employee-1");
-        assert_eq!(source, CeilingSource::MeasuredOwn);
-        assert!(value > 6, "实测给出的上限要容得下交过的那一轮：{value}");
-
-        // 同一个进程里另一个还没有自己样本的员工，读到的是进程样本，来源分得开。
-        let (inherited, inherited_source) = o.iteration_budget_decision_for(u32::MAX, "employee-2");
-        assert_eq!(inherited_source, CeilingSource::MeasuredProcess);
-        assert_eq!(inherited, value, "自己的样本还没有时，先用这个进程的读数");
-
-        // 钉了数就还是钉的数，有样本也一样。
-        assert_eq!(
-            o.iteration_budget_decision_for(25, "employee-1"),
-            (25, CeilingSource::Operated)
         );
     }
 
@@ -1889,30 +1608,6 @@ mod tests {
         assert_eq!(exhausted, 1.0, "而它确实把预算花光了才交出去");
     }
 
-    /// 被截断的运行不能反过来给上限当证据：它停在上限指定的地方，量到的是
-    /// 上限本身，不是工作量。拿它抬墙就是「越抢救、墙越高、越容易再撞」。
-    #[test]
-    fn a_salvaged_run_does_not_raise_the_ceiling_it_stopped_at() {
-        let o = AgentObservable::new();
-        o.note_budget_exhausted("generator");
-        o.record_run(
-            "employee-1",
-            "generator",
-            RunOutcome::DeliveredAfterExhaustion,
-            RunCost {
-                iterations: 11,
-                steps: 21,
-                tool_calls: 12,
-            },
-            RunDecision::no_declaration(),
-        );
-        assert_eq!(
-            o.iteration_budget_for(10, "employee-1"),
-            10,
-            "在上限处被截断的运行，不能是「上限太低」的证据"
-        );
-    }
-
     #[tokio::test]
     async fn a_run_that_delivered_an_answer_is_counted_as_a_success() {
         let o = AgentObservable::new();
@@ -1932,403 +1627,6 @@ mod tests {
         assert_eq!(runs, 1.0);
         assert_eq!(successes, 1.0);
         assert_eq!(exhausted, 0.0);
-    }
-
-    /// 没有任何观测就该原样用调用方给的种子：凭一个没看见过的事实改数字，
-    /// 只是把猜数换了个地方猜。
-    #[test]
-    fn a_pool_with_no_completed_run_keeps_the_seed_budget() {
-        let o = AgentObservable::new();
-        assert_eq!(o.iteration_budget_for(10, "employee-1"), 10);
-        // 只有被截断的运行也不是"跑完过"的证据：它没交卷，也就没说需要多少轮。
-        o.record_run(
-            "employee-1",
-            "generator",
-            RunOutcome::BudgetExhausted,
-            RunCost {
-                iterations: 10,
-                steps: 21,
-                tool_calls: 12,
-            },
-            RunDecision::no_declaration(),
-        );
-        assert_eq!(o.iteration_budget_for(10, "employee-1"), 10);
-    }
-
-    /// 调用方没写上限时（`u32::MAX` 就是"这里没写天花板"的拼法），标定不能被它
-    /// 顶掉：那一刻唯一测到过的数就是这一份标定，拿一个"没人写过"的数去比大小，
-    /// 等于把标定整个关掉——而那正好发生在一个从没写过上限的部署里。
-    #[test]
-    fn an_unstated_ceiling_takes_the_calibration_instead_of_discarding_it() {
-        let o = AgentObservable::new();
-        for _ in 0..4 {
-            o.record_run(
-                "employee-1",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 12,
-                    steps: 21,
-                    tool_calls: 12,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        // 最长 12 + 均值 12。
-        assert_eq!(
-            o.iteration_budget_for(u32::MAX, "employee-1"),
-            24,
-            "没写上限不等于不要上限：测到的那一份就是上限"
-        );
-        // 写下的数照原样用，写大了也一样。
-        assert_eq!(o.iteration_budget_for(40, "employee-1"), 40);
-        // 写小了也照原样用：这个数现在是操作者对本部署的决定，不是某一行的
-        // 数。标定只在没有人写过上限的时候回答。上限绑得太紧由「撞墙」那条
-        // 读数说，不靠标定悄悄改写一个人的决定。
-        assert_eq!(o.iteration_budget_for(3, "employee-1"), 3);
-    }
-
-    /// 一次都没交付过的时候，没写上限就仍然是没有上限：这时没有测到任何数，
-    /// 凭空给一个，只是把猜数换个地方猜。
-    #[test]
-    fn an_unstated_ceiling_stays_unstated_until_something_is_measured() {
-        let o = AgentObservable::new();
-        assert_eq!(o.iteration_budget_for(u32::MAX, "employee-1"), u32::MAX);
-        o.record_run(
-            "employee-1",
-            "generator",
-            RunOutcome::BudgetExhausted,
-            RunCost {
-                iterations: 10,
-                steps: 21,
-                tool_calls: 12,
-            },
-            RunDecision::no_declaration(),
-        );
-        assert_eq!(o.iteration_budget_for(u32::MAX, "employee-1"), u32::MAX);
-    }
-
-    /// 上限必须容得下这个进程**已经交付过**的轮数，否则它不是安全线而是缺陷：
-    /// 一个已知形状的运行会被砍在半路，而且砍掉是全额的——什么都没产出，
-    /// 花掉的却全花了。
-    #[test]
-    fn the_ceiling_admits_the_longest_run_this_process_has_delivered() {
-        let o = AgentObservable::new();
-        for iterations in [6, 8] {
-            o.record_run(
-                "employee-1",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations,
-                    steps: 20,
-                    tool_calls: 5,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        let budget = o.iteration_budget_for(u32::MAX, "employee-1");
-        assert!(
-            budget > 8,
-            "the ceiling must clear the longest completed run: {budget}"
-        );
-        assert!(
-            budget > 10,
-            "two delivered runs of 6 and 8 say the shape is longer than that: {budget}"
-        );
-    }
-
-    /// 一次离群的交付不该成为所有人的天花板。它落在样本里，但按分位取的是这一族
-    /// 通常需要的形状：没有这一条，一次 169 轮的交付会给接下来整个窗口里的每一
-    /// 道活都开 169 轮的口子，而那正是实测里「一轮肥跑养肥所有人」的形状。
-    #[test]
-    fn one_outlier_does_not_raise_every_runs_ceiling() {
-        let o = AgentObservable::new();
-        for _ in 0..18 {
-            o.record_run(
-                "employee-1",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 5,
-                    steps: 20,
-                    tool_calls: 4,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        o.record_run(
-            "employee-1",
-            "generator",
-            RunOutcome::Delivered,
-            RunCost {
-                iterations: 169,
-                steps: 20,
-                tool_calls: 4,
-            },
-            RunDecision::no_declaration(),
-        );
-        let budget = o.iteration_budget_for(u32::MAX, "employee-1");
-        assert!(
-            budget < 60,
-            "an outlier must not become every run's ceiling: {budget}"
-        );
-        assert!(
-            budget > 5,
-            "but the ceiling still has to admit the shape this role usually needs: {budget}"
-        );
-    }
-
-    /// 同一批运行，换一个标签写进去，读出来的上限是同一个数。
-    ///
-    /// 这是「换一个标签接，行为不变」在预算这一面上的量法：两个 observable 收
-    /// 到的是同样四次交付（20 轮），都由同一个员工交，只是记在 `generator` 与
-    /// `evaluator` 两个名字下。以前上限按角色存，这两个数会分叉——一个名字接手
-    /// 同一件活，天花板就换了；现在样本按员工存，标签只落在读数上。
-    #[test]
-    fn a_different_label_does_not_move_the_ceiling() {
-        let labeled_generator = AgentObservable::new();
-        let labeled_evaluator = AgentObservable::new();
-        for _ in 0..4 {
-            labeled_generator.record_run(
-                "employee-1",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 20,
-                    steps: 40,
-                    tool_calls: 8,
-                },
-                RunDecision::no_declaration(),
-            );
-            labeled_evaluator.record_run(
-                "employee-1",
-                "evaluator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 20,
-                    steps: 40,
-                    tool_calls: 8,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        assert_eq!(
-            labeled_generator.iteration_budget_for(u32::MAX, "employee-1"),
-            labeled_evaluator.iteration_budget_for(u32::MAX, "employee-1"),
-            "同一个进程同样的运行，标签不同，预算必须相同"
-        );
-        assert!(
-            labeled_generator.iteration_budget_for(u32::MAX, "employee-1") > 20,
-            "四次 20 轮的交付给出的是一个容得下它们的数，换个标签也一样"
-        );
-    }
-
-    /// 一个员工名下的运行，不因标签不同就分进两个窗口：同一个 observable 里
-    /// 同一个人换着标签交卷，轮数一起算。分窗口的那个键是员工，不是标签。
-    #[test]
-    fn runs_under_two_labels_share_one_sample() {
-        let o = AgentObservable::new();
-        for _ in 0..4 {
-            o.record_run(
-                "employee-1",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 6,
-                    steps: 20,
-                    tool_calls: 5,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        let one_label = o.iteration_budget_for(u32::MAX, "employee-1");
-        for _ in 0..4 {
-            o.record_run(
-                "employee-1",
-                "evaluator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 30,
-                    steps: 20,
-                    tool_calls: 5,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        let two_labels = o.iteration_budget_for(u32::MAX, "employee-1");
-        assert!(
-            two_labels > one_label,
-            "第二次记录必须落进同一个窗口并把它抬起来：{one_label} -> {two_labels}"
-        );
-    }
-
-    /// 待遇跟着人走：同一个进程里两个人交出不同形状的活，各自的上限就各自不同；
-    /// 第三个还没有自己样本的人先读进程的，读数上标得出来，等他交出第一轮就换。
-    ///
-    /// 「同一个座位换个人坐，待遇跟着变」在这里是反过来的：同一个座位（同一种活、
-    /// 同一个标签）换个人坐，他带的是自己那份交卷记录，不继承前任的。
-    #[test]
-    fn each_employee_brings_their_own_record_to_the_same_seat() {
-        let o = AgentObservable::new();
-        for _ in 0..6 {
-            o.record_run(
-                "quick-hand",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 4,
-                    steps: 20,
-                    tool_calls: 5,
-                },
-                RunDecision::no_declaration(),
-            );
-            o.record_run(
-                "deep-hand",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 40,
-                    steps: 200,
-                    tool_calls: 40,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-
-        let (quick, quick_source) = o.iteration_budget_decision_for(u32::MAX, "quick-hand");
-        let (deep, deep_source) = o.iteration_budget_decision_for(u32::MAX, "deep-hand");
-        assert_eq!(quick_source, CeilingSource::MeasuredOwn);
-        assert_eq!(deep_source, CeilingSource::MeasuredOwn);
-        assert_eq!(quick, 8, "六次 4 轮的交付：4 + 4");
-        assert_eq!(deep, 80, "六次 40 轮的交付：40 + 40");
-
-        // 新来的人坐同一个座位：先读进程的，来源是 measured_process。
-        let (inherited, inherited_source) = o.iteration_budget_decision_for(u32::MAX, "newcomer");
-        assert_eq!(inherited_source, CeilingSource::MeasuredProcess);
-        assert_eq!(
-            inherited,
-            40 + 22,
-            "进程窗口里两位都在：40 轮的第 90 百分位 + 22 的平均"
-        );
-
-        // 他交出第一轮之后，读的就是自己的了。
-        o.record_run(
-            "newcomer",
-            "generator",
-            RunOutcome::Delivered,
-            RunCost {
-                iterations: 6,
-                steps: 20,
-                tool_calls: 4,
-            },
-            RunDecision::no_declaration(),
-        );
-        let (own_now, own_source) = o.iteration_budget_decision_for(u32::MAX, "newcomer");
-        assert_eq!(own_source, CeilingSource::MeasuredOwn);
-        assert_eq!(own_now, 12, "自己那条 6 轮：6 + 6");
-    }
-
-    /// 员工走了，他的窗口跟着走：名册是唯一还认得这个 id 的地方，名册里没有他
-    /// 了，这份窗口就再也没有读者——留着它只会让同一个 id 再出现时继承一段
-    /// 已经不属于任何人的历史。
-    #[test]
-    fn an_employee_that_leaves_the_roster_takes_their_window_with_them() {
-        let o = AgentObservable::new();
-        let now = std::time::Instant::now();
-        o.publish_roster(vec![
-            ("departing".to_string(), "generator".to_string(), now, true),
-            ("staying".to_string(), "generator".to_string(), now, true),
-        ]);
-        for _ in 0..4 {
-            o.record_run(
-                "departing",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 40,
-                    steps: 20,
-                    tool_calls: 4,
-                },
-                RunDecision::no_declaration(),
-            );
-            o.record_run(
-                "staying",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 4,
-                    steps: 20,
-                    tool_calls: 4,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        assert_eq!(o.iteration_budget_for(u32::MAX, "departing"), 80);
-
-        o.publish_roster(vec![(
-            "staying".to_string(),
-            "generator".to_string(),
-            now,
-            true,
-        )]);
-        assert_eq!(
-            o.iteration_budget_decision_for(u32::MAX, "departing").1,
-            CeilingSource::MeasuredProcess,
-            "走了的人还剩进程样本可读，但不是他自己的那一份了"
-        );
-        assert_eq!(
-            o.iteration_budget_decision_for(u32::MAX, "staying").1,
-            CeilingSource::MeasuredOwn,
-            "还在名册上的人，自己的窗口不受影响"
-        );
-    }
-
-    /// 窗口是有界的：上限只跟着最近一轮的样本走，不会把整个历史累加进内存，
-    /// 也不会被很久以前的运行永远按住。
-    #[test]
-    fn the_sample_window_stays_bounded_and_recent() {
-        let o = AgentObservable::new();
-        for _ in 0..(BUDGET_SAMPLE_WINDOW + 10) {
-            o.record_run(
-                "employee-1",
-                "generator",
-                RunOutcome::Delivered,
-                RunCost {
-                    iterations: 40,
-                    steps: 80,
-                    tool_calls: 8,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        // 40 * (window + 10) 如果全留下会把均值抬到 40，上限就成 80 了。
-        assert_eq!(
-            o.iteration_budget_for(u32::MAX, "employee-1"),
-            40 + 40,
-            "the ceiling must be derived from the retained window, not the whole history"
-        );
-    }
-
-    /// 上限只能被**交卷**的运行推高：被截断的运行没交付，它证明不了需要多少轮，
-    /// 拿它去加预算等于按一个从没看见过的数字结账。
-    #[test]
-    fn only_completed_runs_raise_the_ceiling() {
-        let o = AgentObservable::new();
-        for _ in 0..50 {
-            o.record_run(
-                "employee-1",
-                "generator",
-                RunOutcome::BudgetExhausted,
-                RunCost {
-                    iterations: 10,
-                    steps: 21,
-                    tool_calls: 12,
-                },
-                RunDecision::no_declaration(),
-            );
-        }
-        assert_eq!(o.iteration_budget_for(10, "employee-1"), 10);
     }
 
     /// 每个角色的截断次数要能被读到：上限是不是在绑住某条路径，是这次改动
@@ -2705,12 +2003,14 @@ mod tests {
             cog_core::InboxMessage::Continue {
                 instruction: String::new(),
                 from_agent: None,
+                intent: None,
             },
             cog_core::InboxMessage::Abort,
             cog_core::InboxMessage::Reset,
             cog_core::InboxMessage::Steering {
                 instruction: String::new(),
                 from_agent: None,
+                intent: None,
             },
         ];
         let mut kinds: Vec<&'static str> = every.iter().map(inbox_kind).collect();
