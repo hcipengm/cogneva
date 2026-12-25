@@ -101,6 +101,25 @@ pub enum AgentCommand {
 /// # Ok(())
 /// # }
 /// ```
+/// Marks this agent object as inside an inbox prompt turn for the whole run,
+/// and releases the mark on every exit path, including an early error return.
+struct PromptTurnGuard {
+    flag: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PromptTurnGuard {
+    fn enter(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self { flag }
+    }
+}
+
+impl Drop for PromptTurnGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Keep the call's own hooks and wrap them with the chat-turn task gate.
 ///
 /// An inbox prompt reaches an employee without a task id. A write tool in that
@@ -1523,12 +1542,8 @@ impl Agent {
                 if let Ok(mut filed) = self.prompt_filed_tasks.lock() {
                     filed.clear();
                 }
-                self.in_prompt_turn
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                let result = self.prompt_for_intent(input, intent).await;
-                self.in_prompt_turn
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                let out = result?;
+                let _prompt_turn = PromptTurnGuard::enter(self.in_prompt_turn.clone());
+                let out = self.prompt_for_intent(input, intent).await?;
                 if let Some(stream) = reply_stream {
                     publish_inbox_reply(self.message_backend.as_ref(), &stream, &out).await?;
                 }
