@@ -7494,6 +7494,22 @@ index 1111111..2222222 100644
         git_ok(root.path(), &["init", "-q"]).await;
         git_ok(root.path(), &["config", "user.email", "t@t.com"]).await;
         git_ok(root.path(), &["config", "user.name", "t"]).await;
+        // Local verification scopes every change through `cargo metadata`; a
+        // tree with no manifest yields no verdict before the reproduction gate
+        // is reached. This probe judges the gate, not cargo, so it carries the
+        // smallest manifest that lets the layout resolve.
+        tokio::fs::write(
+            root.path().join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        )
+        .await
+        .unwrap();
+        tokio::fs::create_dir_all(root.path().join("src"))
+            .await
+            .unwrap();
+        tokio::fs::write(root.path().join("src/lib.rs"), "")
+            .await
+            .unwrap();
         tokio::fs::write(root.path().join("verdict.txt"), seed)
             .await
             .unwrap();
