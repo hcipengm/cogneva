@@ -1603,7 +1603,6 @@ pub struct ProjectAuditQuery {
 }
 
 async fn project_audit_response(
-    state: &Arc<GatewayState>,
     tasks: &[Task],
     id: &str,
     requested_limit: Option<i64>,
@@ -1644,7 +1643,7 @@ pub async fn read_project_audit_for_caller(
     limit: Option<i64>,
 ) -> Result<serde_json::Value, ApiError> {
     let tasks = visible_tasks_for_caller(state, caller).await?;
-    project_audit_response(state, &tasks, id, limit).await
+    project_audit_response(&tasks, id, limit).await
 }
 
 /// 新建一个项目：它就是一整棵 goal 树的根。
