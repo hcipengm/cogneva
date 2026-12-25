@@ -234,6 +234,7 @@ fn watch_session(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the socket command handler receives the socket, connection identity, scope, model and dedupe state as one call
 async fn handle_type_message(
     socket: &mut WebSocket,
     state: &Arc<GatewayState>,
@@ -834,6 +835,7 @@ async fn send_op_error(
 ///
 /// 没有快照这种第二种形状：客户端从游标起的每一页都走这同一个 `subscribe`，
 /// 直到 `more=false`（游标追平流头顶）为止；重连带最后一条 `event_id` 续读。
+#[allow(clippy::too_many_arguments)] // the subscription handler receives the socket, connection identity, scope and dedupe state as one call
 async fn subscribe_facts(
     socket: &mut WebSocket,
     state: &Arc<GatewayState>,
@@ -1102,7 +1104,7 @@ async fn subscribe_facts(
                 }
             },
             "token_console" => {
-                let window = hours.unwrap_or(cog_core::day::HOURS_PER_DAY as i64);
+                let window = hours.unwrap_or(cog_core::day::HOURS_PER_DAY);
                 let combined: Result<Value, crate::error::ApiError> = async {
                     let series = crate::observability::read_token_series(state, window).await?;
                     let usage = crate::observability::read_token_usage(state, window).await?;
