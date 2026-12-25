@@ -1322,6 +1322,9 @@ impl ConversationTurn for PlatformConversation {
             let eval_tools = tools.read_only();
             let planner_tools = eval_tools.fork();
             let mut runtime = cog_agent::AgentRuntime::new(config, events).with_tools(tools);
+            if let Some(intent_events) = self.intent_events.as_ref() {
+                runtime = runtime.with_intent_events(intent_events.clone());
+            }
             // 属主写下的约定：只在这条连接既是某个登录身份、又接上了键值存储时
             // 才挂读面。没有身份就没有「属主」，读不到任何一个人的话——不挂，
             // 而不是挂一个空桶：后者会让界面上出现一行「加载了 0 条」，读起来
