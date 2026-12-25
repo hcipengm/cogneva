@@ -119,15 +119,16 @@ fn the_census_is_wide_enough_to_mean_something() {
     let root = repo_root();
     let (found, scanned) = callers(&root, &production_sources(&root));
     assert!(scanned >= 20, "只扫到 {scanned} 个源文件，读取器看错地方了");
-    // 今天只有一处：评估面。记忆面的调用走 `cog_core` 里的路径常量，字面量不在
-    // 调用方这一侧——那不是漏读，是那份词表本来就只有一处。
+    // 内部材料调用已改成直接交员工（`/api/v1/work-items`），剩下的字面量调用只在
+    // 评估面：提交工作票与沙盒里执行评测用例各一条。记忆面的调用走 `cog_core` 里的
+    // 路径常量，字面量不在调用方这一侧。
     assert!(
         !found.is_empty(),
         "一个内部调用方都没读到：调用写法变了，这条判据会靠「找不到题目」通过"
     );
     let total: usize = found.values().map(BTreeSet::len).sum();
     assert!(
-        total >= 4,
+        total >= 2,
         "只读到 {total} 条内部调用路径，太少：调用写法变了"
     );
 }
