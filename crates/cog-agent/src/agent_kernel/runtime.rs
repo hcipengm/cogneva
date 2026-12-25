@@ -357,6 +357,7 @@ pub enum RefusalPolicy {
 /// - State machine driven, each transition emits `AgentEvent`
 /// - Tool calls extracted from `ContentBlock::ToolCall` in the streaming response
 /// - Hooks allow customizing tool execution and context transformation
+///
 /// Read the task identity out of a `start_task` receipt. Different entry
 /// paths return it as `task_id`, `task_ids[0]` or `goal_id`; all three name
 /// the same row the task graph just accepted.
