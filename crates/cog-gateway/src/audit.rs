@@ -80,6 +80,8 @@ pub async fn read_audit_events(
         .map_err(|e| ApiError::internal(format!("audit query failed: {e}")))
 }
 
+// List archived hook events.
+
 /// 平台自己那本账的查询参数（哈希链，不是 hook 归档）。
 ///
 /// 与 `/api/v1/audit/events` 是两本账：那一本记 hook 归档（谁触发、payload 是什么），
