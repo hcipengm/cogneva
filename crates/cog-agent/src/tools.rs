@@ -158,6 +158,23 @@ pub fn caller_session() -> Option<String> {
         .filter(|id| !id.trim().is_empty())
 }
 
+tokio::task_local! {
+    /// The arrival intent this run is acting on, when the caller supplied one.
+    ///
+    /// A chat prompt carries its `intent_received` event id on the message; the
+    /// runtime announces it around tool calls so `start_task` can cite that
+    /// arrival instead of leaving it for a second triage pass.
+    pub static CALLER_INTENT: String;
+}
+
+/// The arrival intent id of this run, when the caller announced one.
+pub fn caller_intent_id() -> Option<String> {
+    CALLER_INTENT
+        .try_with(|id| id.clone())
+        .ok()
+        .filter(|id| !id.trim().is_empty())
+}
+
 /// The task id a tool call carries: the scoped task when there is one, and
 /// otherwise the caller's own lane.
 ///
@@ -4347,7 +4364,14 @@ pub mod builtins {
                 Box::pin(async move {
                     let base = memory_base(api_base.as_deref())?;
                     let client = memory_client(client)?;
-                    let filed = start_task_filing(&args, caller_agent_id().as_deref())?;
+                    let mut filed = start_task_filing(&args, caller_agent_id().as_deref())?;
+                    if let Some(intent) = caller_intent_id() {
+                        if let Some(origin) =
+                            filed.body["tasks"][0]["input"]["origin"].as_object_mut()
+                        {
+                            origin.insert("intent_id".into(), serde_json::Value::String(intent));
+                        }
+                    }
 
                     // Asked before the write, for the same reason the send tool
                     // asks: a name nobody holds would be handed to the rotation

@@ -496,6 +496,8 @@ pub struct AgentRuntime {
     call_session: Option<String>,
     /// 这一轮的因果根：这一轮的用户意图事件 id。工具调用把它写进信封。
     call_causation: Option<String>,
+    /// 这一轮由哪一条到达的意图触发；用于工具在当轮把 triage 挂回该到达。
+    run_intent: Option<String>,
     /// 这一轮用哪只模型，由人在这段对话里选的那一格给出；`None` 是没选过，
     /// 由上游自己配置的那一只（见 `ChatOptions::model` 的读法）。
     ///
@@ -1268,6 +1270,7 @@ impl AgentRuntime {
             call_origin: None,
             call_session: None,
             call_causation: None,
+            run_intent: None,
             call_model: None,
             roster: None,
             display_name: None,
@@ -1897,12 +1900,19 @@ impl AgentRuntime {
         input: serde_json::Value,
         llm: &dyn cog_core::LlmClient,
         run_task_id: Option<&str>,
-        _intent_id: Option<&str>,
+        intent_id: Option<&str>,
     ) -> SFResult<serde_json::Value> {
         // 这一次运行在飞期间，停机的那一侧会等它走到回合边界（见
         // `crate::drain`）。守卫活着就算在飞，落盘在 `Drop` 里，panic 与
         // 提前返回都算结束——否则一次失败的运行会让关停永远等不到零。
         let _in_flight = crate::drain::enter_run();
+        let explicit = intent_id.map(str::trim).filter(|id| !id.is_empty());
+        let input_intent = input
+            .get("intent_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        self.run_intent = explicit.or(input_intent).map(str::to_string);
         let started = self.begin_scoped_run(run_task_id);
         let outcome = self.run_turns(input, llm, run_task_id).await;
         self.finish_scoped_run(run_task_id, started, outcome).await
@@ -2243,6 +2253,7 @@ impl AgentRuntime {
                 self.note_run_failure(e).await;
             }
         }
+        self.run_intent = None;
         self.run_task_id = None;
         outcome
     }
@@ -3516,13 +3527,16 @@ impl AgentRuntime {
                 // 读到的就是「没人说这是哪一段」，不会拿到上一轮的号。
                 let mut call = Box::pin(crate::tools::CALLER_SESSION.scope(
                     self.call_session.clone().unwrap_or_default(),
-                    crate::tools::CALLER_AGENT_ID.scope(
-                        self.config.agent_id.clone(),
-                        self.tools.execute_scoped_streaming(
-                            &tc.name,
-                            tc.arguments.clone(),
-                            scope.as_ref(),
-                            Some(&sink),
+                    crate::tools::CALLER_INTENT.scope(
+                        self.run_intent.clone().unwrap_or_default(),
+                        crate::tools::CALLER_AGENT_ID.scope(
+                            self.config.agent_id.clone(),
+                            self.tools.execute_scoped_streaming(
+                                &tc.name,
+                                tc.arguments.clone(),
+                                scope.as_ref(),
+                                Some(&sink),
+                            ),
                         ),
                     ),
                 ));
