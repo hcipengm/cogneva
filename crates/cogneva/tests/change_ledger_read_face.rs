@@ -18,10 +18,8 @@ use crate::common;
 
 use std::sync::Arc;
 
-use axum::body::{to_bytes, Body};
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use tokio::sync::broadcast;
-use tower::ServiceExt;
 
 use cog_auth::jwt::{JwtConfig, JwtManager};
 use cog_core::{
@@ -29,7 +27,7 @@ use cog_core::{
     ChangePriority, ChangeReading, ChangeSource, ChangeState, GatewayConfig, PreCheckResult,
     QuotaManager, QuotaSummary, RemeasureBacklog, SFResult, User, UserStatus, UserType,
 };
-use cog_gateway::{create_router, GatewayState};
+use cog_gateway::GatewayState;
 use common::orchestrator::control;
 
 /// An account holding rows the cases below describe, with every write path
