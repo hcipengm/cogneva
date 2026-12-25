@@ -1166,6 +1166,10 @@ impl TaskExecutorRouter {
             }
         };
 
+        // The executor names the person who would take this row before the
+        // ownership gate asks whether anyone else may run it.
+        let named_claimant = self.claimant_for_the_run(&task).await;
+
         // The publisher does not offer an owned task to a competing-consumer
         // stream, but a message put there by another deployment still reaches
         // this consumer. Running it would be the exact thing ownership exists
@@ -1184,6 +1188,7 @@ impl TaskExecutorRouter {
             .owner_unit
             .as_deref()
             .filter(|_| crate::ready_queue::carries_an_owner(&task))
+            .filter(|owner| named_claimant.as_deref() != Some(owner.trim()))
         {
             // Named per message rather than counted into one number: the
             // question this answers is "which task went where", and a bare
@@ -1219,10 +1224,7 @@ impl TaskExecutorRouter {
         // 执行器说不出一个人（没有名册）时退回旧的交接：先把行挪进已派发、再起。
         // 那条路上行上没有责任人，所以它是一条要看得见的缺口——只记一行日志，
         // 不静默。
-        let task = match (
-            self.claimant_for_the_run(&task).await,
-            self.orchestrator.as_ref(),
-        ) {
+        let task = match (named_claimant, self.orchestrator.as_ref()) {
             (Some(claimant), Some(orch)) => match orch.claim_task(&task.id, &claimant).await {
                 Ok(claimed) => claimed,
                 Err(cog_core::SFError::NotImplemented(_)) => task,
@@ -2189,6 +2191,37 @@ mod ready_pipeline_tests {
             )
             .await;
         assert_eq!(backend.published.lock().await.len(), 1);
+    }
+
+    /// 负责人是活着的员工时，派工写下的归属不把重试挡在共享队列外。
+    ///
+    /// `claimant_for` 会先认 `owner_unit` 上的那个人；认领者就是他，认领门也会
+    /// 放行。这里钉的是消费者不再把这样的消息当成「别人不能跑的活」ack 掉。
+    #[tokio::test]
+    async fn an_owned_ready_message_naming_its_live_owner_runs() {
+        let backend = Arc::new(ScriptedBackend::default());
+        let pipe = test_pipe(backend.clone());
+        let seen = Arc::new(tokio::sync::Mutex::new(None::<Task>));
+        let router = TaskExecutorRouter::new()
+            .with_executor(Arc::new(TakesTheWork { seen: seen.clone() }))
+            .await;
+
+        let mut owned = test_task(60);
+        owned.owner_unit = Some("E0455".into());
+        router
+            .process_ready_message(
+                &pipe,
+                "m-owner-live".into(),
+                &serde_json::to_vec(&owned).unwrap(),
+                &test_hold(),
+            )
+            .await;
+
+        assert_eq!(
+            backend.published.lock().await.len(),
+            1,
+            "负责人就是认领者时，这条消息该照常执行并交回结果"
+        );
     }
 
     /// 停线通道上的归属不是拒绝执行的理由。

@@ -380,6 +380,24 @@ impl DagExecutor {
             .unwrap_or_else(|e| e.into_inner()) = Some(manager);
     }
 
+    /// Whether `owner` names an employee an executor can claim the row for.
+    ///
+    /// Dispatch writes the resolved person's id into `owner_unit`; a retry
+    /// naming a live employee must stay on the shared queue so `claimant_for`
+    /// can name that same owner and the claim gate admits it. A unit with no
+    /// agent of its own is still held for its external claim.
+    pub async fn owner_is_a_live_agent(&self, owner: &str) -> bool {
+        let manager = self
+            .agent_manager
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(manager) = manager else {
+            return false;
+        };
+        matches!(manager.get_agent(owner).await, Ok(Some(_)))
+    }
+
     /// 一个名字代表的工号：人形 id 就是他自己，座位形问同一张图上的那件活。
     ///
     /// 座位背后坐谁不是名册上的字段——座位会换人，把它写进名册行就得第二名
