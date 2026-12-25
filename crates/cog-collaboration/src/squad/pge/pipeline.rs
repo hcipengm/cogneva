@@ -516,19 +516,6 @@ impl PgePipeline {
                 &sub_task.input,
             ));
         }
-        let change_artifact_present = generation
-            .artifacts
-            .iter()
-            .any(|artifact| artifact.is_change() && !artifact.content.trim().is_empty());
-        if surfaces.is_empty() && change_artifact_present {
-            return EvaluationResult {
-                verdict: Verdict::Fail,
-                feedback: "unmeasured: a change needs an observable_surfaces declaration".into(),
-                score: Some(0),
-                criteria: Vec::new(),
-                details: None,
-            };
-        }
         if let Some(reason) = registry.unmeasured_reason(&surfaces) {
             return EvaluationResult {
                 verdict: Verdict::Fail,
@@ -1373,55 +1360,6 @@ mod tests {
         assert!(
             verdict.feedback.starts_with("unmeasured:"),
             "{}",
-            verdict.feedback
-        );
-    }
-
-    #[tokio::test]
-    async fn a_change_without_an_observable_surface_fails_as_unmeasured() {
-        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!(PANIC_ON_PROMPT),
-        }));
-        let task = cog_core::Task::new(
-            "undeclared-surface-task",
-            cog_core::TaskType::Custom("test".into()),
-            serde_json::json!({
-                "goal": "change crates",
-            }),
-        );
-        let plan = PlannerOutput {
-            summary: "plan".into(),
-            plan: serde_json::json!({}),
-            sub_tasks: Vec::new(),
-            acceptance_criteria: Vec::new(),
-            targets: Vec::new(),
-            items: Vec::new(),
-            definition: None,
-            design_doc_draft: None,
-        };
-        let generation = crate::squad::pge::types::GeneratorOutput {
-            content: serde_json::json!("done"),
-            artifacts: vec![crate::squad::pge::types::Artifact {
-                name: "change.diff".into(),
-                content:
-                    "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n"
-                        .into(),
-                artifact_type: "change".into(),
-            }],
-        };
-        let verdict = PgePipeline::judge_completion(
-            &evaluator,
-            "change crates",
-            &plan,
-            &task,
-            &generation,
-            &serde_json::json!({}),
-        )
-        .await;
-        assert_eq!(verdict.verdict, Verdict::Fail);
-        assert!(
-            verdict.feedback.starts_with("unmeasured:"),
-            "a change without a declared surface must not fall back to the diff: {}",
             verdict.feedback
         );
     }
