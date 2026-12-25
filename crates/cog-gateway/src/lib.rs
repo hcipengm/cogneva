@@ -12,7 +12,6 @@ use base64::Engine as _;
 use cog_core::contract::observability::METRICS_PATH;
 use cog_core::TraceContext;
 
-use crate::error::ApiError;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap};
