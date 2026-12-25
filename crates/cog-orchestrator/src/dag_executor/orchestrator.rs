@@ -4208,11 +4208,13 @@ impl DagExecutor {
         let owner = self.run_id.clone();
 
         if let Some(be) = self.fg() {
-            // 续期只对还在跑的行有用，所以读的也只是还能影响派发的行：这一句在
+            // 续期只对还在跑的行有用，所以读的也只是 Running 那一列：这一句在
             // 心跳里，一个跑了一周的库里绝大多数行已经是历史。实测 2026-11-05：
-            // 一次整表读 9,990 行、2-5 秒，而库本身被限流到 76% 的周期，控制面
-            // 的每一条读都在给同一台机器的 CPU 加价。
-            let all = be.dag_get_live_tasks(&self.workspace_id).await?;
+            // 一次整表读 9,990 行、2-5 秒；而 live 集还含积压里两千多条 pending，
+            // 把它们的整行搬回来同样只为了全都不续期。
+            let all = be
+                .dag_get_tasks_in_status(&self.workspace_id, TaskStatus::Running)
+                .await?;
             let mut renewed = 0usize;
             for mut task in all {
                 if !task.renew_lease(&owner, lease, now) {
@@ -4289,7 +4291,7 @@ impl DagExecutor {
             // 判据只要还在跑的行；终态的行既不可能属于「本进程正在跑」，也不该
             // 出现在这一趟检查点里。读表的范围跟着判据走。
             return be
-                .dag_get_live_tasks(&self.workspace_id)
+                .dag_get_tasks_in_status(&self.workspace_id, TaskStatus::Running)
                 .await
                 .map(|all| {
                     all.iter()
