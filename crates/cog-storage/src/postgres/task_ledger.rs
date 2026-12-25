@@ -354,18 +354,6 @@ SELECT x.task_id
  ORDER BY x.task_id
 "#;
 
-/// The states a projection row may be in: everything it is still possible to
-/// leave. Written from the enum rather than copied beside the queries, because
-/// the two copies agree until a variant is renamed, and then the statement
-/// matches no rows -- which reads as "no task is waiting" to every caller.
-pub(crate) fn live_status_slots() -> Vec<(&'static str, &'static str)> {
-    TaskStatus::ALL
-        .iter()
-        .filter(|status| !status.is_terminal())
-        .map(|status| ("task_status", status.as_str()))
-        .collect()
-}
-
 /// Serialise the ledger write for one workspace.
 ///
 /// Every write to a task takes this before it reads anything it then decides

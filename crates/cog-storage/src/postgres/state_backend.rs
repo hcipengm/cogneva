@@ -353,27 +353,44 @@ impl PostgresStateBackend {
         Ok(count.max(0) as u64)
     }
 
-    /// The tasks of a workspace that can still move, read under the lock the
-    /// caller already holds.
-    ///
-    /// This is the set every bulk decision works on: a terminal task cannot be
-    /// completed, failed, cancelled or made ready, so a read that carried them
-    /// would spend its time on rows that can only be skipped.
-    async fn live_tasks(
+    /// One task row, read under the lock the caller already holds.
+    async fn task_in_tx(
         &self,
         conn: &mut sqlx::PgConnection,
         workspace_id: &str,
+        task_id: &str,
+    ) -> SFResult<Option<cog_core::Task>> {
+        let sql = ledger_sql("workspace_id = $1 AND task_id = $2", "");
+        let row: Option<LedgerRow> = sqlx::query_as(&sql)
+            .bind(workspace_id)
+            .bind(task_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| SFError::Database(e.to_string()))?;
+        match row {
+            Some(row) => Ok(Some(row.into_task()?)),
+            None => Ok(None),
+        }
+    }
+
+    /// A named set of task rows, read under the lock the caller already holds.
+    ///
+    /// A transition only needs the row it moves and the rows that wait on it;
+    /// reading every live row under the workspace lock made one completion on
+    /// a slow link hold that lock for minutes and stall every other writer.
+    async fn tasks_by_ids_in_tx(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        workspace_id: &str,
+        ids: &[String],
     ) -> SFResult<std::collections::HashMap<String, cog_core::Task>> {
-        let sql = ledger_sql(
-            "workspace_id = $1",
-            &crate::postgres::fill_slots(
-                "t.to_state IN ('{task_status:pending}', '{task_status:scheduled}', \
-                 '{task_status:running}')",
-                &task_ledger::live_status_slots(),
-            ),
-        );
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let sql = ledger_sql("workspace_id = $1 AND task_id = ANY($2::text[])", "");
         let rows: Vec<LedgerRow> = sqlx::query_as(&sql)
             .bind(workspace_id)
+            .bind(ids)
             .fetch_all(&mut *conn)
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
@@ -383,6 +400,94 @@ impl PostgresStateBackend {
                 row.into_task().map(|t| (id, t))
             })
             .collect()
+    }
+
+    /// The tasks whose latest definition names `task_id` in `blocked_by`.
+    async fn dependent_ids_in_tx(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        workspace_id: &str,
+        task_id: &str,
+    ) -> SFResult<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(task_ledger::DEPENDENTS_SQL)
+            .bind(workspace_id)
+            .bind(task_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| SFError::Database(e.to_string()))?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    /// Cascade-cancel every non-terminal task that waits on the root, walking
+    /// the reverse `blocked_by` edges one small set at a time.
+    async fn cancel_dependents_in_tx(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        workspace_id: &str,
+        root_task_id: &str,
+        message: &str,
+        clear_cause: bool,
+    ) -> SFResult<Vec<String>> {
+        let mut cancelled = Vec::new();
+        let mut stack = vec![root_task_id.to_string()];
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(root_task_id.to_string());
+        while let Some(current) = stack.pop() {
+            let child_ids = self
+                .dependent_ids_in_tx(&mut *conn, workspace_id, &current)
+                .await?;
+            if child_ids.is_empty() {
+                continue;
+            }
+            let mut children = self
+                .tasks_by_ids_in_tx(&mut *conn, workspace_id, &child_ids)
+                .await?;
+            for child in child_ids {
+                let Some(t) = children.get_mut(&child) else {
+                    continue;
+                };
+                if t.status.is_terminal() || !visited.insert(child.clone()) {
+                    continue;
+                }
+                let previous = t.status;
+                t.status = cog_core::TaskStatus::Cancelled;
+                t.error = Some(message.to_string());
+                if clear_cause {
+                    t.error_cause = None;
+                }
+                t.updated_at = Utc::now();
+                if previous == cog_core::TaskStatus::Running {
+                    task_ledger::close_attempt(
+                        &mut *conn,
+                        &child,
+                        cog_core::TaskStatus::Cancelled,
+                        None,
+                        t.error.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await?;
+                }
+                task_ledger::append_transition(
+                    &mut *conn,
+                    &task_ledger::Transition {
+                        task_id: &child,
+                        from: Some(previous),
+                        to: cog_core::TaskStatus::Cancelled,
+                        actor: "executor",
+                        cause: "cascade_cancel",
+                        detail: t.error.as_deref(),
+                        not_before: None,
+                        failure_payer: t.failure_payer,
+                    },
+                )
+                .await?;
+                task_ledger::project_incremental(&mut *conn, &child).await?;
+                cancelled.push(child.clone());
+                stack.push(child);
+            }
+        }
+        Ok(cancelled)
     }
 
     /// The state every one of `ids` is in, read from the transition that put it
@@ -1729,26 +1834,13 @@ SELECT t.to_state, COUNT(*)::bigint
             .map_err(|e| SFError::Database(e.to_string()))?;
         task_ledger::lock_workspace(&mut tx, workspace_id).await?;
 
-        // Only the rows that can still move, which is what the projection is.
-        // Dependencies that already finished are not in it, so their states
-        // are read from the transition that finished them rather than assumed
-        // absent -- "not in the live set" is not "not completed".
-        let mut tasks = self.live_tasks(&mut tx, workspace_id).await?;
-        let states = self
-            .states_of(
-                &mut tx,
-                tasks
-                    .values()
-                    .flat_map(|t| t.blocked_by.iter().cloned())
-                    .collect::<Vec<_>>()
-                    .as_slice(),
-            )
-            .await?;
-
-        let task = tasks.get_mut(task_id).ok_or_else(|| SFError::TaskFailed {
-            task_id: task_id.into(),
-            reason: "Task not found".into(),
-        })?;
+        let mut task = self
+            .task_in_tx(&mut tx, workspace_id, task_id)
+            .await?
+            .ok_or_else(|| SFError::TaskFailed {
+                task_id: task_id.into(),
+                reason: "Task not found".into(),
+            })?;
         if task.status != cog_core::TaskStatus::Running {
             return Err(SFError::TaskFailed {
                 task_id: task_id.into(),
@@ -1764,17 +1856,24 @@ SELECT t.to_state, COUNT(*)::bigint
         task.result = Some(result);
         task.updated_at = Utc::now();
 
-        let dependent_ids: Vec<String> = tasks
+        // 只有等着这一行的下游需要重算就绪；读它们与它们的 blocker 状态，
+        // 而不是把整张图的两千多条 pending 搬进同一个持锁事务。
+        let dependent_ids = self
+            .dependent_ids_in_tx(&mut tx, workspace_id, task_id)
+            .await?;
+        let dependents = self
+            .tasks_by_ids_in_tx(&mut tx, workspace_id, &dependent_ids)
+            .await?;
+        let blocker_ids: Vec<String> = dependents
             .values()
-            .filter(|t| t.blocked_by.iter().any(|b| b == task_id))
-            .map(|t| t.id.clone())
+            .flat_map(|t| t.blocked_by.iter().cloned())
             .collect();
+        let states = self.states_of(&mut tx, &blocker_ids).await?;
 
-        let mut ready = Vec::new();
-        for dep_id in dependent_ids {
-            let all_ready = tasks
-                .get(&dep_id)
-                .map(|d| {
+        let ready: Vec<String> = dependent_ids
+            .into_iter()
+            .filter(|dep_id| {
+                dependents.get(dep_id).is_some_and(|d| {
                     d.status == cog_core::TaskStatus::Pending
                         && d.blocked_by.iter().all(|b| {
                             if b.as_str() == task_id {
@@ -1784,23 +1883,17 @@ SELECT t.to_state, COUNT(*)::bigint
                             }
                         })
                 })
-                .unwrap_or(false);
-            if all_ready {
-                // 只报告就绪，不翻转状态（Scheduled = 已发布到 ready 流，
-                // 由发布方 schedule_task 翻转），同事务串行保证判定一致
-                ready.push(dep_id);
-            }
-        }
+            })
+            .collect();
 
-        let t = tasks.remove(task_id).expect("just read");
         task_ledger::close_attempt(
             &mut tx,
             task_id,
             cog_core::TaskStatus::Completed,
             None,
             None,
-            t.result.as_ref(),
-            t.agent_id.as_deref(),
+            task.result.as_ref(),
+            task.agent_id.as_deref(),
         )
         .await?;
         task_ledger::append_transition(
@@ -1813,7 +1906,7 @@ SELECT t.to_state, COUNT(*)::bigint
                 cause: "complete",
                 detail: None,
                 not_before: None,
-                failure_payer: t.failure_payer,
+                failure_payer: task.failure_payer,
             },
         )
         .await?;
@@ -1859,11 +1952,13 @@ SELECT t.to_state, COUNT(*)::bigint
             }
         }
 
-        let mut tasks = self.live_tasks(&mut tx, workspace_id).await?;
-        let task = tasks.get_mut(task_id).ok_or_else(|| SFError::TaskFailed {
-            task_id: task_id.into(),
-            reason: "Task not found".into(),
-        })?;
+        let mut task = self
+            .task_in_tx(&mut tx, workspace_id, task_id)
+            .await?
+            .ok_or_else(|| SFError::TaskFailed {
+                task_id: task_id.into(),
+                reason: "Task not found".into(),
+            })?;
 
         // 已经被取消的一行不再判一次：取消是别人（部署器 / 上游级联）对这一行做出的
         // 决定，而这次失败只是那之后执行侧交回来的结局。
@@ -1941,66 +2036,15 @@ SELECT t.to_state, COUNT(*)::bigint
         .await?;
         task_ledger::project_incremental(&mut tx, task_id).await?;
 
-        let mut cancelled = Vec::new();
-        if !should_retry {
-            // 递归级联取消全部非终态下游
-            let mut stack = vec![task_id.to_string()];
-            let mut visited = std::collections::HashSet::new();
-            visited.insert(task_id.to_string());
-            while let Some(current) = stack.pop() {
-                let children: Vec<String> = tasks
-                    .values()
-                    .filter(|t| t.blocked_by.iter().any(|b| b == &current))
-                    .map(|t| t.id.clone())
-                    .collect();
-                for child in children {
-                    if !visited.insert(child.clone()) {
-                        continue;
-                    }
-                    if let Some(t) = tasks.get_mut(&child) {
-                        if !t.status.is_terminal() {
-                            let previous = t.status;
-                            t.status = cog_core::TaskStatus::Cancelled;
-                            t.error = Some(format!(
-                                "Cascade cancelled: upstream task '{}' permanently failed with error: {}",
-                                task_id, error
-                            ));
-                            t.error_cause = None;
-                            t.updated_at = Utc::now();
-                            if previous == cog_core::TaskStatus::Running {
-                                task_ledger::close_attempt(
-                                    &mut tx,
-                                    &child,
-                                    cog_core::TaskStatus::Cancelled,
-                                    None,
-                                    t.error.as_deref(),
-                                    None,
-                                    None,
-                                )
-                                .await?;
-                            }
-                            task_ledger::append_transition(
-                                &mut tx,
-                                &task_ledger::Transition {
-                                    task_id: &child,
-                                    from: Some(previous),
-                                    to: cog_core::TaskStatus::Cancelled,
-                                    actor: "executor",
-                                    cause: "cascade_cancel",
-                                    detail: t.error.as_deref(),
-                                    not_before: None,
-                                    failure_payer: t.failure_payer,
-                                },
-                            )
-                            .await?;
-                            task_ledger::project_incremental(&mut tx, &child).await?;
-                            cancelled.push(child.clone());
-                        }
-                    }
-                    stack.push(child);
-                }
-            }
-        }
+        let cancelled = if should_retry {
+            Vec::new()
+        } else {
+            let message = format!(
+                "Cascade cancelled: upstream task '{task_id}' permanently failed with error: {error}"
+            );
+            self.cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &message, true)
+                .await?
+        };
 
         tx.commit()
             .await
@@ -2021,11 +2065,13 @@ SELECT t.to_state, COUNT(*)::bigint
             .map_err(|e| SFError::Database(e.to_string()))?;
         task_ledger::lock_workspace(&mut tx, workspace_id).await?;
 
-        let mut tasks = self.live_tasks(&mut tx, workspace_id).await?;
-        let task = tasks.get_mut(task_id).ok_or_else(|| SFError::TaskFailed {
-            task_id: task_id.into(),
-            reason: "Task not found".into(),
-        })?;
+        let mut task = self
+            .task_in_tx(&mut tx, workspace_id, task_id)
+            .await?
+            .ok_or_else(|| SFError::TaskFailed {
+                task_id: task_id.into(),
+                reason: "Task not found".into(),
+            })?;
         if task.status.is_terminal() {
             return Err(SFError::TaskFailed {
                 task_id: task_id.into(),
@@ -2065,62 +2111,10 @@ SELECT t.to_state, COUNT(*)::bigint
         .await?;
         task_ledger::project_incremental(&mut tx, task_id).await?;
 
-        let mut cancelled = Vec::new();
-        let mut stack = vec![task_id.to_string()];
-        let mut visited = std::collections::HashSet::new();
-        visited.insert(task_id.to_string());
-        while let Some(current) = stack.pop() {
-            let children: Vec<String> = tasks
-                .values()
-                .filter(|t| t.blocked_by.iter().any(|b| b == &current))
-                .map(|t| t.id.clone())
-                .collect();
-            for child in children {
-                if !visited.insert(child.clone()) {
-                    continue;
-                }
-                if let Some(t) = tasks.get_mut(&child) {
-                    if !t.status.is_terminal() {
-                        let previous = t.status;
-                        t.status = cog_core::TaskStatus::Cancelled;
-                        t.error = Some(format!(
-                            "Cascade cancelled: upstream task '{}' was cancelled",
-                            task_id
-                        ));
-                        t.updated_at = Utc::now();
-                        if previous == cog_core::TaskStatus::Running {
-                            task_ledger::close_attempt(
-                                &mut tx,
-                                &child,
-                                cog_core::TaskStatus::Cancelled,
-                                None,
-                                t.error.as_deref(),
-                                None,
-                                None,
-                            )
-                            .await?;
-                        }
-                        task_ledger::append_transition(
-                            &mut tx,
-                            &task_ledger::Transition {
-                                task_id: &child,
-                                from: Some(previous),
-                                to: cog_core::TaskStatus::Cancelled,
-                                actor: "executor",
-                                cause: "cascade_cancel",
-                                detail: t.error.as_deref(),
-                                not_before: None,
-                                failure_payer: t.failure_payer,
-                            },
-                        )
-                        .await?;
-                        task_ledger::project_incremental(&mut tx, &child).await?;
-                        cancelled.push(child.clone());
-                    }
-                }
-                stack.push(child);
-            }
-        }
+        let message = format!("Cascade cancelled: upstream task '{task_id}' was cancelled");
+        let cancelled = self
+            .cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &message, false)
+            .await?;
 
         tx.commit()
             .await
