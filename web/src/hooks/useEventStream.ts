@@ -27,7 +27,6 @@ import { useFrameTickStore } from '@/store/frameTickStore';
 import { resourceKey } from '@/store/frameTick';
 import type { AgentEvent } from '@/types/events';
 import type { NotificationItem } from '@/api/client';
-import { usePermissionStore } from '@/store/permissionStore';
 import { useMemoryStore } from '@/store/memoryStore';
 
 /**
@@ -491,39 +490,6 @@ export function useEventStream(options: UseEventStreamOptions = {}): {
           onChatFrame: ingestChatFrame,
           onNotification: (notification) =>
             notificationHandler.current?.(notification),
-          // 问句直接进那一页的账：它不是一轮里的某一帧，而是一个正等在那里的
-          // 调用，丢进事件流只会被当成不认识的事件计数一次。
-          onPermissionRequest: (wire) => {
-            const id = wire.request_id;
-            if (!id) return;
-            usePermissionStore.getState().ask({
-              id,
-              sessionId: wire.session_id ?? 'default',
-              tool: wire.tool ?? '',
-              summary: wire.summary ?? '',
-              mode: wire.mode ?? 'default',
-              plan: wire.plan,
-              diff: wire.diff ?? null,
-            });
-          },
-          // 规则名单是设置，不进聊天流。少一格（没有号或没有工具名）的那一条不落：
-          // 没有号就撤不掉，画出来只是一个撤不掉的按钮。
-          onPermissionRules: (rules) => {
-            const known = rules.flatMap((rule) =>
-              rule.id && rule.tool
-                ? [
-                    {
-                      id: rule.id,
-                      tool: rule.tool,
-                      subject: rule.subject,
-                      allow: rule.allow === true,
-                      scope: rule.scope ?? 'session',
-                    },
-                  ]
-                : []
-            );
-            usePermissionStore.getState().setRules(known);
-          },
           // 约定名单同理：少一格（没有号或没有原文）的那一条不落——没有号就撤
           // 不掉，没有原文就画不出一句人写的话。
           onChatResume: (resume) => ingestChatResume(resume.session_id, resume.messages ?? []),
@@ -542,7 +508,6 @@ export function useEventStream(options: UseEventStreamOptions = {}): {
             // 断了就把名单清回「还没读到」：上一条连接读到的规则不该留在屏幕上
             // 冒充现状，而重连之后那一次请求会把真的名单拿回来。
             if (status !== 'open') {
-              usePermissionStore.getState().forgetRules();
               useMemoryStore.getState().clearEntries();
               // 检查点同理：上一条连接读到的那几份不该留在屏幕上冒充现状。
               useChatStore.getState().forgetCheckpoints();

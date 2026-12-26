@@ -292,8 +292,6 @@ async fn a_turn_ends_with_its_own_failure_while_the_opening_snapshot_never_lands
             platform: Some("web".into()),
             device_id: None,
             model: None,
-            permission_mode: "default".into(),
-            permissions: None,
         },
         events,
     );
@@ -455,9 +453,6 @@ async fn the_first_command_still_waits_for_the_opening_snapshot() {
             platform: Some("web".into()),
             device_id: None,
             model: None,
-            // 跑命令在默认模式下要问人；这条判的是次序，模式取不问人的那一档。
-            permission_mode: "bypass".into(),
-            permissions: None,
         },
         events,
     );

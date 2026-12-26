@@ -4,31 +4,10 @@ import {
   normalizeChatFrame,
   type AgentEvent,
   type ChatFrame,
-  type PermissionDiff,
 } from '@/types/events';
 import type { NotificationItem } from '@/api/client';
 
 export type ConnectionStatus = 'connecting' | 'open' | 'closed' | 'error';
-
-/**
- * 服务端那一帧「要不要动手」按线路上的样子。
- *
- * 只声明会读的那几格：服务端还带着 `mode`，这一页用它显示「这一问是在哪一格下
- * 发生的」；其余字段不声明，免得在这里长出一份与 Rust 侧悄悄分家的字段表。
- */
-/** 服务端递回来的一条规则，五格都照原样读，见 `permissionStore`。 */
-export interface PermissionRuleWire {
-  id?: string;
-  tool?: string;
-  subject?: string;
-  allow?: boolean;
-  scope?: string;
-}
-
-export interface PermissionRulesWire {
-  session_id?: string;
-  rules?: PermissionRuleWire[];
-}
 
 /** 服务端递回来的一句约定：号与原文，见 `memoryStore`。 */
 export interface OwnerMemoryEntryWire {
@@ -122,18 +101,6 @@ export interface SandboxBoundaryWire {
   lines?: { dimension?: string; state?: string; detail?: string }[];
 }
 
-export interface PermissionAskWire {
-  request_id?: string;
-  session_id?: string;
-  tool?: string;
-  summary?: string;
-  mode?: string;
-  /** 待批准的计划正文，只有 plan 模式那一问带它。 */
-  plan?: string;
-  /** 这一次要做的那个改动；改动类工具才带它（见 `PermissionDiff`）。 */
-  diff?: PermissionDiff | null;
-}
-
 /** 一页事实重放的回执：游标、流头顶与「还有没有更早的页要补」。 */
 export interface FactSubscribedInfo {
   cursor: string | null;
@@ -159,17 +126,6 @@ export interface WebSocketOptions {
    * 分派里只会被当成不认识的事件丢掉。
    */
   onChatFrame?: (frame: ChatFrame) => void;
-  /**
-   * 一次「要不要动手」的询问。它不经过 `onEvent`：这不是循环吐出来的事件，而是
-   * 一个正卡在那里等人回答的调用——丢进事件流里，屏幕上就只剩下一行日志，而
-   * 那一轮会一直等到连接断掉才被拒绝。
-   */
-  onPermissionRequest?: (ask: PermissionAskWire) => void;
-  /**
-   * 留下来的规则名单。它不走 `onChatFrame`：规则不是这一轮吐出来的东西，而是
-   * 一个人设过一次之后留在平台上的设置——混进聊天流会被当成一句助手说的话。
-   */
-  onPermissionRules?: (rules: PermissionRuleWire[]) => void;
   /**
    * 这个人写下的约定。与规则同一个理由：它是设置，不是这一轮的产出，混进聊天流
    * 会被当成一句助手说的话。
@@ -634,20 +590,6 @@ export class EventStreamClient {
         typeof wire.message === 'string' ? wire.message : '',
         typeof wire.projection === 'string' ? wire.projection : undefined
       );
-      return;
-    } else if (message.type === 'permission_request') {
-      // 认不出请求号的帧不能落地：答案是按它回去的，没有它就等于一条永远等在
-      // 那里的问题。
-      const wire = message as unknown as PermissionAskWire;
-      const requestId = wire.request_id;
-      if (!requestId) return;
-      this.options.onPermissionRequest?.(wire);
-      return;
-    } else if (message.type === 'permission_rules') {
-      // 名单为空是真的「一条也没有」：服务端只在读到的时候发这一帧，所以收到它
-      // 就等于读到了。认不出形状的那一份按空名单处理，不拿上次的名单冒充这次。
-      const wire = message as unknown as PermissionRulesWire;
-      this.options.onPermissionRules?.(Array.isArray(wire.rules) ? wire.rules : []);
       return;
     } else if (message.type === 'owner_memory') {
       // 名单为空是真的「一句也没写」：服务端只在读到的时候发这一帧。认不出形状

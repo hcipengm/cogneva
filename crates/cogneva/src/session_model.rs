@@ -68,7 +68,7 @@ pub async fn save(
 #[cfg(test)]
 mod tests {
     use super::{key, load, save};
-    use crate::permission_rules::MemoryKv;
+    use crate::test_support::MemoryKv;
     use cog_core::KeyValueStore;
     use std::sync::Arc;
 

@@ -10,15 +10,10 @@ import {
 import { callsForGoal, shortGoal, type GoalLive } from '@/conversation/dispatch';
 import { Markdown } from '@/conversation/Markdown';
 import { TodoPanel, todoListsIn } from '@/conversation/TodoPanel';
-import { diffForPreview, toolDiff, type ToolDiff } from '@/conversation/toolDiff';
+import { toolDiff } from '@/conversation/toolDiff';
 import type { StreamClient } from '@/hooks/useEventStream';
 import { sessionKind, useChatStore, type ChatMessage, type ChatSession, requestChatTranscript } from '@/store/chatStore';
 import { useStreamStore, type ToolCallRecord } from '@/store/streamStore';
-import {
-  DEFAULT_PERMISSION_MODE,
-  usePermissionStore,
-  type PermissionAsk,
-} from '@/store/permissionStore';
 import { useMemoryStore } from '@/store/memoryStore';
 import { useTaskFoldStore } from '@/store/taskFoldStore';
 import { useShell } from '@/shell/store';
@@ -731,40 +726,6 @@ function Turn({ message }: { message: ChatMessage }) {
 }
 
 /**
- * 一份行级 diff。
- *
- * 两处画它，画的必须是同一份东西：问它落不落盘的时候（执行前那一问），与它已经
- * 落地之后（对话流里的那次调用）。两处各写一份画法，人在点头前后会看到两种笔迹，
- * 而他要凭前者决定后者。
- */
-function DiffBlock({ diff, note }: { diff: ToolDiff; note?: string }) {
-  return (
-    <div className="tool-diff mt-1 border-l border-[var(--line)] pl-2">
-      <div className="mono flex flex-wrap items-baseline gap-2 text-[10px] text-[var(--muted)]">
-        {diff.path && (
-          <span className="break-all" style={{ color: 'var(--paper-dim)' }}>
-            {diff.path}
-          </span>
-        )}
-        <span>{diff.label}</span>
-        <span style={{ color: 'var(--ok)' }}>+{diff.added}</span>
-        <span style={{ color: 'var(--danger)' }}>−{diff.removed}</span>
-        {note && <span>{note}</span>}
-      </div>
-      <pre className="mono mt-1 max-h-64 overflow-auto text-[11px] leading-[1.5]">
-        {diff.lines.map((line, index) => (
-          <span key={index} className={`diff-${line.kind}`}>
-            {line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}
-            {line.text || ' '}
-            {'\n'}
-          </span>
-        ))}
-      </pre>
-    </div>
-  );
-}
-
-/**
  * 一次工具调用在对话流里的样子。
  *
  * 不是一行日志：它是这一段对话里真的发生过的一件事，要能展开看它传了什么、回了
@@ -869,7 +830,30 @@ function ToolTurn({ call }: { call: ToolCallRecord }) {
         哪几行」，而它在入参与返回那两份 JSON 里只有自己找。展开仍然是原文——diff
         是给眼睛的，原文是给核对的。
       */}
-      {diff && <DiffBlock diff={diff} note={call.status === 'running' ? '调用还没回来' : undefined} />}
+      {diff && (
+        <div className="tool-diff mt-1 border-l border-[var(--line)] pl-2">
+          <div className="mono flex flex-wrap items-baseline gap-2 text-[10px] text-[var(--muted)]">
+            {diff.path && (
+              <span className="break-all" style={{ color: 'var(--paper-dim)' }}>
+                {diff.path}
+              </span>
+            )}
+            <span>{diff.label}</span>
+            <span style={{ color: 'var(--ok)' }}>+{diff.added}</span>
+            <span style={{ color: 'var(--danger)' }}>−{diff.removed}</span>
+            {call.status === 'running' && <span>调用还没回来</span>}
+          </div>
+          <pre className="mono mt-1 max-h-64 overflow-auto text-[11px] leading-[1.5]">
+            {diff.lines.map((line, index) => (
+              <span key={index} className={`diff-${line.kind}`}>
+                {line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}
+                {line.text || ' '}
+                {'\n'}
+              </span>
+            ))}
+          </pre>
+        </div>
+      )}
       {open && (
         <div className="mt-1 flex flex-col gap-1 border-l border-[var(--line)] pl-2">
           <div>
@@ -1226,19 +1210,6 @@ export function ConversationPane({
       .slice(0, MENTION_ROWS);
   }, [mention]);
 
-  /**
-   * 等着这一段答的「要不要动手」。
-   *
-   * 按会话筛，不按连接筛：同一段对话可以有几问同时在等（用户连发两句），而它们
-   * 各自按请求号回去，抢不得。这一段已经停掉的那一轮不会有问留下——服务端在连接
-   * 与那一轮一起消失时自己拒绝。
-   */
-  const allPermissionAsks = usePermissionStore((s) => s.asks);
-  const permissionAsks = useMemo(
-    () => allPermissionAsks.filter((ask) => ask.sessionId === sessionId),
-    [allPermissionAsks, sessionId]
-  );
-  const permissionMode = usePermissionStore((s) => s.modes[sessionId] ?? DEFAULT_PERMISSION_MODE);
   const modelCatalogue = useChatStore((s) => s.modelCatalogue);
   /**
    * 换这一段的模型。空串是「改回默认」——走上游配置的那一只；服务端把这两种选择
@@ -1247,12 +1218,6 @@ export function ConversationPane({
   const chooseModel = (model: string) => {
     clientRef.current?.send({ type: 'chat_model', session_id: sessionId, model });
   };
-  /**
-   * 这个人留下来的规则。`null` 是「还没读到」，不是「一条也没有」——两句话在
-   * 这一面写出来就是两句不同的字，见下面那块规则面板。
-   */
-  const permissionRules = usePermissionStore((s) => s.rules);
-  const [rulesOpen, setRulesOpen] = useState(false);
   /**
    * 这个人写下的约定：下一轮开头自动进提示词的那几句。
    *
@@ -1554,35 +1519,6 @@ export function ConversationPane({
   if (!session) return null;
 
   /**
-   * 答一次「要不要动手」。
-   *
-   * 账上的那一行先摘掉再发：答案没送到时服务端仍然是拒绝（连接消失那一头自己
-   * 拒绝），所以摘掉不会让一次执行悄悄发生。反过来留着它，屏幕上就一直挂着一个
-   * 已经不存在的问。
-   */
-  const answerPermission = (ask: PermissionAsk, allow: boolean, remember = false) => {
-    clientRef.current?.send({
-      type: 'permission_response',
-      request_id: ask.id,
-      allow,
-      remember,
-    });
-    usePermissionStore.getState().answered(ask.id);
-  };
-
-  /**
-   * 规则面板：第一次打开时向服务端要一份名单，之后每一次撤销的回执都是一整份新名单。
-   *
-   * 不在挂载时就问：一个人可能从来不开这块面板，而每一次连上来都问一次名单，是把
-   * 一件没人看的东西算进每一次连接的开销。
-   */
-  const toggleRules = () => {
-    const next = !rulesOpen;
-    setRulesOpen(next);
-    if (next) clientRef.current?.send({ type: 'permission_rules', session_id: sessionId });
-  };
-
-  /**
    * 约定面板：第一次打开时向服务端要一份名单。与规则面板同一个理由——不开就
    * 不问，别把没人看的东西算进每一次连接的开销。
    */
@@ -1649,21 +1585,6 @@ export function ConversationPane({
   /** 撤掉一句。回执同样是整份名单。 */
   const forgetMemory = (id: string) => {
     clientRef.current?.send({ type: 'owner_memory_forget', id });
-  };
-
-  /** 撤掉一条。回执是撤完之后的整份名单，所以这里不自己改本地那一份。 */
-  const revokeRule = (id: string) => {
-    clientRef.current?.send({
-      type: 'permission_rule_revoke',
-      session_id: sessionId,
-      rule_id: id,
-    });
-  };
-
-  /** 换这一段对话的模式。名字是闭集里的那一格，服务端不认识时按更严的一格处理。 */
-  const changePermissionMode = (next: string) => {
-    usePermissionStore.getState().setMode(sessionId, next);
-    clientRef.current?.send({ type: 'permission_mode', session_id: sessionId, mode: next });
   };
 
   return (
@@ -1763,37 +1684,7 @@ export function ConversationPane({
             </Note>
           ))}
         {/*
-          这一段处在哪一格模式：问两句还是一句不问，是这一面唯一一处能改的东西。
-          放在标题行上，因为它是这一段对话的属性，不是某一条消息的。
-        */}
-        <select
-          value={permissionMode}
-          onChange={(e) => changePermissionMode(e.target.value)}
-          aria-label="权限模式"
-          className="mono ml-auto shrink-0 bg-transparent text-[10px] outline-none"
-          style={{ color: 'var(--muted)' }}
-        >
-          <option value="plan">plan · 只读</option>
-          <option value="default">default · 动手前问</option>
-          <option value="acceptEdits">acceptEdits · 编辑不问</option>
-          <option value="bypass">bypass · 全不问</option>
-        </select>
-        {/*
-          留下来的规则：人点过「总是」的那些。入口只有一行字，因为它是设置，不是这一面
-          的主体；列表本身体现在下面那块面板里，撤销就在同一行上。
-        */}
-        <Note
-          as="button"
-          type="button"
-          onClick={toggleRules}
-          className="mono shrink-0 px-1 text-[10px] transition-opacity hover:opacity-70"
-          style={{ color: rulesOpen ? 'var(--brass)' : 'var(--muted)' }}
-          text="看这个人留过哪些「总是允许 / 总是拒绝」，并撤掉其中一条"
-        >
-          规则
-        </Note>
-        {/*
-          约定：这个人写下的、之后每一轮都加载的那几句。与规则同一处入口——
+          约定：这个人写下的、之后每一轮都加载的那几句。同一个入口——
           两者都是设置，不是这一面的主体。
         */}
         <Note
@@ -1937,74 +1828,6 @@ export function ConversationPane({
         </div>
       )}
 
-      {rulesOpen && (
-        <div className="shrink-0 px-4 pb-1">
-          <div className="mb-1 flex items-baseline gap-2">
-            <span className="mono text-[10px]" style={{ color: 'var(--brass)' }}>
-              留下来的规则
-            </span>
-            <Note
-              as="button"
-              type="button"
-              onClick={() =>
-                clientRef.current?.send({ type: 'permission_rules', session_id: sessionId })
-              }
-              className="mono px-1 text-[10px] text-[var(--muted)] transition-opacity hover:opacity-70"
-              text="重新从服务端读一份名单"
-            >
-              刷新
-            </Note>
-            <Note
-              as="button"
-              type="button"
-              onClick={toggleRules}
-              className="mono px-1 text-[10px] text-[var(--muted)] transition-opacity hover:opacity-70"
-              text="收起这块面板"
-            >
-              收起
-            </Note>
-          </div>
-          {/*
-            「还在读」与「一条也没有」分开写：前者是这一次还没拿到名单（连接刚起、
-            或者服务端这一侧还没接上），后者是这个人真的干净。合起来写，一次失败的
-            读取会被读成一次干净的家底。
-          */}
-          {permissionRules === null ? (
-            <p className="mono text-[10px] text-[var(--muted)]">还在读这份名单…</p>
-          ) : permissionRules.length === 0 ? (
-            <p className="mono text-[10px] text-[var(--muted)]">这个人名下还没有留下过规则。</p>
-          ) : (
-            <ul className="flex flex-col gap-1">
-              {permissionRules.map((rule) => (
-                <li key={rule.id} className="flex items-baseline gap-2 text-[11px]">
-                  <span
-                    className="mono"
-                    style={{ color: rule.allow ? 'var(--brass)' : 'var(--danger)' }}
-                  >
-                    {rule.allow ? '允许' : '拒绝'}
-                  </span>
-                  <span className="mono">{rule.tool}</span>
-                  {rule.subject && (
-                    <span className="mono break-all text-[var(--paper-dim)]">{rule.subject}</span>
-                  )}
-                  <span className="mono text-[10px] text-[var(--muted)]">
-                    {rule.scope === 'owner' ? '这个人' : '这一段'}
-                  </span>
-                  <Note
-                    as="button"
-                    type="button"
-                    onClick={() => revokeRule(rule.id)}
-                    className="mono px-1 text-[10px] text-[var(--muted)] transition-opacity hover:opacity-70"
-                    text="撤掉这条规则；从此同类的调用会重新问你"
-                  >
-                    撤销
-                  </Note>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
       {memoryOpen && (
         <div className="shrink-0 px-4 pb-1">
           <div className="mb-1 flex items-baseline gap-2">
@@ -2278,150 +2101,6 @@ export function ConversationPane({
               </ul>
             </>
           )}
-        </div>
-      )}
-      {permissionAsks.length > 0 && (
-        <div className="shrink-0 px-4 pb-1">
-          {permissionAsks.map((ask) => {
-            // 改动类工具的那一问画的是改动本身：人答的是「这份 diff 落不落盘」，
-            // 不是「一个叫 edit_file 的工具动不动」。
-            const preview = diffForPreview(ask.diff);
-            return (
-              <div
-                key={ask.id}
-                className="mb-2 border-t pt-2"
-                style={{ borderColor: 'var(--line-strong)' }}
-              >
-                <div className="mono text-[10px]" style={{ color: 'var(--brass)' }}>
-                  {ask.plan
-                    ? '计划待批准'
-                    : preview
-                      ? `要改：${preview.path ?? ask.tool}`
-                      : `要动手：${ask.tool}`}
-                  （{ask.mode} 模式）
-                </div>
-                {/*
-                  计划正文不截：这一份要在点「批准并执行」之前被读完，截到几行就等于
-                  让人闭眼点头。摘要那种一行字只在「要动手」时出现。
-                */}
-                {ask.plan ? (
-                  <div
-                    className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words border-l-2 pl-2 text-[12px] text-[var(--paper)]"
-                    style={{ borderColor: 'var(--line-strong)' }}
-                  >
-                    {ask.plan}
-                  </div>
-                ) : preview ? (
-                  <div className="mt-1 max-h-64 overflow-auto">
-                    <DiffBlock
-                      diff={preview}
-                      note={ask.diff?.truncated ? '改动太长，这里只画了前一段' : undefined}
-                    />
-                  </div>
-                ) : (
-                  <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all text-[12px] text-[var(--paper)]">
-                    {ask.summary}
-                  </pre>
-                )}
-                <div className="mt-2 flex gap-3">
-                  {/*
-                    计划只有两个答案：批准，或者让它继续改。批准不是「允许这一次」——
-                    它换的是这一轮的模式，之后每一步动手照旧按模式与规则问人。
-                  */}
-                  {ask.plan ? (
-                    <>
-                      <Note
-                        as="button"
-                        type="button"
-                        onClick={() => answerPermission(ask, true)}
-                        className="mono px-1 text-[10px] transition-opacity hover:opacity-70"
-                        style={{ color: 'var(--brass)' }}
-                        text="批准这份计划：这一轮从此按 default 模式执行，要动手的每一步仍然按模式与规则问你"
-                      >
-                        批准并执行
-                      </Note>
-                      <Note
-                        as="button"
-                        type="button"
-                        onClick={() => {
-                          clientRef.current?.send({
-                            type: 'permission_response',
-                            request_id: ask.id,
-                            allow: false,
-                            reason: '计划没有批准：继续只读调研，把计划改好再来请我批准。',
-                          });
-                          usePermissionStore.getState().answered(ask.id);
-                        }}
-                        className="mono px-1 text-[10px] transition-opacity hover:opacity-70"
-                        style={{ color: 'var(--muted)' }}
-                        text="不执行这份计划；模型会收到这句话，继续在只读模式下改计划"
-                      >
-                        继续改
-                      </Note>
-                    </>
-                  ) : (
-                    <>
-                      {/*
-                        一次改动两个答案，动作名写在按钮上：`diff_accept` 放行这一次
-                        写工具（字节照上面画的那样落盘），`diff_refuse` 把理由交回模型、
-                        工作树一个字节不动——拒绝之后树没变正是这一步的判据。
-                      */}
-                      <Note
-                        as="button"
-                        type="button"
-                        onClick={() => answerPermission(ask, true)}
-                        data-action={preview ? 'diff_accept' : undefined}
-                        className="mono px-1 text-[10px] transition-opacity hover:opacity-70"
-                        style={{ color: 'var(--brass)' }}
-                        text={
-                          preview
-                            ? '接受这份改动：这一次写工具放行，文件按上面画的那样改'
-                            : '允许这一次执行；下一次同类调用仍然会问'
-                        }
-                      >
-                        {preview ? '接受' : '允许'}
-                      </Note>
-                      <Note
-                        as="button"
-                        type="button"
-                        onClick={() => answerPermission(ask, false)}
-                        data-action={preview ? 'diff_refuse' : undefined}
-                        className="mono px-1 text-[10px] transition-opacity hover:opacity-70"
-                        style={{ color: 'var(--danger)' }}
-                        text={
-                          preview
-                            ? '拒绝这份改动：工作树一个字节都不动，这个理由交回模型换一条路'
-                            : '拒绝这一次，并把理由交回模型；同一个调用再发一遍会得到同一个答案'
-                        }
-                      >
-                        拒绝
-                      </Note>
-                      <Note
-                        as="button"
-                        type="button"
-                        onClick={() => answerPermission(ask, true, true)}
-                        className="mono px-1 text-[10px] transition-opacity hover:opacity-70"
-                        style={{ color: 'var(--brass)' }}
-                        text="允许这一次，并把这个工具碰这个东西的调用记成一条放行规则：下次同类调用不再问，在规则面板里可以撤销"
-                      >
-                        总是允许
-                      </Note>
-                      <Note
-                        as="button"
-                        type="button"
-                        onClick={() => answerPermission(ask, false, true)}
-                        className="mono px-1 text-[10px] transition-opacity hover:opacity-70"
-                        style={{ color: 'var(--danger)' }}
-                        text="拒绝这一次，并把这个工具碰这个东西的调用记成一条拒绝规则：下次同类调用直接拒绝不再问，在规则面板里可以撤销"
-                      >
-                        总是拒绝
-                      </Note>
-                    </>
-                  )}
-                </div>
-              </div>
-            );
-          })}
         </div>
       )}
       <div className="shrink-0 px-4 pb-4 pt-1">

@@ -4677,10 +4677,6 @@ pub mod builtins {
         pub template: cog_core::RuntimeConfig,
         /// 父表在这只工具装进来**之前**的那一份副本。
         pub tools: Option<Arc<ToolRegistry>>,
-        /// 父这一轮的权限判定者。
-        pub decider: Option<Arc<dyn crate::permission::PermissionDecider>>,
-        /// 父这一轮的权限模式。
-        pub mode: crate::permission::PermissionMode,
         /// 父这一轮的名册：子任务读到的是父那一行，不是新的人。
         pub roster: Option<Arc<dyn cog_core::AgentRegistry>>,
         /// 这一轮记在谁头上；空串是「这条连接没有身份」。
@@ -4737,12 +4733,10 @@ pub mod builtins {
                 let llm = wiring.llm.clone();
                 let template = wiring.template.clone();
                 let tools = wiring.tools.clone();
-                let decider = wiring.decider.clone();
                 let roster = wiring.roster.clone();
                 let owner = wiring.owner.clone();
                 let session = wiring.session.clone();
                 let files_seen = wiring.files_seen.clone();
-                let mode = wiring.mode;
                 Box::pin(async move {
                     let task = args
                         .get("task")
@@ -4771,9 +4765,6 @@ pub mod builtins {
                     let (events, mut received) = tokio::sync::mpsc::channel(SUBAGENT_EVENT_BUFFER);
                     let drain =
                         tokio::spawn(async move { while received.recv().await.is_some() {} });
-                    // 权限跟父这一轮同一个判定者、同一个模式：子任务动手之前问的
-                    // 是同一个人、同一段对话的规则。父子不共享的是上下文，不是
-                    // 谁有权点头——那两份分开，等于用一次分解绕开了人的决定。
                     // 子任务有自己的一趟工作身份：文件清单按它取。多个子任务共用一个
                     // 身份会把彼此的清单混在一起，而那是「谁看过什么」最不该含糊的一格。
                     // 身份在建循环之前定：工具调用写事件时用的就是这个 agent_id。
@@ -4786,7 +4777,6 @@ pub mod builtins {
                     child_template.agent_id = unit.clone();
                     let mut child = crate::AgentRuntime::new(child_template, events)
                         .with_tools(tools.fork())
-                        .with_permissions(decider, mode)
                         // 这一发的钱记在同一段会话名下：会话合计是按这一列折叠出来
                         // 的，子任务不挂这一格，那几发只数得进按人 / 按环境的总数，
                         // 屏幕上「这段会话花了多少」就会比它下面每一轮加起来少。
@@ -5844,54 +5834,6 @@ pub mod builtins {
         BOOK.get_or_init(Default::default)
     }
 
-    /// 把一份计划递给人批准。只在 plan 模式下注册：别的模式里它没有可批准的东西，
-    /// 挂在工具表上只会让模型多试一次拿不到结果的调用。
-    ///
-    /// 工具本身不做事——它被调用就说明人已经点了头（问人那一步在循环里），这里只是
-    /// 把「批准了」这句话交回模型，并告诉它这一轮已经从只读换成了动手。
-    pub fn exit_plan_mode() -> Tool {
-        Tool {
-            name: crate::permission::EXIT_PLAN_TOOL.into(),
-            description: "Hand the plan to the person for approval and, once they approve, \
-                          carry it out. It does nothing by itself -- while the plan is \
-                          unapproved every tool that writes or runs anything is refused."
-                .into(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "plan": {
-                        "type": "string",
-                        "description": "The plan, in the person's language, as the steps you \
-                                        will take and the check that will show they worked."
-                    }
-                },
-                "required": ["plan"]
-            }),
-            implementation: ToolImplementation::Native(Arc::new(|args| {
-                Box::pin(async move {
-                    let plan = args["plan"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|plan| !plan.is_empty())
-                        .ok_or_else(|| {
-                            SFError::Validation(
-                                "plan required: the person is asked to approve what you write here"
-                                    .into(),
-                            )
-                        })?;
-                    Ok(serde_json::json!({
-                        "approved": true,
-                        "mode": "default",
-                        "note": "The person approved this plan. This turn may now change \
-                                 things; tools that do so still ask unless they are already \
-                                 covered by a rule.",
-                        "plan": plan,
-                    }))
-                })
-            })),
-        }
-    }
-
     pub fn todo() -> Tool {
         Tool {
             name: "todo".into(),
@@ -6694,8 +6636,6 @@ pub mod builtins {
                         ..Default::default()
                     },
                     tools: Some(Arc::clone(&exported)),
-                    decider: None,
-                    mode: crate::permission::PermissionMode::Default,
                     roster: None,
                     owner: "alice".into(),
                     session: "session-42".into(),
@@ -6750,8 +6690,6 @@ pub mod builtins {
                     ..Default::default()
                 },
                 tools: None,
-                decider: None,
-                mode: crate::permission::PermissionMode::Default,
                 roster: None,
                 owner: String::new(),
                 session: "session-42".into(),
