@@ -650,20 +650,6 @@ impl Observable for ClaimSlotsObservable {
     async fn collect_metrics(&self, _dimension: &str) -> SFResult<Vec<RawMetric>> {
         let streams = self.streams();
         let mut out = Vec::new();
-        // 停摆判据的两条证据先发，且**不发在流下面**：窗口与样本数都是这个进程
-        // 的量（`cog_core::progress` 一份环形缓冲），挂在每条流下面时同一份读数
-        // 会被数成几份判据——一个读 `count by (stream)` 的人会以为有三条判据在
-        // 跑。挂在循环里只是当时顺手，标签轴是假的。
-        out.push(RawMetric::new(
-            STALL_GAP_SAMPLES_METRIC,
-            cog_core::progress::gap_sample_count() as f64,
-        ));
-        if let Some(window) = cog_core::progress::silence_window() {
-            out.push(RawMetric::new(
-                STALL_WINDOW_SECONDS_METRIC,
-                window.as_secs_f64(),
-            ));
-        }
         // 求值计数是进程级的一条：上限是同一个回路算出来的，写回共用它的每条流
         // 的是同一个数；挂在每条流下面会把它数成几份。
         out.push(RawMetric::new(
