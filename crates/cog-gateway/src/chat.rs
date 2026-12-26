@@ -504,34 +504,6 @@ pub trait ConversationTurn: Send + Sync {
         })
     }
 
-    /// 这个人手上还有哪些「总是允许 / 总是拒绝」的规则。
-    ///
-    /// 默认是一张空名单：装配层没装规则存储时，界面上就该什么都列不出来，而不是
-    /// 列一份猜的。列出来的是这个人自己的规则加上这一段对话的规则——他能在哪一段
-    /// 对话里被这条规则管住，就该在哪儿看得见它。
-    fn permission_rules<'a>(
-        &'a self,
-        _owner: &'a str,
-        _session_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PermissionRuleView>> + Send + 'a>>
-    {
-        Box::pin(async { Vec::new() })
-    }
-
-    /// 撤掉一条规则，返回撤完之后的名单。
-    ///
-    /// 返回整份名单而不是一个布尔，是因为界面上唯一要画的就是这份名单：撤掉了哪一条
-    /// 由「新的名单里没有它」表达，多一个回执只是在描述一件已经看得见的事。
-    fn revoke_permission_rule<'a>(
-        &'a self,
-        _owner: &'a str,
-        _session_id: &'a str,
-        _rule_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PermissionRuleView>> + Send + 'a>>
-    {
-        Box::pin(async { Vec::new() })
-    }
-
     /// 这个人在过去的对话里写下的约定：下一轮开头自动进提示词的那几句。
     ///
     /// 名单属于人，不属于某一段对话：同一个人换一段对话读到的还是这几句。
@@ -576,21 +548,6 @@ pub trait ConversationTurn: Send + Sync {
 pub struct MemoryEntryView {
     pub id: String,
     pub text: String,
-}
-
-/// 一条留下来的规则在界面上长什么样。
-///
-/// 五格都给人看：哪个工具、碰什么、放还是拦、管这一段还是管这个人、撤的时候按哪个号。
-/// 不把规则本身（内核的类型）递出来——网关与界面都没有理由认识内核的枚举。
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PermissionRuleView {
-    pub id: String,
-    pub tool: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    pub allow: bool,
-    /// `session` 或 `owner`。
-    pub scope: String,
 }
 
 /// 一个检查点在界面上长什么样。
@@ -640,218 +597,6 @@ pub struct RewindReport {
     pub truncated: bool,
 }
 
-/// 一次执行前的询问，从装配层递到界面上。
-///
-/// 网关不认识「权限模式」这个类型，只认识它的名字：模式是内核的闭集，网关只负责
-/// 让这个名字原样出现在问句里，并在答案回来时原样送回。名字不认识的由装配层拒绝，
-/// 网关不猜一个默认值。
-#[derive(Debug, Clone)]
-pub struct PermissionAskView {
-    pub request_id: String,
-    pub session_id: String,
-    pub tool: String,
-    /// 人要看的那一行：这个工具要拿什么参数。只报工具名的话，屏幕上会出现一百次
-    /// 一模一样的「write_file」。
-    pub summary: String,
-    pub mode: String,
-    /// 待批准的计划正文。只有「把计划递出去」那一问带它，别的询问是 `None`。
-    ///
-    /// 不并进 `summary`：摘要有自己的界（一行字、读一眼就够），而计划是要人读完
-    /// 再点头的东西——截到一百来个字符，批准就变成了闭眼点。
-    pub plan: Option<String>,
-    /// 这一次要做的那个改动，折成能画给人看的一份东西。
-    ///
-    /// 改动类工具在问句里带它：人要答的是「这份 diff 落不落盘」，不是「一个叫
-    /// edit_file 的工具动不动」。网关不解释它的形状——形状由产出它的那一层
-    /// 定义（[`cog_core::contract::permission::PermissionDiff`]），这里只原样搬。
-    pub diff: Option<cog_core::contract::permission::PermissionDiff>,
-}
-
-/// 人给回来的答案。拒绝要带理由，理由要交回模型。
-///
-/// `always` 是另一半答案：人除了回答这一次，还可以要求「这个工具碰这种东西就别再问了」。
-/// 两个字段上的 `always` 是同一件事的两面——记住的是结论（放行或拒绝），规则由装配层
-/// 写进它那一侧的存储；网关只把人的原话搬过去，不解释「同类」是什么意思。
-#[derive(Debug, Clone)]
-pub enum PermissionAnswer {
-    Allow { always: bool },
-    Deny { reason: String, always: bool },
-}
-
-impl PermissionAnswer {
-    /// 只放行这一次。
-    pub fn allow() -> Self {
-        Self::Allow { always: false }
-    }
-
-    /// 只拒绝这一次。
-    pub fn deny(reason: impl Into<String>) -> Self {
-        Self::Deny {
-            reason: reason.into(),
-            always: false,
-        }
-    }
-
-    /// 人是否要求把这一次的结论记成一条规则。
-    pub fn remembered(&self) -> bool {
-        match self {
-            Self::Allow { always } | Self::Deny { always, .. } => *always,
-        }
-    }
-}
-
-/// 谁把那一问送到人面前。
-///
-/// 实现在连接那一侧：它知道这条 socket 在哪里，也知道答案从哪一条上行消息回来。
-/// 网关的聊天函数只拿着这个 trait——它不执行工具，也就不该知道工具长什么样。
-#[async_trait::async_trait]
-pub trait PermissionBridge: Send + Sync {
-    async fn ask(&self, view: PermissionAskView) -> PermissionAnswer;
-}
-
-/// 一条连接上的权限通道：等着人答的问题，和每一段对话用的模式。
-///
-/// 两样放在一起，是因为它们都只活在这一条连接上：问题按请求号索引（同一段对话里
-/// 可以有两问同时在等），模式按会话号索引（同一段对话跨轮次保持同一格）。
-pub struct PermissionChannel {
-    pending: Mutex<HashMap<String, tokio::sync::oneshot::Sender<PermissionAnswer>>>,
-    modes: Mutex<HashMap<String, String>>,
-}
-
-impl Default for PermissionChannel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PermissionChannel {
-    pub fn new() -> Self {
-        Self {
-            pending: Mutex::new(HashMap::new()),
-            modes: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// 这一段对话现在用哪一格模式。没声明过就是 `default`——比「不问」严，
-    /// 比「只读」松，是人在场时的常态。
-    pub fn mode(&self, session_id: &str) -> String {
-        self.modes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .cloned()
-            .unwrap_or_else(|| "default".to_string())
-    }
-
-    /// 换这一段对话的模式。名字原样存下，不认识的名字由装配层在用到时拒绝——
-    /// 网关不认识闭集，也就不该在这里替它猜一格。
-    pub fn set_mode(&self, session_id: &str, mode: &str) {
-        self.modes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_string(), mode.to_string());
-    }
-
-    /// 把一条上行答案交给等着的那一问。没人等（重复的答案、已经断开的问）就是
-    /// 什么都没有发生——不是错误，也不该造一条回执。
-    pub fn answer(&self, request_id: &str, answer: PermissionAnswer) -> bool {
-        let sender = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(request_id);
-        match sender {
-            Some(tx) => tx.send(answer).is_ok(),
-            None => false,
-        }
-    }
-
-    /// 这一问的那一头没了：从表上摘掉，不再等答案。
-    ///
-    /// 不摘的话这张表跟着「连上来又断掉、每次都问过一句」的连接数长，而每一行都是一个
-    /// 等不到答案的发送端——它自己不会消失。
-    fn forget(&self, request_id: &str) {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(request_id);
-    }
-
-    fn register(&self, request_id: &str) -> tokio::sync::oneshot::Receiver<PermissionAnswer> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(request_id.to_string(), tx);
-        rx
-    }
-}
-
-/// 走这条 socket 的问人通道。
-///
-/// 问句从这条连接自己的出站管道发出去，与聊天帧走同一条路；答案从另一条上行消息
-/// 回来。上行消息在套接字循环里处理，这一问在聊天任务里等——两件事不在同一个任务
-/// 上，所以答案表是共享的，按请求号找。
-pub struct SocketPermissionBridge {
-    session_id: String,
-    out: mpsc::Sender<String>,
-    channel: Arc<PermissionChannel>,
-}
-
-impl SocketPermissionBridge {
-    pub fn new(
-        session_id: String,
-        out: mpsc::Sender<String>,
-        channel: Arc<PermissionChannel>,
-    ) -> Self {
-        Self {
-            session_id,
-            out,
-            channel,
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl PermissionBridge for SocketPermissionBridge {
-    async fn ask(&self, view: PermissionAskView) -> PermissionAnswer {
-        let rx = self.channel.register(&view.request_id);
-        let Ok(frame) = serde_json::to_string(
-            &crate::websocket_protocol::ServerMessage::PermissionRequest {
-                request_id: view.request_id.clone(),
-                session_id: self.session_id.clone(),
-                tool: view.tool.clone(),
-                summary: view.summary.clone(),
-                mode: view.mode.clone(),
-                plan: view.plan.clone(),
-                diff: view.diff.clone(),
-            },
-        ) else {
-            self.channel.forget(&view.request_id);
-            return PermissionAnswer::deny("这一问没能发出去，所以没有执行。");
-        };
-        if self.out.send(frame).await.is_err() {
-            self.channel.forget(&view.request_id);
-            return PermissionAnswer::deny("这条连接已经关闭，没有人回答，所以没有执行。");
-        }
-        // 没有人给这一问上时限：人在读它。但「没人会再读到它」必须立刻结束，否则这一轮
-        // 会一直挂在「等我点头」上，而读它的那个人已经不在了——答案永远不会回来，`rx`
-        // 也就永远不报错（发答案的那一头还活在这条通道的表里）。出站管道那一头没了就是
-        // 连接断了，按拒绝收场，一个悬着的问不会变成一次默认放行，也不会变成一次泄漏。
-        let answer = tokio::select! {
-            got = rx => got.ok(),
-            _ = self.out.closed() => None,
-        };
-        match answer {
-            Some(answer) => answer,
-            None => {
-                self.channel.forget(&view.request_id);
-                PermissionAnswer::deny("这条连接在回答之前关闭了，所以没有执行。")
-            }
-        }
-    }
-}
-
 /// 交给那一轮的全部输入。历史由网关装配——它读的是这段对话在库里的记录。
 pub struct ConversationRequest {
     pub session_id: String,
@@ -877,12 +622,6 @@ pub struct ConversationRequest {
     /// 这一轮的到达 id：意图的身份由「会话＋到达 id」算出，轮内其余事实用这条
     /// 意图事件的 id 做因果。`None` 是旧调用方没有这一格（那时按原文算身份）。
     pub arrival_id: Option<String>,
-    /// 这一轮处在哪种权限模式下，取的是闭集里的名字。不认识的由装配层按更严的
-    /// 那一格处理——一次拼错的模式名不该让这一轮问得更少。
-    pub permission_mode: String,
-    /// 这条连接上「问人」的那条路。没有它时，需要确认的那一步拒绝执行并说明
-    /// 为什么——不是一个没人做过的决定被记成做过的。
-    pub permissions: Option<Arc<dyn PermissionBridge>>,
 }
 
 /// 握手时客户端自报的「我在哪儿」，借用版。
@@ -2146,7 +1885,7 @@ async fn record_failed_turn(
 /// 这一屏不执行任何工作。它能不能读台账、能不能派活，取决于装配层给那条循环装了
 /// 哪些工具；它自己只有一条把历史交出去、把事件读回来的路。
 ///
-/// 参数多是这一屏本来的形状：一轮对话的六样输入，加上问不问人的两样配置。打包成
+/// 参数多是这一屏本来的形状：一轮对话的六样输入。打包成
 /// 结构体只是把同一组参数挪进另一个括号，而按签名读正文的那些普查（回声的正文来自
 /// 哪个参数、记录的写入在哪一步）会因此失去抓手。
 #[allow(clippy::too_many_arguments)]
@@ -2167,10 +1906,6 @@ pub async fn run_chat_turn(
     // 这条连接握手时自报的平台与设备，原样带进这一轮。见 [`ConversationRequest`]。
     // 两格一起走：它们回答同一个问题，分开传只是把参数个数往上加一个。
     origin: ClientOrigin<'_>,
-    // 这一轮处在哪种权限模式下（闭集里的名字），以及问人的那条路。两格一起走：
-    // 模式决定问不问，通道决定问得到谁。
-    permission_mode: String,
-    permissions: Option<Arc<dyn PermissionBridge>>,
 ) {
     // 这一轮的根是用户那一句：它的意图事件 id 先由写口发出来，轮内其余事实
     // （附件、工具调用、回答、失败）都指回它；意图行用同一个 id 落地。
@@ -2458,8 +2193,6 @@ pub async fn run_chat_turn(
                 platform: origin.platform.map(str::to_string),
                 device_id: origin.device_id.map(str::to_string),
                 model: chosen_model.clone(),
-                permission_mode,
-                permissions,
             },
             events_tx,
         ),
@@ -2766,87 +2499,6 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_millis(50), out_rx.recv())
             .await
             .is_err()
-    }
-
-    /// 一次询问要走到人面前，答案要回到正好问出它的那一问上。
-    ///
-    /// 三条一起成立才算通：问句真的出了这条连接（屏幕上没有它，那一轮就一直等
-    /// 到断线）；请求号原样带出去（答案按它回来）；答案落到等待的那一问上，
-    /// 而不是落到「这一段对话上正在等的那一个」——同一段对话可以有两问同时在等。
-    #[tokio::test]
-    async fn an_answer_reaches_the_question_that_asked_for_it() {
-        let (out_tx, mut out_rx) = mpsc::channel(8);
-        let channel = Arc::new(PermissionChannel::new());
-        let bridge = SocketPermissionBridge::new("s1".into(), out_tx, Arc::clone(&channel));
-        let ask = PermissionAskView {
-            request_id: "perm-1".into(),
-            session_id: "s1".into(),
-            tool: "write_file".into(),
-            summary: "path=a.txt".into(),
-            mode: "default".into(),
-            plan: None,
-            diff: Some(cog_core::contract::permission::PermissionDiff {
-                path: "a.txt".into(),
-                kind: cog_core::contract::permission::PermissionDiffKind::Edit,
-                label: "这一处替换".into(),
-                before: "old".into(),
-                after: "new".into(),
-                truncated: false,
-            }),
-        };
-        let waiter = tokio::spawn(async move { bridge.ask(ask).await });
-
-        let frame = out_rx.recv().await.expect("问句必须出门");
-        let parsed: serde_json::Value = serde_json::from_str(&frame).expect("问句是 JSON");
-        assert_eq!(parsed["type"], "permission_request");
-        assert_eq!(parsed["request_id"], "perm-1");
-        assert_eq!(parsed["tool"], "write_file");
-        // 人要答的是「这份改动落不落盘」：改动本身要随问句出去。
-        assert_eq!(parsed["diff"]["path"], "a.txt");
-        assert_eq!(parsed["diff"]["kind"], "edit");
-        assert_eq!(parsed["diff"]["before"], "old");
-        assert_eq!(parsed["diff"]["after"], "new");
-
-        assert!(
-            channel.answer("perm-1", PermissionAnswer::allow()),
-            "这一问正在等，答案必须找得到它"
-        );
-        assert!(matches!(
-            waiter.await.unwrap(),
-            PermissionAnswer::Allow { always: false }
-        ));
-        assert!(
-            !channel.answer("perm-1", PermissionAnswer::allow()),
-            "同一个请求号答第二次不该再落进任何一问"
-        );
-    }
-
-    /// 没人回答的那一问不是默认放行：连接那一头消失时，等的人拿到的是拒绝。
-    #[tokio::test]
-    async fn a_question_whose_connection_disappears_is_refused() {
-        let (out_tx, mut out_rx) = mpsc::channel(8);
-        let channel = Arc::new(PermissionChannel::new());
-        let bridge = SocketPermissionBridge::new("s1".into(), out_tx, Arc::clone(&channel));
-        let ask = PermissionAskView {
-            request_id: "perm-2".into(),
-            session_id: "s1".into(),
-            tool: "run_command".into(),
-            summary: "command=cargo test".into(),
-            mode: "default".into(),
-            plan: None,
-            diff: None,
-        };
-        let waiter = tokio::spawn(async move { bridge.ask(ask).await });
-        let _ = out_rx.recv().await.expect("问句必须出门");
-        // 出站那一头没了（连接断掉），等的那一头必须立刻得到拒绝。
-        drop(out_rx);
-        match waiter.await.unwrap() {
-            PermissionAnswer::Deny { reason, always } => {
-                assert!(reason.contains("没有执行"), "{reason}");
-                assert!(!always, "没人回答的那一问不该被记成一条规则");
-            }
-            PermissionAnswer::Allow { .. } => panic!("没人回答时不许放行"),
-        }
     }
 
     /// 目标身份必须走自己的一帧。
