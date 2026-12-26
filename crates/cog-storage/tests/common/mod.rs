@@ -163,3 +163,12 @@ pub fn task_with_status(id: &str, status: cog_core::TaskStatus) -> cog_core::Tas
     task.status = status;
     task
 }
+
+/// Delete the rows one task wrote to `cog_events`, before and after a case.
+pub async fn delete_task_events(pool: &PgPool, task_id: &str) {
+    sqlx::query("DELETE FROM cog_events WHERE task_id = $1")
+        .bind(task_id)
+        .execute(pool)
+        .await
+        .unwrap();
+}

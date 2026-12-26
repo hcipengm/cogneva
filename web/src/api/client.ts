@@ -857,12 +857,6 @@ export async function getTokenUsage(hours?: number): Promise<TokenUsage> {
   return api.get<TokenUsage>(`/api/v1/observability/token-usage${query}`);
 }
 
-/** 过去 `hours` 小时按窗口合计的令牌花销（时间轴与区间合计的轻量读法）。 */
-export async function getTokenUsageWindows(hours?: number): Promise<UsageWindows> {
-  const query = hours === undefined ? '' : `?hours=${hours}`;
-  return api.get<UsageWindows>(`/api/v1/observability/token-usage/windows${query}`);
-}
-
 /** 过去 `hours` 小时按窗口分行的令牌花销。端点语义与 `getTokenUsage` 相同。 */
 /** 一次调用是怎么结束的：`ok`／`error`／`refused_by_*`。 */
 export interface OutcomeLine {

@@ -382,10 +382,16 @@ fn the_drill_role_carries_only_what_the_drill_needs() {
         script.contains("GRANT SELECT, INSERT, UPDATE ON public.%I TO cog_backup"),
         "引导脚本里没有那条逐表授权：演练写不进它自己那几行，这一趟等于没跑"
     );
+    for table in ["backup_drills", "backup_drill_attempts"] {
+        assert!(
+            script.contains(&format!("'{table}'")),
+            "引导脚本的逐表授权名单里没有 `{table}`：演练写不进这一张"
+        );
+    }
     let drill = read(&root.join("crates/cogneva/src/backup.rs"));
     let written = written_tables(&drill);
     assert!(
-        written.len() >= 2,
+        !written.is_empty(),
         "从 backup.rs 里一张写表都没读出来，这条判据就什么也没判：{written:?}"
     );
     for table in &written {

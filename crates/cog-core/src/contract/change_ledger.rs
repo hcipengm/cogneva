@@ -1127,7 +1127,6 @@ pub const RALPH_ITERATION_EVENT: &str = "ralph_iteration";
 /// the record of "what this round was worth" across restarts.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProgressSignals {
-    #[serde(default)]
     pub score: Option<u32>,
     /// Per-criterion evaluations as (criterion name, score). Names come from
     /// the plan's acceptance criteria, so the same criterion is comparable
@@ -1178,7 +1177,6 @@ pub struct RalphIteration {
     /// records a reading: an evaluation that moved nowhere is not an
     /// undecidable case, it is the plain statement that the iteration bought
     /// nothing, which is exactly what the stall verdict is looking for.
-    #[serde(default)]
     pub progress: Option<ProgressSignals>,
     /// 这一轮属于哪一次执行——同一个 `RalphLoop` 实例同一个 id，也就是运行名字
     /// 末尾那截短码。
@@ -1196,12 +1194,10 @@ pub struct RalphIteration {
     ///
     /// `None` 只出现在加这一列之前归档的条目上：没记过就是没记过，不补一个
     /// 假身份。
-    #[serde(default)]
     pub run_id: Option<String>,
     /// 这一轮结束的时刻（Unix 秒）。board 上的历史没有时间戳，冷归档的时间
     /// 在一次一行的事件上、不在条目里——于是只看归档的人说不出这段历史跨了
     /// 多久、哪几轮是上游停供期间白跑的。只在这一轮自己的记录上带。
-    #[serde(default)]
     pub finished_at: Option<u64>,
 }
 
