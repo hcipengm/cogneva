@@ -66,19 +66,4 @@ fn the_child_gets_the_parent_table_as_it_stood_before_the_spawn_tool_went_in() {
         fork_at < register_at,
         "{ASSEMBLY} 先装工具再复制：子任务手上也有 `spawn_subagent`，父子深度不再是一"
     );
-    // 权限跟着父这一轮走：子任务动手之前问的是同一个人、同一段对话的规则。
-    let registration = &assembly[register_at..];
-    let head = registration.split("));").next().expect("登记那一段还在");
-    assert!(
-        head.contains("decider.clone()") && head.contains("permission_mode"),
-        "{ASSEMBLY} 没把判定者与模式交给子任务：一次分解就绕开了人的决定"
-    );
-    // 判定者必须先于工具表建好（工具要在 `with_tools` 之前进表）。
-    let decider_at = assembly
-        .find("let decider: Option<Arc<dyn cog_agent::permission::PermissionDecider>> =")
-        .expect("判定者的构造改了形状");
-    assert!(
-        decider_at < register_at,
-        "{ASSEMBLY} 判定者在子智能体之后才建：那条路上只能自己造一个「不问」的判定者"
-    );
 }

@@ -102,3 +102,73 @@ pub(crate) async fn serve_status(status: u16) -> (String, tokio::task::JoinHandl
     });
     (format!("http://{addr}"), handle)
 }
+
+/// 只在测试里用的内存 KV：这一层要证明的是「写进去、读回来、撤掉之后没了」，
+/// 不是某一种驱动的行为。
+#[derive(Default)]
+pub(crate) struct MemoryKv {
+    rows: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+#[async_trait::async_trait]
+impl cog_core::KeyValueStore for MemoryKv {
+    async fn get(&self, key: &str) -> cog_core::SFResult<Option<String>> {
+        Ok(self.rows.lock().unwrap().get(key).cloned())
+    }
+    async fn set(&self, key: &str, value: &str) -> cog_core::SFResult<()> {
+        self.rows
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), value.to_string());
+        Ok(())
+    }
+    async fn set_ex(&self, key: &str, value: &str, _ttl: u64) -> cog_core::SFResult<()> {
+        self.set(key, value).await
+    }
+    async fn del(&self, key: &str) -> cog_core::SFResult<()> {
+        self.rows.lock().unwrap().remove(key);
+        Ok(())
+    }
+    async fn expire(&self, _key: &str, _ttl: i64) -> cog_core::SFResult<()> {
+        Ok(())
+    }
+    async fn ttl(&self, _key: &str) -> cog_core::SFResult<i64> {
+        Ok(-1)
+    }
+    async fn incr(&self, _key: &str, _by: i64) -> cog_core::SFResult<i64> {
+        Ok(0)
+    }
+    async fn decr(&self, _key: &str, _by: i64) -> cog_core::SFResult<i64> {
+        Ok(0)
+    }
+    async fn incr_ex(&self, _key: &str, _by: i64, _ttl: u64) -> cog_core::SFResult<i64> {
+        Ok(0)
+    }
+    async fn sadd(&self, _key: &str, _member: &str) -> cog_core::SFResult<()> {
+        Ok(())
+    }
+    async fn srem(&self, _key: &str, _member: &str) -> cog_core::SFResult<()> {
+        Ok(())
+    }
+    async fn smembers(&self, _key: &str) -> cog_core::SFResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    async fn hset(&self, _key: &str, _field: &str, _value: &str) -> cog_core::SFResult<()> {
+        Ok(())
+    }
+    async fn hget(&self, _key: &str, _field: &str) -> cog_core::SFResult<Option<String>> {
+        Ok(None)
+    }
+    async fn hdel(&self, _key: &str, _field: &str) -> cog_core::SFResult<()> {
+        Ok(())
+    }
+    async fn hvals(&self, _key: &str) -> cog_core::SFResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    async fn hgetall(&self, _key: &str) -> cog_core::SFResult<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+    async fn hlen(&self, _key: &str) -> cog_core::SFResult<u64> {
+        Ok(0)
+    }
+}

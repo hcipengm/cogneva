@@ -12,7 +12,6 @@ pub mod inbox;
 pub mod lifecycle;
 pub mod memory;
 pub mod observable;
-pub mod permission;
 pub mod pool_sizing;
 pub mod principles;
 pub mod runtime;

@@ -229,7 +229,7 @@ mod tests {
 
     /// 与权限规则那一本共用同一张内存 KV：这一层要证明的是桶的形状与三条
     /// 规则，不是某一种驱动的行为。
-    use crate::permission_rules::MemoryKv;
+    use crate::test_support::MemoryKv;
 
     fn kv() -> Arc<dyn KeyValueStore> {
         Arc::new(MemoryKv::default())
