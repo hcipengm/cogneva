@@ -214,18 +214,6 @@ const FMT_RUNS_PER_CHANGE: u64 = 4;
 pub(crate) const FMT_COMMANDS_PER_CHANGE: u64 =
     FMT_CMDS_OUTSIDE_RUN_FMT + FMT_RUNS_PER_CHANGE * FMT_CMDS_PER_RUN_FMT;
 
-/// 一段活最长能持续多久：静默超过「这个部署见过的最长一步」它就已被判停、已被
-/// 杀了（`cog_core::declared_wall::stall`），所以一段活不可能比它更长。
-///
-/// 量不到（样本还没到 `SAMPLE_FLOOR`）时退回一个看门狗周期：那时什么都判不了，
-/// 而「什么都不判」在存活读数上不能读成 0——0 会让每一轮健康的工作都越界。
-pub(crate) fn progress_window_secs() -> u64 {
-    cog_core::progress::longest_gap()
-        .map(|gap| gap.as_secs())
-        .unwrap_or(0)
-        .max(cog_core::progress::WATCH_TICK.as_secs())
-}
-
 /// 一条变更要跑几条**测试那一类**的命令：`run_cargo_clippy` 一条，
 /// `run_test_command` 两条（套件一条，测试失败后读基线失败集合再一条），
 /// 加上 linter 报了东西之后要读的那趟基线（把改动摘掉、同一条命令再跑一遍）。
@@ -264,30 +252,6 @@ const CI_GATE_SCRIPT_MARKER: &str = "scripts/check-";
 /// 「只判不写」的调用旗标。`sync-static-manifests.sh --check` 这类脚本名里没有
 /// `check-`，可它跑起来做的正是同一件事：把树里的东西与源比一遍，红了也不写。
 const CI_GATE_JUDGE_FLAG: &str = "--check";
-
-/// 一条变更上不受节拍约束的那几段活能有多长——一个心跳到下一个心跳之间最长的
-/// 一段。加的是两块：
-///
-/// - 每条 gated 命令各排一次宿主构建槽。闸门每次排队给的界是 `gate_wait_secs`；
-///   闸门关着时调用方传 0，那时 acquire 不排队。
-/// - 每条命令各占用一段时间。命令本身没有按秒的界了：它跑到静默超过实测窗口才被
-///   判停，所以一条命令最多占一个 [`progress_window_secs`]。段里几条命令就乘几。
-///
-/// 谁在读它：`reflection_change_verification` 把它声明成
-/// [`cog_core::loop_health::Cadence::PeriodicWithWork`] 的工期界。**声明节拍的人
-/// 和拿这个数当存活界的人，量的必须是同一段活**——所以这里加的全是强制那几段活
-/// 的数，不是挑一个整数把规则按住。
-pub(crate) fn one_change_wall_secs(gate_wait_secs: u64) -> u64 {
-    // 每条 gated 命令恰好 acquire 一次，所以排队次数就是命令条数。
-    let gate_waits = TEST_RUNS_PER_CHANGE + BUILD_RUNS_PER_CHANGE;
-    let commands = TEST_RUNS_PER_CHANGE
-        + BUILD_RUNS_PER_CHANGE
-        + REPO_GATE_RUNS_PER_CHANGE
-        + FMT_COMMANDS_PER_CHANGE
-        + WEB_ADMISSION_RUNS_PER_CHANGE
-        + TOOLCHAIN_RUNS_PER_CHANGE;
-    gate_waits * gate_wait_secs + commands * progress_window_secs()
-}
 
 /// `rustup check` 对 stable 那一行的回答。
 #[derive(Debug, PartialEq, Eq)]
@@ -5242,25 +5206,6 @@ mod tests {
             pipeline.matches(".run_cargo_fmt_cmd(").count() as u64,
             FMT_CMDS_OUTSIDE_RUN_FMT + FMT_CMDS_PER_RUN_FMT,
             "格式化命令的调用点数变了：run_cargo_fmt 里那几处加外面那两趟"
-        );
-
-        // 每一条命令各占一个实测窗口；闸门那一段只加排队等待。段里几条命令，
-        // 就要乘几个窗口——少乘一段的症状是停摆告警在健康的轮上响。
-        let commands = TEST_RUNS_PER_CHANGE
-            + BUILD_RUNS_PER_CHANGE
-            + REPO_GATE_RUNS_PER_CHANGE
-            + FMT_COMMANDS_PER_CHANGE
-            + WEB_ADMISSION_RUNS_PER_CHANGE
-            + TOOLCHAIN_RUNS_PER_CHANGE;
-        assert_eq!(
-            one_change_wall_secs(0),
-            commands * progress_window_secs(),
-            "闸门不排队时，界就是每条命令一个窗口"
-        );
-        assert_eq!(
-            one_change_wall_secs(1),
-            (TEST_RUNS_PER_CHANGE + BUILD_RUNS_PER_CHANGE) + commands * progress_window_secs(),
-            "每条 gated 命令一份排队等待，再加每条命令一个窗口"
         );
     }
 

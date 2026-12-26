@@ -92,13 +92,13 @@ impl VerificationBudget {
     /// method stays so the published series keeps resolving a value instead of
     /// a missing series.
     pub fn timeout_secs(&self, _kind: &str) -> u64 {
-        crate::change_pipeline::progress_window_secs()
+        0
     }
 
     /// Which side set the number [`Self::timeout_secs`] returns: always the
     /// measurement, because nothing is pinned any more.
     pub fn budget_source(&self, _kind: &str) -> &'static str {
-        "measured"
+        "unbounded"
     }
 
     /// Record a run that finished — passed or failed on its own — after
@@ -240,7 +240,7 @@ mod tests {
     #[tokio::test]
     async fn each_kind_is_reported_under_its_own_kind() {
         let budget = VerificationBudget::new();
-        let window = crate::change_pipeline::progress_window_secs() as f64;
+        let window = budget.timeout_secs(KIND_TEST) as f64;
         assert_eq!(
             reading(&budget, WINDOW_SECONDS_METRIC, KIND_TEST).await,
             Some(window)
@@ -249,7 +249,7 @@ mod tests {
             reading(&budget, WINDOW_SECONDS_METRIC, KIND_BUILD).await,
             Some(window)
         );
-        assert_eq!(budget.budget_source(KIND_TEST), "measured");
+        assert_eq!(budget.budget_source(KIND_TEST), "unbounded");
     }
 
     /// A kind that has never run has no elapsed reading. Reporting zero would

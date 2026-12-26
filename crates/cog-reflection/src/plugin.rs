@@ -1330,14 +1330,6 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                     // 闸门开不开只看 `enabled`：`max_concurrent=0` 不是"不设界"
                     // 而是"按宿主实测导出"，导出出来的界一样要排队，把它读成关着
                     // 会把这一段的等待预算算成 0。
-                    let gate_wait_secs = if build_gate_cfg.enabled {
-                        build_gate_cfg.wait_secs
-                    } else {
-                        0
-                    };
-                    let one_change_work = std::time::Duration::from_secs(
-                        crate::change_pipeline::one_change_wall_secs(gate_wait_secs),
-                    );
 
                     let Some(cycle_workspaces) = self.workspaces.clone() else {
                         warn!("workspace allocator unavailable; self-evolution cycle disabled");
@@ -1355,10 +1347,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                     // own, so any end means pending changes stop being verified.
                     drop(cog_core::loop_health::spawn_unstoppable(
                         CHANGE_VERIFICATION_LOOP,
-                        cog_core::loop_health::Cadence::PeriodicWithWork {
-                            period: poll_interval,
-                            work: one_change_work,
-                        },
+                        cog_core::loop_health::Cadence::EventDriven,
                         // Rebuilt per attempt, so everything the body consumes is
                         // cloned here.
                         move |beat| {
