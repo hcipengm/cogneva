@@ -257,7 +257,7 @@ psql -v ON_ERROR_STOP=1 <<'SQL'
 DO $do$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['backup_drills', 'backup_drill_attempts', 'progress_bounds'] LOOP
+  FOREACH t IN ARRAY ARRAY['backup_drills', 'backup_drill_attempts'] LOOP
     IF to_regclass('public.' || t) IS NOT NULL THEN
       EXECUTE format('GRANT SELECT, INSERT, UPDATE ON public.%I TO cog_backup', t);
     END IF;
