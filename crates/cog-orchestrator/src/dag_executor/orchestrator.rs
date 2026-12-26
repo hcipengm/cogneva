@@ -223,6 +223,26 @@ pub(crate) fn stall_reason(silent: std::time::Duration, window: std::time::Durat
 /// （原进程不在了），或这个尝试按实测的步间隔算是停住了。两条证据都没有就不动它
 /// ——「没看到续期」与「看到过期」是两回事，前者在租约还新的时候就是常态；
 /// 「本进程没有它的信标」与「它停住了」也是两回事，前者说的是跑它的不是这个进程。
+/// The reclaim verdict for one process.
+///
+/// Local progress beacons are process-local: a stale beacon left in this
+/// process by an earlier attempt must not fail a newer attempt that another
+/// process now owns under a live lease. `Silent` therefore applies only to a
+/// row this process is running; lease expiry stays global because every
+/// holder can observe the stored expiry.
+fn reclaim_cause_for_run(
+    task: &Task,
+    lease: chrono::Duration,
+    now: chrono::DateTime<chrono::Utc>,
+    run_id: &str,
+) -> Option<ReclaimCause> {
+    let cause = reclaim_cause(task, lease, now)?;
+    if matches!(cause, ReclaimCause::Silent { .. }) && task.lease_owner.as_deref() != Some(run_id) {
+        return None;
+    }
+    Some(cause)
+}
+
 fn reclaim_cause(
     task: &Task,
     lease: chrono::Duration,
@@ -2165,7 +2185,9 @@ impl DagExecutor {
         };
         let reclaimable: Vec<(Task, ReclaimCause)> = all
             .into_iter()
-            .filter_map(|t| reclaim_cause(&t, self.task_lease, now).map(|c| (t, c)))
+            .filter_map(|t| {
+                reclaim_cause_for_run(&t, self.task_lease, now, &self.run_id).map(|c| (t, c))
+            })
             .collect();
 
         let mut results = Vec::new();
@@ -4219,7 +4241,10 @@ impl DagExecutor {
             inner
                 .tasks
                 .values()
-                .filter_map(|t| reclaim_cause(t, self.task_lease, now).map(|c| (t.clone(), c)))
+                .filter_map(|t| {
+                    reclaim_cause_for_run(t, self.task_lease, now, &self.run_id)
+                        .map(|c| (t.clone(), c))
+                })
                 .collect()
         };
 
@@ -9373,6 +9398,36 @@ mod tests {
         assert_eq!(view.status, TaskStatus::Running, "这一面不改行，只读行");
         assert!(view.error.is_none(), "没有人判过它失败: {:?}", view.error);
         cog_core::progress::reset_for_tests();
+    }
+
+    /// A newer attempt owned by another process must not be killed by a
+    /// stale local beacon left behind by an older attempt in this process.
+    #[test]
+    fn a_foreign_attempt_is_not_judged_silent_by_this_process_beacon() {
+        use cog_core::progress;
+        let _serial = progress::test_lock();
+        progress::reset_for_tests();
+        progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
+        progress::seed_beat_for_tests("t-foreign-stale", std::time::Duration::from_secs(3600));
+        let lease = chrono::Duration::seconds(600);
+        let now = chrono::Utc::now();
+        let mut task = Task::new("t-foreign-stale", TaskType::DagNode, serde_json::json!({}));
+        task.status = TaskStatus::Running;
+        task.lease_owner = Some("other-process".into());
+        task.lease_expires_at = Some(now + lease);
+        assert!(
+            reclaim_cause_for_run(&task, lease, now, "this-process").is_none(),
+            "a live attempt owned elsewhere cannot be judged by a local stale beacon"
+        );
+        task.lease_owner = Some("this-process".into());
+        assert!(
+            matches!(
+                reclaim_cause_for_run(&task, lease, now, "this-process"),
+                Some(ReclaimCause::Silent { .. })
+            ),
+            "the owning process can still judge its own run"
+        );
+        progress::reset_for_tests();
     }
 
     /// 新一轮不继承上一轮的信标。

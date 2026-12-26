@@ -474,7 +474,10 @@ impl SquadExecutor {
         if matches!(squad.config.pge_mode, PgeMode::PlanOnly) {
             let (Some(manager), Some(llm)) = (agent_manager.as_ref(), llm_provider.as_ref()) else {
                 return RalphVerdict::Unrecoverable {
-                    reason: "AgentManager not available to create the Planner agent".into(),
+                    reason: format!(
+                        "{}: environment_error: AgentManager not available to create the Planner agent",
+                        cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX
+                    ),
                     iterations: 0,
                     history: Vec::new(),
                 };
@@ -641,7 +644,10 @@ impl SquadExecutor {
                             .await
                     }
                     _ => RalphVerdict::Unrecoverable {
-                        reason: "AgentManager not available to create Pipeline agents".into(),
+                        reason: format!(
+                            "{}: environment_error: AgentManager not available to create Pipeline agents",
+                            cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX
+                        ),
                         iterations: 0,
                         history: Vec::new(),
                     },
