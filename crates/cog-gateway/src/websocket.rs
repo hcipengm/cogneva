@@ -104,13 +104,11 @@ impl Connection<'_> {
 ///
 /// 一轮对话可能要几十秒——绝不能挡住套接字这一圈（心跳与事件转发都在这条路上）。
 /// 一句话与一条命令走的是同一条路：命令只是多带了一样东西（点了哪一个名字），
-/// 回声、记录、停止与问人的通道都是共用的，所以这里是同一个出口。
+/// 回声、记录、停止都是共用的，所以这里是同一个出口。
 #[allow(clippy::too_many_arguments)]
 fn start_chat_turn(
     state: &Arc<GatewayState>,
-    out_tx: &tokio::sync::mpsc::Sender<String>,
     conn: Connection<'_>,
-    permissions: &Arc<crate::chat::PermissionChannel>,
     session_id: Option<String>,
     content: String,
     command: Option<crate::commands::Invocation>,
@@ -124,15 +122,6 @@ fn start_chat_turn(
     let device_id = conn.origin.device_id.map(str::to_string);
     // 这一轮说的是这一段对话的流；停止与续流都按会话找它（见 `chat_stream`）。
     let stream = state.chat_stream.clone();
-    // 这一轮的问人通道就是这条连接：问句从这里出去，答案从 `permission_response`
-    // 回来。模式取这一段对话当前那一格。
-    let mode = permissions.mode(&session);
-    let bridge: Arc<dyn crate::chat::PermissionBridge> =
-        Arc::new(crate::chat::SocketPermissionBridge::new(
-            session.clone(),
-            out_tx.clone(),
-            Arc::clone(permissions),
-        ));
     tokio::spawn(async move {
         let origin = crate::chat::ClientOrigin {
             platform: platform.as_deref(),
@@ -147,8 +136,6 @@ fn start_chat_turn(
             attachments,
             owner,
             origin,
-            mode,
-            Some(bridge),
         )
         .await;
     });
@@ -244,8 +231,6 @@ async fn handle_type_message(
     // 这条连接已经接上哪几段对话的流。接上就是「这一段的帧发到这条 socket」；
     // 同一条连接重复接同一段会多一条转发，每一帧都到两次，所以按会话去重。
     watched: &mut std::collections::HashSet<String>,
-    // 这条连接上的权限通道：问句出去、答案回来都走它，模式按会话记在这里。
-    permissions: &Arc<crate::chat::PermissionChannel>,
     // 这条连接订了哪些 kind 的事实（`None` 是没订）。实时帧按它过滤。
     fact_sub: &mut Option<Vec<String>>,
     // 已投给这条连接的事实身份：重放页与实时帧重叠时按它去重。
@@ -471,16 +456,7 @@ async fn handle_type_message(
                 return Ok(());
             }
             watch_session(state, watched, session_id.as_deref(), out_tx);
-            start_chat_turn(
-                state,
-                out_tx,
-                conn,
-                permissions,
-                session_id,
-                content,
-                None,
-                attachments,
-            );
+            start_chat_turn(state, conn, session_id, content, None, attachments);
         }
         ClientMessage::Command {
             session_id,
@@ -509,67 +485,12 @@ async fn handle_type_message(
             // 命令这一路没有收件人：命令是这一屏自己的动作，不是对某个人说的话。
             start_chat_turn(
                 state,
-                out_tx,
                 conn,
-                permissions,
                 session_id,
                 invocation.line(),
                 Some(invocation),
                 attachments,
             );
-        }
-        ClientMessage::PermissionResponse {
-            request_id,
-            allow,
-            reason,
-            remember,
-            ..
-        } => {
-            let answer = if allow {
-                crate::chat::PermissionAnswer::Allow { always: remember }
-            } else {
-                crate::chat::PermissionAnswer::Deny {
-                    reason: reason.unwrap_or_else(|| "人在对话框里拒绝了这一次执行。".into()),
-                    always: remember,
-                }
-            };
-            // 没人等这一问（重复的答案、或者那一轮已经被停掉）不是错误：那一问
-            // 已经不在了，答案落地与否不改变任何结果。
-            let delivered = permissions.answer(&request_id, answer);
-            tracing::debug!(request = %request_id, delivered, "permission answer");
-        }
-        ClientMessage::PermissionMode {
-            session_id, mode, ..
-        } => {
-            permissions.set_mode(&session_id, &mode);
-        }
-        ClientMessage::PermissionRules { session_id, .. } => {
-            let session = session_id.unwrap_or_else(|| "default".into());
-            if let Some(conversation) = state.conversation.get().cloned() {
-                let rules = conversation.permission_rules(conn.user_id, &session).await;
-                let resp = ServerMessage::PermissionRules {
-                    session_id: session,
-                    rules,
-                };
-                send_server_message(socket, &resp).await?;
-            }
-        }
-        ClientMessage::PermissionRuleRevoke {
-            session_id,
-            rule_id,
-            ..
-        } => {
-            let session = session_id.unwrap_or_else(|| "default".into());
-            if let Some(conversation) = state.conversation.get().cloned() {
-                let rules = conversation
-                    .revoke_permission_rule(conn.user_id, &session, &rule_id)
-                    .await;
-                let resp = ServerMessage::PermissionRules {
-                    session_id: session,
-                    rules,
-                };
-                send_server_message(socket, &resp).await?;
-            }
         }
         ClientMessage::OwnerMemory { .. } => {
             if let Some(conversation) = state.conversation.get().cloned() {
@@ -1981,9 +1902,6 @@ pub async fn handle_socket(
     // 这条连接接上了哪几段对话的流。断线重连上来的是一条新连接，它的这一格是
     // 空的——所以它会重新接一次，并且先收到一份快照（见 `chat_stream`）。
     let mut watched: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // 这条连接上的权限通道：一段对话一格模式，一行问题一个等待位。
-    let permissions = Arc::new(crate::chat::PermissionChannel::new());
-
     // Register connection and send "connected" event.
     if let Some(ref mgr) = state.connection_manager {
         mgr.register(
@@ -2149,7 +2067,6 @@ pub async fn handle_socket(
                                 &text,
                                 &out_tx,
                                 &mut watched,
-                                &permissions,
                                 &mut fact_sub,
                                 &mut seen_facts,
                             )

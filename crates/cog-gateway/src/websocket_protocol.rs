@@ -115,53 +115,6 @@ pub enum ClientMessage {
         #[serde(default)]
         timestamp: Option<String>,
     },
-    /// 人对一次执行前询问的回答。
-    ///
-    /// 按请求号寻址，不按会话号：同一段对话里可能有两问同时在等（用户连发两句），
-    /// 按会话答会把答案交给错的那一个。
-    ///
-    /// `remember` 是答案的另一半：人要求把这一次的结论留下来（「总是允许」「总是拒绝」），
-    /// 下次同类调用不再问。它只管「要不要记」，记成什么样的规则由装配层决定——网关
-    /// 不认识工具的参数，也就不该替它定义「同类」。
-    #[serde(rename = "permission_response")]
-    PermissionResponse {
-        request_id: String,
-        allow: bool,
-        #[serde(default)]
-        reason: Option<String>,
-        #[serde(default)]
-        remember: bool,
-        #[serde(default)]
-        timestamp: Option<String>,
-    },
-    /// 这一段对话处哪种权限模式。闭集由内核定义，这里只搬名字。
-    #[serde(rename = "permission_mode")]
-    PermissionMode {
-        session_id: String,
-        mode: String,
-        #[serde(default)]
-        timestamp: Option<String>,
-    },
-    /// 要一份「总是允许 / 总是拒绝」留下来的规则名单。
-    ///
-    /// 名单属于人，但会话号一起带着：会话范围的规则只在这一段对话里看得见，
-    /// 而界面开着的就是这一段。
-    #[serde(rename = "permission_rules")]
-    PermissionRules {
-        #[serde(default)]
-        session_id: Option<String>,
-        #[serde(default)]
-        timestamp: Option<String>,
-    },
-    /// 撤掉一条留下来的规则。回执是撤完之后的整份名单（见服务端的 `permission_rules`）。
-    #[serde(rename = "permission_rule_revoke")]
-    PermissionRuleRevoke {
-        #[serde(default)]
-        session_id: Option<String>,
-        rule_id: String,
-        #[serde(default)]
-        timestamp: Option<String>,
-    },
     /// 要一份「这个人写下的约定」的名单：下一轮开头会自动进提示词的那几句。
     ///
     /// 名单属于人，不属于某一段对话，所以这里不带会话号：同一个人换一段对话，
@@ -339,35 +292,6 @@ pub enum ServerMessage {
         event_id: String,
         payload: serde_json::Value,
         server_time: String,
-    },
-    /// 一次执行前询问：内核要动这个文件、跑这条命令，先问这条连接上的人。
-    ///
-    /// 按请求号寻址，不按会话号：同一段对话里可能有两问同时在等，答案带着这个
-    /// 号回来才不会交到错的那一个手上。`summary` 是一句人话——工具名加它要碰
-    /// 的东西，不是整份参数。
-    #[serde(rename = "permission_request")]
-    PermissionRequest {
-        request_id: String,
-        session_id: String,
-        tool: String,
-        summary: String,
-        mode: String,
-        /// 待批准的计划正文，只有 plan 模式的那一问带它。
-        #[serde(skip_serializing_if = "Option::is_none")]
-        plan: Option<String>,
-        /// 这一次要做的那个改动。改动类工具才带它；别的询问上这一格不出现，
-        /// 与「带了一份空的」分得开。
-        #[serde(skip_serializing_if = "Option::is_none")]
-        diff: Option<cog_core::contract::permission::PermissionDiff>,
-    },
-    /// 一段对话上留下来的规则：人点过「总是」的那些，带各自的撤销号。
-    ///
-    /// 名单里没有一条规则与「一条都没列出来」是同一件事的两面：前者是这个人手上
-    /// 真的没有规则，后者是这个平台这一侧还没接上。所以这个帧只在读到了的时候发。
-    #[serde(rename = "permission_rules")]
-    PermissionRules {
-        session_id: String,
-        rules: Vec<crate::chat::PermissionRuleView>,
     },
     /// 这个人写下的约定：下一轮开头自动进提示词的那几句。
     ///

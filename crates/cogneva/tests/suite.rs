@@ -220,8 +220,6 @@ mod self_evolution_section_seven_names_its_code_test;
 #[path = "every_read_surface_names_the_port_it_delegates_to_test.rs"]
 mod every_read_surface_names_the_port_it_delegates_to_test;
 
-#[path = "a_change_is_accepted_or_refused_before_it_lands_test.rs"]
-mod a_change_is_accepted_or_refused_before_it_lands_test;
 #[path = "a_claim_the_capacity_loop_raises_is_one_it_was_told_about_test.rs"]
 mod a_claim_the_capacity_loop_raises_is_one_it_was_told_about_test;
 #[path = "a_committer_run_twice_does_not_overlap_its_own_shared_artifacts_test.rs"]
@@ -325,8 +323,6 @@ mod a_shared_query_is_spelt_once_test;
 mod a_successful_write_rings_the_bell;
 #[path = "a_timeout_wall_is_a_named_value_test.rs"]
 mod a_timeout_wall_is_a_named_value_test;
-#[path = "a_tool_that_changes_things_asks_the_person_first_test.rs"]
-mod a_tool_that_changes_things_asks_the_person_first_test;
 #[path = "a_transition_nobody_could_read_is_not_judged_against_a_made_up_state_test.rs"]
 mod a_transition_nobody_could_read_is_not_judged_against_a_made_up_state_test;
 #[path = "a_turn_that_is_only_talk_files_nothing_test.rs"]
@@ -672,10 +668,6 @@ mod page_compared_words_are_owned_by_a_writer_test;
 mod page_component_nodes_are_components_the_gateway_reports_test;
 #[path = "page_status_words_are_words_the_status_writes_test.rs"]
 mod page_status_words_are_words_the_status_writes_test;
-#[path = "permission_rules_are_remembered_test.rs"]
-mod permission_rules_are_remembered_test;
-#[path = "plan_is_approved_before_anything_changes_test.rs"]
-mod plan_is_approved_before_anything_changes_test;
 #[path = "plugin_init_dependencies.rs"]
 mod plugin_init_dependencies;
 #[path = "popup_handshake_words_are_the_words_the_other_page_sends_test.rs"]
