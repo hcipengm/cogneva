@@ -35,15 +35,6 @@ pub const DATA_ROOT_ENV: &str = "COG_EVAL_DATA_ROOT";
 pub const SKIP_NEEDS_VISION: &str =
     "the backbone cannot see images, so the case would be a blind guess";
 
-/// 看门狗多久看一次「这一例还在不在动」。
-///
-/// 这是**读取周期**，不是判据：判据是实测的静默窗口（`cog_core::declared_wall::stall`），
-/// 这一拍只决定多久去看一眼，只能让判词晚到，不会让它变宽或变窄。所以它不必与
-/// 任何实测量对齐。
-// cap: fixed — 读取周期钉在这里，不是界；界是 cog_core::progress 按实测步间隔算出来的窗口
-// keep: 删掉后停滞判据没有采样节奏，读不到步间隔；由「界由 progress 按实测步间隔算」兜住
-const STALL_POLL: Duration = Duration::from_secs(1);
-
 /// 一次实验的配置。
 #[derive(Debug, Clone)]
 pub struct RunConfig {
@@ -1103,35 +1094,9 @@ impl Rig {
                         },
                     }
                 };
-                // 一例的结局由它**自己的进展**决定，不由钟决定（2026-11-10 删掉
-                // `case_timeout`）。判据读的是 `cog_core::declared_wall::stall`：上一次动是
-                // 什么时候，以及这份部署实测过的最长步间隔是多少。两者都有才判——
-                // 量不到窗口时它返回 `None`，于是不判：「这一跑还没跑够步数去量」与
-                // 「这一例停住了」在判据上分开，而不是折成一个没人量过的秒数。
-                //
-                // 一拍在哪里算：外壳每发一次上游请求就是一次 `beat`（见 `CountingLlm`），
-                // 起跑那一刻也记一次。所以「一直很慢但在问模型」的例不会被判，
-                // 「问完就不再动」的例会。
+                // 一例的结局只由它自己的结果决定；没有静默判死线。
                 cog_core::progress::beat(&case.id);
-                let mut solved = std::pin::pin!(solved_and_judged);
-                let mut outcome = loop {
-                    tokio::select! {
-                        outcome = &mut solved => break outcome,
-                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                        _ = tokio::time::sleep(STALL_POLL) => {
-                            if let Some((silent, window)) = cog_core::declared_wall::stall(&case.id) {
-                                break CaseOutcome::errored(
-                                    &case,
-                                    format!(
-                                        "the case stopped moving: no step for {:?}, and this \
-                                         deployment has ever seen between steps is {:?}",
-                                        silent, window
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                };
+                let outcome = solved_and_judged.await;
                 cog_core::progress::forget(&case.id);
                 outcome.requests = Some(calls.load(Ordering::Relaxed));
                 // 判分读完之后才回收：回收早了判分就没有现场了。
