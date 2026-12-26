@@ -645,26 +645,15 @@ pub(crate) fn task_agent_registration(agent_id: &str, role: &str) -> cog_core::A
     )
 }
 
-#[async_trait::async_trait]
-impl cog_core::AgentManager for GlobalAgentManager {
-    async fn create_agent(
-        &self,
-        agent_id: &str,
-        role: &str,
-        llm: std::sync::Arc<dyn cog_core::LlmClient>,
-        task_id: Option<&str>,
-    ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
-        self.create_agent_declaring(agent_id, role, llm, task_id, Vec::new())
-            .await
-    }
-
-    async fn create_agent_declaring(
+impl GlobalAgentManager {
+    async fn create_agent_with_employee(
         &self,
         agent_id: &str,
         role: &str,
         llm: std::sync::Arc<dyn cog_core::LlmClient>,
         task_id: Option<&str>,
         stated_directions: Vec<String>,
+        employee_id: Option<&str>,
     ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
         // 同一个名字只对应一个活的对象。
         //
@@ -677,7 +666,7 @@ impl cog_core::AgentManager for GlobalAgentManager {
         // 实测 2026-10-18：稳态 ~8800 条连接、10.8 GiB 常驻。
         //
         // 所以创建是幂等的：名字已经活着就把它交回去，重跑接上的是同一个对象。
-        if let Some(existing) = self.get_agent(agent_id).await? {
+        if let Some(existing) = cog_core::AgentManager::get_agent(self, agent_id).await? {
             tracing::debug!(
                 agent_id,
                 "agent already exists under this name; handing back the live one"
@@ -694,6 +683,10 @@ impl cog_core::AgentManager for GlobalAgentManager {
         // 有人就这件活说过的方向。抄进来而不是让运行时自己去读：运行时够不到
         // 任务，读不到就没得判。
         config.stated_directions = stated_directions;
+        config.employee_id = employee_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
 
         let registration = task_agent_registration(agent_id, role);
 
@@ -783,6 +776,52 @@ impl cog_core::AgentManager for GlobalAgentManager {
         workers.push(handle);
         self.publish_roster(&workers);
         Ok(arc_agent)
+    }
+}
+
+#[async_trait::async_trait]
+impl cog_core::AgentManager for GlobalAgentManager {
+    async fn create_agent(
+        &self,
+        agent_id: &str,
+        role: &str,
+        llm: std::sync::Arc<dyn cog_core::LlmClient>,
+        task_id: Option<&str>,
+    ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
+        self.create_agent_declaring(agent_id, role, llm, task_id, Vec::new())
+            .await
+    }
+
+    async fn create_agent_declaring(
+        &self,
+        agent_id: &str,
+        role: &str,
+        llm: std::sync::Arc<dyn cog_core::LlmClient>,
+        task_id: Option<&str>,
+        stated_directions: Vec<String>,
+    ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
+        self.create_agent_with_employee(agent_id, role, llm, task_id, stated_directions, None)
+            .await
+    }
+
+    async fn create_agent_for_employee(
+        &self,
+        agent_id: &str,
+        role: &str,
+        llm: std::sync::Arc<dyn cog_core::LlmClient>,
+        task_id: Option<&str>,
+        stated_directions: Vec<String>,
+        employee_id: Option<&str>,
+    ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
+        self.create_agent_with_employee(
+            agent_id,
+            role,
+            llm,
+            task_id,
+            stated_directions,
+            employee_id,
+        )
+        .await
     }
 
     async fn retire_task_agents(&self, task_id: &str) -> cog_core::SFResult<usize> {
