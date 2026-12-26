@@ -4510,11 +4510,7 @@ impl MainlineDeployer {
         // 判定那一段取的是 [`judgement_wait_budget`]，与真正在等的那个数同源：两处各
         // 算一遍，改了一处就等于让声明的界与实际在等的东西错开，而错开的方向永远是
         // 「实际等得更久」——那一侧读出来叫停摆。
-        let measured = cog_core::progress::longest_gap()
-            .map(|gap| gap.as_secs())
-            .unwrap_or(0)
-            .max(cog_core::progress::WATCH_TICK.as_secs());
-        measured.max(self.judgement_wait().as_secs())
+        self.judgement_wait().as_secs().max(1)
     }
 
     /// 每一条**部署器自己的** kubectl 调用都从这里走，只在一条路上加了东西：
