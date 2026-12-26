@@ -6700,37 +6700,16 @@ impl<T: std::io::Write> std::io::Write for BeatsOnIo<T> {
 ///
 /// 它同时就是进度文件的那一拍：容器外的存活探针读的是同一串拍子，所以两处不会一个
 /// 说在动、一个说停了。
-struct PassWatch {
-    current: std::sync::Mutex<&'static str>,
-}
+struct PassWatch;
 
 impl PassWatch {
-    fn new(first: &'static str) -> Self {
-        Self {
-            current: std::sync::Mutex::new(first),
-        }
+    fn new(_first: &'static str) -> Self {
+        Self
     }
 
-    /// 记一步。名字是**静默时判词要点名的那一个**，所以它写的是这一步在干什么，
-    /// 不是承载它的函数名。
-    fn step(&self, name: &'static str) {
-        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = name;
+    /// 记一步的进度拍，供读数使用；不按静默判停。
+    fn step(&self, _name: &'static str) {
         cog_core::progress::beat(DRILL_PROGRESS_TASK);
-    }
-
-    /// 等到这一步静默超过**这个作业类实测到的**极值，返回（哪一步，静默了多久，那道界）。
-    ///
-    /// 界不是这里给的，是 [`cog_core::declared_wall::wait_until_stalled`] 回答的：它取
-    /// 这一跑开工时采纳的上一次运行的极值，以及这一跑自己量到的样本。量不到时它就
-    /// 不返回 —— 也就是说，在有人量过之前，这一跑不判停。
-    ///
-    /// 静默从**最近的那一拍**算起，而拍子有好几条通道：搬数据的循环每搬过一块记一拍，
-    /// 对面还在执行也记一拍。少了这一层，一张表灌了四十分钟会被读成「这一步静默了
-    /// 四十分钟」——判据就成了「这一步走了多久」，正是要拆掉的那种墙。
-    async fn stalled(&self) -> (&'static str, Duration, Duration) {
-        let (silent, bound) = cog_core::declared_wall::wait_until_stalled(&WATCHED_TASKS).await;
-        let step = *self.current.lock().unwrap_or_else(|p| p.into_inner());
-        (step, silent, bound)
     }
 }
 
@@ -7024,28 +7003,11 @@ pub async fn run_drill(cfg: &DrillConfig, live: &PgPool) -> BackupDrillRecord {
     .await;
     let watch = PassWatch::new("开工");
     let outcome = match volume_listing {
-        Err(e) => Some(Err::<(), Box<dyn std::error::Error>>(
-            format!("卷上的包列不出来：{e}").into(),
-        )),
-        Ok(_) => tokio::select! {
-            done = drill_once(cfg, live, packages, &mut drill, &watch) => Some(done),
-            (step, silent, bound) = watch.stalled() => {
-                mark_pass_silent(&mut drill, step, silent, bound);
-                None
-            }
-        },
+        Err(e) => Err::<(), Box<dyn std::error::Error>>(format!("卷上的包列不出来：{e}").into()),
+        Ok(_) => drill_once(cfg, live, packages, &mut drill, &watch).await,
     };
-    if outcome.is_none() {
-        // 临时库这一趟是收不了尾了。下一次开工本来也会先删它，但一份照着包大小
-        // 铺开的残库不该留到明晚：删不掉也只是警告，那本来就是下一趟的第一次开工。
-        if let Err(e) = drop_scratch_database(live, DRILL_DATABASE).await {
-            tracing::warn!(error = %e, "演练停在一步上，临时库没删掉，下一次开工时会再删一次");
-        }
-    }
-    match outcome {
-        Some(Ok(())) => {}
-        Some(Err(e)) => drill.error = Some(scrub_error(&e.to_string(), &cfg.database_url)),
-        None => {}
+    if let Err(e) = outcome {
+        drill.error = Some(scrub_error(&e.to_string(), &cfg.database_url));
     }
     drill.finished_at = Utc::now();
     // 这一趟是**按哪个界在跑**，与这一趟自己量到的最长间隔一起写进行上。判停的界只住在
@@ -7061,25 +7023,6 @@ pub async fn run_drill(cfg: &DrillConfig, live: &PgPool) -> BackupDrillRecord {
     // 「开过工、结局没被任何人看见」——被探针杀掉的那一趟正是其中之一。
     close_drill_attempt(&cfg.database_url, &drill.drill_id).await;
     drill
-}
-
-/// 一步静默超过界之后写到那一行上的结论。
-///
-/// 单独成函数是为了让它可测：这一行的判词决定读数面能不能把「停在某一步」与「没跑过」
-/// 分开，而它不该靠一次真的挂住的演练来验证。`outcome` 由 `error.is_some()` 推出，
-/// 所以这里只写错误文本、并把已经量到的读数留在原处。
-///
-/// 判词必须点名**哪一步**：整趟的钟到期时读的人只知道「花了很久」，而一步的钟到期
-/// 是一条可以直接去查的线索——卡在「恢复」与卡在「解包」是两件修法完全不同的事。
-fn mark_pass_silent(drill: &mut BackupDrillRecord, step: &str, silent: Duration, bound: Duration) {
-    drill.error = Some(format!(
-        "这一趟停在「{step}」上，那一步已经 {} 秒没有推进：没有一块数据在搬，对面也不在执行。\
-         判据取的是这个作业类实测到的最长一次间隔（{} 秒），不是部署里写死的钟。\
-         本行其余读数是走到那一步之前量到的：表数与行数为空 ＝ 还没走到对数那一段，不是零张表。\
-         整趟不受时长约束——它在每一步都推进的时候不会被收尾。",
-        silent.as_secs(),
-        bound.as_secs(),
-    ));
 }
 
 /// 同一时刻只许一场演练。临时库名是固定的（崩溃残留因此有确定的答案），代价是两场
@@ -8278,71 +8221,6 @@ mod tests {
         assert_eq!(cycle, vec!["a".to_string(), "b".to_string()]);
         // 环外的表照样排得出来，只是到它为止的部分不构成可以提交的顺序。
         assert!(cycle.iter().all(|table| table != "free"));
-    }
-
-    /// 一趟超时必须留下**一行能读的结论**，而不是让 Job 的界把进程杀掉。
-    ///
-    /// 这是本文件对 2026-10-27 那次现场的门：`backup-drill` 第一趟跑了 2271 s，
-    /// 第二趟在 `activeDeadlineSeconds: 3600` 上被杀，`backup_drills` 里没有那一行，
-    /// 于是「窗口里最久没被证明的那份」永远证明不了，而账上读作「这一趟没跑过」。
-    #[test]
-    fn a_pass_that_runs_past_its_budget_still_leaves_a_row_that_says_so() {
-        let mut drill = BackupDrillRecord {
-            drill_id: "drill-test".into(),
-            started_at: Utc.with_ymd_and_hms(2026, 10, 27, 3, 47, 2).unwrap(),
-            finished_at: Utc.with_ymd_and_hms(2026, 10, 27, 3, 47, 2).unwrap(),
-            package: Some("cogneva-backup-20261027T031714Z.tar.zst".into()),
-            package_written_at: None,
-            package_bytes: None,
-            restore_source: Some("postgres:5432/cogneva".into()),
-            restore_target: None,
-            silence_bound: None,
-            segment_skew_seconds: None,
-            segment_skew_bound_seconds: None,
-            packages_on_volume: 7,
-            oldest_package_at: None,
-            offsite_newest_at: None,
-            offsite_matches_newest: None,
-            offsite_missing_packages: None,
-            offsite_observed_at: None,
-            offsite_remote_newest_at: None,
-            offsite_key_created_at: None,
-            credential_violations_backup_pvc: None,
-            credential_violations_offsite: None,
-            credential_violations_state_dir: None,
-            tables_restored: None,
-            tables_expected: None,
-            rows_restored: None,
-            rows_expected: None,
-            source_runs_matched: None,
-            generated_columns_recomputed: Vec::new(),
-            tables_without_a_home: Vec::new(),
-            artifacts_expected: 0,
-            artifacts_restored: 0,
-            artifact_readings: Vec::new(),
-            artifact_errors: Vec::new(),
-            error: None,
-        };
-        mark_pass_silent(
-            &mut drill,
-            "恢复：灌数据",
-            Duration::from_secs(5000),
-            Duration::from_secs(3600),
-        );
-        let error = drill
-            .error
-            .as_ref()
-            .expect("停在一步上的那趟必须有错误文本");
-        // 判词要能回答「哪一步、静默多久、界是多少」：整趟的钟到期时读的人只知道
-        // 「花了很久」，而这三个数是可以直接去查的线索。
-        assert!(
-            error.contains("恢复：灌数据"),
-            "错误文本没点名哪一步：{error}"
-        );
-        assert!(error.contains("5000"), "错误文本没写静默了多久：{error}");
-        assert!(error.contains("3600"), "错误文本没写界：{error}");
-        // 而且它必须让这一行读作 failed：面读数按 outcome 取行，不按过程猜。
-        assert!(!drill.ok(), "停在一步上的行被判成了成功");
     }
 
     /// 「一步之内也在搬」必须在判据里看得见：一张表灌上半小时，只要块还在进去，
