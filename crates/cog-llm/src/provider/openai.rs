@@ -1662,6 +1662,54 @@ mod tests {
     }
 
     #[test]
+    fn chain_validity_reattaches_interleaved_tool_results() {
+        // Two concurrent runs on one journal can append their assistant
+        // messages before either run's tool results land. Strict providers
+        // require each assistant's results to immediately follow it.
+        let messages = vec![
+            Message::user("do it"),
+            Message::assistant(vec![ContentBlock::tool_call(
+                "a:0",
+                "run_command",
+                json!({"command": "ls"}),
+            )]),
+            Message::assistant(vec![ContentBlock::tool_call(
+                "b:0",
+                "run_command",
+                json!({"command": "pwd"}),
+            )]),
+            Message::tool_result_text("b:0", "run_command", "b-done"),
+            Message::tool_result_text("a:0", "run_command", "a-done"),
+        ];
+        let (out, repair) = cog_core::enforce_tool_chain_validity(&messages);
+        assert!(!repair.is_clean());
+        assert_eq!(repair.stripped_assistants, 0);
+        assert_eq!(repair.dropped_tool_results, 0);
+        assert_eq!(repair.reordered_tool_results, 1);
+        let roles: Vec<&str> = out
+            .iter()
+            .map(|m| match m {
+                Message::User { .. } => "user",
+                Message::Assistant { .. } => "assistant",
+                Message::ToolResult { .. } => "tool",
+                Message::System { .. } => "system",
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            vec!["user", "assistant", "tool", "assistant", "tool"]
+        );
+        assert!(
+            matches!(&out[2], Message::ToolResult { tool_call_id, .. } if tool_call_id == "a:0"),
+            "the first assistant must be followed by its own result"
+        );
+        assert!(
+            matches!(&out[4], Message::ToolResult { tool_call_id, .. } if tool_call_id == "b:0"),
+            "the second assistant must be followed by its own result"
+        );
+    }
+
+    #[test]
     fn chain_validity_keeps_valid_chain_untouched() {
         let messages = vec![
             Message::system("sys"),
