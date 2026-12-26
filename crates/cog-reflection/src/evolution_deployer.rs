@@ -455,25 +455,14 @@ impl EvolutionDeployer {
             "evolution-build:{change_id}:{}",
             started.elapsed().as_nanos()
         );
-        // 构建没有第二个观察者：判停之后没人会再看一眼。所以这里给出回答者——
-        // 归因说它在一个会自己结束的等待里就继续等（界由正常结束的那段静默涨），
-        // 说它热的、却没有对象可等就收掉，结局记成 `Stalled` 而不是 `Failed`。
-        let decide = std::sync::Arc::new(|stall: &cog_core::progress::Stall| {
-            cog_core::progress::action_for(&stall.cause)
-        });
-        let waited = cog_core::progress::run_child_watched_with_pid_decided(
-            cmd,
-            &build_id,
-            move |pid| {
-                let handle = tokio::spawn(crate::build_rss_peak::watch(
-                    PathBuf::from("/proc"),
-                    pid,
-                    crate::build_rss_peak::SAMPLE_PERIOD,
-                ));
-                *watcher_from_spawn.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
-            },
-            decide,
-        )
+        let waited = cog_core::progress::run_child_watched_with_pid(cmd, &build_id, move |pid| {
+            let handle = tokio::spawn(crate::build_rss_peak::watch(
+                PathBuf::from("/proc"),
+                pid,
+                crate::build_rss_peak::SAMPLE_PERIOD,
+            ));
+            *watcher_from_spawn.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+        })
         .await;
         let watcher = watcher.lock().unwrap_or_else(|p| p.into_inner()).take();
         // Read before the arms below, because two of them return: the number
@@ -499,15 +488,15 @@ impl EvolutionDeployer {
         if let Some(bytes) = peak_rss_bytes {
             crate::build_gate::observe_build_memory(bytes);
         }
-        let (output, stopped) = match waited {
-            Ok((cog_core::progress::ChildOutcome::Exited(output), stopped)) => {
+        let output = match waited {
+            Ok(cog_core::progress::ChildOutcome::Exited(output)) => {
                 if let Some(budget) = &self.budget {
                     budget.record_run(
                         crate::verification_budget::KIND_BUILD,
                         started.elapsed().as_secs(),
                     );
                 }
-                (output, stopped)
+                output
             }
             Err(e) => {
                 // cargo could not be spawned at all, so no build happened: same
@@ -518,25 +507,6 @@ impl EvolutionDeployer {
             }
         };
 
-        // 被按归因收掉的构建：它没有跑完，也没有结论。结局里带着那段静默，读的人
-        // 分得出「这一版坏了」与「它卡住了、没人再等」。
-        if let Some(stall) = stopped {
-            self.record_build(
-                change_id,
-                intent,
-                BuildEnding::Stalled {
-                    silent: stall.silent,
-                    window: stall.window,
-                },
-                peak_rss_bytes,
-            );
-            return Err(SFError::Agent(format!(
-                "cargo build was stopped: {} (silent {:?}, measured window {:?})",
-                stall.cause.describe(),
-                stall.silent,
-                stall.window
-            )));
-        }
         if !output.status.success() {
             self.record_build(
                 change_id,
