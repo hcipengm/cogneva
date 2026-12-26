@@ -274,14 +274,6 @@ pub(crate) fn spawn_command(
         .arg(command)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    // Own process group, so the stall kill below can reach what the command
-    // actually started. `sh -c "cargo build"` is two processes deep: killing
-    // the shell leaves cargo running, and a cargo that outlives its caller
-    // keeps the shared build directory locked -- measured on the cluster, a
-    // clippy whose `sh` had been killed at its wall went on holding the lock
-    // for the next rounds, each of which then died at its own wall having
-    // compiled nothing.
-    cmd.process_group(0);
     if let Some(dir) = workdir {
         cmd.current_dir(dir);
     }
@@ -359,44 +351,22 @@ pub(crate) fn spawn_command(
         let readers = async {
             tokio::join!(read_out, read_err);
         };
-        // 判停读的是「这条命令还在不在动」，不是它跑了多久（2026-11-10 拆掉按钟的
-        // `timeout`）：每写出一段输出是一拍，CPU 时间在涨也是一拍——后者是沉默的重活
-        // （编译、链接）唯一的「还在动」证据。判据在 `cog_core::progress` 里，与编排侧
-        // 的回收共用同一条，量不到窗口时不判。
+        // 每写出一段输出是一拍，CPU 时间在涨也是一拍——后者是沉默的重活
+        // （编译、链接）唯一的「还在动」证据；这一拍只进读数，不再按静默判死。
         cog_core::progress::beat(&task_id);
-        let stalled: std::sync::Arc<
-            std::sync::Mutex<Option<(std::time::Duration, std::time::Duration)>>,
-        > = std::sync::Arc::new(std::sync::Mutex::new(None));
         let watchdog = {
-            let stalled = stalled.clone();
             let task_id = task_id.clone();
             tokio::spawn(async move {
-                // Read the counters once before the first judgement, not on the
-                // first tick: a change can only be seen against an earlier
-                // reading, and the read tick is a full second while the window
-                // can be a few milliseconds. Without this first sample a command
-                // that burns CPU from its first instant looked static at the
-                // first tick -- the tick that also exceeds the window -- and was
-                // killed for the one thing it was doing.
                 let mut burned: Option<(u64, u64)> = group.and_then(cog_core::progress::cpu_ticks);
                 loop {
                     tokio::time::sleep(cog_core::progress::WATCH_TICK).await;
                     if let Some(pid) = group {
                         if let Some(now) = cog_core::progress::cpu_ticks(pid) {
-                            // CPU 时间在涨就是还在动：编译、链接这一段不印一个字节，
-                            // 但它一直在干活。没有这一拍，最忙的时候最像停住。
                             if burned.is_some_and(|before| now != before) {
                                 cog_core::progress::beat(&task_id);
                             }
                             burned = Some(now);
                         }
-                    }
-                    if let Some(verdict) = cog_core::declared_wall::stall(&task_id) {
-                        *stalled.lock().unwrap_or_else(|p| p.into_inner()) = Some(verdict);
-                        if let Some(pid) = group {
-                            kill_group(pid);
-                        }
-                        break;
                     }
                 }
             })
@@ -404,12 +374,7 @@ pub(crate) fn spawn_command(
         readers.await;
         let status = child.wait().await;
         watchdog.abort();
-        let verdict = *stalled.lock().unwrap_or_else(|p| p.into_inner());
         cog_core::progress::forget(&task_id);
-        let exited = match verdict {
-            Some(_) => None,
-            None => Some(status),
-        };
         // Read the cage before naming the death: its own `memory.events` says
         // whether *this* command was killed for memory, where the container's
         // counter only says something was killed while it ran. Read after
@@ -419,7 +384,7 @@ pub(crate) fn spawn_command(
             Some(cage) => cage.reading(),
             None => super::cgroup::CageReading::Unavailable,
         };
-        let code = match exited {
+        let code = match status {
             // `code()` is only set on a normal exit: a signal-terminated child
             // (the cgroup OOM killer, a crash, an external kill) reports None,
             // and this branch used to collapse into the same -1 as a timeout --
@@ -428,7 +393,7 @@ pub(crate) fn spawn_command(
             // (SIGKILL -> 137, SIGTERM -> 143, matching what k8s reports for an
             // OOMKilled container) and name the signal in stderr, since 137 by
             // itself cannot be told apart from a process calling exit(137).
-            Some(Ok(status)) => match (status.code(), status.signal()) {
+            Ok(status) => match (status.code(), status.signal()) {
                 (Some(c), _) => c,
                 (None, Some(sig)) => {
                     let facts = super::cgroup::read();
@@ -449,22 +414,7 @@ pub(crate) fn spawn_command(
                 }
                 (None, None) => -1,
             },
-            Some(Err(_)) => -1,
-            None => {
-                // 看门狗已经按实测的静默窗口判过、并且把整个组 kill 了（见上看门狗）。
-                // 这里只负责把判词交出去：两个实数都在里面，读的人能复算这次判定。
-                let (silent, window) = verdict.unwrap_or_default();
-                let _ = tx
-                    .send(CommandEvent::Stderr {
-                        data: format!(
-                            "command stopped moving: no output and no CPU time for {:?}, and \
-                             any gap this deployment has ever seen between steps {:?}",
-                            silent, window
-                        ),
-                    })
-                    .await;
-                -1
-            }
+            Err(_) => -1,
         };
         // Taken down only now: the peak is a high-water mark for the cage's
         // lifetime, and the reading above is the only one it will ever give.
@@ -478,18 +428,6 @@ pub(crate) fn spawn_command(
     Ok(rx)
 }
 
-/// SIGKILL a whole process group. `pid` is the leader, which is the group id
-/// because the command was started with `process_group(0)`.
-///
-/// A missing group is the normal race between "the wall came up" and "the
-/// command had already exited", and is not an error worth reporting.
-fn kill_group(pid: u32) {
-    // SAFETY: one pid and one signal constant; no pointers, no ownership.
-    unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
-    }
-}
-
 /// 进程自己所在的那棵树。
 ///
 /// 就地执行没有 lane 路由：命令就在调用方的当前目录里跑，所以检查点记的也只能是
@@ -497,31 +435,6 @@ fn kill_group(pid: u32) {
 /// 指到另一棵树上去。
 fn local_root() -> std::path::PathBuf {
     std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-}
-
-/// 停住判据这一行。
-///
-/// 本地后端与执行器读的是同一条，因为停住同一条命令的就是同一段代码
-/// （[`spawn_command`] 的看门狗）：两处各答一份，其中一份迟早会说另一份的话。
-pub(crate) fn silence_line() -> cog_core::BoundaryLine {
-    let window = cog_core::progress::silence_window();
-    let detail = match window {
-        Some(window) => format!(
-            "不按墙钟计时：没有输出、CPU 时间也不涨超过 {} ms 就被停（窗口是这台机器实测的分位数）；持续有动静的命令不受它约束",
-            window.as_millis()
-        ),
-        None => "沉默窗口还没量够样本：现在停不下一条没有动静的命令".to_string(),
-    };
-    cog_core::BoundaryLine {
-        dimension: "超时".to_string(),
-        state: if window.is_some() {
-            "enforced"
-        } else {
-            "unknown"
-        }
-        .to_string(),
-        detail,
-    }
 }
 
 /// A file operation as a two-event stream: content (or error) then exit.
@@ -596,7 +509,6 @@ impl SandboxBackend for LocalExecutor {
                     "资源",
                     "进程内执行：宿主容器的 cgroup 不是这条命令的界，命令与平台抢同一份内存与 CPU",
                 ),
-                silence_line(),
             ],
         })
     }
@@ -672,14 +584,8 @@ mod tests {
     use super::*;
 
     fn req(payload: SandboxPayload) -> SandboxRequest {
-        // A fresh id per request, not one shared literal. The beacon table is
-        // process-wide and keyed by task id, so a fixed `"t"` made every
-        // command in this file refresh every other test's beacon: the silence
-        // test's `sleep 30` stayed "moving" whenever a sibling test ran a
-        // command, and it finished normally instead of being judged. The
-        // tests that judge a silence serialise against each other, but the
-        // ordinary command tests here do not take that lock and would still
-        // keep beating for them.
+        // A fresh id per request: the progress table is process-wide and keyed
+        // by task id, so sibling tests must not share one beacon.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         SandboxRequest {
             task_id: format!(
@@ -765,45 +671,6 @@ mod tests {
         assert_eq!(result.exit_code, 3);
     }
 
-    /// A command that stops moving is stopped -- and the record says both
-    /// numbers the decision was made from, so a reader can recompute it.
-    ///
-    /// The window is planted rather than raced: see
-    /// [`cog_core::progress::seed_gaps_for_tests`].
-    #[tokio::test]
-    async fn a_command_that_stops_moving_is_stopped_and_the_record_names_the_window() {
-        let _serial = cog_core::progress::async_test_lock().await;
-        cog_core::progress::reset_for_tests();
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::from_millis(50), 1000);
-
-        let backend = LocalExecutor::new();
-        let result = backend.execute(&cmd("sleep 30")).await.unwrap();
-        // 判据用的界在这一刻就是它：这一趟自己的拍会往水库里记真实的间隔，界只
-        // 会跟它们取大（见 `longest_gap`）。读回它，而不是认死上面那个 50ms——
-        // 认死的话，一次调度抖动记进来的间隔也会把界抬过 50ms，于是这条用例在
-        // 判词完全正确的时候红，红的原因却是宿主比种子慢。
-        let window = cog_core::declared_wall::Bound::now()
-            .value()
-            .expect("种下了样本就有一条界");
-
-        cog_core::progress::reset_for_tests();
-        assert_eq!(result.exit_code, -1);
-        assert!(
-            result.stderr.contains("stopped moving"),
-            "the record must say what was judged: {}",
-            result.stderr
-        );
-        assert!(
-            window >= std::time::Duration::from_millis(50),
-            "界不能比种下的样本还窄：{window:?}"
-        );
-        assert!(
-            result.stderr.contains(&format!("{window:?}")),
-            "the record must name the window the judgement used ({window:?}): {}",
-            result.stderr
-        );
-    }
-
     /// The other half: a command that keeps burning CPU while printing nothing
     /// is *working*, not stuck, however long it goes.
     ///
@@ -829,57 +696,6 @@ mod tests {
         cog_core::progress::reset_for_tests();
         assert_eq!(result.exit_code, 0, "{}", result.stderr);
         assert_eq!(result.stdout.trim(), "done");
-    }
-
-    /// Whether the pid is still doing work: present in `/proc` and not already
-    /// a zombie. A killed process that its own parent has not reaped yet is
-    /// dead, and counting it as alive would make this reading depend on the
-    /// reaping habits of whatever pid 1 is.
-    fn still_running(pid: u32) -> bool {
-        let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        // The state field follows the parenthesised command name, which may
-        // itself contain spaces and parentheses.
-        let after_name = match stat.rfind(')') {
-            Some(i) => &stat[i + 1..],
-            None => return true,
-        };
-        after_name.split_whitespace().next() != Some("Z")
-    }
-
-    /// The judgement has to end what the command started, not only the shell
-    /// this executor spawns. `sh -c "cargo build"` is two processes deep, and a
-    /// cargo left behind keeps the shared build directory locked: measured on
-    /// the cluster, a build whose `sh` was killed went on holding the lock, and
-    /// every round queued behind it died having compiled nothing.
-    #[tokio::test]
-    async fn a_stall_kills_what_the_command_started_not_only_the_shell() {
-        let _serial = cog_core::progress::async_test_lock().await;
-        cog_core::progress::reset_for_tests();
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::from_millis(50), 1000);
-
-        let backend = LocalExecutor::new();
-        let result = backend
-            .execute(&cmd("sleep 300 & echo $!; wait"))
-            .await
-            .unwrap();
-        cog_core::progress::reset_for_tests();
-        assert_eq!(result.exit_code, -1);
-        let pid: u32 = result
-            .stdout
-            .trim()
-            .parse()
-            .expect("the command echoes the pid it started");
-
-        for _ in 0..40 {
-            if !still_running(pid) {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        panic!("pid {pid} outlived the stall: the kill reached the shell only");
     }
 
     /// A signal death must not look like a timeout or like any other failure:

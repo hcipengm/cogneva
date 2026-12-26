@@ -268,12 +268,7 @@ pub fn boundary_reading(workdir: Option<&WorkdirRouter>) -> cog_core::SandboxBou
         kind: "executor".to_string(),
         isolated: true,
         workdir: workdir.map(|router| router.config().workspaces_root.display().to_string()),
-        lines: vec![
-            writable,
-            network,
-            resources,
-            crate::runtime::local::silence_line(),
-        ],
+        lines: vec![writable, network, resources],
     }
 }
 
