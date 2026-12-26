@@ -99,7 +99,6 @@ fn split_config(config: RuntimeConfig) -> (serde_json::Value, serde_json::Value)
         crew_id,
         squad_id,
         owner_task_id,
-        employee_id,
         stated_directions,
     } = config;
     let who = serde_json::json!({
@@ -109,7 +108,6 @@ fn split_config(config: RuntimeConfig) -> (serde_json::Value, serde_json::Value)
         "crew_id": crew_id,
         "squad_id": squad_id,
         "owner_task_id": owner_task_id,
-        "employee_id": employee_id,
     });
     let treatment = serde_json::json!({
         "max_iterations": max_iterations,

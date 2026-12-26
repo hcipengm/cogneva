@@ -224,7 +224,6 @@ fn runtime(
             crew_id: None,
             squad_id: None,
             owner_task_id: Some(task_id.to_string()),
-            employee_id: None,
         },
         tx,
     )
@@ -256,7 +255,6 @@ fn chat_runtime(
             crew_id: None,
             squad_id: None,
             owner_task_id: None,
-            employee_id: None,
         },
         tx,
     )

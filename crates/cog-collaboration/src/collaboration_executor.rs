@@ -166,21 +166,6 @@ impl Drop for TakeNote<'_> {
 }
 
 impl CollaborationExecutor {
-    /// 这一件活替哪位员工做：负责人格优先（派工写下的工号），没有就看
-    /// 认领者/输入里写的人形 id；座位地址不是员工，不进这一格。
-    fn employee_of_task(task: &Task) -> Option<String> {
-        let person = |id: &str| cog_core::person_id_for(id.trim()).map(str::to_string);
-        task.owner_unit
-            .as_deref()
-            .and_then(person)
-            .or_else(|| task.agent_id.as_deref().and_then(person))
-            .or_else(|| {
-                task.input
-                    .get("agent_id")
-                    .and_then(|value| value.as_str())
-                    .and_then(person)
-            })
-    }
     /// Create a new collaboration executor.
     pub fn new() -> Self {
         Self {
@@ -748,7 +733,6 @@ impl CollaborationExecutor {
                     pge_mode: crate::profile::PgeMode::PlanOnly,
                     boundary_config: self.boundary_config.clone(),
                     is_self_evolution: false,
-                    employee: Self::employee_of_task(task),
                     stated_directions: task.stated_directions(),
                     planner_skill_id: None,
                     generator_skill_id: None,
@@ -973,7 +957,6 @@ impl CollaborationExecutor {
                     pge_mode,
                     boundary_config: self.boundary_config.clone(),
                     is_self_evolution,
-                    employee: Self::employee_of_task(task),
                     stated_directions: task.stated_directions(),
                     planner_skill_id: None,
                     generator_skill_id: None,
@@ -1038,8 +1021,7 @@ impl CollaborationExecutor {
                 );
                 ChangeYieldOutcome::NoSink
             } else {
-                let employee = Self::employee_of_task(task);
-                let producer = Self::producer_from(task, employee.as_deref());
+                let producer = Self::producer_from(task, None);
                 match Self::extract_changes(
                     &result,
                     &goal,

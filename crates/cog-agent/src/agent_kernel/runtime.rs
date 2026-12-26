@@ -1834,7 +1834,7 @@ impl AgentRuntime {
     /// 而平台自己的调用面（对话）写的就是 `agent:<employee id>`。
     fn actor_label(&self) -> String {
         self.actor_label.clone().unwrap_or_else(|| {
-            let id = self.identity_id().trim();
+            let id = self.config.agent_id.trim();
             let role_label = format!("agent:{}", self.config.role);
             if id.is_empty() {
                 return role_label;
@@ -2071,7 +2071,7 @@ impl AgentRuntime {
         self.look_up_own_name().await;
         let workspace = self.workspace_lane();
         if let Some(note) = crate::agent_kernel::base_instruction::identity_note(
-            self.identity_id(),
+            &self.config.agent_id,
             self.display_name.as_deref(),
             Some(workspace.as_str()),
         ) {
@@ -2162,16 +2162,6 @@ impl AgentRuntime {
     ///
     /// 只在读不到时每轮重问：工号是登记时发的，第一轮跑在登记之前就不该把
     /// 「待编」记成自己的名字——下一轮登记好了，读到的才是真的那个。
-    /// 这一跑是谁：座位地址运行时问 `employee_id`，其余直接是 `agent_id`。
-    fn identity_id(&self) -> &str {
-        self.config
-            .employee_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(&self.config.agent_id)
-    }
-
     async fn look_up_own_name(&mut self) {
         if self.identity_looked_up || self.display_name.is_some() {
             return;
@@ -2180,7 +2170,7 @@ impl AgentRuntime {
         let Some(roster) = self.roster.as_ref() else {
             return;
         };
-        match roster.employee(self.identity_id()).await {
+        match roster.employee(&self.config.agent_id).await {
             Ok(Some(row)) => self.display_name = Some(row.label()),
             Ok(None) => {
                 // 还没登记上：这一轮不编名字。这一轮剩下的回合也不再问——它
@@ -2202,8 +2192,8 @@ impl AgentRuntime {
     /// 名字（`cog_core::checkout_lane`），两边各拼一遍的话，模型会在前缀里读到
     /// 一棵树、在文件里改到另一棵——系统前缀里说错一棵树，比不说更坏。
     fn workspace_lane(&self) -> String {
-        cog_core::checkout_lane(self.run_task_id.as_deref(), Some(self.identity_id()))
-            .unwrap_or_else(|| cog_core::worktree_lane(self.identity_id()))
+        cog_core::checkout_lane(self.run_task_id.as_deref(), Some(&self.config.agent_id))
+            .unwrap_or_else(|| cog_core::worktree_lane(&self.config.agent_id))
     }
 
     /// The prologue every run shares, whichever way its input arrives.
@@ -4947,27 +4937,6 @@ mod ledger_identity_tests {
             label, "agent:planner",
             "组件的 id 被整条当成署名：这一跑的每一次调用都会被网关按「不在闭集里」拒付"
         );
-    }
-
-    /// 座位地址跑的那一跑，署名与名册读的都是它替的那位员工。
-    #[test]
-    fn a_seat_run_is_signed_as_the_employee_it_works_for() {
-        let (tx, _rx) = mpsc::channel(1);
-        let runtime = AgentRuntime::new(
-            RuntimeConfig {
-                agent_id: "squad:t1-generator".into(),
-                employee_id: Some("E0412".into()),
-                role: cog_core::roles::GENERATOR.into(),
-                ..Default::default()
-            },
-            tx,
-        );
-        assert_eq!(
-            runtime.actor_label(),
-            "agent:E0412",
-            "座位地址被当成了署名：账上读不出是谁在搬，只读得出是哪把椅子"
-        );
-        assert_eq!(runtime.identity_id(), "E0412");
     }
 
     /// 2026-10-26 的现场：账本里 13.7 万条带 id 的用量全是 `ralph-pipeline-*`，

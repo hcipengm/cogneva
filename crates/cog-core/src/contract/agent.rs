@@ -88,10 +88,6 @@ pub struct RuntimeConfig {
     /// `None` 表示这个 agent 不属于任何任务（常驻角色、临时评测），它的调用
     /// 就按运行 id 记——不编一个任务名，编出来的会读成一件真花过钱的任务。
     pub owner_task_id: Option<String>,
-    /// 替哪个员工在跑。`None` = 运行身份 `agent_id` 本身就是员工；有值时
-    /// `agent_id` 可能是执行地址（座位 `squad:<task>-<role>`），而员工身份是
-    /// 这一格——名册读到的是它、署名与花销记在它头上。
-    pub employee_id: Option<String>,
     /// 有人就这件活说过的方向，原文照录（见 [`crate::Task::stated_directions`]）。
     ///
     /// 运行时没有任务对象，「这一轮什么算好」
@@ -131,7 +127,6 @@ impl Default for RuntimeConfig {
             crew_id: None,
             squad_id: None,
             owner_task_id: None,
-            employee_id: None,
             stated_directions: Vec::new(),
         }
     }
@@ -574,23 +569,6 @@ pub trait AgentManager: Send + Sync {
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>> {
         let _ = stated_directions;
         self.create_agent(agent_id, role, llm, task_id).await
-    }
-
-    /// [`Self::create_agent_declaring`], for an execution address standing in
-    /// for a named employee: `employee_id` is who this run is for, while
-    /// `agent_id` stays the address that carries the task's seat.
-    async fn create_agent_for_employee(
-        &self,
-        agent_id: &str,
-        role: &str,
-        llm: std::sync::Arc<dyn crate::llm::LlmClient>,
-        task_id: Option<&str>,
-        stated_directions: Vec<String>,
-        employee_id: Option<&str>,
-    ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>> {
-        let _ = employee_id;
-        self.create_agent_declaring(agent_id, role, llm, task_id, stated_directions)
-            .await
     }
 
     /// Retire every agent this manager created for `task_id`, returning how many

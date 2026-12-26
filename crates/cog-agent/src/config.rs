@@ -239,7 +239,6 @@ impl From<AgentLoopConfig> for cog_core::RuntimeConfig {
             crew_id: None,
             squad_id: None,
             owner_task_id: None,
-            employee_id: None,
             stated_directions: Vec::new(),
         }
     }
