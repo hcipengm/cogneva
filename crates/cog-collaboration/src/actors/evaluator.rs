@@ -322,6 +322,8 @@ impl EvaluatorActor {
     /// generator produced lives in the generator's workspace. Passing the
     /// deliverable here lets the judge read the actual produced bytes instead
     /// of requiring them to appear in the reviewer's working tree.
+    // prompt: fixed — 同 completion_review 的 JSON 形状，外加 deliverable 与每条 verdict 的 design_docs_read。
+    // prompt: contract — 完成判读交付物与工作树，实现见本函数。
     pub async fn completion_review_with_deliverable(
         &self,
         goal: &str,
