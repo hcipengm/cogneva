@@ -574,6 +574,13 @@ fn error_excerpt(text: &str) -> String {
 /// 每窗口最多烧一次最小探测调用，恢复延迟最多一个窗口。
 // cap: fixed — 与调用侧终止退避同形；配额类终止每窗口最多烧一次最小探测调用，恢复延迟最多一个窗口
 // keep: 删掉后配额类终止的退避无界，恢复延迟超过一个窗口；由「与调用侧终止退避同形」兜住
+/// Consecutive transport failures required before opening a suspect window.
+///
+/// A single dropped connection is network noise; a real outage fails again on
+/// the next request. Two consecutive failures are the smallest evidence that
+/// still distinguishes a blip from a dead upstream.
+// cap: fixed — smallest run length that separates a transient blip from a dead upstream
+const TRANSPORT_FAILURES_BEFORE_SUSPECT: u32 = 2;
 const SUSPECT_BACKOFF_CAP_SECS: u64 = 6 * 60 * 60;
 
 /// 限流类拒绝（配额周期类、上游没报复位时刻）的嫌疑窗起步基线。
@@ -1231,6 +1238,40 @@ impl LlmHealthTable {
         entry.quota_reset_unix = quota_reset_unix;
         entry.quota_window_secs = quota_window_secs;
         absorb_refusal_kind(&mut entry.refusal_kind, refusal_kind);
+        entry.suspect_until = Some(now + std::time::Duration::from_secs(secs));
+        Some((entry.consecutive_failures, secs))
+    }
+
+    /// Record a transport-level failure (no response from upstream).
+    ///
+    /// One dropped connection is ordinary network noise; opening a 300s
+    /// suspect window on the first occurrence turns one blip into a full
+    /// protocol-face outage whenever it is the last healthy upstream. Require
+    /// two consecutive transport failures before opening the window; a
+    /// successful request removes the entry and resets the count.
+    fn note_transport_failure(
+        &self,
+        u: &LlmUpstream,
+        probe_interval_secs: u64,
+    ) -> Option<(u32, u64)> {
+        self.shape_errored.lock().unwrap().remove(&Self::key(u));
+        let now = std::time::Instant::now();
+        let mut states = self.states.lock().unwrap();
+        let entry = states.entry(Self::key(u)).or_insert(UpstreamHealth {
+            consecutive_failures: 0,
+            suspect_until: None,
+            quota_reset_unix: None,
+            quota_window_secs: None,
+            refusal_kind: None,
+        });
+        if entry.suspect_until.is_some_and(|t| now < t) {
+            return None;
+        }
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        if entry.consecutive_failures < TRANSPORT_FAILURES_BEFORE_SUSPECT {
+            return None;
+        }
+        let secs = suspect_backoff_secs(entry.consecutive_failures, probe_interval_secs);
         entry.suspect_until = Some(now + std::time::Duration::from_secs(secs));
         Some((entry.consecutive_failures, secs))
     }
@@ -8378,7 +8419,7 @@ async fn stream_forward(
                     None,
                 )
                 .await;
-                mark_upstream_failure(&state, upstream, base, None, None, None).await;
+                mark_upstream_failure(&state, upstream, base, None, None, None, true).await;
                 continue;
             }
         };
@@ -8473,6 +8514,7 @@ async fn stream_forward(
                     quota_reset,
                     quota_window,
                     refusal_kind,
+                    false,
                 )
                 .await;
             }
@@ -8580,6 +8622,7 @@ async fn mark_upstream_failure(
     quota_reset_unix: Option<i64>,
     quota_window_secs: Option<u64>,
     refusal_kind: Option<RefusalKind>,
+    transport: bool,
 ) {
     if let Some((consecutive, secs)) = record_upstream_failure(
         state,
@@ -8588,6 +8631,7 @@ async fn mark_upstream_failure(
         quota_reset_unix,
         quota_window_secs,
         refusal_kind,
+        transport,
     )
     .await
     {
@@ -8636,6 +8680,7 @@ async fn record_upstream_failure(
     quota_reset_unix: Option<i64>,
     quota_window_secs: Option<u64>,
     refusal_kind: Option<RefusalKind>,
+    transport: bool,
 ) -> Option<(u32, u64)> {
     record_counter(
         state,
@@ -8654,13 +8699,19 @@ async fn record_upstream_failure(
             .last_caller_failure_unix
             .store(Utc::now().timestamp(), Ordering::SeqCst);
     }
-    let opened = state.llm_health.note_failure(
-        upstream,
-        state.config.llm_health_probe_secs,
-        quota_reset_unix,
-        quota_window_secs,
-        refusal_kind,
-    );
+    let opened = if transport && refusal_kind.is_none() {
+        state
+            .llm_health
+            .note_transport_failure(upstream, state.config.llm_health_probe_secs)
+    } else {
+        state.llm_health.note_failure(
+            upstream,
+            state.config.llm_health_probe_secs,
+            quota_reset_unix,
+            quota_window_secs,
+            refusal_kind,
+        )
+    };
     if let Some((consecutive, _)) = opened {
         record_upstream_state(
             state,
@@ -9024,6 +9075,7 @@ async fn probe_suspect_upstreams(state: &AppState) {
                     refusal.quota_reset_unix,
                     refusal.quota_window_secs,
                     refusal.refusal_kind,
+                    false,
                 )
                 .await
                 {
@@ -9324,6 +9376,7 @@ async fn call_llm(
                     refusal.quota_reset_unix,
                     refusal.quota_window_secs,
                     refusal.refusal_kind,
+                    refusal.refusal_kind.is_none(),
                 )
                 .await;
                 last_err = msg;
@@ -17714,6 +17767,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
             Some(Utc::now().timestamp() + 3_600),
             Some(30 * 86_400),
             Some(RefusalKind::QuotaCycle),
+            false,
         )
         .await;
         refresh_pool_state(&state).await;
@@ -17750,6 +17804,22 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         );
     }
 
+    #[test]
+    fn a_single_transport_failure_does_not_open_a_suspect_window() {
+        let table = LlmHealthTable::default();
+        let u = stub_upstream("https://a.example.com", "m1");
+        assert_eq!(table.note_transport_failure(&u, 300), None);
+        assert!(!table.is_suspect(&u), "一次抖动不立嫌疑窗");
+        assert_eq!(table.note_transport_failure(&u, 300), Some((2, 600)));
+        assert!(table.is_suspect(&u), "连续两次传输失败才开窗");
+        table.note_success(&u, true);
+        assert_eq!(
+            table.note_transport_failure(&u, 300),
+            None,
+            "成功之后计数清零，下一次仍是第一次"
+        );
+    }
+
     /// 传输层失败不是上游拒绝：连通性回来后的探测必须能当恢复凭据。
     ///
     /// 现场（2026-12-25）：DeepSeek 唯一在供的那一家碰上一次网络抖动，随后
@@ -17765,7 +17835,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         let state = test_state(vec![stub_upstream(&alive, "m1")]);
         let u = state.config.llm_upstreams[0].clone();
 
-        record_upstream_failure(&state, &u, FAILURE_SOURCE_CALLER, None, None, None).await;
+        record_upstream_failure(&state, &u, FAILURE_SOURCE_CALLER, None, None, None, true).await;
         assert_eq!(
             state.last_caller_failure_unix.load(Ordering::SeqCst),
             0,
@@ -17773,8 +17843,14 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         );
         refresh_pool_state(&state).await;
         assert!(
+            !state.pool_down.load(Ordering::SeqCst),
+            "一次传输抖动不算嫌疑：不能因为它把唯一在供的池锁存成不可用"
+        );
+        record_upstream_failure(&state, &u, FAILURE_SOURCE_CALLER, None, None, None, true).await;
+        refresh_pool_state(&state).await;
+        assert!(
             state.pool_down.load(Ordering::SeqCst),
-            "唯一的在供上游进了嫌疑窗，池先判不可用"
+            "连续两次传输失败才开嫌疑窗，池判不可用"
         );
 
         probe_suspect_upstreams(&state).await;
