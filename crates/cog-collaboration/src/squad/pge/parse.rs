@@ -220,3 +220,26 @@ pub fn parse_evaluation_result(value: &serde_json::Value) -> EvaluationResult {
 
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_that_names_only_items_keeps_its_cells() {
+        let value = serde_json::json!({
+            "summary": "read the cluster",
+            "items": [{
+                "id": "report",
+                "terminal": "the report is committed",
+                "now": "no report exists",
+                "gap": "write the report",
+                "state": "未落"
+            }]
+        });
+        let output = parse_planner_output(&value, "verify the deployment");
+        assert_eq!(output.items.len(), 1);
+        assert_eq!(output.items[0].id, "report");
+        assert!(output.plan.is_object());
+    }
+}

@@ -6,6 +6,10 @@ use cog_core::contract::outcome::{
 };
 use serde::{Deserialize, Serialize};
 
+fn empty_plan_object() -> serde_json::Value {
+    serde_json::json!({})
+}
+
 /// Specification of a single atomic task produced by the Planner.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 pub struct TaskSpec {
@@ -39,6 +43,11 @@ pub struct PlannerOutput {
     /// Human-readable plan summary.
     pub summary: String,
     /// Machine-consumable structured plan.
+    ///
+    /// A planner that answers with the item cells may leave this object out;
+    /// rejecting the whole answer for a missing `plan` would discard items it
+    /// did write. 缺省读作空对象，与契约声明的形状一致。
+    #[serde(default = "empty_plan_object")]
     pub plan: serde_json::Value,
     /// Atom tasks decomposed from the meta-task.
     ///
