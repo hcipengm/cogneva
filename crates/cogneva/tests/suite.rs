@@ -142,9 +142,6 @@ mod the_roster_projection_has_a_rebuild_command_test;
 #[path = "a_message_body_can_live_outside_the_event_test.rs"]
 mod a_message_body_can_live_outside_the_event_test;
 
-#[path = "a_stalled_build_is_stopped_by_its_attribution_test.rs"]
-mod a_stalled_build_is_stopped_by_its_attribution_test;
-
 #[path = "a_prefix_break_is_named_from_the_calls_themselves_test.rs"]
 mod a_prefix_break_is_named_from_the_calls_themselves_test;
 

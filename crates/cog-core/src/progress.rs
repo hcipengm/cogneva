@@ -462,43 +462,6 @@ pub fn went_silent(cmdline: &str, silent: Duration, window: Duration) -> String 
     )
 }
 
-/// 一次判停的归因：静默了多久、界是多少、它此刻停在哪、等什么。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stall {
-    /// 已经多久没有可观测的移动。
-    pub silent: Duration,
-    /// 这一套部署实测出来的界。
-    pub window: Duration,
-    /// 它此刻的状态、等待对象、持锁者。
-    pub cause: SilenceCause,
-}
-
-/// 判停之后由谁动手：调用方拿到归因，回答「继续等」还是「收」。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StallDecision {
-    /// 它在一个会自己结束的等待里（I/O、锁、读不到）：继续等，界是靠正常结束的那段
-    /// 静默涨上去的，不是靠杀掉它。
-    KeepRunning,
-    /// 它没有任何可等的对象、却也不动（空转）：等下去不会自己结束，收掉。
-    Kill,
-}
-
-/// 动作由归因决定，不由时钟决定。
-///
-/// 只有「热的、却没有对象可等」这一档收：它等的是一个永远不会来的东西，继续等只是
-/// 把它从读数里拖走。在等 I/O、在等锁、以及读不到 `/proc` 的那三档都不收——那三种
-/// 都会自己结束，而杀掉它们会把成因此外销毁，事后只剩「被判停」一条读数。
-// keep: 删掉这一档，空转的子进程会永久握住构建槽与共享 target 锁，后续构建全部排队；
-// 由 `BuildSlot` 生命周期与 `verification_budget.record_stopped` 计数兜住。
-pub fn action_for(cause: &SilenceCause) -> StallDecision {
-    match cause.action {
-        SilenceAction::Spin => StallDecision::Kill,
-        SilenceAction::Wait | SilenceAction::WaitOnLock | SilenceAction::Unknown => {
-            StallDecision::KeepRunning
-        }
-    }
-}
-
 /// 一个被看门狗看着的子进程的结局。
 #[derive(Debug)]
 pub enum ChildOutcome {
@@ -803,26 +766,7 @@ pub async fn run_child_watched_with_pid<F>(
 where
     F: FnOnce(u32),
 {
-    run_child_watched_observed(cmd, id, on_spawn, None, None)
-        .await
-        .map(|(outcome, _)| outcome)
-}
-
-/// Same, and the caller answers what to do once the child is judged stopped.
-///
-/// 一个没有第二个观察者的单步动作（一次构建、一次部署）用它：判停之后没有人会再看
-/// 一眼，等下去就是永远等下去。回答者拿到的是一整份归因，所以「收」只在归因说它
-/// 不会自己结束时发生（见 [`action_for`]），不是一个按秒的时钟。
-pub async fn run_child_watched_with_pid_decided<F>(
-    cmd: tokio::process::Command,
-    id: &str,
-    on_spawn: F,
-    decide: std::sync::Arc<dyn Fn(&Stall) -> StallDecision + Send + Sync>,
-) -> std::io::Result<(ChildOutcome, Option<Stall>)>
-where
-    F: FnOnce(u32),
-{
-    run_child_watched_observed(cmd, id, on_spawn, None, Some(decide)).await
+    run_child_watched_observed(cmd, id, on_spawn, None).await
 }
 
 /// Same, and every beat this child produces is also handed to `also`.
@@ -843,24 +787,18 @@ where
     F: FnOnce(u32),
     G: Fn() + Send + Sync + 'static,
 {
-    run_child_watched_observed(cmd, id, on_spawn, Some(std::sync::Arc::new(also)), None)
-        .await
-        .map(|(outcome, _)| outcome)
+    run_child_watched_observed(cmd, id, on_spawn, Some(std::sync::Arc::new(also))).await
 }
 
 /// 「子进程起来之后做一下」的回调：单个函数指针形状由它自己的签名说清。
 type SpawnObserver = std::sync::Arc<dyn Fn() + Send + Sync>;
-
-/// 「这一刻要不要收掉」的判据：读到停住的那一刻才问它。
-type StallDecider = std::sync::Arc<dyn Fn(&Stall) -> StallDecision + Send + Sync>;
 
 async fn run_child_watched_observed<F>(
     mut cmd: tokio::process::Command,
     id: &str,
     on_spawn: F,
     also: Option<SpawnObserver>,
-    decide: Option<StallDecider>,
-) -> std::io::Result<(ChildOutcome, Option<Stall>)>
+) -> std::io::Result<ChildOutcome>
 where
     F: FnOnce(u32),
 {
@@ -879,7 +817,7 @@ where
         on_spawn(pid);
     }
     beat(id);
-    watch_child_decided(&mut child, id, also, decide).await
+    watch_child_observed(&mut child, id, also).await
 }
 
 /// 看着一个**已经起来**的子进程，判据与 [`run_child_watched`] 是同一条。
@@ -893,24 +831,14 @@ pub async fn watch_child(
     id: &str,
     also: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 ) -> std::io::Result<ChildOutcome> {
-    watch_child_decided(child, id, also, None)
-        .await
-        .map(|(outcome, _)| outcome)
+    watch_child_observed(child, id, also).await
 }
 
-/// 同 [`watch_child`]，另加一个「判停之后怎么办」的回答者。
-///
-/// 不给回答者（[`watch_child`]）就是「只归因、不动手」：调用方可能有第二个观察者，
-/// 而这里只有这一条子进程的读数。给了回答者，它拿到的是一整份归因（停在哪个状态、
-/// 等什么、静默多久、界多少），回答「继续等」还是「收」——动作由归因决定，不由时钟
-/// 决定。收掉之后结局是 [`ChildOutcome::Stalled`]：它没有跑完，也没有结论，读的人要
-/// 能从结局里分出这一种，而不是把它读成一次失败。
-pub async fn watch_child_decided(
+async fn watch_child_observed(
     child: &mut tokio::process::Child,
     id: &str,
     also: Option<SpawnObserver>,
-    decide: Option<StallDecider>,
-) -> std::io::Result<(ChildOutcome, Option<Stall>)> {
+) -> std::io::Result<ChildOutcome> {
     // 两条管子各一个读端：只读一条时，另一条写满管道缓冲就会把子进程堵在那里，
     // 而那副样子在读数上与「它停了」一模一样——一个自己造出来的停住。
     //
@@ -944,8 +872,6 @@ pub async fn watch_child_decided(
     // 从这一拍重起，会让一段 2.5 秒的安静只量出 1.5 秒——样本永远比实际短一拍，
     // 而界是从这些样本导出的，短一拍的界会误杀下一次正常的等待。
     let mut seen_once = false;
-    // 判停之后被按归因收掉的那一份归因：收场结局要从这里读，而它发生在循环里。
-    let mut stopped: Option<Stall> = None;
     let status = loop {
         tokio::select! {
             status = child.wait() => break status?,
@@ -964,55 +890,6 @@ pub async fn watch_child_decided(
                         }
                     }
                 }
-                if let Some((silent, window)) = crate::declared_wall::stall(id) {
-                    // **静默不杀。**「不动」不等于「该停」：它可能在等一把锁、一个
-                    // 永远不会来的输入、或一条被丢掉的网络回包，而杀掉它把这些成因
-                    // 一起销毁了——事后只剩「被判停」这一条读数，谁也归因不了。
-                    // 所以这里只**归因并说出来**：卡在哪、等了多久、界是多少。
-                    // 进程继续跑，租约继续持有；要收，由调用方拿到这份归因之后决定。
-                    // 只有一种收场是这里的：它自己退出（`child.wait()` 那一支）。
-                    let cause = child
-                        .id()
-                        .map(crate::progress::describe_silence)
-                        .unwrap_or_else(|| crate::progress::SilenceCause {
-                            state: "State: no pid".to_string(),
-                            wchan: "unreadable".to_string(),
-                            action: crate::progress::SilenceAction::Unknown,
-                            holders: Vec::new(),
-                            threads: 0,
-                            runnable_threads: 0,
-                        });
-                    let where_it_stopped = cause.describe();
-                    let stall = Stall {
-                        silent,
-                        window,
-                        cause,
-                    };
-                    // 动作由归因决定：没有回答者、或回答「继续等」时只归因不动手。
-                    let decision = decide
-                        .as_ref()
-                        .map(|decide| decide(&stall))
-                        .unwrap_or(StallDecision::KeepRunning);
-                    if decision == StallDecision::Kill {
-                        tracing::warn!(
-                            silent_secs = silent.as_secs_f64(),
-                            window_secs = window.as_secs_f64(),
-                            cause = %where_it_stopped,
-                            "the child is not waiting on anything and has stopped moving; \
-                             killing it on that attribution"
-                        );
-                        let _ = child.start_kill();
-                        stopped = Some(stall);
-                        break child.wait().await?;
-                    }
-                    tracing::warn!(
-                        silent_secs = silent.as_secs_f64(),
-                        window_secs = window.as_secs_f64(),
-                        cause = %where_it_stopped,
-                        "the child has made no observable movement for the whole measured window; \
-                         naming where it stopped instead of killing it"
-                    );
-                }
             }
         }
     };
@@ -1022,25 +899,12 @@ pub async fn watch_child_decided(
         let side = if is_stdout { "stdout" } else { "stderr" };
         let chunk = match reader.await {
             Ok(Ok(chunk)) => chunk,
-            // 判停之后管子是我们自己打断的：那一侧读到错是这次收场的预期形状，
-            // 不是一段没读到的输出——收场结局与归因已经定了，不能因为管子断了就
-            // 把它换成一条 IO 错（那样调用方拿不到归因，等于没判停）。
-            // 没判停却读出错：交回的这段输出是被截断的，而调用方会把它当作完整
-            // 结果去解析。说不出「读到哪儿断了」的一侧，不能报成一个正常的结尾。
-            Ok(Err(e)) if stopped.is_some() => {
-                let _ = e;
-                Vec::new()
-            }
             Ok(Err(e)) => {
                 forget(id);
                 return Err(std::io::Error::new(
                     e.kind(),
                     format!("reading the child's {side} failed: {e}"),
                 ));
-            }
-            Err(join) if stopped.is_some() => {
-                let _ = join;
-                Vec::new()
             }
             Err(join) => {
                 forget(id);
@@ -1060,23 +924,15 @@ pub async fn watch_child_decided(
     // 正常结束：最后那一段静默是这条命令**干活时能有多安静**的一条实测。低于一拍的
     // 那一段不记——它是采样网格本身，不是关于这段活的读数。
     //
-    // 被按归因收掉的（`stopped`）这一段**不是**实测：它是判停的那一段，把它记进
-    // 样本群只会让界每次判停后自己长大一格，谁也说不清那是工作本来就安静，还是
-    // 界被自己喂胖了。
-    if stopped.is_none() {
-        let quiet = last_movement.elapsed();
-        if quiet > WATCH_TICK {
-            record_measured_silence(quiet);
-        }
+    let quiet = last_movement.elapsed();
+    if quiet > WATCH_TICK {
+        record_measured_silence(quiet);
     }
-    Ok((
-        ChildOutcome::Exited(std::process::Output {
-            status,
-            stdout,
-            stderr,
-        }),
-        stopped,
-    ))
+    Ok(ChildOutcome::Exited(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }))
 }
 
 /// 这个进程到现在为止烧掉了多少 CPU 时间（用户 + 内核，单位是内核的时钟滴答）。
@@ -1390,43 +1246,6 @@ mod tests {
         assert!(
             after.moved_since(before),
             "the child's CPU has to count as this command moving"
-        );
-    }
-
-    /// 动作由归因决定：只有「热的、没有对象可等」这一档收；在等 I/O、在等锁、
-    /// 以及读不到 `/proc` 的三档都继续等。
-    ///
-    /// 判据是把归类函数与动作函数**分开**的：如果哪天有人把动作改成「静默够久就
-    /// 杀」，这条用例会在三档上红——那三种都会自己结束，杀掉它们只是把成因销毁。
-    #[test]
-    fn only_a_spin_with_nothing_to_wait_for_is_stopped() {
-        let cause = |state: &str, wchan: &str| SilenceCause {
-            state: state.to_string(),
-            wchan: wchan.to_string(),
-            action: classify_silence(state, wchan),
-            holders: Vec::new(),
-            threads: 0,
-            runnable_threads: 0,
-        };
-        // 热的、却没有可等的对象：等下去不会自己结束。
-        assert_eq!(
-            action_for(&cause("State: R (running)", "0")),
-            StallDecision::Kill
-        );
-        // 在等 I/O：会自己结束。
-        assert_eq!(
-            action_for(&cause("State: S (sleeping)", "pipe_read")),
-            StallDecision::KeepRunning
-        );
-        // 在等一把锁：成因可见，收掉就没有归因了。
-        assert_eq!(
-            action_for(&cause("State: S (sleeping)", "futex_wait")),
-            StallDecision::KeepRunning
-        );
-        // 读不到：判不了，不猜——不猜的两种落法里，收是不可逆的那一种。
-        assert_eq!(
-            action_for(&cause("State: unreadable", "unreadable")),
-            StallDecision::KeepRunning
         );
     }
 

@@ -602,20 +602,10 @@ async fn kubectl(args: &[&str]) -> Result<String, String> {
     let cmdline = format!("kubectl {args:?}");
     let mut command = tokio::process::Command::new("kubectl");
     command.args(args).kill_on_drop(true);
-    let (outcome, stall) = cog_core::progress::run_child_watched_with_pid_decided(
-        command,
-        &cmdline,
-        |_pid| {},
-        std::sync::Arc::new(|stall| cog_core::progress::action_for(&stall.cause)),
-    )
-    .await
-    .map_err(|e| format!("{cmdline} could not run: {e}"))?;
+    let outcome = cog_core::progress::run_child_watched_with_pid(command, &cmdline, |_pid| {})
+        .await
+        .map_err(|e| format!("{cmdline} could not run: {e}"))?;
     let cog_core::progress::ChildOutcome::Exited(out) = outcome;
-    if let Some(stall) = stall {
-        if out.status.code().is_none() {
-            return Err(format!("{cmdline} stopped after {stall:?}"));
-        }
-    }
     if !out.status.success() {
         return Err(format!(
             "{cmdline} exited {}: {}",
