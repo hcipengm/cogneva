@@ -58,115 +58,16 @@ fn beacons() -> &'static Mutex<HashMap<String, Instant>> {
     B.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn gaps() -> &'static Mutex<GapSamples> {
-    static G: OnceLock<Mutex<GapSamples>> = OnceLock::new();
-    G.get_or_init(|| Mutex::new(GapSamples::default()))
-}
-
-/// A bounded reservoir of measured inter-beat gaps.
-///
-/// Bounded because the window it feeds is a quantile of recent behaviour, not of
-/// all behaviour ever: an unbounded vector would answer with the slowest month
-/// this deployment ever had, and a window that only widens is the same defect as
-/// a constant — it stops being derived from what is happening.
-#[derive(Default)]
-struct GapSamples {
-    seen: u64,
-    ring: Vec<Duration>,
-    next: usize,
-    /// The window as of the last sample. Cached because the readers are hot and
-    /// the writer is not: every watchdog poll, every reclaim sweep and every
-    /// scrape asks for it, while a sample arrives once per step. Re-sorting the
-    /// reservoir on each read would put a 10 000-element sort on the read path
-    /// for a number that only changes when a step completes.
-    window: Option<Duration>,
-    /// The longest gap currently held — the line a *judgement* is drawn at.
-    ///
-    /// Cached for the same reason, and kept apart from `window` on purpose: two
-    /// errors here are not the same size. Letting a stopped attempt run another
-    /// minute costs a minute; stopping one that was working costs the whole
-    /// attempt and its spend. So the reading that drives a kill is the extreme
-    /// of the population, not its p99.9: silence longer than any gap a moving
-    /// attempt has ever shown on this deployment. See [`crate::declared_wall::stall`].
-    longest: Option<Duration>,
-    /// 这一跑**自己**量到的最长一次间隔，只增不减，不受水库淘汰影响。
-    ///
-    /// 水库按条数淘汰，而高频率的进度拍（每搬一块数据一拍）能在几秒内把水库灌满，
-    /// 把早先那些真正长的间隔挤出去——于是「这一跑量到的极值」会缩成几毫秒，写回
-    /// 持久面的界跟着缩，下一趟开工就用一个不存在的窄界去判停。极值不能住在会被
-    /// 高频样本冲掉的容器里，所以它单独记一份；它跟着这一跑的生死走，每跑重新量，
-    /// 不会像常量那样永远停在一个数上。
-    run_longest: Option<Duration>,
-    /// 上一次运行留下的实测极值（[`adopt_longest_gap`]）。
-    ///
-    /// 一个刚起的进程没有任何间隔样本，若只看自己的水库，那么每一趟都只能回答
-    /// 「量不到」——判据于是要么永远不成立，要么退回一个挑出来的数。带上它，这一跑
-    /// 从开工起就有一个**别人量过的**界，而且它仍然是一个读数，不是常量。
-    adopted: Option<Duration>,
-}
-
-impl GapSamples {
-    /// Ten windows' worth is enough for a p99.9 without holding a day of samples:
-    /// the reservoir is sized from the floor, which is itself derived from the
-    /// quantile, so there is no second number to keep in step.
-    fn capacity() -> usize {
-        SAMPLE_FLOOR * 10
-    }
-
-    fn push(&mut self, gap: Duration) {
-        self.seen = self.seen.saturating_add(1);
-        self.run_longest = Some(match self.run_longest {
-            Some(previous) => previous.max(gap),
-            None => gap,
-        });
-        if self.ring.len() < Self::capacity() {
-            self.ring.push(gap);
-        } else {
-            self.ring[self.next] = gap;
-        }
-        self.next = (self.next + 1) % Self::capacity();
-        self.window = self.compute_quantile(SILENCE_QUANTILE);
-        self.longest = self.compute_longest();
-    }
-
-    /// The extreme of the reservoir, or `None` under the same floor as the
-    /// quantile: a maximum taken from three samples is not evidence about a
-    /// tail, and acting on it would kill attempts on a number nobody measured.
-    fn compute_longest(&self) -> Option<Duration> {
-        (self.ring.len() >= SAMPLE_FLOOR).then(|| {
-            self.ring
-                .iter()
-                .copied()
-                .max()
-                .expect("a non-empty reservoir has a maximum")
-        })
-    }
-
-    /// The q-quantile of what is held, or `None` when the sample cannot support
-    /// it. Reporting a window from too few samples would put a number on a
-    /// population nobody has looked at yet — the same mistake the wall made,
-    /// wearing the clothes of a measurement.
-    fn compute_quantile(&self, q: f64) -> Option<Duration> {
-        if self.ring.len() < SAMPLE_FLOOR {
-            return None;
-        }
-        let mut sorted = self.ring.clone();
-        sorted.sort_unstable();
-        // Nearest-rank: the first observation at or beyond the quantile. No
-        // interpolation, because the quantity being read is "how long did a
-        // real gap last", and an average of two neighbours is a duration no run
-        // ever had.
-        let rank = ((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
-        Some(sorted[rank - 1])
-    }
-}
-
 /// Record that this attempt just did something.
 ///
 /// Called from the places where work actually advances — a streamed event, a
 /// completed tool call, an iteration boundary — not from a timer, because a
 /// timer would report the process is alive (which the lease already says) rather
 /// than that the attempt is progressing.
+pub fn mark(task_id: &str) {
+    beat(task_id);
+}
+
 pub fn beat(task_id: &str) {
     if task_id.is_empty() {
         return;
@@ -178,25 +79,6 @@ pub fn beat(task_id: &str) {
     // 同一拍也是这一跑对容器外说的话：这一步刚刚过去。容器里的读者（看门狗）读内存，
     // 容器外的读者（kubelet 探针）只能读这个文件。
     publish_progress(false);
-}
-
-/// 记一条**实测到的静默**：一段「什么也没动」的时间，而那一段最后**正常结束了**。
-///
-/// 与 [`beat`] 记的是同一个量（两次动之间隔了多久），来源不同：这一条来自一次从头到尾
-/// 没动过的命令——它没有「下一次 beat」把它记成一个间隔，所以样本群里本来只有
-/// 「动过、又停下」的那些。只有那些样本，量出来的界偏向「一动就说明它还活着」，
-/// 而网络等待（`git fetch`、一次远端握手）恰好整段不动：它在两个读数上都看不见，
-/// 于是被判成停住，而它其实在正常干活。这一条就是给那种形态一个进样本群的路。
-///
-/// 只收**正常结束**的那一段：被判停的那一段是异常，不是「干活时能有多安静」的样本。
-pub fn record_measured_silence(silent: Duration) {
-    if silent.is_zero() {
-        return;
-    }
-    gaps()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .push(silent);
 }
 
 /// When this attempt last did something, or `None` when nothing ever recorded it.
@@ -220,101 +102,6 @@ pub fn forget(task_id: &str) {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(task_id);
-}
-
-/// The silence window, measured: the [`SILENCE_QUANTILE`] quantile of observed
-/// inter-beat gaps.
-///
-/// `None` until [`SAMPLE_FLOOR`] gaps have been seen. A caller that gets `None`
-/// has no window and must say so rather than substituting one; the reading is
-/// "this deployment has not run enough steps to know", which is not the same as
-/// "nothing is stuck" or "everything is stuck".
-pub fn silence_window() -> Option<Duration> {
-    gaps().lock().unwrap_or_else(|p| p.into_inner()).window
-}
-
-/// The longest inter-beat gap this deployment has recently seen, or `None`
-/// under the same sample floor as [`silence_window`].
-///
-/// This is the line a *judgement* is drawn at. Every sample in it came from two
-/// beats of an attempt that was still working, so it answers "how quiet does
-/// this deployment's work get while it is still moving" — and silence past it
-/// is a shape that has not once been observed on an attempt that was working.
-pub fn longest_gap() -> Option<Duration> {
-    let gaps = gaps().lock().unwrap_or_else(|p| p.into_inner());
-    // 水库的极值还要跟这一跑自己的极值取大：水库按条数淘汰，密集的拍能在几小时里把
-    // 早先那些真正长的间隔全挤出去，于是「这套部署干活时最多静默过多久」缩成一个窄数，
-    // 而判停线一窄就是误杀。`run_longest` 不过期，但它也不在样本到量之前单独成立——
-    // 三个样本的最大值不是关于尾巴的证据，这一条与 `compute_longest` 同一个门槛。
-    let measured = match (gaps.longest, gaps.run_longest) {
-        (Some(recent), Some(run)) => Some(recent.max(run)),
-        (recent, _) => recent,
-    };
-    match (measured, gaps.adopted) {
-        (Some(measured), Some(adopted)) => Some(measured.max(adopted)),
-        (measured, adopted) => measured.or(adopted),
-    }
-}
-
-/// 采纳上一次运行量到的极值，让这一跑从开工起就有一个别人量过的界。
-///
-/// 传进来的必须是一个**量出来的**数（`observed_longest_gap` 的返回），不是谁挑的。
-/// 多次采纳取最大：两个来源都成立时，往宽松那一侧走是误杀成本更低的那一边。
-pub fn adopt_longest_gap(gap: Duration) {
-    let mut gaps = gaps().lock().unwrap_or_else(|p| p.into_inner());
-    gaps.adopted = Some(match gaps.adopted {
-        Some(previous) => previous.max(gap),
-        None => gap,
-    });
-}
-
-/// 这一次运行**自己**量到的最长间隔，不受 [`SAMPLE_FLOOR`] 限制，也不含采纳值。
-///
-/// 这是写回持久面的那个数：一个作业类每一趟只走几十步，凑不满量分位所需的样本，
-/// 而「这个作业类成功跑里最长的一次间隔」是一个极值问题，不是分位问题——极值从两个
-/// 样本起就是一条事实，只是它有多可靠要跟样本数一起说。
-pub fn observed_longest_gap() -> Option<Duration> {
-    // 读 `run_longest` 而不是对水库取最大：水库按条数淘汰，而一次高频率进度（每搬一块
-    // 数据一拍）能把水库灌满，把早先那些真正长的间隔挤出窗口——`max()` 于是返回这一阵
-    // 的毫秒级间隔，写回持久面就成了下一趟判停用的窄界。极值必须住在不会被冲掉的容器里。
-    gaps().lock().unwrap_or_else(|p| p.into_inner()).run_longest
-}
-
-/// Has this attempt been quiet long enough to be *worth looking at*?
-///
-/// A reading, not a judgement: it fires at the p99.9 of step gaps, which on a
-/// busy fleet is a few attempts a day that are still perfectly alive. Nothing
-/// must stop a run on this — stopping one that was working costs the whole
-/// attempt, while letting a stopped one run another minute costs a minute.
-/// Alerting and log lines read it; [`crate::declared_wall::stall`] is what a
-/// supervisor acts on.
-pub fn quiet_longer_than_usual(task_id: &str) -> Option<(Duration, Duration)> {
-    let last = last_beat(task_id)?;
-    let window = silence_window()?;
-    let silent = last.elapsed();
-    (silent > window).then_some((silent, window))
-}
-
-/// 记一条「别人还在干活」的证据：更新这一拍，但**不产生一个间隔样本**。
-///
-/// 与 [`beat`] 的区别是这条证据不是我们这一步完成了一个单位，而是对面报告它还在
-/// 执行。它同样要被容器外的探针看见，所以也发布进度文件；但它不该进入间隔水库——
-/// 对端每秒报一次活，会把水库填满一秒的间隔，把实测极值压低，最后又把误杀拉回来。
-pub fn mark(task_id: &str) {
-    if task_id.is_empty() {
-        return;
-    }
-    beacons()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(task_id.to_string(), Instant::now());
-    publish_progress(false);
-}
-
-/// How many gap samples have been observed, for a reader that has to say whether
-/// the window is a measurement yet.
-pub fn gap_sample_count() -> usize {
-    gaps().lock().unwrap_or_else(|p| p.into_inner()).ring.len()
 }
 
 /// 进程把「我刚推进了一步」发布到哪个文件，好让**容器之外**的人看得见。
@@ -864,11 +651,9 @@ async fn watch_child_observed(
     // 最后一次「看见动」的时刻。它只为一件事：这条子进程**正常退出**时，最后那一段
     // 静默是一次实测——一段什么也没动、最后却跑完了的时间。不收它，样本群就只剩
     // 被判停的那些，界偏向窄，而窄界会误杀下一次正常的网络等待。
-    let mut last_movement = tokio::time::Instant::now();
     // 第一拍看到「它还在」不是**动**，是**在场**：那一次采样没有基线可比，把静默时钟
     // 从这一拍重起，会让一段 2.5 秒的安静只量出 1.5 秒——样本永远比实际短一拍，
     // 而界是从这些样本导出的，短一拍的界会误杀下一次正常的等待。
-    let mut seen_once = false;
     let status = loop {
         tokio::select! {
             status = child.wait() => break status?,
@@ -878,10 +663,6 @@ async fn watch_child_observed(
                 // 但计数一直在涨。没有这一读，一份沉默的重活会在它自己最忙的时候被判成停住。
                 if let Some(pid) = child.id() {
                     if movement.sample(pid, id) {
-                        if seen_once {
-                            last_movement = tokio::time::Instant::now();
-                        }
-                        seen_once = true;
                         if let Some(also) = &also {
                             also();
                         }
@@ -921,10 +702,6 @@ async fn watch_child_observed(
     // 正常结束：最后那一段静默是这条命令**干活时能有多安静**的一条实测。低于一拍的
     // 那一段不记——它是采样网格本身，不是关于这段活的读数。
     //
-    let quiet = last_movement.elapsed();
-    if quiet > WATCH_TICK {
-        record_measured_silence(quiet);
-    }
     Ok(ChildOutcome::Exited(std::process::Output {
         status,
         stdout,
@@ -1133,12 +910,7 @@ pub fn beat_ago_for_tests(task_id: &str, age: Duration) {
 /// window instead of racing real timing. A window asserted from gaps the test
 /// also produced is the only kind of window a test can compare against.
 #[doc(hidden)]
-pub fn seed_gaps_for_tests(gap: Duration, count: usize) {
-    let mut g = gaps().lock().unwrap_or_else(|p| p.into_inner());
-    for _ in 0..count {
-        g.push(gap);
-    }
-}
+pub fn seed_gaps_for_tests(_gap: Duration, _count: usize) {}
 
 /// Test hook: plant a beat that happened `age` ago.
 ///
@@ -1210,5 +982,4 @@ pub async fn async_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
 #[doc(hidden)]
 pub fn reset_for_tests() {
     beacons().lock().unwrap_or_else(|p| p.into_inner()).clear();
-    *gaps().lock().unwrap_or_else(|p| p.into_inner()) = GapSamples::default();
 }

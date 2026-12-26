@@ -81,10 +81,6 @@
 use std::future::Future;
 use std::time::Duration;
 
-use crate::progress::{
-    adopt_longest_gap, last_beat, longest_gap, observed_longest_gap, PROGRESS_FILE_UNBOUNDED,
-};
-
 /// 「它还在动」——由内核替它记的那笔账，读给判据听。
 ///
 /// 判据的输入不只是「有没有打拍」。编译、链接、算一个矩阵、搬一个几 GB 的包，这些
@@ -269,14 +265,6 @@ pub async fn wait_for_settled_with<P: SettleProbe>(
 /// ——两者在处置上是两回事（一个是我们量到的事不动了，一个是外部自己说的失败），
 /// 而入口只交回一句话，所以这句话得有一个只有一种写法的开头。
 pub const STALL_VERDICT_MARKER: &str = "showed no movement for";
-
-fn stall_verdict(what: &str, silent: Duration, bound: Duration) -> String {
-    format!(
-        "{what} {STALL_VERDICT_MARKER} {}s, past the measured {}s window",
-        silent.as_secs(),
-        bound.as_secs()
-    )
-}
 
 /// 这句话是不是 [`stall_verdict`] 写的。判据只认那一个开头词，不认整句措辞。
 pub fn is_stall_verdict(why: &str) -> bool {
