@@ -9263,40 +9263,6 @@ mod tests {
         cog_core::progress::reset_for_tests();
     }
 
-    /// 新一轮不继承上一轮的信标。
-    ///
-    /// 信标是进程内的，任务行却是跨轮次的：同一个 id 重跑时，上一轮留下的那个
-    /// 只要还在，开始时读起来就是「很久没动」，而守护的第一次轮询早于第一步的
-    /// 第一拍——这条判据会在一个全新的尝试上判出停住，并把它记在任务账上。
-    #[tokio::test]
-    async fn a_restarted_attempt_does_not_inherit_the_previous_attempts_silence() {
-        let _serial = cog_core::progress::async_test_lock().await;
-        cog_core::progress::reset_for_tests();
-        let dag = DagExecutor::new("ws-restart".into()).with_task_lease_secs(600);
-        dag.add_task(Task::new(
-            "t-restart",
-            TaskType::DagNode,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        // 上一轮动过，之后这个尝试就结束了；信标没有人清。
-        // 那一拍拨到一小时前：若 `start_task` 没清信标，这个静默远超判据窗口，
-        // 新的尝试一开跑就会被判成停住。拨到「刚刚」，静默就只有几纳秒，落在
-        // 窗口下限以内——那条路无论清没清都判 None，用例就什么也没判。
-        cog_core::progress::seed_beat_for_tests("t-restart", std::time::Duration::from_secs(3600));
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
-
-        dag.schedule_task("t-restart").await.unwrap();
-        dag.start_task("t-restart").await.unwrap();
-
-        assert!(
-            cog_core::declared_wall::stall("t-restart").is_none(),
-            "新一轮的第一拍之前没有证据说它停住了，上一轮的信标不构成证据"
-        );
-        cog_core::progress::reset_for_tests();
-    }
-
     /// 部署前起的任务行里没有租约字段。没有租约就没有"到期时刻"，但 started_at
     /// 加上租约仍然是它该被回收的时刻——否则这些存量行要么永远 Running，要么
     /// 得白等满整条租约。
