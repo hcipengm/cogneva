@@ -312,6 +312,24 @@ impl EvaluatorActor {
         definition: Option<&str>,
         design_docs: &[cog_core::DesignDocRef],
     ) -> Option<CompletionAnswer> {
+        self.completion_review_with_deliverable(goal, items, definition, design_docs, None)
+            .await
+    }
+
+    /// Completion review with the generator's deliverable in view.
+    ///
+    /// The evaluator runs in its own sandbox checkout; a report or diff the
+    /// generator produced lives in the generator's workspace. Passing the
+    /// deliverable here lets the judge read the actual produced bytes instead
+    /// of requiring them to appear in the reviewer's working tree.
+    pub async fn completion_review_with_deliverable(
+        &self,
+        goal: &str,
+        items: &[cog_core::contract::task_cells::TaskCells],
+        definition: Option<&str>,
+        design_docs: &[cog_core::DesignDocRef],
+        deliverable: Option<&serde_json::Value>,
+    ) -> Option<CompletionAnswer> {
         use crate::squad::pge::types::CriterionVerdict;
         if items.is_empty() {
             return None;
@@ -322,17 +340,23 @@ impl EvaluatorActor {
                 will NOT name files or commands: finding the code it is about is part of your \
                 task. Search the tree, read the code you find, understand what it actually \
                 does, and decide whether that implementation is the state the terminal \
-                describes. For items whose terminal describes live runtime or cluster state \
-                that the tree cannot show, judge against the evidence the task result and now \
-                cell carry: do not reject an item only because the working tree cannot show \
-                live state. Judge the description, not whether some one example passed. Answer \
-                ok=true only when the code you read implements the terminal, or the runtime \
-                item names the observable evidence that proves it. A terminal you could not \
-                locate or understand is not ok. Answer one JSON \
+                describes. When this request carries a `deliverable` (the generator's content \
+                and artifacts), inspect those delivered bytes too: for a report or runtime \
+                verification task, the delivered report is the evidence to judge, and an item \
+                must not be rejected merely because the report was not committed into the \
+                reviewer's working tree. For a code change, the delivered diff artifact is the \
+                change under review even when the working tree has not been updated. For items \
+                whose terminal describes live runtime or cluster state that the tree cannot \
+                show, judge against the evidence the task result and now cell carry: do not \
+                reject an item only because the working tree cannot show live state. Judge the \
+                description, not whether some one example passed. Answer ok=true only when the \
+                code you read or the delivered artifact shows the terminal, or the runtime item \
+                names the observable evidence that proves it. A terminal you could not locate or \
+                understand is not ok. Answer one JSON \
                 object: {\"verdicts\": [{\"id\": \"...\", \"ok\": true|false, \"reason\": \"...\"}]}. \
                 When design_docs is non-empty, read the design documents the task cites and record every reference you actually read as {\"doc_path\", \"source_rev\", \"sha256\"} in each verdict's design_docs_read. The reason names what you read and what it showed, or that you could not find it.",
         });
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "goal": goal,
             "definition": definition,
             "design_docs": design_docs,
@@ -348,6 +372,9 @@ impl EvaluatorActor {
                 })
                 .collect::<Vec<_>>(),
         });
+        if let Some(deliverable) = deliverable {
+            payload["deliverable"] = deliverable.clone();
+        }
         let payload = crate::actors::with_contract(payload, contract);
         let task = Task::new(
             "completion-review",
@@ -446,6 +473,27 @@ impl EvaluatorActor {
         definition: Option<&str>,
         design_docs: &[cog_core::DesignDocRef],
     ) -> crate::squad::pge::types::EvaluationResult {
+        self.completion_evaluation_with_deliverable_and_design_docs(
+            goal,
+            items,
+            definition,
+            design_docs,
+            None,
+        )
+        .await
+    }
+
+    /// Completion evaluation with the generator deliverable visible to the
+    /// judge, for reports, diffs and runtime verification outcomes that never
+    /// entered the reviewer's checkout.
+    pub async fn completion_evaluation_with_deliverable_and_design_docs(
+        &self,
+        goal: &str,
+        items: &[cog_core::contract::task_cells::TaskCells],
+        definition: Option<&str>,
+        design_docs: &[cog_core::DesignDocRef],
+        deliverable: Option<&serde_json::Value>,
+    ) -> crate::squad::pge::types::EvaluationResult {
         use crate::squad::pge::types::{EvaluationResult, Verdict};
         if items.is_empty() {
             return EvaluationResult {
@@ -460,7 +508,7 @@ impl EvaluatorActor {
         // 定义随请求交给判者：planner 交出来的是「这一类怎么算做完」，判的人按它判，
         // 不是照一串步骤填。没有定义时判者只对着每条的三格判。
         let verdicts = match self
-            .completion_review_with_design_docs(goal, items, definition, design_docs)
+            .completion_review_with_deliverable(goal, items, definition, design_docs, deliverable)
             .await
         {
             Some(CompletionAnswer::Judged(verdicts)) => verdicts,
