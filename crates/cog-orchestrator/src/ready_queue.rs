@@ -78,6 +78,40 @@ pub fn carries_an_owner(task: &Task) -> bool {
     task.owner_unit.is_some() && !is_stop_the_line(task)
 }
 
+/// Whether the owner written on this row is the dispatcher's own note about
+/// who last claimed it, rather than a designation made by whoever submitted
+/// the task.
+///
+/// Dispatch writes the resolved person's id into `owner_unit` when it claims
+/// an unowned row, while the claimant address (`agent_id`) records the seat
+/// or employee that took it. When a later attempt needs a different worker —
+/// the earlier employee retired, the seat was released — that note must not
+/// turn into a permanent lock. A reviewer's explicit designation names a unit
+/// or face that is neither the row's own seat nor its previous claimant, and
+/// still waits for that unit.
+pub fn owner_was_written_by_dispatch(task: &Task) -> bool {
+    let Some(owner) = task
+        .owner_unit
+        .as_deref()
+        .map(str::trim)
+        .filter(|owner| !owner.is_empty())
+    else {
+        return false;
+    };
+    if cog_core::role_of_seat(&task.id, owner).is_some() {
+        return true;
+    }
+    let Some(agent) = task
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|agent| !agent.is_empty())
+    else {
+        return false;
+    };
+    agent == owner || cog_core::role_of_seat(&task.id, agent).is_some()
+}
+
 /// Whether this row travels in the lane that runs ahead of the ordinary queue.
 ///
 /// One definition because the publisher's routing, the consumer's refusal and
@@ -1042,6 +1076,46 @@ mod tests {
         let mut ordinary = task("t8", TaskType::DagNode, serde_json::json!({}));
         ordinary.owner_unit = Some("f5".into());
         assert!(carries_an_owner(&ordinary));
+    }
+
+    #[test]
+    fn only_the_dispatch_written_owner_is_movable_to_another_worker() {
+        let mut retry = task("t-owner", TaskType::DagNode, serde_json::json!({}));
+        retry.owner_unit = Some("alice-0fca56bd".into());
+        retry.agent_id = Some("alice-0fca56bd".into());
+        assert!(
+            owner_was_written_by_dispatch(&retry),
+            "an owner equal to the previous claimant is the dispatcher's retry note"
+        );
+
+        let mut seat = task("t-seat", TaskType::DagNode, serde_json::json!({}));
+        seat.owner_unit = Some("squad:t-seat-generator".into());
+        assert!(
+            owner_was_written_by_dispatch(&seat),
+            "this task's own seat address is an execution address, not a designation"
+        );
+
+        let mut seat_claimant = task("t-seat-claim", TaskType::DagNode, serde_json::json!({}));
+        seat_claimant.owner_unit = Some("E0412".into());
+        seat_claimant.agent_id = Some("squad:t-seat-claim-generator".into());
+        assert!(
+            owner_was_written_by_dispatch(&seat_claimant),
+            "an employee owner paired with this task's own seat came from dispatch"
+        );
+
+        let mut designated = task("t-designated", TaskType::DagNode, serde_json::json!({}));
+        designated.owner_unit = Some("face-f5".into());
+        assert!(
+            !owner_was_written_by_dispatch(&designated),
+            "a unit designation with no claimant is somebody else's routing decision"
+        );
+
+        let mut foreign_seat = task("t-foreign", TaskType::DagNode, serde_json::json!({}));
+        foreign_seat.owner_unit = Some("squad:another-task-generator".into());
+        assert!(
+            !owner_was_written_by_dispatch(&foreign_seat),
+            "another task's seat is not this row's dispatch note"
+        );
     }
 
     #[test]

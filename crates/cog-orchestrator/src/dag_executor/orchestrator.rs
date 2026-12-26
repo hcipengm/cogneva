@@ -53,6 +53,9 @@ pub struct ReadyWork {
     pub ready: Vec<Task>,
     /// How many tasks each ready queue already owes, by ready stream.
     pub in_flight: HashMap<String, usize>,
+    /// How many active tasks each owner already has. An owner's stream moves
+    /// one task at a time: a second row waits behind the one it already has.
+    pub owner_in_flight: HashMap<String, usize>,
     /// Per project, how many unfinished tasks stand in each board column.
     pub columns: HashMap<String, std::collections::BTreeMap<&'static str, u64>>,
 }
@@ -378,6 +381,40 @@ impl DagExecutor {
             .agent_manager
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(manager);
+    }
+
+    /// Whether `owner` names an employee an executor can claim the row for.
+    ///
+    /// Dispatch writes the resolved person's id into `owner_unit`; a retry
+    /// naming a live employee stays on the shared queue so `claimant_for` can
+    /// name that same owner and the claim gate admits it. A unit with no
+    /// agent of its own is still held for its external claim.
+    pub async fn owner_is_a_live_agent(&self, owner: &str) -> bool {
+        let manager = self
+            .agent_manager
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(manager) = manager else {
+            return false;
+        };
+        matches!(manager.get_agent(owner).await, Ok(Some(_)))
+    }
+
+    /// Whether the roster positively says `owner` is not an agent anymore.
+    ///
+    /// No attached manager and a failed lookup are "unknown", not "gone": a
+    /// row's designation is not rewritten on the strength of a missing reading.
+    pub async fn owner_is_a_known_absent_agent(&self, owner: &str) -> bool {
+        let manager = self
+            .agent_manager
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(manager) = manager else {
+            return false;
+        };
+        matches!(manager.get_agent(owner).await, Ok(None))
     }
 
     /// 一个名字代表的工号：人形 id 就是他自己，座位形问同一张图上的那件活。
@@ -2450,6 +2487,8 @@ impl DagExecutor {
         let now = chrono::Utc::now();
         let mut in_flight: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
+        let mut owner_in_flight: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         // Occupancy is a count of work somebody holds, and a row nobody holds
         // is held at most until one lease has passed since it last moved.
         // Without that bound the absence of both a start instant and a lease
@@ -2471,6 +2510,14 @@ impl DagExecutor {
             *in_flight
                 .entry(crate::ready_queue::ready_stream_for(t, &self.workspace_id))
                 .or_default() += 1;
+            if let Some(owner) = t
+                .owner_unit
+                .as_deref()
+                .map(str::trim)
+                .filter(|o| !o.is_empty())
+            {
+                *owner_in_flight.entry(owner.to_string()).or_default() += 1;
+            }
         }
         let by_id: std::collections::HashMap<&str, &Task> =
             tasks.iter().map(|t| (t.id.as_str(), t)).collect();
@@ -2500,6 +2547,7 @@ impl DagExecutor {
         ReadyWork {
             ready,
             in_flight,
+            owner_in_flight,
             columns,
         }
     }
@@ -2853,6 +2901,29 @@ impl DagExecutor {
     ///
     /// 返回**认领之后的行**。调用方必须拿它去执行：手里的快照可能已经是一份过期
     /// 的（认领前读到的），照着它跑会让一件刚被接走的活被再跑一遍。
+    /// Whether claiming this row may take it out of a departed owner's hands.
+    ///
+    /// The owner written by dispatch names who last ran the row; when that
+    /// person is no longer on the roster the retry should reach a live worker,
+    /// not sit behind a dead name forever. A designation that came from the
+    /// submitter is never rewritten here.
+    async fn hands_owner_over_on_claim(&self, task: &Task) -> bool {
+        if !crate::ready_queue::carries_an_owner(task)
+            || !crate::ready_queue::owner_was_written_by_dispatch(task)
+        {
+            return false;
+        }
+        let Some(owner) = task
+            .owner_unit
+            .as_deref()
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+        else {
+            return false;
+        };
+        self.owner_is_a_known_absent_agent(owner).await
+    }
+
     pub async fn claim_task(&self, task_id: &str, claimant: &str) -> SFResult<Task> {
         let now = chrono::Utc::now();
         let lease = self.task_lease;
@@ -2862,7 +2933,10 @@ impl DagExecutor {
 
         if self.fg().is_some() {
             let be = self.fg().expect("store mode");
-            let task = self.store_task(task_id).await?;
+            let mut task = self.store_task(task_id).await?;
+            if self.hands_owner_over_on_claim(&task).await {
+                task.owner_unit = None;
+            }
             let claimed = crate::ready_queue::approve_claim_for(
                 &task,
                 claimant,
@@ -2888,6 +2962,11 @@ impl DagExecutor {
         }
 
         self.ensure_task_present(task_id).await?;
+        let snapshot = self.inner.read().await.tasks.get(task_id).cloned();
+        let handover = match snapshot {
+            Some(task) => self.hands_owner_over_on_claim(&task).await,
+            None => false,
+        };
         let mut inner = self.inner.write().await;
         let task = inner
             .tasks
@@ -2896,6 +2975,9 @@ impl DagExecutor {
                 task_id: task_id.into(),
                 reason: "Task not found".into(),
             })?;
+        if handover {
+            task.owner_unit = None;
+        }
         let claimed =
             crate::ready_queue::approve_claim_for(task, claimant, person.as_deref(), lease, now)
                 .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
@@ -6208,6 +6290,66 @@ mod tests {
             "换一把椅子的人不是另一个人：行上的工号不能变"
         );
         assert_eq!(again.claimed_by(), Some(second.as_str()));
+    }
+
+    /// 派工写下的负责人离开名册后，重试交给活着的员工；提交人指定的单位仍等它自己。
+    #[tokio::test]
+    async fn a_gone_dispatch_owner_hands_the_retry_to_a_live_worker() {
+        struct AbsentRoster;
+        #[async_trait::async_trait]
+        impl cog_core::AgentManager for AbsentRoster {
+            async fn create_agent(
+                &self,
+                _agent_id: &str,
+                _role: &str,
+                _llm: std::sync::Arc<dyn cog_core::LlmClient>,
+                _task_id: Option<&str>,
+            ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
+                Err(cog_core::SFError::NotImplemented("absent roster".into()))
+            }
+            async fn retire_task_agents(&self, _task_id: &str) -> cog_core::SFResult<usize> {
+                Ok(0)
+            }
+            async fn dispatch(&self, _msg: cog_core::InboxMessage) -> cog_core::SFResult<()> {
+                Ok(())
+            }
+            async fn list_workers(&self) -> cog_core::SFResult<Vec<cog_core::WorkerInfo>> {
+                Ok(Vec::new())
+            }
+            async fn shutdown(&self) -> cog_core::SFResult<()> {
+                Ok(())
+            }
+            async fn get_agent(
+                &self,
+                _agent_id: &str,
+            ) -> cog_core::SFResult<Option<std::sync::Arc<dyn cog_core::Agent>>> {
+                Ok(None)
+            }
+        }
+
+        let dag = DagExecutor::new("ws-handover".into());
+        dag.attach_agent_manager(std::sync::Arc::new(AbsentRoster));
+        let mut row = claimable("t-handover");
+        row.owner_unit = Some("alice-0fca56bd".into());
+        row.agent_id = Some("alice-0fca56bd".into());
+        dag.add_task(row).await.unwrap();
+
+        let claimed = dag.claim_task("t-handover", "E0455").await.unwrap();
+        assert_eq!(
+            claimed.owner_unit.as_deref(),
+            Some("E0455"),
+            "前一位负责人已不在名册，派工写下的归属要交到接手的活员工手上"
+        );
+        assert_eq!(claimed.claimed_by(), Some("E0455"));
+
+        let mut designated = claimable("t-designated");
+        designated.owner_unit = Some("unit-6e".into());
+        dag.add_task(designated).await.unwrap();
+        let err = dag.claim_task("t-designated", "E0455").await.unwrap_err();
+        assert!(
+            err.to_string().contains("unit-6e"),
+            "提交人指定的单位没有被改写：{err}"
+        );
     }
 
     /// 工号不同就是另一个人：座位形认领按名册判，不按名字长得像判。

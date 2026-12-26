@@ -301,15 +301,18 @@ pub fn spawn_claim_window_bound(
                         // 读不到就不动界：一次滚动发布里的空读不是空池子。
                         continue;
                     };
-                    let Some(ceiling) =
-                        crate::ready_queue::jobs_the_window_can_pay_for_status(&status)
-                    else {
-                        // 测量不足以给池子定界（没量到、储备为 0、只覆盖了一部分
-                        // upstream）：同样不动界，把「量不到」当成「没有额度」
-                        // 会把一次测量缺口变成一次停摆。
-                        continue;
+                    let measured = crate::ready_queue::jobs_the_window_can_pay_for_status(&status);
+                    let unmeasured = measured.is_none();
+                    let ceiling = match measured {
+                        Some(ceiling) => ceiling as usize,
+                        None => {
+                            // 测量不足以给池子定界（没量到、储备为 0、只覆盖了一部分
+                            // upstream）：不把「量不到」当成「没有额度」。之前若因池
+                            // 不可用把界降到 0，这里要能回到启动时的起点，否则一次
+                            // 瞬时的池故障会把这条车道永远停在 0 许可。
+                            seed.max(capacity)
+                        }
                     };
-                    let ceiling = ceiling as usize;
                     let in_flight = capacity
                         .saturating_sub(slots.available_permits())
                         .min(capacity);
@@ -326,7 +329,14 @@ pub fn spawn_claim_window_bound(
                     if in_flight >= capacity {
                         ran_full = true;
                     }
-                    let (applied, grew) = apply_claim_ceiling(&slots, capacity, ceiling, ran_full);
+                    let (applied, grew) = if unmeasured {
+                        // 起点是兜底的固定许可数，不是按窗口推出来的量；测量缺口
+                        // 恢复时直接回到起点，不需要逐拍爬格。
+                        let applied = crate::lane_memory::apply_bound(&slots, capacity, ceiling);
+                        (applied, applied > capacity)
+                    } else {
+                        apply_claim_ceiling(&slots, capacity, ceiling, ran_full)
+                    };
                     if grew {
                         ran_full = false;
                     }
@@ -1166,6 +1176,10 @@ impl TaskExecutorRouter {
             }
         };
 
+        // The executor names the person who would take this row before the
+        // ownership gate asks whether anyone else may run it.
+        let named_claimant = self.claimant_for_the_run(&task).await;
+
         // The publisher does not offer an owned task to a competing-consumer
         // stream, but a message put there by another deployment still reaches
         // this consumer. Running it would be the exact thing ownership exists
@@ -1176,37 +1190,45 @@ impl TaskExecutorRouter {
         // instead would make the sweeper redeliver it every claim interval for
         // as long as the task exists.
         //
-        // The stop-the-line lane is not the ordinary queue and is asked the
-        // same question through [`crate::ready_queue::carries_an_owner`]: a
-        // row filed there is meant for whoever is free, so a payload that
-        // still names a face's unit is run rather than dropped.
+        // A row whose owner was written by dispatch is the exception: when its
+        // owner is gone, a live standing worker is named and `claim_task`
+        // hands the row over to them. The stop-the-line lane is not the
+        // ordinary queue and is asked the same question through
+        // [`crate::ready_queue::carries_an_owner`]: a row filed there is meant
+        // for whoever is free, so a payload that still names a face's unit is
+        // run rather than dropped.
         if let Some(owner) = task
             .owner_unit
             .as_deref()
             .filter(|_| crate::ready_queue::carries_an_owner(&task))
         {
-            // Named per message rather than counted into one number: the
-            // question this answers is "which task went where", and a bare
-            // count cannot say it. Each occurrence is a publisher that has not
-            // been updated, so every one of them is worth a line.
-            tracing::warn!(
-                task_id = %task.id,
-                owner,
-                msg_id = %msg_id,
-                "ready message names an owner and was found on the shared stream; refusing to run it for anyone but that owner"
-            );
-            if let Err(e) = pipe
-                .task_backend
-                .ack(
-                    &pipe.ready_stream,
-                    &pipe.group,
-                    std::slice::from_ref(&msg_id),
-                )
-                .await
-            {
-                tracing::warn!(task_id = %task.id, msg_id = %msg_id, "Failed to ack an owned ready message: {e}");
+            let named_owner = named_claimant.as_deref() == Some(owner.trim());
+            let handover = crate::ready_queue::owner_was_written_by_dispatch(&task)
+                && named_claimant.is_some();
+            if !named_owner && !handover {
+                // Named per message rather than counted into one number: the
+                // question this answers is "which task went where", and a bare
+                // count cannot say it. Each occurrence is a publisher that has not
+                // been updated, so every one of them is worth a line.
+                tracing::warn!(
+                    task_id = %task.id,
+                    owner,
+                    msg_id = %msg_id,
+                    "ready message names an owner and was found on the shared stream; refusing to run it for anyone but that owner"
+                );
+                if let Err(e) = pipe
+                    .task_backend
+                    .ack(
+                        &pipe.ready_stream,
+                        &pipe.group,
+                        std::slice::from_ref(&msg_id),
+                    )
+                    .await
+                {
+                    tracing::warn!(task_id = %task.id, msg_id = %msg_id, "Failed to ack an owned ready message: {e}");
+                }
+                return;
             }
-            return;
         }
 
         // 接活：先认领，再准入。
@@ -1219,10 +1241,7 @@ impl TaskExecutorRouter {
         // 执行器说不出一个人（没有名册）时退回旧的交接：先把行挪进已派发、再起。
         // 那条路上行上没有责任人，所以它是一条要看得见的缺口——只记一行日志，
         // 不静默。
-        let task = match (
-            self.claimant_for_the_run(&task).await,
-            self.orchestrator.as_ref(),
-        ) {
+        let task = match (named_claimant, self.orchestrator.as_ref()) {
             (Some(claimant), Some(orch)) => match orch.claim_task(&task.id, &claimant).await {
                 Ok(claimed) => claimed,
                 Err(cog_core::SFError::NotImplemented(_)) => task,
@@ -1318,6 +1337,13 @@ impl TaskExecutorRouter {
         // 租约会被持有者一直续着，任务就永远停在 Running、占着项目 running 槽。
         cog_core::progress::beat(&task.id);
         let result = self.execute_watching_for_stalls(&task).await;
+        // The result carries the claimant's own address, not the loop's name:
+        // an owned row's result gate compares it with the owner written at
+        // claim time, and a generic sender can never match any owner.
+        let sender = task
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| "executor-loop".into());
 
         let payload = match result {
             Ok(r) => {
@@ -1326,7 +1352,7 @@ impl TaskExecutorRouter {
                     timestamp: chrono::Utc::now(),
                     task_id: task.id.clone(),
                     result: r.output.clone(),
-                    sender: "executor-loop".into(),
+                    sender: sender.clone(),
                     recipient: "dag-executor".into(),
                 };
                 match serde_json::to_vec(&msg) {
@@ -1353,7 +1379,7 @@ impl TaskExecutorRouter {
                     // 上游明说的等待同样要过桥：算出重试时刻的是消费这条
                     // 消息的进程，明说的时长必须在消息里跟着走。
                     retry_after_secs: e.retry_after_secs(),
-                    sender: "executor-loop".into(),
+                    sender: sender.clone(),
                     recipient: "dag-executor".into(),
                 };
                 match serde_json::to_vec(&msg) {
@@ -2007,6 +2033,16 @@ mod ready_pipeline_tests {
             Some("E0455"),
             "行上的责任人必须留下"
         );
+        let published = backend.published.lock().await;
+        assert_eq!(published.len(), 1, "结果必须发到结果流");
+        let msg: DagMessage = serde_json::from_slice(&published[0].1).unwrap();
+        match msg {
+            DagMessage::TaskComplete { sender, .. } => assert_eq!(
+                sender, "E0455",
+                "结果里的交活人必须是认领者；写成通用循环名会让负责人校验把结果丢掉"
+            ),
+            other => panic!("expected TaskComplete, got {other:?}"),
+        }
     }
 
     /// 别人先接了：这条消息来晚了，它不许再开一轮，也不许动那条行。
@@ -3551,6 +3587,61 @@ mod claim_concurrency_tests {
         );
         let metrics = observer.collect_metrics("D8").await.expect("metrics");
         assert_eq!(site_reading(&metrics), Some(1.0));
+    }
+
+    /// 一次池不可用把界降到 0 之后，测量缺口恢复时要回到启动起点。
+    ///
+    /// 判词 `None` 表示「量不到」，不是「付不起零条」；沿用 0 会让普通车道在
+    /// 一次瞬时故障后永久没有许可，直到进程重启。
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_bound_zeroed_by_a_pool_outage_returns_when_measurement_is_missing() {
+        struct ScriptedPool(std::sync::Mutex<Option<cog_core::LlmPoolStatus>>);
+        #[async_trait]
+        impl cog_core::LlmPoolStatusSource for ScriptedPool {
+            async fn status(&self) -> Option<cog_core::LlmPoolStatus> {
+                self.0.lock().expect("scripted pool").clone()
+            }
+        }
+
+        let stream = "ready:outage-recovery-check".to_string();
+        let observer = crate::observable::claim_slots_observable();
+        let slots = Arc::new(tokio::sync::Semaphore::new(4));
+        observer.register(&stream, slots.clone(), 4, crate::observable::SOURCE_DERIVED);
+        let pool = Arc::new(ScriptedPool(std::sync::Mutex::new(Some(
+            cog_core::LlmPoolStatus {
+                unavailable: true,
+                ..cog_core::LlmPoolStatus::default()
+            },
+        ))));
+        let shutdown = ShutdownSignal::new();
+        spawn_claim_window_bound(
+            vec![stream.clone()],
+            slots.clone(),
+            4,
+            pool.clone(),
+            None,
+            shutdown,
+        );
+
+        tokio::task::yield_now().await;
+        tokio::time::advance(CLAIM_INTERVAL).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            slots.available_permits(),
+            0,
+            "池子声明不可用时普通车道不能放许可"
+        );
+
+        // 池子回来了，但窗口读数还缺（measured_upstreams = 0 ⇒ None）。
+        *pool.0.lock().expect("scripted pool") = Some(cog_core::LlmPoolStatus::default());
+        tokio::time::advance(CLAIM_INTERVAL).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            slots.available_permits(),
+            4,
+            "量不到窗口时应回到启动起点，而不是永远停在故障时的 0"
+        );
     }
 
     /// 写同一对进程级环境变量的用例之间的一把锁。
