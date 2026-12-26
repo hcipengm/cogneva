@@ -20269,9 +20269,13 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         durable.record_detached(cog_core::metric_names::LLM_POOL_AVAILABLE, 1.0, &[]);
         // 同一序列不因为值变了就再开一份：在飞只有一份。
         durable.record_detached(cog_core::metric_names::LLM_POOL_AVAILABLE, 0.0, &[]);
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while cog_core::progress::last_beat(DURABLE_GAUGE_WRITE_BEAT).is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the detached write must publish its heartbeat within the timeout");
         assert_eq!(backend.writes(), 1, "同一条序列只允许一份在飞");
         assert!(
             cog_core::progress::last_beat(DURABLE_GAUGE_WRITE_BEAT).is_some(),
