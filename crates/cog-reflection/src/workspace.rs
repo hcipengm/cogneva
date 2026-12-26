@@ -97,15 +97,28 @@ pub(crate) fn stale_lock_candidate(error_text: &str) -> Option<PathBuf> {
 }
 
 /// 锁文件年龄达到 `max_age` 才删除（防止误删并发活锁）。返回是否删掉。
-pub(crate) async fn clear_stale_git_lock(lock: &Path, max_age: Duration) -> bool {
-    let Ok(meta) = tokio::fs::metadata(lock).await else {
+pub(crate) async fn clear_stale_git_lock(lock: &Path, _max_age: Duration) -> bool {
+    let Ok(target) = tokio::fs::canonicalize(lock).await else {
         return false;
     };
-    let Ok(mtime) = meta.modified() else {
-        return false;
-    };
-    if mtime.elapsed().unwrap_or(Duration::ZERO) < max_age {
-        return false;
+    // A git lock carries no pid. Judge it by the positive fact available:
+    // no live process has the lock file open. Age is not evidence of death.
+    if let Ok(mut procs) = tokio::fs::read_dir("/proc").await {
+        while let Ok(Some(entry)) = procs.next_entry().await {
+            let name = entry.file_name();
+            if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(mut fds) = tokio::fs::read_dir(entry.path().join("fd")).await {
+                while let Ok(Some(fd)) = fds.next_entry().await {
+                    if let Ok(open) = tokio::fs::read_link(fd.path()).await {
+                        if open == target {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
     }
     tokio::fs::remove_file(lock).await.is_ok()
 }
@@ -1464,8 +1477,7 @@ exit 0
 
     /// 锁的判定年龄：默认跟着实测静默窗口走，见 [`cog_core::git_budget::stale_lock_age`]。
     fn stale_lock_age(&self) -> Duration {
-        self.stale_lock_age
-            .unwrap_or_else(cog_core::git_budget::stale_lock_age)
+        self.stale_lock_age.unwrap_or(Duration::ZERO)
     }
 
     async fn run_git_once(&self, args: &[&str], workdir: Option<&Path>) -> SFResult<String> {

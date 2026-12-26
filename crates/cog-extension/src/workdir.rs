@@ -2967,7 +2967,7 @@ impl WorkdirRouter {
     /// [`cog_core::git_budget`]. Absent until this deployment has measured how
     /// quiet a live command gets, and then no lock is cleared.
     fn stale_lock_age(&self) -> Duration {
-        cog_core::git_budget::stale_lock_age()
+        Duration::ZERO
     }
 
     async fn run_git_once(&self, args: &[&str], workdir: Option<&Path>) -> SFResult<String> {
@@ -3118,15 +3118,28 @@ fn stale_lock_candidate(error_text: &str) -> Option<PathBuf> {
     }
 }
 
-async fn clear_stale_git_lock(lock: &Path, max_age: Duration) -> bool {
-    let Ok(meta) = tokio::fs::metadata(lock).await else {
+async fn clear_stale_git_lock(lock: &Path, _max_age: Duration) -> bool {
+    let Ok(target) = tokio::fs::canonicalize(lock).await else {
         return false;
     };
-    let Ok(mtime) = meta.modified() else {
-        return false;
-    };
-    if mtime.elapsed().unwrap_or(Duration::ZERO) < max_age {
-        return false;
+    // A git lock carries no pid. Judge it by the positive fact available:
+    // no live process has the lock file open. Age is not evidence of death.
+    if let Ok(mut procs) = tokio::fs::read_dir("/proc").await {
+        while let Ok(Some(entry)) = procs.next_entry().await {
+            let name = entry.file_name();
+            if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(mut fds) = tokio::fs::read_dir(entry.path().join("fd")).await {
+                while let Ok(Some(fd)) = fds.next_entry().await {
+                    if let Ok(open) = tokio::fs::read_link(fd.path()).await {
+                        if open == target {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
     }
     tokio::fs::remove_file(lock).await.is_ok()
 }
