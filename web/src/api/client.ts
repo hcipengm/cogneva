@@ -825,14 +825,6 @@ export interface WindowSpend {
   tokens_cache_created?: number | null;
 }
 
-/** 按窗口分行的折叠账，连同它覆盖到的区间（同 `TokenUsage` 的端点语义）。 */
-export interface UsageSeries {
-  covered_since: string | null;
-  covered_until: string | null;
-  /** 一个窗口 × 一个执行者组合一行，不在这里相加。 */
-  rows: WindowSpend[];
-}
-
 /** 一个窗口里用掉 token 最多的执行者，只用于柱图悬停提示。 */
 export interface UsageWindowActor {
   actor: string;
@@ -863,12 +855,6 @@ export interface UsageWindows {
 export async function getTokenUsage(hours?: number): Promise<TokenUsage> {
   const query = hours === undefined ? '' : `?hours=${hours}`;
   return api.get<TokenUsage>(`/api/v1/observability/token-usage${query}`);
-}
-
-/** 过去 `hours` 小时按窗口分行的令牌花销。 */
-export async function getTokenUsageSeries(hours?: number): Promise<UsageSeries> {
-  const query = hours === undefined ? '' : `?hours=${hours}`;
-  return api.get<UsageSeries>(`/api/v1/observability/token-usage/series${query}`);
 }
 
 /** 过去 `hours` 小时按窗口合计的令牌花销（时间轴与区间合计的轻量读法）。 */

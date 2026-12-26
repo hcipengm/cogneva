@@ -261,7 +261,7 @@ export function TokenView() {
             );
           })}
           <span className="ml-2 text-[11px] text-[var(--paper-dim)]">
-            最近 {hours} 小时 · 以下明细随范围变化，上方「额度窗 / 花了多少钱 / 累计」不变
+            最近 {hours} 小时 · 以下明细跟着它变，上方「额度窗 / 花了多少钱 / 累计」不跟它变
           </span>
           <span className="ml-auto text-[11px] text-[var(--muted)]">
             最多 7 天，仅统计已收口的整点窗口
