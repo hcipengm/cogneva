@@ -540,38 +540,9 @@ pub enum TaskEvent {
         retry_count: u32,
         timestamp: DateTime<Utc>,
     },
-    TaskTimeout {
-        task_id: String,
-        declared_duration_seconds: u64,
-        timestamp: DateTime<Utc>,
-    },
-    /// A running attempt stopped doing anything: no step for longer than this
-    /// deployment's measured inter-step window.
-    ///
-    /// Distinct from [`Self::TaskTimeout`] even though both describe a run that
-    /// went on too long: a timeout compares the run against the duration its
-    /// submitter declared, which is a statement about that declaration; this
-    /// says the run moved zero steps for a window measured from what the fleet
-    /// actually does, which is a statement about the run. A reader given
-    /// `TaskTimeout` for a stall would conclude the declared duration was too
-    /// small and raise it — the change that never helped, because the
-    /// declaration was never what the stuck run exhausted.
-    ///
-    /// Both numbers travel: `silent_secs` alone cannot be judged without the
-    /// window it was compared against, since the same silence is normal on a
-    /// slow deployment and alarming on a fast one.
-    TaskStalled {
-        task_id: String,
-        silent_secs: u64,
-        window_secs: u64,
-        timestamp: DateTime<Utc>,
-    },
-    /// A running task stopped being renewed by whoever held it. Distinct from
-    /// [`Self::TaskTimeout`] because the two say opposite things to a reader:
-    /// a timeout is a run that outlived the duration its submitter declared,
-    /// while this is a run nobody is holding any more, reclaimed long before
-    /// that duration elapsed. Folding the two into `TaskTimeout` would make a
-    /// restart read as a run that used everything it was given.
+    /// A running task stopped being renewed by whoever held it — a run nobody
+    /// is holding any more, reclaimed long before its declared duration
+    /// elapsed.
     TaskLeaseExpired {
         task_id: String,
         /// The process whose renewal stopped. Absent only for a row written
