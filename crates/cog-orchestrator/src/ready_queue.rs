@@ -713,6 +713,19 @@ pub fn past_its_budget(spent: u64, budget: u64) -> bool {
     budget > 0 && spent >= budget
 }
 
+/// Whether the process-local self-evolution stream may take another row.
+///
+/// That lane's worker budget is derived from container memory rather than from
+/// the pool window, and its backlog is unowned: a whole ready set handed over
+/// in one pass fills the queue ahead of the memory bound. Keep one queued row
+/// per row that is actually running -- one seed row when nothing runs yet,
+/// then outstanding rows (running plus queued) up to twice the running count.
+/// A freed worker has its next row immediately without a backlog on the wire.
+pub fn stream_has_room(running: u64, owed: u64) -> bool {
+    let target = running.saturating_mul(2).max(1);
+    owed < target
+}
+
 /// How many of `ready` may go on the wire, given what the queue already owes.
 ///
 /// `window_jobs` is the pool's own bound, or `None` when nothing measured one
@@ -1076,6 +1089,16 @@ mod tests {
         let mut ordinary = task("t8", TaskType::DagNode, serde_json::json!({}));
         ordinary.owner_unit = Some("f5".into());
         assert!(carries_an_owner(&ordinary));
+    }
+
+    #[test]
+    fn a_stream_seeds_one_row_then_keeps_one_queued_per_running_row() {
+        assert!(stream_has_room(0, 0));
+        assert!(!stream_has_room(0, 1), "no seed storm while nothing runs");
+        assert!(stream_has_room(1, 1));
+        assert!(!stream_has_room(1, 2));
+        assert!(stream_has_room(4, 7));
+        assert!(!stream_has_room(4, 8));
     }
 
     #[test]

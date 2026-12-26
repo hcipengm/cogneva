@@ -596,16 +596,22 @@ impl DagExecutorRuntime {
         // 同形，而派发恰恰是靠这一趟发现「没人可放」的。
         let work = self.orchestrator.ready_work_checked().await?;
         let columns = work.columns;
-        let (ready_tasks, in_flight, owner_in_flight) =
-            (work.ready, work.in_flight, work.owner_in_flight);
+        let (ready_tasks, in_flight, owner_in_flight, running_by_stream) = (
+            work.ready,
+            work.in_flight,
+            work.owner_in_flight,
+            work.running,
+        );
         let window_jobs = pays_for.and_then(|bound| bound.window_jobs);
 
         // Serialise and group first, changing no state.
         let mut by_stream: HashMap<String, Vec<(Task, Vec<u8>)>> = HashMap::new();
         let mut held_for_owner = 0usize;
+        let mut held_for_stream = 0usize;
         let mut owner_is_agent: HashMap<String, bool> = HashMap::new();
         let mut offered_owners: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut offered_by_stream: HashMap<String, u64> = HashMap::new();
         // 计划预算这一道准入，与列上限、池窗口并列：它判的是「这条任务自己
         // 还能不能再花」。拦在这里而不是派发之后，是因为拦住的那条要留在
         // `Pending`——已经进了 `Scheduled` 的行，就绪扫描不会再回来看它。
@@ -615,6 +621,18 @@ impl DagExecutorRuntime {
         let budgets = self.planned_budgets().await;
         let mut budget_holds: HashMap<&'static str, u64> = HashMap::new();
         for task in ready_tasks {
+            let stream = crate::ready_queue::ready_stream_for(&task, &self.config.workspace_id);
+            let local_stream =
+                stream == crate::ready_queue::process_local_ready_stream(&self.config.workspace_id);
+            if local_stream {
+                let running = running_by_stream.get(&stream).copied().unwrap_or(0) as u64;
+                let owed = in_flight.get(&stream).copied().unwrap_or(0) as u64
+                    + offered_by_stream.get(&stream).copied().unwrap_or(0);
+                if !crate::ready_queue::stream_has_room(running, owed) {
+                    held_for_stream += 1;
+                    continue;
+                }
+            }
             // A task that names a unit waits for that unit to ask for it; see
             // [`crate::ready_queue::carries_an_owner`]. A row whose owner is a
             // live employee stays on the shared queue, and a row whose owner
@@ -651,7 +669,6 @@ impl DagExecutorRuntime {
                 owner_to_offer = Some(owner);
             }
             if self.spent_its_budget(&task, budgets.as_ref()).await {
-                let stream = crate::ready_queue::ready_stream_for(&task, &self.config.workspace_id);
                 let kind = crate::ready_queue::stream_kind(&stream, &self.config.workspace_id);
                 *budget_holds.entry(kind).or_insert(0) += 1;
                 continue;
@@ -660,13 +677,8 @@ impl DagExecutorRuntime {
             if let Some(owner) = owner_to_offer {
                 offered_owners.insert(owner);
             }
-            by_stream
-                .entry(crate::ready_queue::ready_stream_for(
-                    &task,
-                    &self.config.workspace_id,
-                ))
-                .or_default()
-                .push((task, payload));
+            *offered_by_stream.entry(stream.clone()).or_insert(0) += 1;
+            by_stream.entry(stream).or_default().push((task, payload));
         }
         if held_for_owner > 0 {
             // Named per pass rather than counted into a metric: a task nobody
@@ -675,6 +687,12 @@ impl DagExecutorRuntime {
             tracing::debug!(
                 held = held_for_owner,
                 "ready tasks naming an owner are waiting for that owner to claim them"
+            );
+        }
+        if held_for_stream > 0 {
+            tracing::debug!(
+                held = held_for_stream,
+                "self-evolution tasks wait behind the local lane's double buffer of running and queued rows"
             );
         }
 
@@ -3333,12 +3351,15 @@ mod consumer_ack_tests {
         let mut first = ready_task("task-alice-1", serde_json::json!({}));
         first.owner_unit = Some("alice-0fca56bd".into());
         first.agent_id = Some("alice-0fca56bd".into());
+        first.priority = 3;
         let mut second = ready_task("task-alice-2", serde_json::json!({}));
         second.owner_unit = Some("alice-0fca56bd".into());
         second.agent_id = Some("alice-0fca56bd".into());
+        second.priority = 2;
         let mut other = ready_task("task-orion-1", serde_json::json!({}));
         other.owner_unit = Some("orion-a84755d9".into());
         other.agent_id = Some("orion-a84755d9".into());
+        other.priority = 1;
         runtime
             .orchestrator()
             .submit_goal("goal-owned-stream", vec![first, second, other])
