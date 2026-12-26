@@ -124,6 +124,7 @@ export function EmployeeRoster({ onPick }: { onPick?: (agentId: string) => void 
   // 这里不再自己数一遍——两处各数一次，两个数迟早会对不上。
   const { clientRef } = useServices();
   const rosterPage = useAgentsStore((s) => s.page);
+  const rosterError = useAgentsStore((s) => s.error);
   const refresh = () => clientRef.current?.requestProjection('agents');
   useEffect(() => {
     refresh();
@@ -133,8 +134,8 @@ export function EmployeeRoster({ onPick }: { onPick?: (agentId: string) => void 
   useKindTickedRefresh(['agents', resourceKey('agents')], [refresh]);
   const resources = {
     data: rosterPage,
-    error: null as string | null,
-    loading: rosterPage === null,
+    error: rosterError,
+    loading: rosterPage === null && rosterError === null,
     refresh,
     what: '在岗名单（同源派生投影）',
     at: null as string | null,

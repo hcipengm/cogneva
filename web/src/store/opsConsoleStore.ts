@@ -27,13 +27,17 @@ export interface ClusterConsolePage {
 interface ClusterConsoleStore {
   page: ClusterConsolePage | null;
   at: string | null;
+  error: string | null;
   apply: (page: ClusterConsolePage, at: string) => void;
+  setError: (message: string | null) => void;
 }
 
 export const useClusterConsoleStore = create<ClusterConsoleStore>((set) => ({
   page: null,
   at: null,
-  apply: (page, at) => set({ page, at }),
+  error: null,
+  apply: (page, at) => set({ page, at, error: null }),
+  setError: (message) => set({ error: message }),
 }));
 
 interface EventHistoryStore {

@@ -17,7 +17,8 @@
 
 use crate::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
 use crate::squad::pge::stall::{
-    degenerate_loop_feedback, ProgressSignals, StallDetector, StallVerdict, STALL_THRESHOLD,
+    degenerate_loop_feedback, progress_signals_from_evaluation, StallDetector, StallVerdict,
+    STALL_THRESHOLD,
 };
 use crate::squad::pge::types::{
     EvaluationResult, GeneratorOutput, LocalRepairAttempt, PlannerOutput, Verdict,
@@ -1027,7 +1028,7 @@ impl PgePipeline {
                 // early instead of burning the full local_repair_max budget.
                 if !matches!(evaluation.verdict, Verdict::Pass)
                     && matches!(
-                        repair_stall.observe(ProgressSignals::from_evaluation(&evaluation),),
+                        repair_stall.observe(progress_signals_from_evaluation(&evaluation),),
                         StallVerdict::Stalled
                     )
                 {
@@ -1057,7 +1058,7 @@ impl PgePipeline {
             // The prefixed feedback lets outer loops classify the failure as
             // non-retryable and route it to reflection as learning material.
             if !passed {
-                let signals = ProgressSignals::from_evaluation(&evaluation);
+                let signals = progress_signals_from_evaluation(&evaluation);
                 if matches!(stall.observe(signals), StallVerdict::Stalled) {
                     let mut evaluation = evaluation;
                     evaluation.feedback = degenerate_loop_feedback(format!(

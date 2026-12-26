@@ -199,6 +199,7 @@ function rate(numerator: number, denominator: number): string {
 function FunnelPanel() {
   const { clientRef } = useServices();
   const page = useChangesConsoleStore((s) => s.page);
+  const consoleError = useChangesConsoleStore((s) => s.error);
   const reload = () => clientRef.current?.requestProjection('changes_console');
   useEffect(() => {
     reload();
@@ -211,8 +212,8 @@ function FunnelPanel() {
   );
   const funnel = {
     data: page?.funnel ?? null,
-    error: null as string | null,
-    loading: page === null,
+    error: consoleError,
+    loading: page === null && consoleError === null,
     refresh: reload,
     what: '变更漏斗（同源派生投影）',
     at: null as string | null,
@@ -441,6 +442,7 @@ const PROMO_STATUS: Record<string, string> = {
 export function ChangesView() {
   const { clientRef } = useServices();
   const consolePage = useChangesConsoleStore((s) => s.page);
+  const consoleError = useChangesConsoleStore((s) => s.error);
   const reload = () => clientRef.current?.requestProjection('changes_console');
   useEffect(() => {
     reload();
@@ -452,8 +454,8 @@ export function ChangesView() {
     [reload]
   );
   const meta = {
-    error: null as string | null,
-    loading: consolePage === null,
+    error: consoleError,
+    loading: consolePage === null && consoleError === null,
     refresh: reload,
     at: null as string | null,
     pollMs: 0,

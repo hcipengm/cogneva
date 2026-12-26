@@ -2425,6 +2425,140 @@ impl LlmUsageStore {
             rows,
         })
     }
+
+    /// The timeline read: one row per covered hour, summed across every actor
+    /// and upstream line, plus the top three actors in that hour.
+    ///
+    /// Unlike [`Self::usage_series`], this does not expand the actor × upstream
+    /// cross-product into zero rows. Every covered hour is still present
+    /// (including idle hours) so the chart can tell measured-zero from unseen.
+    pub async fn usage_windows(
+        &self,
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> anyhow::Result<cog_core::UsageWindows> {
+        let Some((first_start, last_end)) = Self::closed_hour_range(since, until) else {
+            return Ok(cog_core::UsageWindows {
+                covered_since: None,
+                covered_until: None,
+                rows: Vec::new(),
+            });
+        };
+        type WindowActorRow = (DateTime<Utc>, String, i64, i64, i64, i64, i64, Option<i64>);
+        let rows: Vec<WindowActorRow> = sqlx::query_as(
+            "SELECT date_trunc('hour', at, 'UTC') AS window_start, \
+                    agent_id::text AS actor, \
+                    COUNT(*) AS calls, \
+                    COUNT(*) FILTER (WHERE call_result IS DISTINCT FROM 'ok') AS failed_calls, \
+                    COALESCE(SUM(COALESCE(input_tokens, 0)), 0)::BIGINT AS tokens_input, \
+                    COALESCE(SUM(COALESCE(output_tokens, 0)), 0)::BIGINT AS tokens_output, \
+                    COALESCE(SUM(COALESCE(cached_tokens, 0)), 0)::BIGINT AS tokens_cached, \
+                    CASE WHEN COUNT(*) > COUNT(cache_created_tokens) THEN NULL \
+                         ELSE COALESCE(SUM(cache_created_tokens), 0)::BIGINT END \
+                        AS tokens_cache_created \
+               FROM cogneva_event \
+              WHERE kind = 'llm_call' AND at >= $1 AND at < $2 \
+              GROUP BY 1, 2 \
+              ORDER BY 1, 2",
+        )
+        .bind(first_start)
+        .bind(last_end)
+        .fetch_all(&self.pool)
+        .await?;
+
+        #[derive(Default)]
+        struct WindowBuilder {
+            calls: i64,
+            failed_calls: i64,
+            tokens_input: i64,
+            tokens_output: i64,
+            tokens_cached: i64,
+            cache_created: Option<i64>,
+            actors: std::collections::BTreeMap<String, (i64, i64)>,
+        }
+
+        let mut windows: std::collections::BTreeMap<DateTime<Utc>, WindowBuilder> =
+            std::collections::BTreeMap::new();
+        let mut cursor = first_start;
+        while cursor < last_end {
+            let next = cursor + chrono::Duration::hours(1);
+            windows.insert(
+                cursor,
+                WindowBuilder {
+                    cache_created: Some(0),
+                    ..WindowBuilder::default()
+                },
+            );
+            cursor = next;
+        }
+
+        for (
+            window_start,
+            actor,
+            calls,
+            failed_calls,
+            tokens_input,
+            tokens_output,
+            tokens_cached,
+            cache_created,
+        ) in rows
+        {
+            let Some(window) = windows.get_mut(&window_start) else {
+                continue;
+            };
+            window.calls += calls;
+            window.failed_calls += failed_calls;
+            window.tokens_input += tokens_input;
+            window.tokens_output += tokens_output;
+            window.tokens_cached += tokens_cached;
+            window.cache_created = match (window.cache_created, cache_created) {
+                (Some(total), Some(row)) => Some(total + row),
+                _ => None,
+            };
+            let entry = window.actors.entry(actor).or_insert((0, 0));
+            entry.0 += tokens_input + tokens_cached + tokens_output;
+            entry.1 += calls;
+        }
+
+        let rows = windows
+            .into_iter()
+            .map(|(window_start, window)| {
+                let mut actors: Vec<(String, i64, i64)> = window
+                    .actors
+                    .into_iter()
+                    .filter(|(_, (_, calls))| *calls > 0)
+                    .map(|(actor, (tokens, calls))| (actor, tokens, calls))
+                    .collect();
+                actors.sort_by(|a, b| {
+                    b.1.cmp(&a.1)
+                        .then_with(|| b.2.cmp(&a.2))
+                        .then_with(|| a.0.cmp(&b.0))
+                });
+                let top_actors = actors
+                    .into_iter()
+                    .take(3)
+                    .map(|(actor, tokens, _)| cog_core::UsageWindowActor { actor, tokens })
+                    .collect();
+                cog_core::UsageWindow {
+                    window_start,
+                    window_end: window_start + chrono::Duration::hours(1),
+                    calls: window.calls,
+                    failed_calls: window.failed_calls,
+                    tokens_input: window.tokens_input,
+                    tokens_output: window.tokens_output,
+                    tokens_cached: window.tokens_cached,
+                    tokens_cache_created: window.cache_created,
+                    top_actors,
+                }
+            })
+            .collect();
+
+        Ok(cog_core::UsageWindows {
+            covered_since: Some(first_start),
+            covered_until: Some(last_end),
+            rows,
+        })
+    }
 }
 
 /// The publishing handle for [`cog_core::LlmUsageReader`]: presents the rolled
@@ -2508,6 +2642,17 @@ impl cog_core::LlmUsageReader for RolledUsageReader {
                 })
                 .collect(),
         })
+    }
+
+    async fn usage_windows(
+        &self,
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> cog_core::SFResult<cog_core::UsageWindows> {
+        self.store
+            .usage_windows(since, until)
+            .await
+            .map_err(|e| cog_core::SFError::Database(format!("usage windows read failed: {e}")))
     }
 }
 

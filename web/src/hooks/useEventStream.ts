@@ -75,7 +75,7 @@ export interface UseEventStreamOptions {
     encoding: string;
     payload: string;
   }) => void;
-  onOpError?: (code: string, message: string) => void;
+  onOpError?: (code: string, message: string, projection?: string) => void;
 }
 
 /**
@@ -485,7 +485,8 @@ export function useEventStream(options: UseEventStreamOptions = {}): {
           onState: (frame) => stateHandler.current?.(frame),
           onReadings: (frame) => readingsHandler.current?.(frame),
           onBlob: (frame) => blobHandler.current?.(frame),
-          onOpError: (code, message) => opErrorHandler.current?.(code, message),
+          onOpError: (code, message, projection) =>
+            opErrorHandler.current?.(code, message, projection),
           onEvent: handleEvent,
           onChatFrame: ingestChatFrame,
           onNotification: (notification) =>

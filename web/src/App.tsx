@@ -437,9 +437,28 @@ export default function App() {
     onFactSubscribed: (info) => {
       if (!info.more) useTaskFoldStore.getState().markStreamReady();
     },
-    onOpError: (code, message) => {
+    onOpError: (code, message, projection) => {
+      const text = `${code}：${message}`;
       useBlobStore.getState().failPending(code, message);
-      useTaskFoldStore.getState().setError(`${code}：${message}`);
+      switch (projection) {
+        case 'token_console':
+          useTokenStore.getState().setError(text);
+          break;
+        case 'changes_console':
+          useChangesConsoleStore.getState().setError(text);
+          break;
+        case 'agents':
+          useAgentsStore.getState().setError(text);
+          break;
+        case 'workbench':
+          useWorkbenchStore.getState().setError(text);
+          break;
+        case 'cluster_console':
+          useClusterConsoleStore.getState().setError(text);
+          break;
+        default:
+          useTaskFoldStore.getState().setError(text);
+      }
     },
   });
 

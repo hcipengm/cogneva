@@ -139,6 +139,32 @@ impl OrchestratorControl for OrchestratorControlImpl {
         )
     }
 
+    async fn change_task_ids_for(
+        &self,
+        identities: &[cog_core::ChangeIdentity],
+    ) -> Option<Vec<Vec<String>>> {
+        if identities.is_empty() {
+            return Some(Vec::new());
+        }
+        let tasks = self.get_all_tasks_checked().await.ok()?;
+        let mut by_identity: std::collections::HashMap<cog_core::ChangeIdentity, Vec<String>> =
+            std::collections::HashMap::new();
+        for task in &tasks {
+            for identity in crate::task_landing::changes_of_task(task) {
+                by_identity
+                    .entry(identity)
+                    .or_default()
+                    .push(task.id.clone());
+            }
+        }
+        Some(
+            identities
+                .iter()
+                .map(|identity| by_identity.remove(identity).unwrap_or_default())
+                .collect(),
+        )
+    }
+
     fn change_cells(&self) -> Option<cog_core::ChangeCellsSnapshot> {
         // 没有接上快照（或一次都还没算过）就是 `None`：读面因此印「量不到」，
         // 而不是印一份所有格都空着的快照——后者读作「全都没做」。
@@ -294,5 +320,49 @@ impl OrchestratorControl for OrchestratorControlImpl {
 
     async fn replay_dlq(&self, task_id: &str) -> SFResult<bool> {
         self.dag_executor.replay_dlq(task_id).await
+    }
+}
+
+#[cfg(test)]
+mod change_task_ids_for_tests {
+    use super::*;
+    use cog_core::{ChangeIdentity, OrchestratorControl, Task, TaskType};
+
+    fn task_carrying(id: &str, identity: &ChangeIdentity) -> Task {
+        Task::new(
+            id.to_string(),
+            TaskType::Custom("generate-change".into()),
+            serde_json::json!({
+                (cog_core::INPUT_CHANGE_IDENTITY): {
+                    "kind": identity.kind,
+                    "scope": identity.scope,
+                    "literal": identity.literal,
+                },
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn batch_change_task_ids_align_with_the_requested_identities() {
+        let dag = Arc::new(crate::dag_executor::DagExecutor::new("default".into()));
+        let a = ChangeIdentity::new("grep", "crates/a", "literal-in-a");
+        let b = ChangeIdentity::new("grep", "crates/b", "literal-in-b");
+        let missing = ChangeIdentity::new("grep", "crates/none", "literal-in-none");
+        dag.add_task(task_carrying("task-a", &a)).await.unwrap();
+        dag.add_task(task_carrying("task-b-1", &b)).await.unwrap();
+        dag.add_task(task_carrying("task-b-2", &b)).await.unwrap();
+        let control = OrchestratorControlImpl::new(dag);
+
+        let answers = control
+            .change_task_ids_for(&[b.clone(), missing, a.clone()])
+            .await
+            .expect("the in-memory graph is readable");
+
+        assert_eq!(answers.len(), 3);
+        let mut b_ids = answers[0].clone();
+        b_ids.sort();
+        assert_eq!(b_ids, vec!["task-b-1", "task-b-2"]);
+        assert!(answers[1].is_empty());
+        assert_eq!(answers[2], vec!["task-a"]);
     }
 }

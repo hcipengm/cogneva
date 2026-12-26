@@ -30,30 +30,18 @@ pub fn degenerate_loop_feedback(detail: String) -> String {
     crate::squad::classify::declare_for(format!("{DEGENERATE_LOOP_PREFIX}: {detail}"))
 }
 
-/// The evaluator's judgement of one attempt, reduced to what progress can be
-/// measured on. Persisted with the Ralph iteration history, so it doubles as
-/// the record of "what this round was worth" across restarts.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ProgressSignals {
-    #[serde(default)]
-    pub score: Option<u32>,
-    /// Per-criterion evaluations as (criterion name, score). Names come from
-    /// the plan's acceptance criteria, so the same criterion is comparable
-    /// across attempts while the emitted order is not relied on.
-    #[serde(default)]
-    pub criteria: Vec<(String, u32)>,
-}
+pub use cog_core::contract::change_ledger::ProgressSignals;
 
-impl ProgressSignals {
-    pub fn from_evaluation(evaluation: &EvaluationResult) -> Self {
-        Self {
-            score: evaluation.score,
-            criteria: evaluation
-                .criteria
-                .iter()
-                .map(|c| (c.name.clone(), c.score))
-                .collect(),
-        }
+/// The evaluator's judgement of one attempt, reduced to the progress signals
+/// that the evaluator itself produced.
+pub fn progress_signals_from_evaluation(evaluation: &EvaluationResult) -> ProgressSignals {
+    ProgressSignals {
+        score: evaluation.score,
+        criteria: evaluation
+            .criteria
+            .iter()
+            .map(|c| (c.name.clone(), c.score))
+            .collect(),
     }
 }
 
@@ -199,7 +187,7 @@ mod tests {
         let mut d = StallDetector::new(2);
         // baseline
         assert_eq!(
-            d.observe(ProgressSignals::from_evaluation(&evaluation(
+            d.observe(progress_signals_from_evaluation(&evaluation(
                 30,
                 "missing tests"
             ))),
@@ -207,7 +195,7 @@ mod tests {
         );
         // flat 1
         assert_eq!(
-            d.observe(ProgressSignals::from_evaluation(&evaluation(
+            d.observe(progress_signals_from_evaluation(&evaluation(
                 30,
                 "missing tests"
             ))),
@@ -215,7 +203,7 @@ mod tests {
         );
         // flat 2 → stalled
         assert_eq!(
-            d.observe(ProgressSignals::from_evaluation(&evaluation(
+            d.observe(progress_signals_from_evaluation(&evaluation(
                 30,
                 "missing tests"
             ))),
@@ -226,17 +214,17 @@ mod tests {
     #[test]
     fn score_improvement_resets_streak() {
         let mut d = StallDetector::new(2);
-        d.observe(ProgressSignals::from_evaluation(&evaluation(
+        d.observe(progress_signals_from_evaluation(&evaluation(
             30,
             "missing tests",
         )));
-        d.observe(ProgressSignals::from_evaluation(&evaluation(
+        d.observe(progress_signals_from_evaluation(&evaluation(
             30,
             "missing tests",
         )));
         // score improves → streak cleared
         assert_eq!(
-            d.observe(ProgressSignals::from_evaluation(&evaluation(
+            d.observe(progress_signals_from_evaluation(&evaluation(
                 45,
                 "missing tests",
             ))),
@@ -244,7 +232,7 @@ mod tests {
         );
         // needs two fresh flat attempts to stall again
         assert_eq!(
-            d.observe(ProgressSignals::from_evaluation(&evaluation(
+            d.observe(progress_signals_from_evaluation(&evaluation(
                 45,
                 "missing tests",
             ))),
@@ -257,12 +245,12 @@ mod tests {
     #[test]
     fn reworded_failure_is_not_progress() {
         let mut d = StallDetector::new(1);
-        d.observe(ProgressSignals::from_evaluation(&evaluation(
+        d.observe(progress_signals_from_evaluation(&evaluation(
             30,
             "missing tests",
         )));
         assert_eq!(
-            d.observe(ProgressSignals::from_evaluation(&evaluation(
+            d.observe(progress_signals_from_evaluation(&evaluation(
                 30,
                 "tests are absent, add them",
             ))),
@@ -274,11 +262,11 @@ mod tests {
     /// 是实打实的收敛。
     #[test]
     fn criteria_improvement_is_progress() {
-        let prev = ProgressSignals::from_evaluation(&with_criteria(
+        let prev = progress_signals_from_evaluation(&with_criteria(
             70,
             &[("compiles", 100), ("has tests", 40)],
         ));
-        let cur = ProgressSignals::from_evaluation(&with_criteria(
+        let cur = progress_signals_from_evaluation(&with_criteria(
             70,
             &[("compiles", 100), ("has tests", 100)],
         ));
@@ -288,11 +276,11 @@ mod tests {
     /// 一项涨、另一项跌是权衡不是进展：接受标准不能被互相抵消。
     #[test]
     fn criteria_trade_off_is_not_progress() {
-        let prev = ProgressSignals::from_evaluation(&with_criteria(
+        let prev = progress_signals_from_evaluation(&with_criteria(
             70,
             &[("compiles", 100), ("has tests", 40)],
         ));
-        let cur = ProgressSignals::from_evaluation(&with_criteria(
+        let cur = progress_signals_from_evaluation(&with_criteria(
             70,
             &[("compiles", 60), ("has tests", 100)],
         ));
@@ -304,7 +292,7 @@ mod tests {
         let mut d = StallDetector::new(0);
         for _ in 0..10 {
             assert_eq!(
-                d.observe(ProgressSignals::from_evaluation(&evaluation(30, "same"))),
+                d.observe(progress_signals_from_evaluation(&evaluation(30, "same"))),
                 StallVerdict::Progressing
             );
         }

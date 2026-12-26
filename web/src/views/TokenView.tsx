@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { type ActorUsage, type LlmPaceView } from '@/api/client';
+import { getTokenUsage, type ActorUsage, type LlmPaceView } from '@/api/client';
 import { useNow } from '@/hooks/useNow';
+import { useResource } from '@/hooks/useResource';
 import { useServices } from '@/shell/context';
 import { useTokenStore } from '@/store/tokenStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
@@ -53,8 +54,10 @@ import { localZoneLabel, percentOf } from '@/topology/format';
  */
 export function TokenView() {
   const [hours, setHours] = useState(24);
+  const [showCumulative, setShowCumulative] = useState(false);
   const { overview, clientRef } = useServices();
   const tokenPage = useTokenStore((s) => s.page);
+  const tokenError = useTokenStore((s) => s.error);
   const reload = () => clientRef.current?.requestProjection('token_console', undefined, hours);
   useEffect(() => {
     reload();
@@ -66,20 +69,52 @@ export function TokenView() {
     ['usage', resourceKey('observability')],
     [reload, overview.refresh]
   );
+  // 累计是整本折叠账的全史扫描，首屏不读；展开时才发请求，随后按 5 分钟重读。
+  const cumulative = useResource(
+    '累计花销（整本折叠账）',
+    () => getTokenUsage(0),
+    300_000,
+    showCumulative
+  );
   const meta = {
-    error: null as string | null,
-    loading: tokenPage === null,
+    error: tokenError,
+    loading: tokenPage === null && tokenError === null,
     refresh: reload,
     at: null as string | null,
     pollMs: 0,
   };
-  const series = { ...meta, data: tokenPage?.series ?? null, what: `令牌花销（${hours} 小时·同源派生投影）` };
-  const usage = { ...meta, data: tokenPage?.usage ?? null, what: `模型用量（${hours} 小时·同源派生投影）` };
-  const cumulative = { ...meta, data: tokenPage?.cumulative ?? null, what: '累计花销（整本折叠账·同源派生投影）' };
-  const outcomes = { ...meta, data: tokenPage?.outcomes ?? null, what: `调用结局（${hours} 小时·同源派生投影）` };
-  const account = { ...meta, data: tokenPage?.account ?? null, what: `决定不花（${hours} 小时·同源派生投影）` };
+  // 页面在但某一块没随帧回来时，别把它留在「正在读」：直接说缺哪一面。最常见的是
+  // 滚动升级里新前端碰上还没升级的后端（旧后端只回 series，没有 windows）。
+  const missingField = (key: 'windows' | 'usage' | 'outcomes' | 'account') =>
+    tokenPage !== null && tokenPage[key] == null
+      ? `当前后端没有返回 ${key}（前后端版本不一致？请刷新或确认服务已升级）`
+      : null;
+  const windows = {
+    ...meta,
+    error: tokenError ?? missingField('windows'),
+    data: tokenPage?.windows ?? null,
+    what: `令牌花销（${hours} 小时·同源派生投影）`,
+  };
+  const usage = {
+    ...meta,
+    error: tokenError ?? missingField('usage'),
+    data: tokenPage?.usage ?? null,
+    what: `模型用量（${hours} 小时·同源派生投影）`,
+  };
+  const outcomes = {
+    ...meta,
+    error: tokenError ?? missingField('outcomes'),
+    data: tokenPage?.outcomes ?? null,
+    what: `调用结局（${hours} 小时·同源派生投影）`,
+  };
+  const account = {
+    ...meta,
+    error: tokenError ?? missingField('account'),
+    data: tokenPage?.account ?? null,
+    what: `决定不花（${hours} 小时·同源派生投影）`,
+  };
 
-  const rows = series.data?.rows ?? [];
+  const rows = windows.data?.rows ?? [];
   const actors = usage.data?.actors ?? [];
   const sum = (pick: (row: (typeof rows)[number]) => number) => rows.reduce((total, row) => total + pick(row), 0);
   const failed = sum((row) => row.failed_calls);
@@ -91,13 +126,13 @@ export function TokenView() {
   // 命中率的分母是两个面共用的那一条：记账时 `prompt_tokens` 已经减去命中量再记，
   // 所以 `input` 只装没被缓存服务的那部分，`input + cached` 就是整段 prompt。仍然
   // 分协议列出，是因为「哪个面问的」本身是读数，不是因为它换了分母。
-  const byStyle = styleCells(rows);
+  const byStyle = styleCells(actors);
   // 「下一次可能进账」不是这一页的预测，是池子当刻快照里的两个时刻：上游自述
   // 复位与我方下次探测。写死日期会在过期后变成假读数，且没有任何东西会红。
   const now = useNow(30_000);
   const pool = overview.data?.llm_pool ?? null;
   const writeLanding =
-    rows.length > 0 && cacheWrite(rows) === null ? cacheWriteLanding(pool, now) : null;
+    actors.length > 0 && cacheWrite(actors) === null ? cacheWriteLanding(pool, now) : null;
   const cumulativeActors = cumulative.data?.actors ?? [];
   const cumulativeSum = (pick: (actor: ActorUsage) => number) =>
     cumulativeActors.reduce((total, actor) => total + pick(actor), 0);
@@ -106,7 +141,7 @@ export function TokenView() {
   return (
     <ViewFrame
       title="Token"
-      meta={`按 60 秒重读 · 累计 5 分钟 · 页面时刻为本地 ${localZoneLabel()}`}
+      meta={`随事件流重读 · 页面时刻为本地 ${localZoneLabel()}`}
     >
       <AllowanceWindow />
 
@@ -125,20 +160,27 @@ export function TokenView() {
       </section>
 
       <section className="border-b border-[var(--line)]">
-        <h2 className="px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
-          累计
-          <span className="ml-2 normal-case tracking-normal opacity-70">
-            整本折叠账，不随下面的窗口变
+        <h2 className="flex flex-wrap items-center gap-2 px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
+          <span>累计</span>
+          <span className="normal-case tracking-normal opacity-70">
+            整本折叠账，不随下面的窗口变。全史扫描较慢，展开时才读取
           </span>
+          <button
+            type="button"
+            onClick={() => setShowCumulative((shown) => !shown)}
+            className="ml-auto rounded border border-[var(--line)] px-2 py-0.5 text-[11px] normal-case tracking-normal text-[var(--paper-dim)] transition-colors hover:text-[var(--paper)]"
+          >
+            {showCumulative ? '收起累计' : '查看累计'}
+          </button>
         </h2>
-        {cumulative.error ? (
+        {!showCumulative ? null : cumulative.error ? (
           <ReadError what="累计花销" error={cumulative.error} onRetry={cumulative.refresh} />
         ) : !cumulative.data ? (
           <Loading what="累计花销" />
         ) : (
           <Readings
             from={cumulative}
-            source="同源派生投影 state@cursor(token_console).cumulative"
+            source="GET /api/v1/observability/token-usage?hours=0"
             caveat="`hours=0` 是「整本折叠账」，端点报出的覆盖起点就是这本账的第一格。聚合面每个执行者一行，所以问全史也不会把整本账拉过来；逐窗口那一面没有这个读法。命中率的分母是 `input + cached`（记账面归一之后 `input` 只装没被缓存服务的那部分）；这本账里更早的行是旧口径、`input` 已经含命中，所以跨过那次变更的合计会把两种口径加起来，比例偏低。"
           >
             <div className="flex flex-wrap py-2">
@@ -148,7 +190,7 @@ export function TokenView() {
                 note="记的是没被缓存服务的那部分；整段 prompt 是这一格加上「缓存命中」"
               />
               <Reading label="输出 token" value={cumulativeSum((actor) => actor.tokens_output).toLocaleString()} />
-              <Reading label="缓存命中" value={cumulativeSum((actor) => actor.tokens_cached).toLocaleString()} />
+              <Reading label="缓存命中输入" value={cumulativeSum((actor) => actor.tokens_cached).toLocaleString()} />
               <Reading
                 label="缓存写入"
                 value={cacheWriteValue(cumulativeActors)}
@@ -166,12 +208,12 @@ export function TokenView() {
                 );
               })}
               <Reading
-                label="调用"
+                label="调用次数"
                 value={cumulativeSum((actor) => actor.calls).toLocaleString()}
                 note="尝试次数，含被熔断挡下的那些"
               />
               <Reading
-                label="成功调用"
+                label="成功"
                 value={cumulativeSum((actor) => actor.calls - actor.failed_calls).toLocaleString()}
                 note="与「花销」那一段同一口径：成功的那几次才带回 token"
               />
@@ -219,42 +261,47 @@ export function TokenView() {
             );
           })}
           <span className="ml-2 text-[11px] text-[var(--paper-dim)]">
-            最近 {hours} 小时 · 下面三块（花销 / 零花销 / 谁在花）都跟着它变，上面两节不跟
+            最近 {hours} 小时 · 以下明细随范围变化，上方「额度窗 / 花了多少钱 / 累计」不变
           </span>
           <span className="ml-auto text-[11px] text-[var(--muted)]">
-            服务端只答它折过的窗口，最长 7 天
+            最多 7 天，仅统计已收口的整点窗口
           </span>
         </div>
         <div className="border-l-2 border-[var(--brass-dim)]">
           <div className="border-b border-[var(--line)]">
-            <h3 className="px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">花销</h3>
-            {series.error ? (
-              <ReadError what="令牌花销" error={series.error} onRetry={series.refresh} />
-            ) : !series.data ? (
+            <h3 className="px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
+              Token 用量
+              <span className="ml-2 normal-case tracking-normal opacity-70">
+                调用次数、输入 / 输出 token 与缓存命中
+              </span>
+            </h3>
+            {windows.error ? (
+              <ReadError what="令牌花销" error={windows.error} onRetry={windows.refresh} />
+            ) : !windows.data ? (
               <Loading what="令牌花销" />
             ) : (
               <>
                 <Readings
-                  from={series}
-                  source={`同源派生投影 state@cursor(token_console).series?hours=${hours}`}
+                  from={windows}
+                  source={`同源派生投影 state@cursor(token_console).windows?hours=${hours}`}
                   caveat="端点给的是折叠读实际覆盖到的窗口，不是请求的区间：最近那一小时通常还没折，所以它不在覆盖里。覆盖里的一格没有行，才是「那一格真的没花」。"
                 >
                   <div className="flex flex-wrap py-2">
                     <Reading
-                      label="输入 token · 未命中缓存"
+                      label="输入 token（未命中缓存）"
                       value={sum((row) => row.tokens_input).toLocaleString()}
                       note="记的是没被缓存服务的那部分；整段 prompt 是这一格加上「缓存命中」"
                     />
                     <Reading label="输出 token" value={sum((row) => row.tokens_output).toLocaleString()} />
                     <Reading
-                      label="缓存命中"
+                      label="缓存命中输入"
                       value={sum((row) => row.tokens_cached).toLocaleString()}
                       note="被缓存服务的那部分输入；与「输入 token」相加是整段 prompt"
                     />
                     <Reading
                       label="缓存写入"
-                      value={cacheWriteValue(rows)}
-                      note={cacheWriteNote(rows)}
+                      value={cacheWriteValue(actors)}
+                      note={cacheWriteNote(actors)}
                     />
                     {/* 这一半空着的时候，读者要知道的下一件事是「什么时候才可能有数」。
                         时刻取自池子快照，不写死：配额窗复位是上游自己说的、随时会变。 */}
@@ -283,12 +330,12 @@ export function TokenView() {
                       );
                     })}
                     <Reading
-                      label="调用"
+                      label="调用次数"
                       value={sum((row) => row.calls).toLocaleString()}
                       note="尝试次数，含被熔断挡下的那些"
                     />
                     <Reading
-                      label="成功调用"
+                      label="成功"
                       value={succeeded.toLocaleString()}
                       tone={succeeded === 0 && failed > 0 ? 'warn' : 'plain'}
                       note={
@@ -298,31 +345,31 @@ export function TokenView() {
                       }
                     />
                     <Reading
-                      label="失败调用"
+                      label="失败"
                       value={failed.toLocaleString()}
                       tone={failed > 0 ? 'warn' : 'plain'}
                       note="失败行不产 token，靠这个数分开"
                     />
                     <Reading
-                      label="覆盖"
-                      value={series.data.covered_until ? <Moment iso={series.data.covered_until} /> : '无折叠行'}
+                      label="数据覆盖到"
+                      value={windows.data.covered_until ? <Moment iso={windows.data.covered_until} /> : '无折叠行'}
                       note={
-                        series.data.covered_since
-                          ? `自 ${new Date(series.data.covered_since).toLocaleString('zh-CN')}`
+                        windows.data.covered_since
+                          ? `自 ${new Date(windows.data.covered_since).toLocaleString('zh-CN')}`
                           : '这段区间一格都没折过'
                       }
                     />
                     <Reading
                       label="窗口格数"
-                      value={new Set(rows.map((row) => row.window_start)).size}
-                      note={`${new Set(rows.map((row) => `${row.actor}|${row.api_style}`)).size} 个「执行者 · 协议」组合`}
+                      value={rows.length}
+                      note={`每格是一个已收口的整点；${actors.length} 个「执行者 · 上游 · 协议」组合`}
                     />
                   </div>
                 </Readings>
                 <SpendBars
                   rows={rows}
-                  since={series.data.covered_since}
-                  until={series.data.covered_until}
+                  since={windows.data.covered_since}
+                  until={windows.data.covered_until}
                 />
               </>
             )}
@@ -469,13 +516,19 @@ function AllowanceWindow() {
     pace?.window_start_at && pace.window_secs > 0
       ? new Date(new Date(pace.window_start_at).getTime() + pace.window_secs * 1000).toISOString()
       : null;
+  const windowExpired = windowEnd !== null && passed(windowEnd);
+  // 上游拒绝本窗后，快照把这一窗的 allowance 计为 0、spent 照实报。此时差额
+  // 不是「欠了 2.7M 额度」，而是「本窗已经关闭、剩余可用为 0」。
+  const windowExhausted =
+    pace !== null && pace.allowance_tokens === 0 && pace.spent_tokens > 0;
+  const usableRemaining = windowExhausted ? 0 : remaining;
 
   return (
     <section className="border-b border-[var(--line)]">
       <h2 className="px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
-        额度窗
+        模型额度窗
         <span className="ml-2 normal-case tracking-normal opacity-70">
-          当刻读数，不随上面的窗口变
+          当前窗口读数，不随下方时间范围变化
         </span>
       </h2>
       {overview.error ? (
@@ -495,7 +548,7 @@ function AllowanceWindow() {
         >
           <div className="flex flex-wrap py-2">
             <Reading
-              label="池"
+              label="模型池"
               value={pool.available ? '可用' : '不可用'}
               tone={pool.available ? 'ok' : 'danger'}
               note={`${pool.pool_size - pool.unavailable_count} / ${pool.pool_size} 条此刻可供${
@@ -505,43 +558,69 @@ function AllowanceWindow() {
             {pace ? (
               <>
                 <Reading
-                  label="这一窗允许"
-                  value={pace.allowance_tokens.toLocaleString()}
-                  note={`实测容量按 ${spanOf(pace.window_secs)} 摊平到此刻`}
-                />
-                <Reading
-                  label="这一窗已花"
-                  value={pace.spent_tokens.toLocaleString()}
-                  tone={remaining < 0 ? 'warn' : 'plain'}
-                  note="同一窗内，取自台账"
-                />
-                <Reading
-                  label="差额"
-                  value={`${remaining < 0 ? '−' : ''}${Math.abs(remaining).toLocaleString()}`}
-                  tone={remaining < 0 || !pool.available ? 'warn' : 'plain'}
+                  label="本窗状态"
+                  value={
+                    windowExhausted
+                      ? '已用尽'
+                      : !pool.available
+                        ? '池不可用'
+                        : windowExpired
+                          ? '快照窗已结束'
+                          : '进行中'
+                  }
+                  tone={windowExhausted ? 'danger' : !pool.available || windowExpired ? 'warn' : 'ok'}
                   note={
-                    // 池不可用时差额再大也发不出去：额度是「允许多少」，不是
-                    // 「现在能发多少」，后者还要过池可用这一关。这一格在最常见
-                    // 的故障（配额窗用尽、池子躺着）里差额恰恰很宽裕，不写这句
-                    // 读者会当成「还有余量、可以接着跑」。
-                    !pool.available
-                      ? '池此刻不可用：差额再宽裕也发不出去，看「池」与「上游自述复位」'
-                      : remaining < 0
-                        ? '越过摊平位置：新的整活会被压到下一窗再发'
-                        : '离摊平位置还剩这么多'
+                    windowExhausted
+                      ? '上游已在当前窗口拒绝配额。允许量按 0 计表示这一窗已关闭，不是实测容量为 0；下一窗开始后重新摊平'
+                      : !pool.available
+                        ? '池此刻无法服务；即使额度还有余量，新的调用也发不出去'
+                        : windowExpired
+                          ? '快照里的窗口已经结束，等待下一次发布更新'
+                          : '当前窗口仍在放行，额度按实测容量摊到此刻'
                   }
                 />
                 <Reading
-                  label="一个整活"
+                  label="本窗可用额度"
+                  value={pace.allowance_tokens.toLocaleString()}
+                  note={
+                    windowExhausted
+                      ? '上游已拒绝本窗，这一窗不再放行新调用'
+                      : windowExpired
+                        ? '这一窗已经结束，等待下一窗重新计算'
+                        : `实测容量按 ${spanOf(pace.window_secs)} 摊平到此刻`
+                  }
+                />
+                <Reading
+                  label="本窗已用"
+                  value={pace.spent_tokens.toLocaleString()}
+                  tone={remaining < 0 || windowExhausted ? 'warn' : 'plain'}
+                  note={windowExpired ? '上一窗内的用量，取自台账' : '同一窗内，取自台账'}
+                />
+                <Reading
+                  label="剩余额度"
+                  value={`${usableRemaining < 0 ? '−' : ''}${Math.abs(usableRemaining).toLocaleString()}`}
+                  tone={usableRemaining < 0 || windowExhausted || !pool.available ? 'warn' : 'plain'}
+                  note={
+                    windowExhausted
+                      ? '本窗已被上游拒绝，剩余额度按 0 计；不是欠了额度，等下一窗重新摊平'
+                      : !pool.available
+                        ? '池此刻不可用：额度再宽裕也发不出去，看「模型池」与「上游预计恢复」'
+                        : remaining < 0
+                          ? '已超过本窗摊平位置：新的任务会被压到下一窗再发'
+                          : '本窗摊平位置还剩这么多'
+                  }
+                />
+                <Reading
+                  label="单次任务预留"
                   value={pace.reserve_tokens.toLocaleString()}
                   note={
                     pace.reserve_population > 0
-                      ? `测自 ${pace.reserve_population} 个已完成的活`
-                      : '最近没有可测的整活，预留量按 0 算'
+                      ? `测自 ${pace.reserve_population} 个已完成的任务`
+                      : '最近没有可测的任务，预留量按 0 算'
                   }
                 />
                 <Reading
-                  label="窗长"
+                  label="额度窗长度"
                   value={mixedWindows ? '没有共同的窗' : spanOf(pace.window_secs)}
                   tone={mixedWindows ? 'warn' : 'plain'}
                   note={
@@ -551,7 +630,7 @@ function AllowanceWindow() {
                   }
                 />
                 <Reading
-                  label="窗起点"
+                  label="本窗开始"
                   value={
                     mixedWindows ? (
                       '没有共同起点'
@@ -564,13 +643,15 @@ function AllowanceWindow() {
                   tone={mixedWindows ? 'warn' : 'plain'}
                 />
                 <Reading
-                  label="窗尾"
+                  label="本窗结束"
                   value={mixedWindows ? '算不出来' : windowEnd ? <Moment iso={windowEnd} /> : '未报'}
-                  tone={mixedWindows ? 'warn' : 'plain'}
+                  tone={mixedWindows || windowExpired ? 'warn' : 'plain'}
                   note={
                     mixedWindows
-                      ? '各家复位时刻见「上游自述复位」——用最早起点加最长窗长会得到一个谁都不在的日期'
-                      : '窗尾即下一窗开始，允许量从这里重新摊'
+                      ? '各家复位时刻见「上游预计恢复」——用最早起点加最长窗长会得到一个谁都不在的日期'
+                      : windowExpired
+                        ? '这一窗已经结束，等待下一窗重新摊平'
+                        : '本窗结束时间，也是下一窗的开始'
                   }
                 />
               </>
@@ -583,7 +664,7 @@ function AllowanceWindow() {
               />
             )}
             <Reading
-              label="上游自述复位"
+              label="上游预计恢复"
               value={pool.recovery_at ? <Moment iso={pool.recovery_at} /> : '上游没说'}
               tone={passed(pool.recovery_at) ? 'warn' : 'plain'}
               note={
@@ -595,7 +676,7 @@ function AllowanceWindow() {
               }
             />
             <Reading
-              label="下次探测"
+              label="下次重试探测"
               value={pool.next_attempt_at ? <Moment iso={pool.next_attempt_at} /> : '无嫌疑上游'}
               tone={passed(pool.next_attempt_at) ? 'warn' : 'plain'}
               note={
@@ -605,7 +686,7 @@ function AllowanceWindow() {
               }
             />
             <Reading
-              label="最后一次成功"
+              label="最近一次成功调用"
               value={pool.last_served_at ? <Moment iso={pool.last_served_at} /> : '这代进程没见过'}
               note="写快照的进程最后一次真的拿到上游的回应——发出却失败的不算，探测通了也不算；它空了是「这代进程还没成功过」，不是「一件活都没送」"
             />

@@ -1107,14 +1107,12 @@ pub struct PoolWait {
     pub oldest_seconds: Option<u64>,
 }
 
-/// The id every change's hand-over is filed under, before the generation
-/// suffix a re-arm appends.
+/// The historical prefix every dispatched change's hand-over was filed under,
+/// before the generation suffix a re-arm appended.
 ///
-/// Shared vocabulary rather than a private detail of the dispatcher: the
-/// events a hand-over's rounds are filed under carry this same prefix, so any
-/// reading that wants to join rounds to changes reads it here instead of
-/// retyping it. Two copies of a wire prefix cannot disagree loudly -- they
-/// disagree silently, by finding nothing.
+/// The ledger's own dispatch path is gone; rounds now join to changes through
+/// `change_ledger.task_id`, not through this prefix. It stays named here so
+/// readers of old archives do not retype the spelling those task ids carry.
 pub const CHANGE_LEDGER_TASK_PREFIX: &str = "change-ledger-";
 
 /// The event a ralph loop files once per round it runs.
@@ -1123,6 +1121,89 @@ pub const CHANGE_LEDGER_TASK_PREFIX: &str = "change-ledger-";
 /// row anywhere else, so a reading that wants to count attempts, and to say
 /// why they failed, has nothing to read without it.
 pub const RALPH_ITERATION_EVENT: &str = "ralph_iteration";
+
+/// The evaluator's judgement of one attempt, reduced to what progress can be
+/// measured on. Persisted with the Ralph iteration history, so it doubles as
+/// the record of "what this round was worth" across restarts.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProgressSignals {
+    #[serde(default)]
+    pub score: Option<u32>,
+    /// Per-criterion evaluations as (criterion name, score). Names come from
+    /// the plan's acceptance criteria, so the same criterion is comparable
+    /// across attempts while the emitted order is not relied on.
+    #[serde(default)]
+    pub criteria: Vec<(String, u32)>,
+}
+
+/// 全局重置策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ResetStrategy {
+    /// 完全复用相同上下文重新执行。
+    Identical,
+    /// 调整 Prompt / 参数后复用同 Squad。
+    Modified,
+    /// 更换 Agent 组合，创建新 Squad 接管。
+    Escalated,
+}
+
+impl ResetStrategy {
+    /// 读数上的那个词。与枚举名的拼法分开写：改一个变体名做可读性时，
+    /// 已经发布出去的时间序列不该跟着改名。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ResetStrategy::Identical => "identical",
+            ResetStrategy::Modified => "modified",
+            ResetStrategy::Escalated => "escalated",
+        }
+    }
+}
+
+/// Ralph Loop 单次迭代记录，也就是 `RALPH_ITERATION_EVENT` 的载荷结构体。
+///
+/// 写入口（`archive_iteration`）与读入口（`funnel` / `archived_iterations`）只认
+/// 这一份结构体：载荷里不重复信封的 `task_id`，读侧解码一次后直接取有类型的字段。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RalphIteration {
+    pub iteration: u32,
+    pub reset_strategy: ResetStrategy,
+    pub pge_passed: bool,
+    pub feedback: String,
+    pub snapshot: serde_json::Value,
+    /// Progress readings for this iteration. Persisted so the stall verdict
+    /// survives a restart: an iteration's outcome is only comparable against
+    /// its predecessor, and the predecessor may live in another process.
+    /// `None` only on entries archived before the field existed — those are
+    /// skipped as unobserved, never read as zeroes. A live iteration always
+    /// records a reading: an evaluation that moved nowhere is not an
+    /// undecidable case, it is the plain statement that the iteration bought
+    /// nothing, which is exactly what the stall verdict is looking for.
+    #[serde(default)]
+    pub progress: Option<ProgressSignals>,
+    /// 这一轮属于哪一次执行——同一个 `RalphLoop` 实例同一个 id，也就是运行名字
+    /// 末尾那截短码。
+    ///
+    /// 身份此前只活在名字里（日志、沙箱目录），归档里没有它；而 `iteration`
+    /// 每次执行都从 1 重新数。于是一件活被几任 ralph 接力跑过之后，归档历史
+    /// 里出现回退的轮次时，读不出这是换了一任还是同一任换了手段。日子一久
+    /// 日志轮转掉，"这件活被跑过几任、每任跑到第几轮"就再也读不回来。
+    ///
+    /// 「第几个 ralph」不需要另立一个计数器：在**完整**归档里（`archived_iterations`
+    /// 按 offset 读全部事件）这一列第几次出现，它就是这一任的序号。计数器还要跨
+    /// 进程对齐，序号不必。注意 board 上那份 `ralph_history` 只留尾窗
+    /// （`stagnation_window` 条），拿它数出来的是"这段尾窗里的第几任"，不是绝对
+    /// 序号——问绝对值要读归档，不读 board。
+    ///
+    /// `None` 只出现在加这一列之前归档的条目上：没记过就是没记过，不补一个
+    /// 假身份。
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// 这一轮结束的时刻（Unix 秒）。board 上的历史没有时间戳，冷归档的时间
+    /// 在一次一行的事件上、不在条目里——于是只看归档的人说不出这段历史跨了
+    /// 多久、哪几轮是上游停供期间白跑的。只在这一轮自己的记录上带。
+    #[serde(default)]
+    pub finished_at: Option<u64>,
+}
 
 /// One UTC day of the attempt-to-landing ladder.
 ///

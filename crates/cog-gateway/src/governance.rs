@@ -430,14 +430,20 @@ async fn page_costs(
     orchestrator: &Arc<dyn cog_core::OrchestratorControl>,
     rows: &[cog_core::ChangeLedgerRow],
 ) -> Result<std::collections::BTreeMap<String, u64>, String> {
-    let mut per_row: Vec<(String, Vec<String>)> = Vec::with_capacity(rows.len());
-    for row in rows {
-        let ids = orchestrator
-            .change_task_ids(&row.identity)
-            .await
-            .ok_or_else(|| "this control plane does not dispatch changes".to_string())?;
-        per_row.push((row.identity.as_key(), ids));
+    let identities: Vec<cog_core::ChangeIdentity> =
+        rows.iter().map(|row| row.identity.clone()).collect();
+    let ids_by_row = orchestrator
+        .change_task_ids_for(&identities)
+        .await
+        .ok_or_else(|| "this control plane does not dispatch changes".to_string())?;
+    if ids_by_row.len() != rows.len() {
+        return Err("the control plane answered a partial batch of change tasks".into());
     }
+    let per_row: Vec<(String, Vec<String>)> = rows
+        .iter()
+        .zip(ids_by_row)
+        .map(|(row, ids)| (row.identity.as_key(), ids))
+        .collect();
     let Some(ledger) = ledger else {
         return Err("this process holds no token ledger".into());
     };

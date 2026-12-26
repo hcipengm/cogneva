@@ -11,7 +11,7 @@ import {
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { ClusterTopology } from '@/topology/ClusterTopology';
-import { clusterName, formatBytes, formatCpu } from '@/topology/format';
+import { clusterName, formatBytes, formatCpu, formatQuantity, isActivePod } from '@/topology/format';
 import { Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
 import { BarList } from '@/ui/plots';
 
@@ -104,10 +104,10 @@ export function ResourcesView() {
                           <span className="mono text-[11px]">{e.resource}</span>
                         ) },
                         { key: 'hard', title: '上限', width: '110px', render: (e) => (
-                          <span className="mono text-[11px]">{e.hard || '—'}</span>
+                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.hard)}</span>
                         ) },
                         { key: 'used', title: '已用', width: '110px', render: (e) => (
-                          <span className="mono text-[11px]">{e.used || '—'}</span>
+                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.used)}</span>
                         ) },
                         { key: 'percent', title: '用掉', width: '160px', render: (e) => (
                           <Meter percent={e.percent} />
@@ -143,16 +143,16 @@ export function ResourcesView() {
                           <span className="mono text-[11px]">{e.resource}</span>
                         ) },
                         { key: 'min', title: '最小', width: '90px', render: (e) => (
-                          <span className="mono text-[11px]">{e.min ?? '—'}</span>
+                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.min)}</span>
                         ) },
                         { key: 'max', title: '最大', width: '90px', render: (e) => (
-                          <span className="mono text-[11px]">{e.max ?? '—'}</span>
+                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.max)}</span>
                         ) },
                         { key: 'default', title: '默认上限', width: '100px', render: (e) => (
-                          <span className="mono text-[11px]">{e.default ?? '—'}</span>
+                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.default)}</span>
                         ) },
                         { key: 'default_request', title: '默认申报', render: (e) => (
-                          <span className="mono text-[11px]">{e.default_request ?? '—'}</span>
+                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.default_request)}</span>
                         ) },
                       ]}
                       rows={limitView.entries}
@@ -317,11 +317,18 @@ function NodeBudget({
                   low={1024 * 1024 * 1024}
                 />
               ) },
-              { key: 'pods', title: 'Pod 数', width: '90px', render: (n) => (
-                <span className="mono text-[11px]">
-                  {n.pods.length} / {n.pods_allocatable ?? '—'}
-                </span>
-              ) },
+              { key: 'pods', title: '活跃 Pod / 上限', width: '120px', render: (n) => {
+                const active = n.pods.filter(isActivePod).length;
+                const terminal = n.pods.length - active;
+                return (
+                  <span className="mono text-[11px]">
+                    {active} / {n.pods_allocatable ?? '—'}
+                    {terminal > 0 && (
+                      <span className="text-[var(--muted)]">（终态 {terminal}）</span>
+                    )}
+                  </span>
+                );
+              } },
             ]}
             rows={cluster.nodes}
             rowKey={(n) => n.name}

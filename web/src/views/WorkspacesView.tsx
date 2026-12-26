@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { WorkspaceMemberView, WorkspaceSummary } from '@/api/client';
+import { useOnStreamOpen } from '@/hooks/useStreamDrivenRefresh';
 import { useServices } from '@/shell/context';
 import { useWorkspacesStore } from '@/store/workspacesStore';
 import { Empty, Loading, Moment, ReadError, Table, ViewFrame } from '@/ui/primitives';
@@ -31,6 +32,7 @@ export function WorkspacesView() {
     reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientRef]);
+  useOnStreamOpen(reload);
   const [selected, setSelected] = useState<string | null>(null);
 
   useEffect(() => {

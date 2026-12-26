@@ -2874,3 +2874,157 @@ async fn a_parent_observation_reaches_the_stream_as_a_fact() {
     }
     pool.close().await;
 }
+
+/// 漏斗从事件的 `task_id` 真列关联 `change_ledger.task_id`，在 Rust 里按固定载荷结构体解码 `pge_passed`。
+#[tokio::test]
+#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
+async fn the_funnel_counts_rounds_from_the_envelope_and_parsed_payload() {
+    use cog_core::contract::change_ledger::{RalphIteration, ResetStrategy, RALPH_ITERATION_EVENT};
+    use cog_core::{Event, StateBackend};
+
+    let ralph_iteration = |number: u32, passed: bool| RalphIteration {
+        iteration: number,
+        reset_strategy: ResetStrategy::Modified,
+        pge_passed: passed,
+        feedback: String::new(),
+        snapshot: serde_json::json!({}),
+        progress: None,
+        run_id: None,
+        finished_at: None,
+    };
+
+    let (store, pool, marker) = store().await;
+    let backend = cog_storage::PostgresStateBackend::new(pool.clone());
+    backend
+        .init_schema()
+        .await
+        .expect("create the event archive");
+    let task_a = format!("work-{marker}-a");
+    let task_b = format!("work-{marker}-b");
+    let task_bare = format!("work-{marker}-bare");
+    let outside = format!("outside-{marker}");
+    let tasks = [&task_a, &task_b, &task_bare, &outside];
+    for task in tasks {
+        sqlx::query("DELETE FROM cog_events WHERE task_id = $1")
+            .bind(task)
+            .execute(&pool)
+            .await
+            .expect("clear the probe archive rows");
+        sqlx::query("DELETE FROM change_ledger WHERE task_id = $1")
+            .bind(task)
+            .execute(&pool)
+            .await
+            .expect("clear the probe ledger rows");
+        sqlx::query("DELETE FROM change_ledger_event WHERE scope = $1")
+            .bind(task)
+            .execute(&pool)
+            .await
+            .expect("clear the probe ledger events");
+    }
+    for task in [&task_a, &task_b, &task_bare] {
+        store
+            .apply_measurement(&ChangeMeasurement::new(
+                ChangeIdentity::for_task(task.as_str()),
+                ChangeState::Pending,
+            ))
+            .await
+            .expect("project the task onto a change ledger row");
+    }
+
+    let totals = |days: Vec<cog_core::ChangeFunnelDay>| {
+        days.into_iter().fold((0u64, 0u64, 0u64), |acc, day| {
+            (
+                acc.0 + day.attempted,
+                acc.1 + day.rounds,
+                acc.2 + day.passed,
+            )
+        })
+    };
+    let before = totals(store.funnel(14).await.expect("read the funnel before"));
+
+    for (task, iteration, passed) in [
+        (task_a.as_str(), 1, true),
+        (task_a.as_str(), 2, false),
+        (outside.as_str(), 1, true),
+    ] {
+        let event = Event {
+            offset: 0,
+            task_id: task.to_string(),
+            event_type: RALPH_ITERATION_EVENT.to_string(),
+            payload: serde_json::to_value(ralph_iteration(iteration, passed))
+                .expect("serialize a ralph iteration"),
+            timestamp: chrono::Utc::now(),
+        };
+        backend
+            .append_event(task, &event)
+            .await
+            .expect("append a ralph iteration");
+    }
+    // 历史行是整条 Event 信封，迭代字段在 `payload.payload`。
+    let legacy = Event {
+        offset: 0,
+        task_id: task_b.clone(),
+        event_type: RALPH_ITERATION_EVENT.to_string(),
+        payload: serde_json::to_value(ralph_iteration(1, true))
+            .expect("serialize a ralph iteration"),
+        timestamp: chrono::Utc::now(),
+    };
+    sqlx::query(
+        "INSERT INTO cog_events (task_id, event_type, payload, offset_num) \
+         VALUES ($1, $2, $3, 1)",
+    )
+    .bind(&task_b)
+    .bind(RALPH_ITERATION_EVENT)
+    .bind(serde_json::to_string(&legacy).expect("serialize the legacy envelope"))
+    .execute(&pool)
+    .await
+    .expect("insert a legacy iteration envelope");
+
+    // 新行把 `RalphIteration` 本体直接放进 payload，不在顶层重复 task_id。
+    sqlx::query(
+        "INSERT INTO cog_events (task_id, event_type, payload, offset_num) \
+         VALUES ($1, $2, $3, 1)",
+    )
+    .bind(&task_bare)
+    .bind(RALPH_ITERATION_EVENT)
+    .bind(serde_json::to_string(&ralph_iteration(1, true)).expect("serialize a ralph iteration"))
+    .execute(&pool)
+    .await
+    .expect("insert a bare iteration payload");
+
+    let after = totals(store.funnel(14).await.expect("read the funnel after"));
+    assert_eq!(
+        after.0.saturating_sub(before.0),
+        3,
+        "三个有账行的任务各计入 attempted，没有账行的任务不计"
+    );
+    assert_eq!(
+        after.1.saturating_sub(before.1),
+        4,
+        "四轮 ralph_iteration 都计入 rounds"
+    );
+    assert_eq!(
+        after.2.saturating_sub(before.2),
+        3,
+        "信封与裸载荷里的 pge_passed=true 都计入 passed"
+    );
+
+    for task in tasks {
+        sqlx::query("DELETE FROM cog_events WHERE task_id = $1")
+            .bind(task)
+            .execute(&pool)
+            .await
+            .expect("clear the probe archive rows");
+        sqlx::query("DELETE FROM change_ledger WHERE task_id = $1")
+            .bind(task)
+            .execute(&pool)
+            .await
+            .expect("clear the probe ledger rows");
+        sqlx::query("DELETE FROM change_ledger_event WHERE scope = $1")
+            .bind(task)
+            .execute(&pool)
+            .await
+            .expect("clear the probe ledger events");
+    }
+    cleanup(&pool, &marker).await;
+}

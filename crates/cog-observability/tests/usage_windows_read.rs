@@ -74,6 +74,37 @@ async fn closed_hour_windows_are_read_from_llm_call_events() {
         "the same closed windows are visible in the series"
     );
 
+    let timeline = store
+        .usage_windows(since, until)
+        .await
+        .expect("windows read");
+    assert_eq!(timeline.covered_since, Some(first_window));
+    assert_eq!(timeline.covered_until, Some(last_end));
+    assert_eq!(timeline.rows.len(), 2, "one row per covered hour");
+    assert_eq!(timeline.rows[0].window_start, first_window);
+    assert_eq!(
+        timeline.rows[1].window_start,
+        first_window + Duration::hours(1)
+    );
+    assert_eq!(
+        timeline.rows.iter().map(|row| row.calls).sum::<i64>(),
+        2,
+        "the same closed-window calls are summed into the timeline"
+    );
+    assert_eq!(
+        timeline
+            .rows
+            .iter()
+            .map(|row| row.tokens_input)
+            .sum::<i64>(),
+        200
+    );
+    assert!(timeline.rows.iter().all(|row| {
+        row.top_actors
+            .iter()
+            .any(|top| top.actor == actor && top.tokens == 100)
+    }));
+
     // No whole hour fits in this range: the reads report no coverage.
     let tiny = store
         .usage_by_actor_rolled(base + Duration::minutes(10), base + Duration::minutes(20))
@@ -85,6 +116,12 @@ async fn closed_hour_windows_are_read_from_llm_call_events() {
         .await
         .expect("tiny series read");
     assert!(tiny_series.covered_since.is_none() && tiny_series.covered_until.is_none());
+    let tiny_windows = store
+        .usage_windows(base + Duration::minutes(10), base + Duration::minutes(20))
+        .await
+        .expect("tiny windows read");
+    assert!(tiny_windows.covered_since.is_none() && tiny_windows.covered_until.is_none());
+    assert!(tiny_windows.rows.is_empty());
 
     // A sub-second start is not an hour boundary: no partial hour may slip in.
     let subsecond = store

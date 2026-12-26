@@ -1,13 +1,12 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { GoalGroup, ProcessTask } from '@/api/client';
 import { FlowGraph } from '@/views/FlowGraph';
 import { Strip } from '@/ui/plots';
-import { useEffect } from 'react';
 import { useServices } from '@/shell/context';
 import { useFlowStore } from '@/store/flowStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { frameIsNewer, liveIndex, useStreamStore } from '@/store/streamStore';
-import { Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
+import { Button, Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
 
 import { Note } from '@/ui/Note';
 /**
@@ -22,6 +21,8 @@ import { Note } from '@/ui/Note';
 export function FlowView() {
   const { clientRef } = useServices();
   const overviewPage = useFlowStore((s) => s.page);
+  const [goalQuery, setGoalQuery] = useState('');
+  const [goalLimit, setGoalLimit] = useState(24);
   // 流程总览是同一份任务行现算的同源派生投影：挂载取一帧 state@cursor(processes)，
   // 任务/执行者/通信事实帧到就重取这一帧，不再定时轮询 REST。
   const refresh = () => clientRef.current?.requestProjection('processes');
@@ -43,6 +44,31 @@ export function FlowView() {
   const overview = processes.data;
 
   const tasks = overview?.goals.flatMap((goal) => goal.tasks) ?? [];
+  const goals = useMemo(() => {
+    const query = goalQuery.trim().toLowerCase();
+    const matches = (overview?.goals ?? []).filter((goal) => {
+      if (!query) return true;
+      if (goal.goal_id.toLowerCase().includes(query)) return true;
+      return goal.tasks.some(
+        (task) =>
+          task.id.toLowerCase().includes(query) ||
+          (task.agent_id ?? '').toLowerCase().includes(query)
+      );
+    });
+    const priority = (goal: GoalGroup) => {
+      if (goal.running > 0) return 0;
+      if (goal.failed > 0) return 1;
+      if (goal.pending > 0) return 2;
+      if (goal.total > 0 && goal.completed === goal.total) return 4;
+      return 3;
+    };
+    return [...matches].sort((a, b) => priority(a) - priority(b));
+  }, [goalQuery, overview?.goals]);
+  const shownGoals = goals.slice(0, goalLimit);
+
+  useEffect(() => {
+    setGoalLimit(24);
+  }, [goalQuery]);
 
   // 帧补在快照之后：总览带自己的采集时刻，晚于它的帧比整份快照新。分段计数用
   // 补过的状态，否则一条刚被领走的任务在这一面上仍算「就绪待领」，下一面（任务
@@ -150,7 +176,22 @@ export function FlowView() {
             {overview.goals.length === 0 ? (
               <Empty>现在没有目标在跑，所以没有可画的流程。</Empty>
             ) : (
-              <FlowGraph goals={overview.goals} statusOf={statusOf} />
+              <>
+                <div className="flex flex-wrap items-center gap-2 border-b border-[var(--line)] px-4 pb-2">
+                  <input
+                    type="search"
+                    value={goalQuery}
+                    onChange={(event) => setGoalQuery(event.target.value)}
+                    placeholder={`按意图、任务或执行者筛选（共 ${overview.goals.length} 个）`}
+                    aria-label="筛选流程意图"
+                    className="min-w-[240px] flex-1 border border-[var(--line)] bg-[var(--ink-900)] px-2 py-1 text-[11px] outline-none focus:border-[var(--brass)]"
+                  />
+                  <span className="text-[10px] text-[var(--muted)]">
+                    画前 {shownGoals.length} / {goals.length} 个意图，运行中与失败优先
+                  </span>
+                </div>
+                <FlowGraph goals={shownGoals} statusOf={statusOf} />
+              </>
             )}
             <p className="px-4 pb-2 text-[10px] text-[var(--muted)]">
               一列是这个任务在依赖链上的深度：它等的那几条里最长的那条再加一。在跑的那一列，
@@ -165,9 +206,21 @@ export function FlowView() {
             {overview.goals.length === 0 ? (
               <Empty>现在没有目标在跑。这一面读的是任务图，不是一张心跳图。</Empty>
             ) : (
-              overview.goals.map((goal) => (
-                <GoalBlock key={goal.goal_id} goal={goal} statusOf={statusOf} />
-              ))
+              <>
+                {shownGoals.map((goal) => (
+                  <GoalBlock key={goal.goal_id} goal={goal} statusOf={statusOf} />
+                ))}
+                {goals.length > shownGoals.length && (
+                  <div className="border-t border-[var(--line)] px-4 py-2">
+                    <Button onClick={() => setGoalLimit((current) => current + 24)}>
+                      再显示 {Math.min(24, goals.length - shownGoals.length)} 个意图
+                    </Button>
+                    <span className="ml-2 text-[10px] text-[var(--muted)]">
+                      还有 {goals.length - shownGoals.length} 个未展开
+                    </span>
+                  </div>
+                )}
+              </>
             )}
           </section>
 

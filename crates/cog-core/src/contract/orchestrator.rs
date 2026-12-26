@@ -358,6 +358,17 @@ pub trait OrchestratorControl: Send + Sync {
         None
     }
 
+    async fn change_task_ids_for(
+        &self,
+        identities: &[crate::ChangeIdentity],
+    ) -> Option<Vec<Vec<String>>> {
+        let mut answers = Vec::with_capacity(identities.len());
+        for identity in identities {
+            answers.push(self.change_task_ids(identity).await?);
+        }
+        Some(answers)
+    }
+
     /// 最近一次算出来的「三格」快照（代码 / 上线 / 验证）。
     ///
     /// 三格要靠现网 revision 才填得出中间那一格，而读得到现网的是编排层；读它的

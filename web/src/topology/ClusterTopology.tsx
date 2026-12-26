@@ -9,7 +9,14 @@ import {
 import { type Resource } from '@/hooks/useResource';
 import { useClusterConsoleSection } from '@/hooks/useOpsConsole';
 import { BreathingTopology } from '@/topology/BreathingTopology';
-import { clusterName, formatBytes, formatCpu, formatUsedBytes } from '@/topology/format';
+import {
+  clusterName,
+  formatBytes,
+  formatCpu,
+  formatUsedBytes,
+  isActivePod,
+  isTerminalPod,
+} from '@/topology/format';
 import { ContainerRow, Dot, EventRow, VolumeRow } from '@/topology/rows';
 import { Empty, Loading, ReadError } from '@/ui/primitives';
 
@@ -92,9 +99,10 @@ function ClusterRow({
   total: number;
   collectedAt: string;
 }) {
-  const pods = cluster.nodes.reduce((sum, node) => sum + node.pods.length, 0);
   const ready = cluster.nodes.filter((node) => node.ready).length;
   const placed = cluster.nodes.flatMap((node) => node.pods);
+  const activePods = placed.filter(isActivePod).length;
+  const terminalPods = placed.filter(isTerminalPod).length;
   const counts = tally(placed);
 
   return (
@@ -111,7 +119,8 @@ function ClusterRow({
           整个集群 · 本进程在 {cluster.namespace}
         </span>
         <span className="text-[11px] text-[var(--paper-dim)]">
-          节点 {ready}/{cluster.nodes.length} 就绪 · Pod {pods}
+          节点 {ready}/{cluster.nodes.length} 就绪 · 活跃 Pod {activePods}
+          {terminalPods > 0 && ` · 终态 ${terminalPods}`}
           {counts.finished > 0 && `（已完成 ${counts.finished}）`}
         </span>
         <UsageSourceNote source={cluster.usage_source} />
@@ -324,6 +333,8 @@ function NodeCard({ node }: { node: TopologyNode }) {
   const cpuPercent = ratio(node.cpu_requested_millicores, node.cpu_allocatable_millicores);
   const memoryPercent = ratio(node.memory_requested_bytes, node.memory_allocatable_bytes);
   const pressures = pressureWarnings(node);
+  const activePods = node.pods.filter(isActivePod);
+  const terminalPods = node.pods.filter(isTerminalPod);
 
   return (
     <div className="bg-[var(--ink-900)]">
@@ -338,8 +349,9 @@ function NodeCard({ node }: { node: TopologyNode }) {
           <span className="mono truncate text-[12px] text-[var(--paper)]">{node.name}</span>
           <span className="mono text-[10px] text-[var(--muted)]">{node.roles.join(' · ')}</span>
           <span className="mono ml-auto text-[10px] text-[var(--muted)]">
-            {node.pods.length}
+            活跃 {activePods.length}
             {node.pods_allocatable != null ? `/${node.pods_allocatable}` : ''} Pod
+            {terminalPods.length > 0 ? ` · 终态 ${terminalPods.length}` : ''}
           </span>
         </span>
         <Bar
@@ -364,14 +376,30 @@ function NodeCard({ node }: { node: TopologyNode }) {
             <p className="bg-[var(--ink-900)] px-3 py-2 text-[11px] text-[var(--muted)]">
               这个命名空间里没有 Pod 排在这台机器上。
             </p>
+          ) : activePods.length === 0 ? (
+            <p className="bg-[var(--ink-900)] px-3 py-2 text-[11px] text-[var(--muted)]">
+              这台机器上目前没有活跃 Pod，只有已结束或失败的 Job Pod。
+            </p>
           ) : (
-            // 已经跑完的 Job 排在最后：它们还占着 Pod 名额，但没有人要在这一屏上
-            // 找它们，而活着的那几个应该在上面。
-            [...node.pods].sort(byLiveness).map((pod) => (
+            [...activePods].sort(byLiveness).map((pod) => (
               <div key={`${pod.namespace}/${pod.name}`} className="bg-[var(--ink-900)]">
                 <PodRow pod={pod} />
               </div>
             ))
+          )}
+          {terminalPods.length > 0 && (
+            <details className="bg-[var(--ink-900)]">
+              <summary className="cursor-pointer px-3 py-1.5 text-[10px] text-[var(--muted)] transition-colors hover:bg-[var(--ink-800)]">
+                终态 Pod（已完成 / 失败） {terminalPods.length} 个 · 仍可展开查看
+              </summary>
+              <div className="flex flex-col gap-px border-t border-[var(--line)] bg-[var(--line)]">
+                {terminalPods.map((pod) => (
+                  <div key={`${pod.namespace}/${pod.name}`} className="bg-[var(--ink-900)]">
+                    <PodRow pod={pod} />
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
         </div>
       )}

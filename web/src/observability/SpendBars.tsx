@@ -1,6 +1,6 @@
 // census-keep: shapes=clocks — 界面上的提示计时（复制成功、提示消失之类）：只影响提示停留多久，不参与任何决定；删掉只是提示不自动消失或一直不消失
 import { useState, type KeyboardEvent } from 'react';
-import type { WindowSpend } from '@/api/client';
+import type { UsageWindow } from '@/api/client';
 import { localZoneLabel } from '@/topology/format';
 
 /**
@@ -27,7 +27,7 @@ export function SpendBars({
   since,
   until,
 }: {
-  rows: WindowSpend[];
+  rows: UsageWindow[];
   since: string | null;
   until: string | null;
 }) {
@@ -281,24 +281,22 @@ interface Built {
  * 换过窗口长度的账在同一张图上错位。区间里缺的那些格补成缺口，让「没有行」
  * 在图上占一个位置而不是被跳过——跳过之后没人看得出中间断过。
  */
-function buildSlots(rows: WindowSpend[]): Built {
+function buildSlots(rows: UsageWindow[]): Built {
   const starts = [...new Set(rows.map((row) => Date.parse(row.window_start)))].sort((a, b) => a - b);
   if (starts.length === 0) return { slots: [], stepLabel: '' };
 
   const step = commonStep(starts, rows);
-  const byStart = new Map<number, WindowSpend[]>();
+  const byStart = new Map<number, UsageWindow>();
   for (const row of rows) {
     const at = Date.parse(row.window_start);
-    const list = byStart.get(at);
-    if (list) list.push(row);
-    else byStart.set(at, [row]);
+    byStart.set(at, row);
   }
 
   const slots: Slot[] = [];
   const last = starts[starts.length - 1];
   for (let at = starts[0]; at <= last; at += step) {
-    const group = byStart.get(at);
-    if (!group) {
+    const row = byStart.get(at);
+    if (!row) {
       slots.push({
         key: `${at}`,
         at: new Date(at),
@@ -314,39 +312,25 @@ function buildSlots(rows: WindowSpend[]): Built {
       });
       continue;
     }
-    const sum = (pick: (row: WindowSpend) => number) => group.reduce((total, row) => total + pick(row), 0);
-    const byActor = new Map<string, number>();
-    // 排序口径与合计一致：缓存命中也是这一小时流进模型的输入。只按未缓存输入
-    // 加输出排，命中率高的族（本机 eval 实测一小时 1930 万命中）会掉出前三，
-    // 而它恰恰是这一小时 token 吞吐最大的那一族。
-    for (const row of group) {
-      byActor.set(
-        row.actor,
-        (byActor.get(row.actor) ?? 0) + row.tokens_input + row.tokens_cached + row.tokens_output,
-      );
-    }
     slots.push({
       key: `${at}`,
       at: new Date(at),
-      end: new Date(Date.parse(group[0].window_end)),
-      input: sum((row) => row.tokens_input),
-      output: sum((row) => row.tokens_output),
-      cached: sum((row) => row.tokens_cached),
-      calls: sum((row) => row.calls),
-      failed: sum((row) => row.failed_calls),
+      end: new Date(Date.parse(row.window_end)),
+      input: row.tokens_input,
+      output: row.tokens_output,
+      cached: row.tokens_cached,
+      calls: row.calls,
+      failed: row.failed_calls,
       windows: 1,
       missing: 0,
-      top: [...byActor.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([actor, tokens]) => ({ actor, tokens })),
+      top: row.top_actors.slice(0, 3),
     });
   }
   return { slots, stepLabel: `每 ${describeStep(step)} 一格` };
 }
 
 /** 相邻窗口最常见的间隔。折叠表里窗口边界由网格决定，所以最常见的就是网格步长。 */
-function commonStep(starts: number[], rows: WindowSpend[]): number {
+function commonStep(starts: number[], rows: UsageWindow[]): number {
   if (starts.length === 1) {
     const width = Date.parse(rows[0].window_end) - starts[0];
     return width > 0 ? width : 3_600_000;

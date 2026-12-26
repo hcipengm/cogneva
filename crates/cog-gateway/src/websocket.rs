@@ -12,6 +12,69 @@ use cog_core::{RawContext, RawMeta, RawPayload, RawRecord};
 // 二者相差一张往返的网络延迟；窗口只需覆盖这几次在飞投递，不是容量旋钮
 const LIVE_FACT_DEDUPE: usize = 64;
 
+/// Where a server frame goes: straight to the socket for handlers that run on
+/// the connection loop, or through the connection's outbound queue for
+/// projection reads running in their own task.
+#[async_trait::async_trait]
+trait OutboundSink: Send {
+    async fn send_text(
+        &mut self,
+        payload: String,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+}
+
+#[async_trait::async_trait]
+impl OutboundSink for WebSocket {
+    async fn send_text(
+        &mut self,
+        payload: String,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.send(WsMessage::Text(payload.into())).await?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl OutboundSink for tokio::sync::mpsc::Sender<String> {
+    async fn send_text(
+        &mut self,
+        payload: String,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.send(payload).await.map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "outbound channel closed").into()
+        })
+    }
+}
+
+/// Attributes every `op_error` a projection emits to that projection, without
+/// threading the name through every read branch.
+struct ProjectionOutbound {
+    tx: tokio::sync::mpsc::Sender<String>,
+    projection: String,
+}
+
+#[async_trait::async_trait]
+impl OutboundSink for ProjectionOutbound {
+    async fn send_text(
+        &mut self,
+        payload: String,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if payload.starts_with("{\"type\":\"op_error\"") {
+            if let Ok(mut value) = serde_json::from_str::<Value>(&payload) {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert(
+                        "projection".to_string(),
+                        Value::String(self.projection.clone()),
+                    );
+                    let payload = serde_json::to_string(&value)?;
+                    return self.tx.send_text(payload).await;
+                }
+            }
+        }
+        self.tx.send_text(payload).await
+    }
+}
+
 fn websocket_record(
     stream: &str,
     direction: &str,
@@ -46,13 +109,12 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-async fn send_server_message(
-    socket: &mut WebSocket,
+async fn send_server_message<S: OutboundSink + ?Sized>(
+    socket: &mut S,
     msg: &ServerMessage,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let json = serde_json::to_string(msg)?;
-    socket.send(WsMessage::Text(json.into())).await?;
-    Ok(())
+    socket.send_text(json).await
 }
 
 async fn send_connected_event(
@@ -235,12 +297,15 @@ fn watch_session(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn handle_type_message(
-    socket: &mut WebSocket,
+async fn handle_type_message<S: OutboundSink + ?Sized>(
+    socket: &mut S,
     state: &Arc<GatewayState>,
     conn: Connection<'_>,
     text: &str,
     out_tx: &tokio::sync::mpsc::Sender<String>,
+    // 每个派生投影只保留最新一发：切窗口或换人时，后发的请求取消仍在读的旧请求，
+    // 避免更慢的旧响应晚到后覆盖新画面。任务句柄挂在连接上，连接断开即一起收掉。
+    projection_tasks: &mut std::collections::HashMap<String, tokio::task::AbortHandle>,
     // 这条连接已经接上哪几段对话的流。接上就是「这一段的帧发到这条 socket」；
     // 同一条连接重复接同一段会多一条转发，每一帧都到两次，所以按会话去重。
     watched: &mut std::collections::HashSet<String>,
@@ -302,23 +367,80 @@ async fn handle_type_message(
                 || projection.is_some()
                 || channels.is_empty();
             if wants_facts {
-                subscribe_facts(
-                    socket,
-                    state,
-                    conn,
-                    crate::fact_ops::SubscribeRequest {
-                        kinds,
-                        since,
-                        workspace,
-                        limit,
-                    },
-                    fact_sub,
-                    seen_facts,
-                    projection,
-                    hours,
-                    params,
-                )
-                .await?;
+                let request = crate::fact_ops::SubscribeRequest {
+                    kinds,
+                    since,
+                    workspace,
+                    limit,
+                };
+                // 纯投影（不订事实）放到自己的任务里读：慢读只拖慢这一页，
+                // 不堵这条连接上的聊天、心跳和其它投影。只有带 kinds/since/
+                // workspace 的订阅才改动本连接的事实订阅状态。
+                if let Some(name) = projection
+                    .as_ref()
+                    .filter(|_| {
+                        request.kinds.is_empty()
+                            && request.since.is_none()
+                            && request.workspace.is_none()
+                    })
+                    .cloned()
+                {
+                    let state = state.clone();
+                    let conn_id = conn.id.to_string();
+                    let user_id = conn.user_id.to_string();
+                    let workspaces = conn.workspaces.to_vec();
+                    let admin = conn.admin;
+                    let out = out_tx.clone();
+                    if let Some(previous) = projection_tasks.remove(&name) {
+                        previous.abort();
+                    }
+                    let projection = name.clone();
+                    let task = tokio::spawn(async move {
+                        let mut unused_fact_sub: Option<Vec<String>> = None;
+                        let mut unused_seen_facts = std::collections::VecDeque::new();
+                        let conn = Connection {
+                            id: &conn_id,
+                            user_id: &user_id,
+                            origin: crate::chat::ClientOrigin {
+                                platform: None,
+                                device_id: None,
+                            },
+                            workspaces: &workspaces,
+                            admin,
+                        };
+                        let mut out = ProjectionOutbound {
+                            tx: out,
+                            projection: projection.clone(),
+                        };
+                        if let Err(e) = subscribe_facts(
+                            &mut out,
+                            &state,
+                            conn,
+                            request,
+                            &mut unused_fact_sub,
+                            &mut unused_seen_facts,
+                            Some(projection.clone()),
+                            hours,
+                            params,
+                        )
+                        .await
+                        {
+                            tracing::warn!(
+                                projection = %projection,
+                                connection = %conn_id,
+                                error = %e,
+                                "projection read failed to send"
+                            );
+                        }
+                    });
+                    projection_tasks.insert(name, task.abort_handle());
+                } else {
+                    subscribe_facts(
+                        socket, state, conn, request, fact_sub, seen_facts, projection, hours,
+                        params,
+                    )
+                    .await?;
+                }
             }
         }
         ClientMessage::Append {
@@ -818,14 +940,15 @@ fn addressed_to(notification: &cog_core::Notification, user_id: &str) -> bool {
     !user_id.is_empty() && notification.user_id == user_id
 }
 
-async fn send_op_error(
-    socket: &mut WebSocket,
+async fn send_op_error<S: OutboundSink + ?Sized>(
+    socket: &mut S,
     code: &str,
     message: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let resp = ServerMessage::OpError {
         code: code.to_string(),
         message: message.to_string(),
+        projection: None,
         server_time: now_iso(),
     };
     send_server_message(socket, &resp).await
@@ -836,8 +959,8 @@ async fn send_op_error(
 /// 没有快照这种第二种形状：客户端从游标起的每一页都走这同一个 `subscribe`，
 /// 直到 `more=false`（游标追平流头顶）为止；重连带最后一条 `event_id` 续读。
 #[allow(clippy::too_many_arguments)]
-async fn subscribe_facts(
-    socket: &mut WebSocket,
+async fn subscribe_facts<S: OutboundSink + ?Sized>(
+    socket: &mut S,
     state: &Arc<GatewayState>,
     conn: Connection<'_>,
     request: crate::fact_ops::SubscribeRequest,
@@ -856,6 +979,10 @@ async fn subscribe_facts(
         .await?;
         return Ok(());
     };
+    let pure_projection = projection.is_some()
+        && request.kinds.is_empty()
+        && request.since.is_none()
+        && request.workspace.is_none();
     let kinds = request.kinds.clone();
     let since = request.since.clone();
     let query = match crate::fact_ops::fact_query(conn.caller(), request) {
@@ -1044,27 +1171,49 @@ async fn subscribe_facts(
                 }
             },
             "changes_console" => {
-                let combined: Result<Value, crate::error::ApiError> = async {
-                    let ledger = crate::governance::read_changes(state).await?;
-                    let funnel = crate::governance::read_funnel(state, 14).await?;
-                    let queue = crate::evolution::read_evolution_changes(state).await?;
-                    let metrics = crate::evolution::read_evolution_metrics(state).await;
-                    let events = crate::evolution::read_evolution_events(state, 50).await?;
-                    let promo_switch = crate::evolution::read_promotion_switch(state).await?;
-                    let promotions = crate::evolution::read_promotions(state, 100).await?;
-                    let trend = crate::evolution::read_promotion_trend(state).await?;
-                    Ok(serde_json::json!({
-                        "ledger": ledger,
-                        "funnel": funnel,
-                        "queue": queue,
-                        "metrics": metrics,
-                        "events": events,
-                        "promo_switch": promo_switch,
-                        "promotions": promotions,
-                        "trend": trend,
-                    }))
-                }
-                .await;
+                let combined: Result<Value, crate::error::ApiError> =
+                    async {
+                        // These eight reads feed one panel and do not depend on each
+                        // other. Running them serially made the whole projection as
+                        // slow as their sum; join them and keep the first failure.
+                        let (
+                            ledger,
+                            funnel,
+                            queue,
+                            metrics,
+                            events,
+                            promo_switch,
+                            promotions,
+                            trend,
+                        ) = tokio::join!(
+                            crate::governance::read_changes(state),
+                            crate::governance::read_funnel(state, 14),
+                            crate::evolution::read_evolution_changes(state),
+                            crate::evolution::read_evolution_metrics(state),
+                            crate::evolution::read_evolution_events(state, 50),
+                            crate::evolution::read_promotion_switch(state),
+                            crate::evolution::read_promotions(state, 100),
+                            crate::evolution::read_promotion_trend(state),
+                        );
+                        let ledger = ledger?;
+                        let funnel = funnel?;
+                        let queue = queue?;
+                        let events = events?;
+                        let promo_switch = promo_switch?;
+                        let promotions = promotions?;
+                        let trend = trend?;
+                        Ok(serde_json::json!({
+                            "ledger": ledger,
+                            "funnel": funnel,
+                            "queue": queue,
+                            "metrics": metrics,
+                            "events": events,
+                            "promo_switch": promo_switch,
+                            "promotions": promotions,
+                            "trend": trend,
+                        }))
+                    }
+                    .await;
                 match combined {
                     Ok(page) => vec![page],
                     Err(e) => {
@@ -1090,15 +1239,17 @@ async fn subscribe_facts(
             "token_console" => {
                 let window = hours.unwrap_or(cog_core::day::HOURS_PER_DAY);
                 let combined: Result<Value, crate::error::ApiError> = async {
-                    let series = crate::observability::read_token_series(state, window).await?;
-                    let usage = crate::observability::read_token_usage(state, window).await?;
-                    let cumulative = crate::observability::read_token_usage(state, 0).await?;
-                    let outcomes = crate::observability::read_token_outcomes(state, window).await?;
-                    let account = crate::observability::read_token_account(state, window).await?;
+                    // 四项互不依赖，并发读；累计是全史扫描，改为用户展开时按需读，
+                    // 不再拖住首屏。
+                    let (windows, usage, outcomes, account) = tokio::try_join!(
+                        crate::observability::read_token_windows(state, window),
+                        crate::observability::read_token_usage(state, window),
+                        crate::observability::read_token_outcomes(state, window),
+                        crate::observability::read_token_account(state, window),
+                    )?;
                     Ok(serde_json::json!({
-                        "series": series,
+                        "windows": windows,
                         "usage": usage,
-                        "cumulative": cumulative,
                         "outcomes": outcomes,
                         "account": account,
                     }))
@@ -1220,42 +1371,91 @@ async fn subscribe_facts(
                         Err(e) => serde_json::json!({ "data": null, "error": e.message }),
                     }
                 }
-                let overview = section(
-                    crate::observability::cluster_overview_handler(axum::extract::State(
-                        state.clone(),
-                    ))
-                    .await
-                    .map(|j| j.0),
-                );
-                let supervisor_status = match state.supervisor.as_ref() {
-                    None => serde_json::json!({
-                        "data": null,
-                        "error": "supervisor not configured",
-                    }),
-                    Some(supervisor) => {
-                        let pending_handoffs = supervisor.autonomous_pending_count().await;
+                // The cluster panel's reads are independent. In particular the
+                // supervisor health pass used to hold every other section
+                // behind it, and two queue counters were read twice.
+                let (overview, supervisor_status, supervisor_queue, components, topology, quota) = tokio::join!(
+                    async {
                         section(
-                            crate::processes::health_report_from_reading(
-                                supervisor.run_health_pass().await,
-                            )
-                            .map(|report| {
-                                crate::supervisor_status::SupervisorStatusSnapshot {
-                                    cycle: state.supervisor_event_cache.cycle(),
-                                    healthy_agents: report.healthy.len(),
-                                    dead_agents: report.dead.len(),
-                                    suspect_agents: report.suspect.len(),
-                                    stuck_agents: report.stuck.len(),
-                                    pending_handoffs,
-                                    scheduler_paused: supervisor.gate().is_paused(),
-                                    last_plan_emitted_at: state
-                                        .supervisor_event_cache
-                                        .last_plan_emitted_at(),
-                                    timestamp: chrono::Utc::now(),
-                                }
-                            }),
+                            crate::observability::cluster_overview_handler(axum::extract::State(
+                                state.clone(),
+                            ))
+                            .await
+                            .map(|j| j.0),
                         )
-                    }
-                };
+                    },
+                    async {
+                        match state.supervisor.as_ref() {
+                            None => serde_json::json!({
+                                "data": null,
+                                "error": "supervisor not configured",
+                            }),
+                            Some(supervisor) => {
+                                let (pending_handoffs, health) = tokio::join!(
+                                    supervisor.autonomous_pending_count(),
+                                    supervisor.run_health_pass(),
+                                );
+                                section(crate::processes::health_report_from_reading(health).map(
+                                    |report| crate::supervisor_status::SupervisorStatusSnapshot {
+                                        cycle: state.supervisor_event_cache.cycle(),
+                                        healthy_agents: report.healthy.len(),
+                                        dead_agents: report.dead.len(),
+                                        suspect_agents: report.suspect.len(),
+                                        stuck_agents: report.stuck.len(),
+                                        pending_handoffs,
+                                        scheduler_paused: supervisor.gate().is_paused(),
+                                        last_plan_emitted_at:
+                                            state.supervisor_event_cache.last_plan_emitted_at(),
+                                        timestamp: chrono::Utc::now(),
+                                    },
+                                ))
+                            }
+                        }
+                    },
+                    async {
+                        match state.supervisor.as_ref() {
+                            None => serde_json::json!({
+                                "data": null,
+                                "error": "supervisor not configured",
+                            }),
+                            Some(supervisor) => {
+                                let (pending_handoffs, retry_count, dlq_reading, ready_reading) = tokio::join!(
+                                    supervisor.autonomous_pending_count(),
+                                    supervisor.autonomous_retry_count(),
+                                    supervisor.orchestrator_dlq_len(),
+                                    state.orchestrator.get_ready_tasks_checked(),
+                                );
+                                let dlq_count = crate::processes::dlq_len_from_reading(dlq_reading);
+                                let ready_tasks = crate::tasks::task_rows_from_reading(
+                                    ready_reading,
+                                    "supervisor queue stats",
+                                )
+                                .map(|rows| rows.len());
+                                match (dlq_count, ready_tasks) {
+                                    (Ok(dlq_count), Ok(ready_tasks)) => {
+                                        section(Ok(crate::supervisor_control::QueueStats {
+                                            pending_handoffs,
+                                            retry_count,
+                                            dlq_count,
+                                            ready_tasks,
+                                            cycle: state.supervisor_event_cache.cycle(),
+                                            scale_recommendation: state
+                                                .supervisor_event_cache
+                                                .scale_recommendation(),
+                                            timestamp: chrono::Utc::now(),
+                                        }))
+                                    }
+                                    (Err(e), _) | (_, Err(e)) => {
+                                        serde_json::json!({ "data": null, "error": e.message })
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    async { section(Ok(crate::cluster::cluster_components_handler().await.0)) },
+                    async { section(Ok(crate::cluster::cluster_topology_handler().await.0)) },
+                    async { section(Ok(crate::cluster::cluster_quota_handler().await.0)) },
+                );
                 let supervisor_gate = match state.supervisor.as_ref() {
                     None => serde_json::json!({
                         "data": null,
@@ -1266,45 +1466,6 @@ async fn subscribe_facts(
                         timestamp: chrono::Utc::now(),
                     })),
                 };
-                let supervisor_queue = match state.supervisor.as_ref() {
-                    None => serde_json::json!({
-                        "data": null,
-                        "error": "supervisor not configured",
-                    }),
-                    Some(supervisor) => {
-                        let pending_handoffs = supervisor.autonomous_pending_count().await;
-                        let retry_count = supervisor.autonomous_retry_count().await;
-                        let dlq_count = crate::processes::dlq_len_from_reading(
-                            supervisor.orchestrator_dlq_len().await,
-                        );
-                        let ready_tasks = crate::tasks::task_rows_from_reading(
-                            state.orchestrator.get_ready_tasks_checked().await,
-                            "supervisor queue stats",
-                        )
-                        .map(|rows| rows.len());
-                        match (dlq_count, ready_tasks) {
-                            (Ok(dlq_count), Ok(ready_tasks)) => {
-                                section(Ok(crate::supervisor_control::QueueStats {
-                                    pending_handoffs,
-                                    retry_count,
-                                    dlq_count,
-                                    ready_tasks,
-                                    cycle: state.supervisor_event_cache.cycle(),
-                                    scale_recommendation: state
-                                        .supervisor_event_cache
-                                        .scale_recommendation(),
-                                    timestamp: chrono::Utc::now(),
-                                }))
-                            }
-                            (Err(e), _) | (_, Err(e)) => {
-                                serde_json::json!({ "data": null, "error": e.message })
-                            }
-                        }
-                    }
-                };
-                let components = section(Ok(crate::cluster::cluster_components_handler().await.0));
-                let topology = section(Ok(crate::cluster::cluster_topology_handler().await.0));
-                let quota = section(Ok(crate::cluster::cluster_quota_handler().await.0));
                 vec![serde_json::json!({
                     "overview": overview,
                     "supervisor_status": supervisor_status,
@@ -1882,7 +2043,9 @@ async fn subscribe_facts(
             }
         };
         let count = rows.len();
-        *fact_sub = Some(kinds.clone());
+        if !pure_projection {
+            *fact_sub = Some(kinds.clone());
+        }
         let state_frame = ServerMessage::State {
             projection: name,
             cursor: cursor.clone(),
@@ -1892,17 +2055,19 @@ async fn subscribe_facts(
             server_time: now_iso(),
         };
         send_server_message(socket, &state_frame).await?;
-        let ack = ServerMessage::FactSubscribed {
-            kinds,
-            since: cursor.clone(),
-            workspaces,
-            count,
-            cursor: cursor.clone(),
-            head: cursor,
-            more: false,
-            server_time: now_iso(),
-        };
-        send_server_message(socket, &ack).await?;
+        if !pure_projection {
+            let ack = ServerMessage::FactSubscribed {
+                kinds,
+                since: cursor.clone(),
+                workspaces,
+                count,
+                cursor: cursor.clone(),
+                head: cursor,
+                more: false,
+                server_time: now_iso(),
+            };
+            send_server_message(socket, &ack).await?;
+        }
         return Ok(());
     }
     let head = match stream.head().await {
@@ -1972,6 +2137,8 @@ pub async fn handle_socket(
     // 这条连接订了哪些 kind 的事实；`None` 是没订。实时帧从同一个广播收。
     let mut fact_rx = state.fact_tx.subscribe();
     let mut fact_sub: Option<Vec<String>> = None;
+    let mut projection_tasks: std::collections::HashMap<String, tokio::task::AbortHandle> =
+        std::collections::HashMap::new();
     // 同一条事实可能从本地写路径与尾巴各到一次（这个进程刚 append 的那一条）：
     // 按 event_id 去重，订阅者不会收到两帧相同的事实。
     let mut seen_facts: std::collections::VecDeque<String> = std::collections::VecDeque::new();
@@ -2148,6 +2315,7 @@ pub async fn handle_socket(
                                 },
                                 &text,
                                 &out_tx,
+                                &mut projection_tasks,
                                 &mut watched,
                                 &permissions,
                                 &mut fact_sub,
@@ -2165,6 +2333,10 @@ pub async fn handle_socket(
                 }
             }
         }
+    }
+
+    for task in projection_tasks.into_values() {
+        task.abort();
     }
 
     // Graceful close: attempt to send close frame before dropping.

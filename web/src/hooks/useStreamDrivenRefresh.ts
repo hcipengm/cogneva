@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { planRefresh, ticksFor } from '@/store/frameTick';
 import { useFrameTickStore } from '@/store/frameTickStore';
+import { useStreamStore } from '@/store/streamStore';
 
 /**
  * 「信号来了就重读这一面」——把读快照的那几面接上帧的唯一调度。
@@ -26,18 +27,7 @@ export function useFrameDrivenRefresh(
   /** 已经有一发排在路上了（定时器 id）；有它才数得清「合并」到底合了多少。 */
   const pending = useRef<number | null>(null);
 
-  useEffect(
-    () => () => {
-      if (pending.current !== null) {
-        window.clearTimeout(pending.current);
-        pending.current = null;
-      }
-    },
-    []
-  );
-
-  useEffect(() => {
-    if (!signal) return;
+  const fire = useCallback(() => {
     const now = Date.now();
     const plan = planRefresh(now, lastRef.current, pending.current !== null);
     if (plan.action === 'now') {
@@ -54,7 +44,49 @@ export function useFrameDrivenRefresh(
       lastRef.current = Date.now();
       for (const fn of toList(fns.current)) fn();
     }, plan.waitMs);
-  }, [signal]);
+  }, []);
+
+  const forceFire = useCallback(() => {
+    if (pending.current !== null) {
+      window.clearTimeout(pending.current);
+      pending.current = null;
+    }
+    lastRef.current = Date.now();
+    for (const fn of toList(fns.current)) fn();
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (pending.current !== null) {
+        window.clearTimeout(pending.current);
+        pending.current = null;
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!signal) return;
+    fire();
+  }, [signal, fire]);
+
+  // 首屏子页面常常比父组件的 WebSocket 先挂载：那一次 `clientRef.current` 还是空，
+  // 请求会丢，页面就停在「读取中」。连接从断到通时再发一次，所有投影页都会自己
+  // 补上首读；已经连上时挂载的面由它自己的挂载请求负责，不重复触发。
+  useOnStreamOpen(forceFire);
+}
+
+/** 连接从断开变成打开时调用一次；用于补发挂载时客户端还没建好的投影请求。 */
+export function useOnStreamOpen(refresh: () => void): void {
+  const fn = useRef(refresh);
+  fn.current = refresh;
+  const open = useStreamStore((state) => state.connectionStatus === 'open');
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    const opened = open && !wasOpen.current;
+    wasOpen.current = open;
+    if (opened) fn.current();
+  }, [open]);
 }
 
 /**

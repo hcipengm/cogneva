@@ -5,11 +5,15 @@ import type { WorkbenchPage } from '@/api/client';
 interface WorkbenchStore {
   page: WorkbenchPage | null;
   at: string | null;
+  error: string | null;
   apply: (page: WorkbenchPage, at: string) => void;
+  setError: (message: string | null) => void;
 }
 
 export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
   page: null,
   at: null,
-  apply: (page, at) => set({ page, at }),
+  error: null,
+  apply: (page, at) => set({ page, at, error: null }),
+  setError: (message) => set({ error: message }),
 }));

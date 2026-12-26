@@ -510,6 +510,50 @@ fn token_series_response(series: cog_core::UsageSeries) -> TokenSeriesResponse {
     }
 }
 
+/// Query parameters for [`token_windows_handler`]. Same window, same cap.
+#[derive(Debug, Deserialize)]
+pub struct TokenWindowsQuery {
+    #[serde(default = "default_usage_hours")]
+    pub hours: i64,
+}
+
+/// One row per covered window, already summed across actors and upstreams.
+#[derive(Debug, serde::Serialize)]
+pub struct TokenWindowsResponse {
+    pub covered_since: Option<String>,
+    pub covered_until: Option<String>,
+    pub rows: Vec<cog_core::UsageWindow>,
+}
+
+/// Token spend per closed window, summed over every actor and upstream line.
+pub async fn read_token_windows(
+    state: &GatewayState,
+    hours: i64,
+) -> Result<TokenWindowsResponse, ApiError> {
+    let reader = state
+        .llm_usage_reader
+        .as_ref()
+        .ok_or_else(|| ApiError::internal("token usage reader not configured"))?;
+    let until = chrono::Utc::now();
+    let since = series_since(hours, until);
+    let windows = reader
+        .usage_windows(since, until)
+        .await
+        .map_err(|e| ApiError::internal(format!("failed to read usage windows: {e}")))?;
+    Ok(TokenWindowsResponse {
+        covered_since: windows.covered_since.map(|t| t.to_rfc3339()),
+        covered_until: windows.covered_until.map(|t| t.to_rfc3339()),
+        rows: windows.rows,
+    })
+}
+
+pub async fn token_windows_handler(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<TokenWindowsQuery>,
+) -> Result<Json<TokenWindowsResponse>, ApiError> {
+    Ok(Json(read_token_windows(&state, q.hours).await?))
+}
+
 // ─── What was spent, in money, over a range the caller chooses ───
 
 /// Query parameters for [`token_spend_handler`].

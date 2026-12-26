@@ -711,6 +711,7 @@ fn roll_up_node_usage(nodes: &mut [NodeView]) {
         let used: Vec<(u64, u64)> = node
             .pods
             .iter()
+            .filter(|pod| !is_terminal_pod(pod))
             .filter_map(|pod| {
                 let pair = pod.cpu_used_millicores.zip(pod.memory_used_bytes);
                 if pair.is_none() {
@@ -725,6 +726,10 @@ fn roll_up_node_usage(nodes: &mut [NodeView]) {
         }
         node.pods_without_usage = Some(without_usage);
     }
+}
+
+fn is_terminal_pod(pod: &PodView) -> bool {
+    matches!(pod.phase.as_str(), "Succeeded" | "Failed")
 }
 
 /// metrics-server 回的每个 Pod：量到的那些容器的用量。
@@ -1223,8 +1228,13 @@ fn place_pods(cluster: &mut ClusterView, pods: Vec<PodView>) {
             .find(|candidate| candidate.name == node_name);
         match placed {
             Some(node) => {
-                node.cpu_requested_millicores += pod.cpu_requested_millicores;
-                node.memory_requested_bytes += pod.memory_requested_bytes;
+                // 已完成 / 失败的 Job Pod 仍留在节点下让人能点开看，但它们已经不再
+                // 占着调度器的申报量；把它们算进节点「已申报」会让一个跑完三次
+                // 8 核构建的节点看起来永远排不进来。
+                if !is_terminal_pod(&pod) {
+                    node.cpu_requested_millicores += pod.cpu_requested_millicores;
+                    node.memory_requested_bytes += pod.memory_requested_bytes;
+                }
                 node.pods.push(pod);
             }
             None => cluster.unplaced.push(pod),
@@ -3141,6 +3151,55 @@ mod topology_tests {
         assert_eq!(blind.cpu_used_millicores, None);
         assert_eq!(blind.memory_used_bytes, None);
         assert_eq!(blind.pods_without_usage, Some(1));
+    }
+
+    #[test]
+    fn finished_pods_stay_visible_but_do_not_hold_node_requests() {
+        let pod_json = |name: &str, phase: &str| {
+            json!({
+                "metadata": { "name": name, "namespace": "cogneva" },
+                "spec": {
+                    "nodeName": "cogneva-01",
+                    "containers": [{
+                        "name": "job",
+                        "resources": { "requests": { "cpu": "2", "memory": "4Gi" } }
+                    }]
+                },
+                "status": { "phase": phase, "containerStatuses": [] }
+            })
+        };
+        let mut cluster = cluster_with(vec![json!({ "metadata": { "name": "cogneva-01" } })]);
+        place_pods(
+            &mut cluster,
+            vec![
+                pod_view(&pod_json("api-1", "Running"), &Sources::default()),
+                pod_view(&pod_json("build-1", "Succeeded"), &Sources::default()),
+                pod_view(&pod_json("build-2", "Failed"), &Sources::default()),
+            ],
+        );
+
+        let node = &cluster.nodes[0];
+        assert_eq!(
+            node.pods.len(),
+            3,
+            "finished Pods remain visible on the node"
+        );
+        assert_eq!(
+            node.cpu_requested_millicores, 2_000,
+            "only the running Pod still holds requested CPU"
+        );
+        assert_eq!(
+            node.memory_requested_bytes,
+            4 * 1024 * 1024 * 1024,
+            "only the running Pod still holds requested memory"
+        );
+
+        roll_up_node_usage(&mut cluster.nodes);
+        assert_eq!(
+            cluster.nodes[0].pods_without_usage,
+            Some(1),
+            "finished Pods without metrics are not counted as missing usage"
+        );
     }
 
     #[test]

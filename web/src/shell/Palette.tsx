@@ -44,7 +44,7 @@ export function Palette() {
   const appendOutput = useShell((s) => s.appendOutput);
   const clearOutput = useShell((s) => s.clearOutput);
   const { alerts, notifications, overlays, signOut, navigation } = useServices();
-  const { openConversations, openLlmSetup, openWebSearch, openCredentials } = overlays;
+  const { openLlmSetup, openWebSearch, openCredentials } = overlays;
   const theme = useTheme((s) => s.theme);
   const setTheme = useTheme((s) => s.setTheme);
 
@@ -86,9 +86,9 @@ export function Palette() {
       {
         id: 'action:conversations',
         group: '动作',
-        title: '与智能体对话',
-        hint: '打开在岗名单与彼此的会话',
-        run: openConversations,
+        title: '与数字员工对话',
+        hint: '打开员工页，选一位在岗员工直接布置任务',
+        run: () => setActivity('people'),
       },
       {
         id: 'action:llm',
@@ -168,7 +168,6 @@ export function Palette() {
     return [...views, ...actions, ...themes];
   }, [
     setActivity,
-    openConversations,
     openLlmSetup,
     openWebSearch,
     openCredentials,
