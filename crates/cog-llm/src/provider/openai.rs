@@ -267,6 +267,7 @@ impl OpenAIProvider {
             tracing::warn!(
                 stripped_assistants = repair.stripped_assistants,
                 dropped_tool_results = repair.dropped_tool_results,
+                reordered_tool_results = repair.reordered_tool_results,
                 "outgoing LLM request had orphan tool calls/results; repaired at protocol edge"
             );
         }
