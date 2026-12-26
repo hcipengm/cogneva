@@ -660,12 +660,27 @@ impl PgePipeline {
                 }
             }
         }
+        let deliverable = serde_json::json!({
+            "content": generation.content,
+            "artifacts": generation
+                .artifacts
+                .iter()
+                .map(|artifact| {
+                    serde_json::json!({
+                        "name": artifact.name,
+                        "artifact_type": artifact.artifact_type,
+                        "content": artifact.content,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        });
         let mut evaluation = evaluator
-            .completion_evaluation_with_design_docs(
+            .completion_evaluation_with_deliverable_and_design_docs(
                 goal,
                 &plan.items,
                 plan.definition.as_deref(),
                 &task.design_docs,
+                Some(&deliverable),
             )
             .await;
         evaluation.enforce_change_artifact_integrity(generation.change_artifact_defect(task));
