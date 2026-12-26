@@ -106,19 +106,11 @@ pub fn forget(task_id: &str) {
 
 /// 进程把「我刚推进了一步」发布到哪个文件，好让**容器之外**的人看得见。
 ///
-/// 有些判停的读者不在本进程里：kubelet 的 exec 探针只读得到一个文件，读不到这里的
-/// 内存。所以每推进一步，进程把那一刻写进这个路径；文件内容是「静默多少秒算停」，
-/// 由写的一方决定——窗口是这个进程量出来的（[`longest_gap`]），探针只负责拿
-/// `now - mtime` 跟它比。窗口写进文件而不是写进探针，是因为探针里的数一旦写死，
-/// 下次窗口变了它不会跟着变，而它读起来还是「这条窗口」。
+/// 容器外的读者（kubelet 探针）只读得到一个文件，读不到本进程内存。所以每推进
+/// 一步，进程把那一刻写进这个路径；文件里只写 `unbounded`，它是读数，不是判停墙。
 pub const PROGRESS_FILE_ENV: &str = "COGNEVA_PROGRESS_FILE";
 
-/// 进度文件里「还没有实测窗口」时写的那个词。
-///
-/// 「量不到」与「量到就是这个值」必须是两个读数（见 [`longest_gap`]），而文件里只能写
-/// 一个值。写一个数进去会把「我们还没量过」伪装成「界就是这个数」——一个没人量过、
-/// 却会被容器外的人当判据用的数，正是这个仓里明令禁止的硬编码。所以没有实测时就写
-/// 这个词，探针读到它只报读数、不判停：等它自己结束，比拿一个挑出来的数杀掉它便宜。
+/// 进度文件里写的那个词：没有窗口界，探针只报读数、不判停。
 pub const PROGRESS_FILE_UNBOUNDED: &str = "unbounded";
 
 /// 写进度文件的最小间隔：一拍输出就写一次盘，写盘量会跟着 token 走。
@@ -967,18 +959,7 @@ pub async fn async_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
     serial().lock().await
 }
 
-/// Test hook: clear every beacon, every sample, and any adopted bound.
-///
-/// Exists because this state is process-global and the tests in different
-/// modules would otherwise read each other's beacons — a specimen that shares
-/// the population it measures is the failure mode this module's own tests must
-/// not have.
-///
-/// The adopted bound is cleared with the samples because it is read the same
-/// way: a test that adopts 90 s leaves [`longest_gap`] at 90 s for every test
-/// after it in the same binary, and an assertion like "this run measured
-/// nothing yet" then describes a previous test's measurement. Widening is
-/// right for a real run and wrong between specimens.
+/// Test hook: clear every progress beacon.
 #[doc(hidden)]
 pub fn reset_for_tests() {
     beacons().lock().unwrap_or_else(|p| p.into_inner()).clear();
