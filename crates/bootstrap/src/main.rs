@@ -2148,9 +2148,8 @@ async fn install_k3s(hw: &Hardware) -> Result<()> {
 /// 4 核机器上 k3s 从起服务到答话用了一分多钟，第一次装机于是被自己的墙判死，而集群
 /// 一分钟后就自己好了。所以这一版没有墙可调：结局只有被等的那个系统说的话算数。
 ///
-/// 每读到**新**状态印一行——那是读数，让人看见它走到哪一步；判停仍走同一条律：只有
-/// 量到过「它还在干活时静默过多久」才可能收尾（[`cog_core::declared_wall::stall_any`]），
-/// 量不到就一直等。读失败只说明这一眼看不清，不算「没动」。
+/// 每读到**新**状态印一行——那是读数，让人看见它走到哪一步；没有时钟墙，等它自己
+/// 给出 Done / Failed。读失败只说明这一眼看不清，不算「没动」。
 async fn wait_for_evidence<P>(
     what: &str,
     channel: &str,
@@ -2184,14 +2183,6 @@ where
                 }
             }
             Err(e) => warn!("读不到 {what} 的状态（这一拍不判，继续等）：{e}"),
-        }
-        if let Some((silent, bound)) = cog_core::declared_wall::stall_any(&[channel]) {
-            bail!(
-                "{what} {} {}s, past the measured {}s window",
-                cog_core::declared_wall::STALL_VERDICT_MARKER,
-                silent.as_secs(),
-                bound.as_secs()
-            );
         }
         tokio::time::sleep(poll).await;
     }

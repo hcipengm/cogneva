@@ -18,9 +18,6 @@ use cog_core::{MicroVmConfig, SFError, SFResult};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{info, warn};
 
-/// 「firecracker 还在动」这条证据通道的名字：轮询期间由它的 CPU 读数喂。
-const FIRECRACKER_START_CHANNEL: &str = "firecracker-start";
-
 /// 等 socket 出现时的轮询间隔：50ms。
 ///
 /// 比预期出现时间（毫秒级）长一个量级，既不会漏掉，也不会把这条等待变成忙等。
@@ -102,9 +99,8 @@ impl FirecrackerSandbox {
             .spawn()
             .map_err(|e| SFError::IO(format!("spawn {}: {e}", self.config.firecracker_bin)))?;
 
-        // 等 API socket 出现。按动静判：socket 出现就是完成，子进程退出就是直接
-        // 证据；「等了五秒」不是证据——启动慢与已经死掉在时钟眼里同形。
-        wait_for_socket(&socket_path, &mut child, FIRECRACKER_START_CHANNEL)
+        // 等 API socket 出现：socket 出现就是完成，子进程退出就是直接证据。
+        wait_for_socket(&socket_path, &mut child)
             .await
             .map_err(SFError::IO)?;
 
@@ -234,21 +230,8 @@ async fn copy_cow(src: &str, dst: &Path) -> SFResult<()> {
 
 /// 等子进程建出 API socket。
 ///
-/// 三种答案，都不是钟：
-///
-/// * socket 存在 —— 完成；
-/// * 子进程已经退出 —— 直接证据，把它带的那句退出码写进判词；
-/// * 实测界说它不再动 —— [`cog_core::declared_wall::stall`]，界量不到就一直等。
-///
-/// 原来那五秒把「启动慢」与「已经死掉」读成同一件事：慢的那一次被误杀，而快的
-/// 那次才刚好在界内。子进程的 CPU 计数是这条通道的直接证据——一个在启动的
-/// firecracker 会烧 CPU，一个卡死的不会。
-async fn wait_for_socket(
-    path: &Path,
-    child: &mut tokio::process::Child,
-    channel: &str,
-) -> Result<(), String> {
-    let mut movement = cog_core::declared_wall::Movement::new();
+/// 只有两种答案：socket 存在就完成；子进程退出就用它的退出码说话。没有时钟墙。
+async fn wait_for_socket(path: &Path, child: &mut tokio::process::Child) -> Result<(), String> {
     loop {
         if path.exists() {
             return Ok(());
@@ -256,16 +239,6 @@ async fn wait_for_socket(
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!(
                 "firecracker exited ({status}) before creating its API socket at {}",
-                path.display()
-            ));
-        }
-        if let Some(pid) = child.id() {
-            movement.sample(pid, channel);
-        }
-        if let Some((silent, bound)) = cog_core::declared_wall::stall(channel) {
-            return Err(format!(
-                "firecracker stopped moving (silent {silent:?}, measured window {bound:?}) \
-                 before creating its API socket at {}",
                 path.display()
             ));
         }
@@ -488,18 +461,8 @@ mod tests {
 
     /// socket 晚一点出现也照样等到它：完成由子进程的动作说了算，不由等了多久。
     ///
-    /// 界要**属于这份工作**：这条用例里的子进程是一个睡 300 毫秒再建 socket 的
-    /// `sh`，它在这段时间里不烧 CPU、不印东西——按别的活量出来的窗口去判，它第二拍
-    /// 就被判停了，而它只是在睡。所以这里自己落一枚足够宽的实测窗口（水库的规矩见
-    /// [`cog_core::progress::seed_gaps_for_tests`]），拿锁是因为那座水库是进程级的。
     #[tokio::test]
     async fn the_socket_wait_ends_when_the_child_creates_it() {
-        let _serial = cog_core::progress::async_test_lock().await;
-        cog_core::progress::reset_for_tests();
-        cog_core::progress::seed_gaps_for_tests(
-            Duration::from_secs(5),
-            cog_core::progress::SAMPLE_FLOOR,
-        );
         let tmp = tempfile::tempdir().unwrap();
         let sock = tmp.path().join("fc.sock");
         let path = sock.display().to_string();
@@ -508,11 +471,10 @@ mod tests {
             .arg(format!("sleep 0.3; : > '{path}'"))
             .spawn()
             .unwrap();
-        wait_for_socket(&sock, &mut child, "test-firecracker-slow")
+        wait_for_socket(&sock, &mut child)
             .await
             .expect("the socket appeared");
         cog_core::ignore_lost!(child.kill().await);
-        cog_core::progress::reset_for_tests();
     }
 
     /// 子进程退出且没建 socket 时立刻收尾，并说出是它退出了——不是「等了五秒」。
@@ -521,7 +483,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sock = tmp.path().join("never.sock");
         let mut child = tokio::process::Command::new("false").spawn().unwrap();
-        let err = wait_for_socket(&sock, &mut child, "test-firecracker-dead")
+        let err = wait_for_socket(&sock, &mut child)
             .await
             .expect_err("a child that is gone cannot create the socket");
         assert!(err.contains("exited"), "{err}");
