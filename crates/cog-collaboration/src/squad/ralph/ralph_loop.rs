@@ -11,9 +11,19 @@ use crate::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
 use crate::squad::classify::{classify, declared_in, PACED_CLASS};
 use crate::squad::pge::pipeline::{PgePipeline, PgePipelineResult, PlanScope};
 use crate::squad::pge::stall::{made_progress, progress_signals_from_evaluation, ProgressSignals};
-use crate::squad::pge::types::{EvaluationResult, PlannerOutput, Verdict};
+use crate::squad::pge::types::{CriterionVerdict, EvaluationResult, PlannerOutput, Verdict};
 use cog_core::{Task, TaskType};
 use std::sync::Arc;
+
+/// Findings that actually refused a criterion. A review that never reached a
+/// model is an environment failure, not a judgment on the terminal; treating it
+/// as a refusal made the loop rewrite a valid plan whenever an upstream blipped.
+fn refused_criteria(findings: &[CriterionVerdict]) -> Vec<&CriterionVerdict> {
+    findings
+        .iter()
+        .filter(|verdict| !verdict.ok && !verdict.unjudged())
+        .collect()
+}
 
 /// 分解被同一句判词连续拒了两次时的终止原因。
 ///
@@ -1060,11 +1070,11 @@ impl RalphLoop {
                         &planned_design_docs,
                     )
                     .await;
-                if findings.iter().any(|f| !f.ok) {
+                let refusals = refused_criteria(&findings);
+                if !refusals.is_empty() {
                     // 退回 planner 改一次：把不成立的那几条作为反馈问一次。
-                    let feedback = findings
+                    let feedback = refusals
                         .iter()
-                        .filter(|f| !f.ok)
                         .map(|f| format!("{}: {}", f.id, f.reason))
                         .collect::<Vec<_>>()
                         .join("\n");
@@ -1102,12 +1112,11 @@ impl RalphLoop {
                         )
                         .await;
                     self.sync_criterion_review_refusals(&findings).await;
-                    if findings.iter().any(|f| !f.ok) {
-                        let refused: Vec<String> = findings
-                            .iter()
-                            .filter(|f| !f.ok)
-                            .map(|f| format!("{}: {}", f.id, f.reason))
-                            .collect();
+                    let refused: Vec<String> = refused_criteria(&findings)
+                        .iter()
+                        .map(|f| format!("{}: {}", f.id, f.reason))
+                        .collect();
+                    if !refused.is_empty() {
                         if refused.len() >= findings.len() {
                             // 一条都立不住：缺的是属主那份输入，带判词去问，条目开着。
                             return self.question_verdict(format!(
@@ -1118,7 +1127,7 @@ impl RalphLoop {
                         // 挡在批外：从计划里摘掉，并留一条读数说明这一批为什么少了几条。
                         let kept: std::collections::HashSet<String> = findings
                             .iter()
-                            .filter(|f| f.ok)
+                            .filter(|f| f.ok || f.unjudged())
                             .map(|f| f.id.clone())
                             .collect();
                         revised.items.retain(|i| kept.contains(i.id.as_str()));
@@ -4449,6 +4458,35 @@ mod tests {
             !task.is_blocked_out_of_batch(),
             "a review that could not reach a model must not park the task out of every batch"
         );
+    }
+
+    #[test]
+    fn an_unjudged_review_is_not_a_criterion_refusal() {
+        let unjudged = CriterionVerdict {
+            id: "item-1".into(),
+            ok: false,
+            reason: format!(
+                "{} upstream unavailable",
+                cog_core::contract::outcome::CRITERION_REVIEW_UNJUDGED_PREFIX
+            ),
+            design_docs_read: Vec::new(),
+        };
+        let refused = CriterionVerdict {
+            id: "item-2".into(),
+            ok: false,
+            reason: "the terminal names an activity".into(),
+            design_docs_read: Vec::new(),
+        };
+        let passed = CriterionVerdict {
+            id: "item-3".into(),
+            ok: true,
+            reason: String::new(),
+            design_docs_read: Vec::new(),
+        };
+        let verdicts = [unjudged, refused, passed];
+        let refusals = refused_criteria(&verdicts);
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0].id, "item-2");
     }
 
     #[tokio::test]

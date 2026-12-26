@@ -175,16 +175,24 @@ impl EvaluatorActor {
         // runtime. The definition is task material: it stays in the varying half
         // and the contract tells the judge how to read it.
         let contract = serde_json::json!({
-            "instructions": "Judge against this run's working tree, not against the prose alone. \
-                The terminal and the now cell are prose and will NOT name files: search the tree \
+            "instructions": "Judge the cells as a description of the finished state, not as a \
+                claim that the finished state already holds now. Judge against this run's \
+                working tree where the item is about code, not against the prose alone. The \
+                terminal and the now cell are prose and will NOT name files: search the tree \
                 (`grep`, `glob`), read the code they are about with `read_file`, and understand \
-                what it does before you answer. When a `definition` is present in this request, \
-                it states what counts as done for this kind of work: judge each item against it \
-                and do not restate it as steps. Judge \
+                what it does before you answer. For items whose terminal and now describe live \
+                runtime or cluster state that the tree cannot show, judge whether the terminal \
+                is a concrete, checkable finished state and whether now names an observable \
+                source and value; do not reject an item only because the tree does not yet show \
+                the finished state. When a `definition` is present in this request, it states \
+                what counts as done for this kind of work: judge each item against it and do \
+                not restate it as steps. Judge \
                 (1) whether the terminal describes a finished state rather than an activity, \
-                (2) whether the code you actually read implements it, (3) whether it is what the \
-                goal asks for, (4) whether the now cell reads like what the tree shows - a reader \
-                following it would land on the same place, (5) whether the gap is exactly what the \
+                (2) whether the tree supports the reading in now where the item is about code, \
+                (3) whether it is what the goal asks for, (4) whether the now cell reads like \
+                what the tree shows where the item is about code - and where it is about runtime \
+                state, whether it names an observable source and value - so a reader following \
+                it would land on the same place, (5) whether the gap is exactly what the \
                 terminal still lacks and nothing else, and (6) whether the terminal is the shortest \
                 description that still decides the same finished state - one that names steps or \
                 repeats the goal is longer than it has to be, and a reader of either lands in the \
@@ -310,12 +318,17 @@ impl EvaluatorActor {
         }
         let contract = serde_json::json!({
             "instructions": "Judge whether each terminal description is true of the working tree \
-                NOW, after the edit. The terminal is prose and will NOT name files or commands: \
-                finding the code it is about is part of your task. Search the tree, read the code \
-                you find, understand what it actually does, and decide whether that implementation \
-                is the state the terminal describes. Judge the description, not whether some one \
-                example passed. Answer ok=true only when the code you read implements the \
-                terminal. A terminal you could not locate or understand is not ok. Answer one JSON \
+                NOW, after the edit, where the item is about code. The terminal is prose and \
+                will NOT name files or commands: finding the code it is about is part of your \
+                task. Search the tree, read the code you find, understand what it actually \
+                does, and decide whether that implementation is the state the terminal \
+                describes. For items whose terminal describes live runtime or cluster state \
+                that the tree cannot show, judge against the evidence the task result and now \
+                cell carry: do not reject an item only because the working tree cannot show \
+                live state. Judge the description, not whether some one example passed. Answer \
+                ok=true only when the code you read implements the terminal, or the runtime \
+                item names the observable evidence that proves it. A terminal you could not \
+                locate or understand is not ok. Answer one JSON \
                 object: {\"verdicts\": [{\"id\": \"...\", \"ok\": true|false, \"reason\": \"...\"}]}. \
                 When design_docs is non-empty, read the design documents the task cites and record every reference you actually read as {\"doc_path\", \"source_rev\", \"sha256\"} in each verdict's design_docs_read. The reason names what you read and what it showed, or that you could not find it.",
         });
