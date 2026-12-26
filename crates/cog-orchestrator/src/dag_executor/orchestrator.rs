@@ -143,26 +143,6 @@ enum ReclaimCause {
         owner: Option<String>,
         expired_at: chrono::DateTime<chrono::Utc>,
     },
-    /// 持有者还在，但这个尝试已经 `silent_secs` 没有做出任何一步，比这份部署
-    /// 在「还在动」的状态下见过的**最长**步间隔 `window_secs` 还长。
-    ///
-    /// 判据读的是「上一次动是什么时候」，不是「已经跑了多久」。对时钟来说，一个
-    /// 流式输出了一小时的尝试与一个第一秒就卡住的尝试是同一个读数——那正是旧的
-    /// 预算墙唯一能看见的东西；对这条判据它们是两个。所以慢但一直在动的永远不
-    /// 会被判，停住的也不用一个声明的时限过期才被发现。
-    ///
-    /// 门槛取极值而不取分位，因为两类错不等价：让一个真停住的再跑一分钟，代价是
-    /// 一分钟；把一个还在干活的判停，代价是这一整次尝试和它已经花掉的钱。分位线
-    /// 会按设计每千次误伤一次，极值线要求静默长过这台机器上「动着」时出现过的
-    /// 任何一次沉默——那是一个从没在活着的尝试上出现过的形状。
-    ///
-    /// 停住记在任务自己的账上：这是这一轮的事，不是环境换了人。但它**不是**终止
-    /// 性的——上游一次真会过去的停顿与一次真的卡死在这个读数上同形，所以下一轮
-    /// 照常重试，判死交给重试预算。
-    Silent {
-        silent: std::time::Duration,
-        window: std::time::Duration,
-    },
 }
 
 impl ReclaimCause {
@@ -174,11 +154,6 @@ impl ReclaimCause {
                 "run lease expired: the process that held this task ({}) stopped renewing it, so the run never produced a result",
                 owner.as_deref().unwrap_or("unknown")
             ),
-            // 刻意不挂 `DEGENERATE_LOOP_PREFIX`：那个标记的消费者
-            // （`cog_core::contract::outcome::is_deterministic_failure`）把它读成
-            // 「同一份输入重跑必然再失败」，于是这一条会直接跳过重试。停住不满足
-            // 那个前提——它最经常的样子是一次会过去的停顿，重试正是要买的那件事。
-            Self::Silent { silent, window } => stall_reason(*silent, *window),
         }
     }
 
@@ -198,51 +173,16 @@ impl ReclaimCause {
     /// 而它要再被回收，得先有新持有者接手、再消失——这一圈里没有任务自己的动作
     /// 在驱动，也没有时钟在驱动，是环境的节拍在驱动。
     fn charges_retry_budget(&self) -> bool {
-        match self {
-            Self::LeaseExpired { .. } => false,
-            Self::Silent { .. } => true,
-        }
+        false
     }
-}
-
-/// 一次尝试停止动作时的判词。
-///
-/// 生产它的有两处——编排侧的回收与执行路由的守护——而两处说的是同一个事实，
-/// 所以句子只有一份：两边各写一份时，改了一边的那天，同一个现象在两条日志里
-/// 会有两种写法，而排查的人是照着其中一条去 grep 的。
-pub(crate) fn stall_reason(silent: std::time::Duration, window: std::time::Duration) -> String {
-    format!(
-        "run stopped moving: no step for {}s, longer than any gap this deployment has \
-         ever seen between steps while one was still moving ({}s)",
-        silent.as_secs(),
-        window.as_secs()
-    )
 }
 
 /// 回收判据。只有 Running 的任务需要被回收，且必须有一条证据：持有者的租约过期
 /// （原进程不在了），或这个尝试按实测的步间隔算是停住了。两条证据都没有就不动它
 /// ——「没看到续期」与「看到过期」是两回事，前者在租约还新的时候就是常态；
 /// 「本进程没有它的信标」与「它停住了」也是两回事，前者说的是跑它的不是这个进程。
-/// The reclaim verdict for one process.
-///
-/// Local progress beacons are process-local: a stale beacon left in this
-/// process by an earlier attempt must not fail a newer attempt that another
-/// process now owns under a live lease. `Silent` therefore applies only to a
-/// row this process is running; lease expiry stays global because every
-/// holder can observe the stored expiry.
-fn reclaim_cause_for_run(
-    task: &Task,
-    lease: chrono::Duration,
-    now: chrono::DateTime<chrono::Utc>,
-    run_id: &str,
-) -> Option<ReclaimCause> {
-    let cause = reclaim_cause(task, lease, now)?;
-    if matches!(cause, ReclaimCause::Silent { .. }) && task.lease_owner.as_deref() != Some(run_id) {
-        return None;
-    }
-    Some(cause)
-}
-
+/// 回收判据。只有 Running 的任务需要被回收，且必须有一条证据：持有者的租约过期
+/// （原进程不在了）。静默时长不是判据：观测到的历史最大间隔不是任何活的上界。
 fn reclaim_cause(
     task: &Task,
     lease: chrono::Duration,
@@ -251,21 +191,13 @@ fn reclaim_cause(
     if task.status != TaskStatus::Running {
         return None;
     }
-    if let Some(expired_at) = task.lease_expiry(lease) {
-        if expired_at < now {
-            return Some(ReclaimCause::LeaseExpired {
-                owner: task.lease_owner.clone(),
-                expired_at,
-            });
-        }
-    }
-    // 信标是进程内的，所以这活不是本进程在跑时这里读不到它——那时 `None` 说的
-    // 是「我看不见」，不是「它死了」。窗口没量出来时同样不判：`None` 是「这份
-    // 部署还没跑够步数去量」，折成一个默认秒数就是又一个没人量过的墙。两种
-    // `None` 对调用方是同一个答案，所以判据只写在一处（`declared_wall::stall`），
-    // 执行侧那道守护读的是同一条。
-    let (silent, window) = cog_core::declared_wall::stall(&task.id)?;
-    Some(ReclaimCause::Silent { silent, window })
+    let expired_at = task
+        .lease_expiry(lease)
+        .filter(|expired_at| *expired_at < now)?;
+    Some(ReclaimCause::LeaseExpired {
+        owner: task.lease_owner.clone(),
+        expired_at,
+    })
 }
 
 /// 一条活被「不记账地交回来」几次之后，等待开始随次数翻倍。
@@ -2185,9 +2117,7 @@ impl DagExecutor {
         };
         let reclaimable: Vec<(Task, ReclaimCause)> = all
             .into_iter()
-            .filter_map(|t| {
-                reclaim_cause_for_run(&t, self.task_lease, now, &self.run_id).map(|c| (t, c))
-            })
+            .filter_map(|t| reclaim_cause(&t, self.task_lease, now).map(|c| (t, c)))
             .collect();
 
         let mut results = Vec::new();
@@ -4241,10 +4171,7 @@ impl DagExecutor {
             inner
                 .tasks
                 .values()
-                .filter_map(|t| {
-                    reclaim_cause_for_run(t, self.task_lease, now, &self.run_id)
-                        .map(|c| (t.clone(), c))
-                })
+                .filter_map(|t| reclaim_cause(t, self.task_lease, now).map(|c| (t.clone(), c)))
                 .collect()
         };
 
@@ -4494,12 +4421,6 @@ impl DagExecutor {
                     timestamp: chrono::Utc::now(),
                 }
             }
-            ReclaimCause::Silent { silent, window } => cog_core::TaskEvent::TaskStalled {
-                task_id: task.id.clone(),
-                silent_secs: silent.as_secs(),
-                window_secs: window.as_secs(),
-                timestamp: chrono::Utc::now(),
-            },
         };
         self.emit_event(event).await;
     }
@@ -5341,86 +5262,28 @@ mod tests {
         )
     }
 
-    /// 停摆判据读的是「上一次动是什么时候」与这份部署量出来的步间隔，不是时钟。
-    ///
-    /// 四种处境各判一次，因为把它们折成一种就是这个判据要结束的那个缺陷：
-    /// 慢但在动的被判死（旧的墙），没有信标的被判死（会整批收掉一类执行器），
-    /// 窗口还没量出来的被判死（拿猜当读数）。
+    /// Silence is never a reclaim verdict: an observed historical max gap is
+    /// not a bound on how long a live step (an LLM call, a build, a download)
+    /// may take. Only a lease that its holder stopped renewing reclaims a row.
     #[test]
-    fn reclaim_follows_measured_silence_not_elapsed_time() {
+    fn a_silent_running_task_is_not_reclaimed() {
         let _serial = cog_core::progress::test_lock();
         cog_core::progress::reset_for_tests();
         let lease = chrono::Duration::seconds(600);
         let now = chrono::Utc::now();
         let mut task = evolution_task("judged-by-silence");
         task.status = TaskStatus::Running;
-        // 跑了九个小时：旧的墙无论设成多少都早该收它了，这条判据一分钟都不看它。
         task.started_at = Some(now - chrono::Duration::hours(9));
         task.lease_expires_at = Some(now + lease);
         task.lease_owner = Some("this-process".into());
-
-        // 窗口还没量出来：不判。`None` 说的是「这份部署还没跑够步数去量」。
-        cog_core::progress::beat(&task.id);
-        assert_eq!(
-            reclaim_cause(&task, lease, now),
-            None,
-            "没有可比的窗口时判停住，等于又把一个没人量过的秒数写死进代码"
-        );
-
-        // 窗口量出来了，而这个尝试刚刚才动过：不判，哪怕已经跑了九个小时。
-        cog_core::progress::reset_for_tests();
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::from_secs(3600), 1000);
-        cog_core::progress::beat(&task.id);
-        assert_eq!(
-            reclaim_cause(&task, lease, now),
-            None,
-            "慢但在动的一轮永远不该被判：那份时间正是它买到的产出"
-        );
-
-        // 同一个窗口，这个尝试已经很久没动了：判停住，并带上是拿什么窗口比的。
-        //
-        // 铺的是 0 间隔，但判停线不取 0：0 是读数自己的采样格，判据把它抬到两拍
-        // （`declared_wall::MIN_DISCERNIBLE_SILENCE`）。所以这里的信标要落在两拍之外，
-        // 30 秒足够表达「很久没动」，也不用真等两秒。
-        cog_core::progress::reset_for_tests();
         cog_core::progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
         cog_core::progress::seed_beat_for_tests(&task.id, std::time::Duration::from_secs(30));
-        match reclaim_cause(&task, lease, now) {
-            Some(ReclaimCause::Silent { window, .. }) => assert_eq!(
-                window,
-                cog_core::declared_wall::MIN_DISCERNIBLE_SILENCE,
-                "量到 0 时判停线取两拍；抬到别的数就是把一个挑出来的秒数当成了测量"
-            ),
-            other => panic!("停住要判成 Silent，实得 {other:?}"),
-        }
-
-        // 本进程没有它的信标：不判。跑它的不是这个进程，看不清就不猜。
-        cog_core::progress::reset_for_tests();
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
         assert_eq!(
             reclaim_cause(&task, lease, now),
             None,
-            "没有信标说的是「我看不见它」，不是「它死了」"
+            "静默再久也不判死；只有租约过期（持有者消失）才是证据"
         );
         cog_core::progress::reset_for_tests();
-    }
-
-    /// 停住的判词不挂「重跑必然再失败」的标记。
-    ///
-    /// 那个标记的消费者会跳过重试。停住最经常的样子是一次会过去的停顿，重试
-    /// 正是要买的那件事；挂上它，第一批被停摆判死的活就再没有第二次机会。
-    #[test]
-    fn a_stall_is_not_declared_deterministic() {
-        let stall = ReclaimCause::Silent {
-            silent: std::time::Duration::from_secs(900),
-            window: std::time::Duration::from_secs(120),
-        };
-        let reason = stall.error();
-        assert!(
-            !cog_core::contract::outcome::is_deterministic_failure(&reason),
-            "{reason}"
-        );
-        assert!(reason.contains("900") && reason.contains("120"), "{reason}");
     }
 
     /// 被扣住的行要带名字，不能只报数。
@@ -9398,36 +9261,6 @@ mod tests {
         assert_eq!(view.status, TaskStatus::Running, "这一面不改行，只读行");
         assert!(view.error.is_none(), "没有人判过它失败: {:?}", view.error);
         cog_core::progress::reset_for_tests();
-    }
-
-    /// A newer attempt owned by another process must not be killed by a
-    /// stale local beacon left behind by an older attempt in this process.
-    #[test]
-    fn a_foreign_attempt_is_not_judged_silent_by_this_process_beacon() {
-        use cog_core::progress;
-        let _serial = progress::test_lock();
-        progress::reset_for_tests();
-        progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
-        progress::seed_beat_for_tests("t-foreign-stale", std::time::Duration::from_secs(3600));
-        let lease = chrono::Duration::seconds(600);
-        let now = chrono::Utc::now();
-        let mut task = Task::new("t-foreign-stale", TaskType::DagNode, serde_json::json!({}));
-        task.status = TaskStatus::Running;
-        task.lease_owner = Some("other-process".into());
-        task.lease_expires_at = Some(now + lease);
-        assert!(
-            reclaim_cause_for_run(&task, lease, now, "this-process").is_none(),
-            "a live attempt owned elsewhere cannot be judged by a local stale beacon"
-        );
-        task.lease_owner = Some("this-process".into());
-        assert!(
-            matches!(
-                reclaim_cause_for_run(&task, lease, now, "this-process"),
-                Some(ReclaimCause::Silent { .. })
-            ),
-            "the owning process can still judge its own run"
-        );
-        progress::reset_for_tests();
     }
 
     /// 新一轮不继承上一轮的信标。
