@@ -141,6 +141,11 @@ const NO_PRODUCER_HERE: &[(&str, &str, &str)] = &[
          重新引入一道按时钟截断的墙，本来就不该是悄悄发生的",
     ),
     (
+        "TaskEvent",
+        "TaskStalled",
+        "本树不再构造这一帧：按观测静默窗口判停的判据已删除；保留变体只为了让历史事件能反序列化读出旧记录",
+    ),
+    (
         "StreamEvent",
         "ToolCall",
         "SSE 解析器不产出这一帧：认不出的分片一律落到兜底支变成 `TextDelta`，\
