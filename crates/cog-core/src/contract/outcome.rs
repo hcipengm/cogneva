@@ -44,6 +44,12 @@ pub const PROCESS_SHUTTING_DOWN_PREFIX: &str = "process_shutting_down";
 /// marker must agree on one spelling.
 pub const CRITERION_REVIEW_UNJUDGED_PREFIX: &str = "the criterion review did not reach a model:";
 
+/// Prefix carried by a work item whose named employee is temporarily absent
+/// from this process's live pool (for example while a rollout hands the roster
+/// over). The work did not fail; retrying must not spend its retry budget, and
+/// when the employee is restored the next dispatch continues from its journal.
+pub const AGENT_UNAVAILABLE_PREFIX: &str = "agent_unavailable";
+
 /// Prefix carried by a round that never began because the pool had no member to
 /// hand out.
 ///

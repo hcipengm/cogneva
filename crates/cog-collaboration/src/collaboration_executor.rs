@@ -555,7 +555,8 @@ impl CollaborationExecutor {
         {
             let agent = manager.get_agent(id).await?.ok_or_else(|| {
                 SFError::Agent(format!(
-                    "the work names employee {id}, who is not on the roster"
+                    "{}: environment_error: the work names employee {id}, who is not on the roster",
+                    cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX
                 ))
             })?;
             return Ok((id.to_string(), agent));
