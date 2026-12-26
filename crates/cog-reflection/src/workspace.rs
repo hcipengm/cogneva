@@ -2664,9 +2664,10 @@ mod tests {
         assert!(!lock.exists(), "陈旧锁要被清掉");
         assert_eq!(git_out(&ws.path, &["rev-parse", "HEAD"]), rev_a);
 
-        // 默认 600s 判定龄下刚种的锁是新锁：不许删，操作必须失败。
+        // 有活进程开着锁文件：不许删，操作必须失败。
         let mgr = manager(tmp.path(), &bare);
         std::fs::write(&lock, "").unwrap();
+        let _held = std::fs::File::open(&lock).unwrap();
         let err = mgr
             .refresh(&ws, BaseRef::Commit(rev_b.clone()))
             .await

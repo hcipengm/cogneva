@@ -9153,38 +9153,6 @@ mod tests {
     /// 这是旧的那道预算墙唯一想做的事，只是它读错了东西——它比的是时钟，于是
     /// 慢但在动的一轮与卡住的一轮对它同形。实测 2026-11-08：当天 17 条任务在
     /// 3600 秒处被回收，每条烧掉约 59 万 token、38 次工具调用，全都是一次都没
-    /// 卡过的活。
-    #[tokio::test]
-    async fn a_stalled_attempt_is_reclaimed_and_charged_to_the_task() {
-        let _serial = cog_core::progress::async_test_lock().await;
-        cog_core::progress::reset_for_tests();
-        let dag = DagExecutor::new("ws-stall".into()).with_task_lease_secs(60);
-        let task = Task::new("t-stall", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task("t-stall").await.unwrap();
-        dag.start_task("t-stall").await.unwrap();
-
-        {
-            let mut inner = dag.inner.write().await;
-            let t = inner.tasks.get_mut("t-stall").unwrap();
-            // 租约刚续过：持有者还在，所以这一条只能由停摆判出来。
-            t.lease_expires_at = Some(chrono::Utc::now() + chrono::Duration::seconds(60));
-            // 跑了九个小时也一样判据无关：这条判据不看它。
-            t.started_at = Some(chrono::Utc::now() - chrono::Duration::hours(9));
-        }
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
-        // 铺 0 间隔量出的窗口是 0，判据把它抬到两拍（读数分辨率）才拿来比；所以信标
-        // 要落在两拍之外，刚打一拍的尝试在这条判据下确实还没停住。
-        cog_core::progress::seed_beat_for_tests("t-stall", std::time::Duration::from_secs(30));
-
-        let results = dag.check_timeouts().await;
-        assert_eq!(results.len(), 1, "过窗口没动一步就该收");
-        let view = dag.get_task("t-stall").await.unwrap();
-        let reason = view.error.clone().expect("a failure reason");
-        assert!(reason.contains("stopped moving"), "{reason}");
-        assert_eq!(view.retry_count, 1, "停住记在任务自己的账上");
-        cog_core::progress::reset_for_tests();
-    }
 
     /// 本进程没有它的信标就不判：那些任务由别的进程驱动，这里的「看不见」不是
     /// 「它死了」。折成停住，第一次扫描就会把整类执行器收掉。

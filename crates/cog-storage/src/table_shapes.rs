@@ -206,13 +206,6 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         },
     },
     DeclaredTable {
-        table: "progress_bounds",
-        shape: TableShape::Document {
-            why: "一条进度轴的当前边界：跑的过程中边界会被推高，行是那个边界的当前值。\
-                  读者问的是「这条轴现在到哪了」，历史每一跳对它没有意义。",
-        },
-    },
-    DeclaredTable {
         table: "raw_log_index",
         shape: TableShape::Document {
             why: "一份原始日志文件的索引按 (流, 日期, 格式) 唯一：同一天同一流换了格式只是多一行，同一个文件再扫一次就覆盖它自己那一行。",
@@ -858,13 +851,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "拒绝的收件台：折进 `principle_ledger` 的拒绝计数；这一项在流上没有对应的事实种类",
-        },
-    },
-    CensusRow {
-        table: "progress_bounds",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "进度边界的当前值由执行过程当场推高；历史每一跳不在库里。",
         },
     },
     CensusRow {

@@ -75,12 +75,12 @@ fn a_path_out_of_the_tree_is_refused_with_the_root_named() {
 
 /// 执行器自报四行；「量不到」与「量到就是不设界」是两个状态词。
 #[test]
-fn the_executor_answers_four_lines_and_none_is_not_unknown() {
+fn the_executor_answers_three_lines_and_none_is_not_unknown() {
     let reading = cog_extension::command_server::boundary_reading(None);
     assert_eq!(reading.kind, "executor");
     assert!(reading.isolated, "执行器是隔着一条进程边界跑的");
     let dimensions: Vec<&str> = reading.lines.iter().map(|l| l.dimension.as_str()).collect();
-    assert_eq!(dimensions, vec!["可写路径", "网络", "资源", "超时"]);
+    assert_eq!(dimensions, vec!["可写路径", "网络", "资源"]);
 
     // 没有车道就没有可写的界：这一层真的不设界。
     assert_eq!(line(&reading, "可写路径").state, "none");
@@ -100,7 +100,7 @@ fn the_executor_answers_four_lines_and_none_is_not_unknown() {
     );
 
     // 资源与超时要么量到了，要么说量不到；执行器不会「不设界」。
-    for dimension in ["资源", "超时"] {
+    for dimension in ["资源"] {
         let state = &line(&reading, dimension).state;
         assert!(
             state == "enforced" || state == "unknown",
@@ -122,7 +122,7 @@ async fn a_local_backend_says_it_is_not_isolated() {
         "进程内执行被写成了隔离的：这会让默认部署读起来和执行器 Pod 一样"
     );
     let dimensions: Vec<&str> = reading.lines.iter().map(|l| l.dimension.as_str()).collect();
-    assert_eq!(dimensions, vec!["可写路径", "网络", "资源", "超时"]);
+    assert_eq!(dimensions, vec!["可写路径", "网络", "资源"]);
     for dimension in ["可写路径", "网络", "资源"] {
         assert_eq!(
             line(&reading, dimension).state,
@@ -130,9 +130,6 @@ async fn a_local_backend_says_it_is_not_isolated() {
             "「{dimension}」在进程内执行里没有界，不能报成别的"
         );
     }
-    // 沉默窗口不在进程边界上，但这一步是这条命令自己的：要么量到了，要么说没量到。
-    let silence = &line(&reading, "超时").state;
-    assert!(silence == "enforced" || silence == "unknown", "{silence}");
 }
 
 /// 一个只答边界的后端：回话由它给出，装配层只负责递过来。
