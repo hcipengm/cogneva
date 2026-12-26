@@ -1124,7 +1124,7 @@ impl DagExecutor {
     /// counter through `increase()`, which returns nothing over a window
     /// holding no samples — so a kind that has never been emitted is
     /// indistinguishable from one whose series was never wired.
-    pub const TASK_EVENT_KINDS: [&str; 9] = [
+    pub const TASK_EVENT_KINDS: [&str; 8] = [
         "task_created",
         "task_scheduled",
         "task_started",
@@ -1132,7 +1132,6 @@ impl DagExecutor {
         "task_failed",
         "task_cancelled",
         "task_retried",
-        "task_timeout",
         "task_lease_expired",
     ];
 
@@ -1146,8 +1145,6 @@ impl DagExecutor {
             E::TaskFailed { .. } => "task_failed",
             E::TaskCancelled { .. } => "task_cancelled",
             E::TaskRetried { .. } => "task_retried",
-            E::TaskTimeout { .. } => "task_timeout",
-            E::TaskStalled { .. } => "task_stalled",
             E::TaskLeaseExpired { .. } => "task_lease_expired",
         }
     }
@@ -10247,11 +10244,6 @@ mod tests {
             cog_core::TaskEvent::TaskRetried {
                 task_id: "t".into(),
                 retry_count: 1,
-                timestamp: now,
-            },
-            cog_core::TaskEvent::TaskTimeout {
-                task_id: "t".into(),
-                declared_duration_seconds: 1,
                 timestamp: now,
             },
             cog_core::TaskEvent::TaskLeaseExpired {
