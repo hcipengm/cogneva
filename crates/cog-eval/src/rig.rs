@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cog_core::{
     AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, LlmClient, Message,
@@ -1096,7 +1096,7 @@ impl Rig {
                 };
                 // 一例的结局只由它自己的结果决定；没有静默判死线。
                 cog_core::progress::beat(&case.id);
-                let outcome = solved_and_judged.await;
+                let mut outcome = solved_and_judged.await;
                 cog_core::progress::forget(&case.id);
                 outcome.requests = Some(calls.load(Ordering::Relaxed));
                 // 判分读完之后才回收：回收早了判分就没有现场了。

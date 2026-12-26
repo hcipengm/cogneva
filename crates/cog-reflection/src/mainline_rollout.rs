@@ -3227,27 +3227,6 @@ fn file_len(path: &std::path::Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-/// 子进程被杀之前写下的话，取最后一段。
-///
-/// 外层定时器到点是**杀**进程：输出经管道交回时，进程一死管道就断，已经写出来的
-/// 那句原因跟着丢，留下的只有一句"timed out after Ns"。2026-10-24 那次滚动就是
-/// 这样败的——九次、三百多秒，一次也没留下 kubectl 说的字，事后翻集群日志也判不出
-/// 是 apiserver 卡住还是 Pod 自己的网络栈坏了。所以输出落到文件而不是管道：文件在
-/// 进程死后仍然可读，判词于是能带上它自己的诊断。
-// cap: fixed — 输出落到文件而不是管道，进程死后仍可读，判词才能带上自己的诊断
-// keep: 删掉后判词带不上自己的诊断，进程死后的输出没人读；由「输出落文件、判词带诊断」兜住
-const STDERR_TAIL_CHARS: usize = 600;
-
-fn stderr_tail(text: &str) -> String {
-    let trimmed = text.trim();
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= STDERR_TAIL_CHARS {
-        return trimmed.to_string();
-    }
-    let tail: String = chars[chars.len() - STDERR_TAIL_CHARS..].iter().collect();
-    format!("…{tail}")
-}
-
 pub struct RolloutExecutor {
     kubectl: String,
     ns: String,
