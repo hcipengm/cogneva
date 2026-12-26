@@ -56,6 +56,8 @@ pub struct ReadyWork {
     /// How many active tasks each owner already has. An owner's stream moves
     /// one task at a time: a second row waits behind the one it already has.
     pub owner_in_flight: HashMap<String, usize>,
+    /// How many tasks each stream is actually running right now.
+    pub running: HashMap<String, usize>,
     /// Per project, how many unfinished tasks stand in each board column.
     pub columns: HashMap<String, std::collections::BTreeMap<&'static str, u64>>,
 }
@@ -2489,6 +2491,8 @@ impl DagExecutor {
             std::collections::HashMap::new();
         let mut owner_in_flight: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
+        let mut running: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         // Occupancy is a count of work somebody holds, and a row nobody holds
         // is held at most until one lease has passed since it last moved.
         // Without that bound the absence of both a start instant and a lease
@@ -2507,9 +2511,11 @@ impl DagExecutor {
                 .is_some_and(|expires| expires > now),
             _ => false,
         }) {
-            *in_flight
-                .entry(crate::ready_queue::ready_stream_for(t, &self.workspace_id))
-                .or_default() += 1;
+            let stream = crate::ready_queue::ready_stream_for(t, &self.workspace_id);
+            *in_flight.entry(stream.clone()).or_default() += 1;
+            if t.status == TaskStatus::Running {
+                *running.entry(stream).or_default() += 1;
+            }
             if let Some(owner) = t
                 .owner_unit
                 .as_deref()
@@ -2548,6 +2554,7 @@ impl DagExecutor {
             ready,
             in_flight,
             owner_in_flight,
+            running,
             columns,
         }
     }
