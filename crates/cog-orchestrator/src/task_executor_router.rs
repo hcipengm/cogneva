@@ -482,19 +482,13 @@ impl TaskExecutorRouter {
     /// Find a matching executor and run the task.
     /// Returns [`SFError::Agent`] when no registered executor claims the task
     /// type.
-    /// Run a task, giving up only when it stops moving.
+    /// Run a task until it returns or its attempt is superseded.
     ///
-    /// 执行不再按时钟截断：慢但一直在动的一轮买到的是产出，砍掉它就是把那一轮
-    /// 的钱扔掉。取消 future 这一步仍然必须在这里——编排侧的回收改的是行上的
-    /// 状态，取消不了这个 future，于是唯一的旧后果仍然成立：一个卡死的 agent
-    /// 会无限期占住串行消费位置（实测 90+ 分钟不返回，后续就绪消息全部队头
-    /// 阻塞）。
-    ///
-    /// 判据与编排侧的回收是同一条读数（[`cog_core::declared_wall::stall`]）：两份
-    /// 判据只要各写一份，就会有一天一边判停住、另一边继续等，而那正是「这条活
-    /// 到底还在不在跑」没人答得上来的状态。等待的长度只决定判据最晚多久被读到
-    /// 一次，不参与判定。
-    async fn execute_watching_for_stalls(
+    /// There is no silence timeout: an observed inter-step gap is not an upper
+    /// bound on a live LLM call, build or download. The loop only notices when
+    /// a reclaimed attempt has been replaced by a newer run and drops the stale
+    /// future without letting it publish a result.
+    async fn execute_watching_for_supersession(
         &self,
         task: &Task,
         expected_lease_owner: Option<&str>,
@@ -512,11 +506,6 @@ impl TaskExecutorRouter {
             {
                 return Err(SFError::Agent(
                     "attempt superseded by a newer run; stopping this execution".into(),
-                ));
-            }
-            if let Some((silent, window)) = cog_core::declared_wall::stall(&task.id) {
-                return Err(SFError::Agent(
-                    crate::dag_executor::orchestrator::stall_reason(silent, window),
                 ));
             }
         }
@@ -1378,7 +1367,7 @@ impl TaskExecutorRouter {
             None => None,
         };
         let result = self
-            .execute_watching_for_stalls(&task, attempt_lease_owner.as_deref())
+            .execute_watching_for_supersession(&task, attempt_lease_owner.as_deref())
             .await;
         if self
             .attempt_was_superseded(&task.id, attempt_lease_owner.as_deref())
