@@ -173,11 +173,8 @@ pub fn beat(task_id: &str) {
     }
     let mut map = beacons().lock().unwrap_or_else(|p| p.into_inner());
     let now = Instant::now();
-    if let Some(previous) = map.insert(task_id.to_string(), now) {
-        let gap = now.saturating_duration_since(previous);
-        drop(map);
-        gaps().lock().unwrap_or_else(|p| p.into_inner()).push(gap);
-    }
+    map.insert(task_id.to_string(), now);
+    drop(map);
     // 同一拍也是这一跑对容器外说的话：这一步刚刚过去。容器里的读者（看门狗）读内存，
     // 容器外的读者（kubelet 探针）只能读这个文件。
     publish_progress(false);
