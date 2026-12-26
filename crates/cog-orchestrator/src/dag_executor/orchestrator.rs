@@ -3575,15 +3575,17 @@ impl DagExecutor {
     /// 它恰好被包在同一层环境信封里，账该记在它头上。
     fn names_the_environment(error: &str) -> bool {
         use cog_core::contract::outcome::{
-            ITERATION_BUDGET_EXHAUSTED_MARKER, PROCESS_SHUTTING_DOWN_PREFIX,
-            TERMINAL_ENV_FAILURE_PREFIX, UPSTREAM_UNAVAILABLE_PREFIX,
+            AGENT_UNAVAILABLE_PREFIX, ITERATION_BUDGET_EXHAUSTED_MARKER,
+            PROCESS_SHUTTING_DOWN_PREFIX, TERMINAL_ENV_FAILURE_PREFIX, UPSTREAM_UNAVAILABLE_PREFIX,
         };
         let t = error.to_ascii_lowercase();
         (t.contains(UPSTREAM_UNAVAILABLE_PREFIX)
             || t.contains(TERMINAL_ENV_FAILURE_PREFIX)
             // 进程被要求停下（滚动、节点排空）：活没做错任何事，下一次派发接着续跑。
             // 记在任务头上等于每次滚动都从它自己的预算里扣一次。
-            || t.contains(PROCESS_SHUTTING_DOWN_PREFIX))
+            || t.contains(PROCESS_SHUTTING_DOWN_PREFIX)
+            // 点名员工在滚动交接的窗口里暂时不在本进程池里：活没跑，账记环境。
+            || t.contains(AGENT_UNAVAILABLE_PREFIX))
             && !t.contains(ITERATION_BUDGET_EXHAUSTED_MARKER)
     }
 
@@ -10328,6 +10330,16 @@ mod tests {
     ///
     /// 同一份失败原样回来：不重试（再跑一次买的是同一个答案，而每一次都付钱）。
     /// 失败变了：允许再跑一次，且不拿次数封顶。
+    #[test]
+    fn a_missing_named_employee_is_an_environment_failure_not_a_task_failure() {
+        let error = format!(
+            "Agent execution error: {}: environment_error: the work names employee E0569, who is not on the roster",
+            cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX
+        );
+        assert!(DagExecutor::names_the_environment(&error));
+        assert!(DagExecutor::the_environment_pays(&error, None, None));
+    }
+
     #[test]
     fn a_retry_is_bought_only_by_a_changed_failure() {
         let orchestrator = DagExecutor::new("ws".to_string());
