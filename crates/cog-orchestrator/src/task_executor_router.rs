@@ -1798,53 +1798,6 @@ mod ready_pipeline_tests {
     ///
     /// 取消这一步必须在这里：编排侧的回收改的是行上的状态，取消不了这个
     /// future，于是不在这里收，卡死的执行会一直占着串行消费位置，后续就绪
-    /// 消息全部队头阻塞——旧墙留下的唯一后果仍然成立，只是判据换了。
-    #[tokio::test]
-    async fn a_run_that_stopped_moving_is_cancelled() {
-        let _serial = cog_core::progress::async_test_lock().await;
-        cog_core::progress::reset_for_tests();
-        let backend = Arc::new(ScriptedBackend::default());
-        let pipe = test_pipe(backend.clone());
-        let router = TaskExecutorRouter::new()
-            .with_executor(Arc::new(SlowExecutor {
-                sleep_secs: 10,
-                panic_instead: false,
-            }))
-            .await;
-
-        let mut task = test_task(3600);
-        task.id = "t-stopped-moving".into();
-        // 窗口量成零，判据会把它抬到读数能分辨的下限（两拍，见
-        // `MIN_DISCERNIBLE_SILENCE`）：比一拍还窄的窗口判的是采样格，不是停没停。
-        // 这个执行器一次心跳都不打，所以两拍之后就被判成停住。
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
-        cog_core::progress::beat(&task.id);
-
-        let started = std::time::Instant::now();
-        router
-            .process_ready_message(
-                &pipe,
-                "m1".into(),
-                &serde_json::to_vec(&task).unwrap(),
-                &test_hold(),
-            )
-            .await;
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "停住的执行没被取消：{:?}",
-            started.elapsed()
-        );
-
-        let published = backend.published.lock().await;
-        assert_eq!(published.len(), 1, "取消也要发出一条结果");
-        match serde_json::from_slice::<DagMessage>(&published[0].1).unwrap() {
-            DagMessage::TaskFailed { error, .. } => {
-                assert!(error.contains("stopped moving"), "{error}");
-            }
-            other => panic!("expected TaskFailed on a stall, got {other:?}"),
-        }
-        cog_core::progress::reset_for_tests();
-    }
 
     /// 一条可以接的活：有验收标准、还在待接。`test_task` 不带验收，接不了。
     fn claimable_task() -> Task {

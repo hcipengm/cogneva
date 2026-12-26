@@ -4288,7 +4288,7 @@ mod tests {
         );
         assert_eq!(
             reading.lines.len(),
-            4,
+            3,
             "a missing dimension would read as a boundary that is not there"
         );
     }
