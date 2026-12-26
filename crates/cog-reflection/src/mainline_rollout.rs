@@ -3227,27 +3227,6 @@ fn file_len(path: &std::path::Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-/// 子进程被杀之前写下的话，取最后一段。
-///
-/// 外层定时器到点是**杀**进程：输出经管道交回时，进程一死管道就断，已经写出来的
-/// 那句原因跟着丢，留下的只有一句"timed out after Ns"。2026-10-24 那次滚动就是
-/// 这样败的——九次、三百多秒，一次也没留下 kubectl 说的字，事后翻集群日志也判不出
-/// 是 apiserver 卡住还是 Pod 自己的网络栈坏了。所以输出落到文件而不是管道：文件在
-/// 进程死后仍然可读，判词于是能带上它自己的诊断。
-// cap: fixed — 输出落到文件而不是管道，进程死后仍可读，判词才能带上自己的诊断
-// keep: 删掉后判词带不上自己的诊断，进程死后的输出没人读；由「输出落文件、判词带诊断」兜住
-const STDERR_TAIL_CHARS: usize = 600;
-
-fn stderr_tail(text: &str) -> String {
-    let trimmed = text.trim();
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= STDERR_TAIL_CHARS {
-        return trimmed.to_string();
-    }
-    let tail: String = chars[chars.len() - STDERR_TAIL_CHARS..].iter().collect();
-    format!("…{tail}")
-}
-
 pub struct RolloutExecutor {
     kubectl: String,
     ns: String,
@@ -3451,14 +3430,7 @@ impl RolloutExecutor {
                 )));
             }
         };
-        // 判它停没停，判据是**它还在不在写**：这两条文件的长度就是它的产出，每次
-        // 变长是一拍；一段里一个字节都不长时再看 CPU 时间——一份沉默的重查询照样在
-        // 烧 CPU。判停用的是 `declared_wall::stall`，与编排侧的回收、执行路由的守护是
-        // 同一条线，所以三处不会漂移；这套部署还没量够步数时它不判，进程继续跑。
-        //
-        // 为什么不能只是把定时器删掉：kubectl 卡在一条半开的 TCP 连接上时一个字节
-        // 也不会再写，也没有退出码可等。没有看门狗，这一轮滚动就永远停在原地，而
-        // 它占着的那条构建槽与那份镜像一起被拖着。
+        // 这两条文件的长度与 CPU 时间只进进度读数，不按静默杀子进程。
         let beat_id = format!(
             "{cmdline} [{}]",
             out_path
@@ -3469,7 +3441,6 @@ impl RolloutExecutor {
         cog_core::progress::beat(&beat_id);
         let mut written = (file_len(&out_path), file_len(&err_path));
         let mut burned: Option<(u64, u64)> = None;
-        let mut stalled: Option<(Duration, Duration)> = None;
         let status = loop {
             tokio::select! {
                 status = child.wait() => break status,
@@ -3488,12 +3459,6 @@ impl RolloutExecutor {
                             burned = Some(ticks);
                         }
                     }
-                    if let Some((silent, window)) = cog_core::declared_wall::stall(&beat_id) {
-                        stalled = Some((silent, window));
-                        // 先杀再读：让它停手，否则读到的是一份还在长的文件。
-                        cog_core::ignore_lost!(child.start_kill());
-                        break child.wait().await;
-                    }
                 }
             }
         };
@@ -3508,21 +3473,6 @@ impl RolloutExecutor {
     });
         cog_core::ignore_lost!(std::fs::remove_file(&out_path));
         cog_core::ignore_lost!(std::fs::remove_file(&err_path));
-        // 判停被杀：把子进程已经写下的话带上。这正是这条路径存在的理由——
-        // 一次九次尝试、三百多秒的停摆如果只留一句「超时」，事后没人说得清
-        // 是 apiserver 卡住、Pod 的网络栈坏了，还是配置根本没读进来。
-        if let Some((silent, window)) = stalled {
-            return Err(SFError::IO(format!(
-                "{} (kubectl was killed{}): {}",
-                crate::cmd_timeout::went_silent(&cmdline, silent, window),
-                if stderr.trim().is_empty() {
-                    " before it wrote anything"
-                } else {
-                    ""
-                },
-                stderr_tail(&stderr),
-            )));
-        }
         let status = match status {
             Ok(status) => status,
             Err(e) => {
