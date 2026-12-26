@@ -596,12 +596,16 @@ impl DagExecutorRuntime {
         // 同形，而派发恰恰是靠这一趟发现「没人可放」的。
         let work = self.orchestrator.ready_work_checked().await?;
         let columns = work.columns;
-        let (ready_tasks, in_flight) = (work.ready, work.in_flight);
+        let (ready_tasks, in_flight, owner_in_flight) =
+            (work.ready, work.in_flight, work.owner_in_flight);
         let window_jobs = pays_for.and_then(|bound| bound.window_jobs);
 
         // Serialise and group first, changing no state.
         let mut by_stream: HashMap<String, Vec<(Task, Vec<u8>)>> = HashMap::new();
         let mut held_for_owner = 0usize;
+        let mut owner_is_agent: HashMap<String, bool> = HashMap::new();
+        let mut offered_owners: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         // 计划预算这一道准入，与列上限、池窗口并列：它判的是「这条任务自己
         // 还能不能再花」。拦在这里而不是派发之后，是因为拦住的那条要留在
         // `Pending`——已经进了 `Scheduled` 的行，就绪扫描不会再回来看它。
@@ -611,12 +615,40 @@ impl DagExecutorRuntime {
         let budgets = self.planned_budgets().await;
         let mut budget_holds: HashMap<&'static str, u64> = HashMap::new();
         for task in ready_tasks {
-            // A task that names the unit responsible for it waits for that unit
-            // to ask for it; see [`crate::ready_queue::carries_an_owner`]. It
-            // stays Pending, so it is offered again on the next pass.
+            // A task that names a unit waits for that unit to ask for it; see
+            // [`crate::ready_queue::carries_an_owner`]. A row whose owner is a
+            // live employee stays on the shared queue, and a row whose owner
+            // was written by an earlier dispatch can be handed to a live
+            // worker once that owner is gone. An owner's stream moves one task
+            // at a time: the rest wait behind the row they already have.
+            let mut owner_to_offer = None;
             if crate::ready_queue::carries_an_owner(&task) {
-                held_for_owner += 1;
-                continue;
+                let owner = task
+                    .owner_unit
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                let streamed = crate::ready_queue::owner_was_written_by_dispatch(&task);
+                let live = match owner_is_agent.get(&owner) {
+                    Some(live) => *live,
+                    None => {
+                        let live = self.orchestrator.owner_is_a_live_agent(&owner).await;
+                        owner_is_agent.insert(owner.clone(), live);
+                        live
+                    }
+                };
+                if !streamed && !live {
+                    held_for_owner += 1;
+                    continue;
+                }
+                if owner_in_flight.get(&owner).copied().unwrap_or(0) > 0
+                    || offered_owners.contains(&owner)
+                {
+                    held_for_owner += 1;
+                    continue;
+                }
+                owner_to_offer = Some(owner);
             }
             if self.spent_its_budget(&task, budgets.as_ref()).await {
                 let stream = crate::ready_queue::ready_stream_for(&task, &self.config.workspace_id);
@@ -625,6 +657,9 @@ impl DagExecutorRuntime {
                 continue;
             }
             let payload = serde_json::to_vec(&task).map_err(SFError::Serialization)?;
+            if let Some(owner) = owner_to_offer {
+                offered_owners.insert(owner);
+            }
             by_stream
                 .entry(crate::ready_queue::ready_stream_for(
                     &task,
@@ -3274,6 +3309,65 @@ mod consumer_ack_tests {
         assert!(
             err.to_string().contains("already been offered"),
             "the refusal has to say why: {err}"
+        );
+    }
+
+    /// A dispatch-written backlog moves one row per owner at a time.
+    ///
+    /// Two rows of the same departed owner are offered as a stream: the first
+    /// becomes `Scheduled`, the second waits behind it while that owner has an
+    /// active row. A row of a different owner is not held by the first owner's
+    /// stream. Without the per-owner window both rows leave on the same pass
+    /// (the historical flood), and with the old skip rule neither ever leaves.
+    #[tokio::test]
+    async fn a_dispatch_owned_backlog_streams_one_task_per_owner_at_a_time() {
+        let backend = ScriptedBackend::default();
+        let config = DagExecutorConfig {
+            redis_url: "memory".into(),
+            workspace_id: "ws-owned-stream".into(),
+            consumer_group: "grp-owned-stream".into(),
+            max_retries: 1,
+            ..DagExecutorConfig::default()
+        };
+        let runtime = test_runtime_with(backend.clone(), config);
+        let mut first = ready_task("task-alice-1", serde_json::json!({}));
+        first.owner_unit = Some("alice-0fca56bd".into());
+        first.agent_id = Some("alice-0fca56bd".into());
+        let mut second = ready_task("task-alice-2", serde_json::json!({}));
+        second.owner_unit = Some("alice-0fca56bd".into());
+        second.agent_id = Some("alice-0fca56bd".into());
+        let mut other = ready_task("task-orion-1", serde_json::json!({}));
+        other.owner_unit = Some("orion-a84755d9".into());
+        other.agent_id = Some("orion-a84755d9".into());
+        runtime
+            .orchestrator()
+            .submit_goal("goal-owned-stream", vec![first, second, other])
+            .await
+            .unwrap();
+
+        runtime.publish_ready_tasks().await.unwrap();
+
+        let status = |id: &'static str| async {
+            runtime
+                .orchestrator()
+                .get_task(id)
+                .await
+                .expect("task present")
+                .status
+        };
+        assert_eq!(
+            status("task-alice-1").await,
+            cog_core::TaskStatus::Scheduled
+        );
+        assert_eq!(
+            status("task-alice-2").await,
+            cog_core::TaskStatus::Pending,
+            "the second row of one owner waits behind the first"
+        );
+        assert_eq!(
+            status("task-orion-1").await,
+            cog_core::TaskStatus::Scheduled,
+            "another owner's stream is independent"
         );
     }
 
