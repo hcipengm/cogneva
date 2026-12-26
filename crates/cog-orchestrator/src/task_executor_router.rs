@@ -409,17 +409,9 @@ struct ClaimBudget {
     source: &'static str,
 }
 
-/// 守护多久问一次「它还在动吗」。
-///
-/// 由窗口导出，不另定一个数：窗口已经是这份部署量出来的步间隔尺度，检查的拍子
-/// 没有第二个独立理由。四分之一是让最晚发现时间落在一个窗口之内。
-///
-/// 窗口还没量出来时用 [`STALL_POLL_FLOOR`]：那时判据一律返回 `None`（没有可比的
-/// 尺度就不判），这一拍只决定空转的代价。
+/// 守护多久复看一次 attempt 是否已被新 lease 取代。
 fn stall_poll_interval() -> Duration {
-    cog_core::progress::silence_window()
-        .map(|w| (w / 4).max(STALL_POLL_FLOOR))
-        .unwrap_or(STALL_POLL_FLOOR)
+    STALL_POLL_FLOOR
 }
 
 /// 守护空转的下限。
@@ -1348,13 +1340,6 @@ impl TaskExecutorRouter {
             }
         }
 
-        // 许可的持有上界随之公布：等待许可的读循环要有东西可比，才分得出「在
-        // 等一份正在推进的活」与「没有人能把这个许可放出来」。这个上界是这份
-        // 部署实测的步间隔窗口，不是声明的时间预算——换成时钟就是把已经删掉的
-        // 那道墙换个地方再立一次。
-        if let Some(window) = cog_core::progress::silence_window() {
-            hold.note_stall_window(window.as_secs().max(1));
-        }
         // 尝试已经进城，先在它自己的名字下记一拍：没有这一拍，一个还没走到
         // 首个阶段（建 agent、读续跑点等）就卡住的尝试永远没有可判的静默起点，
         // 租约会被持有者一直续着，任务就永远停在 Running、占着项目 running 槽。
