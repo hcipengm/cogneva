@@ -2522,10 +2522,6 @@ pub async fn run_backup(cfg: &BackupConfig) -> Result<PathBuf, Box<dyn std::erro
     // 开工先记一拍：容器外的存活探针从这一刻起就有东西可读，这一跑在导出、快照这些
     // 不印日志的段里也一直「在动」。
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
-    // 同演练：界是上一次运行量出来的，开工时采纳；量不到就是没有界，这一跑不判停。
-    load_measured_bound(&cfg.database_url, BACKUP_BOUND_CLASS)
-        .await
-        .adopt();
     std::fs::create_dir_all(&cfg.backup_dir)?;
     // 被杀掉的那一趟不会自己收尾：它的暂存目录留在卷上，是打包之前的明文树，
     // 里面还有 Secret 清单。2026-11-27 现场：11 个 abandoned 的暂存目录在备份卷上
@@ -2665,9 +2661,6 @@ pub async fn run_backup(cfg: &BackupConfig) -> Result<PathBuf, Box<dyn std::erro
             Err(e)
         }
     };
-    // 这一跑量到的最长一次间隔留给下一趟。成功与失败都写：失败那一趟停下之前走过的
-    // 步骤，同样是这个作业类的真实快慢。
-    record_measured_bound(&cfg.database_url, BACKUP_BOUND_CLASS).await;
     result
 }
 
@@ -6724,61 +6717,6 @@ const DRILL_BOUND_CLASS: &str = DRILL_PROGRESS_TASK;
 /// 备份那一趟自己的界。与演练分开，理由同上；名字与进度面同源，理由同上。
 const BACKUP_BOUND_CLASS: &str = BACKUP_PROGRESS_TASK;
 
-/// 上一次运行量到的最长间隔，读不到的每一种情形都是
-/// [`cog_core::declared_wall::Bound::Unmeasured`]。
-///
-/// 读不到（表还没有、库暂时连不上）与「没有记录」在这里是同一件事：这一跑没有界，
-/// 不判停。两种情况都不该让一趟开工失败——界是读数，不是开工资格。
-async fn load_measured_bound(database_url: &str, class: &str) -> cog_core::declared_wall::Bound {
-    use cog_core::declared_wall::Bound;
-    use sqlx::Connection as _;
-    let Ok(mut conn) = sqlx::PgConnection::connect(database_url).await else {
-        return Bound::Unmeasured;
-    };
-    // db-column: progress_bounds.longest_gap_seconds — derived — backup.rs record_measured_bound()：这一跑自己拍子之间实测的最长间隔回写，下一趟开工采纳；界随实测变，不是谁给的数
-    let secs: Option<f64> =
-        sqlx::query_scalar("SELECT longest_gap_seconds FROM progress_bounds WHERE job_class = $1")
-            .bind(class)
-            .fetch_optional(&mut conn)
-            .await
-            .ok()
-            .flatten();
-    Bound::from_stored(secs)
-}
-
-/// 把这一跑**自己量到**的最长一次间隔写回去，供下一趟在开工时采纳。
-///
-/// 写的是这一跑的读数，不取历史最大值：一个只会变宽的界和常量是同一种毛病——它不再
-/// 跟着实际发生的事情变。这一跑没量到就不写，让上一次的数留着：把 0 或极小值写回去
-/// 会让下一趟拿一个不存在的界去判停。
-async fn record_measured_bound(database_url: &str, class: &str) {
-    use cog_core::declared_wall::Bound;
-    let Bound::Measured(gap) = Bound::observed() else {
-        return;
-    };
-    use sqlx::Connection as _;
-    let Ok(mut conn) = sqlx::PgConnection::connect(database_url).await else {
-        return;
-    };
-    let samples = cog_core::progress::gap_sample_count() as i64;
-    if let Err(e) = sqlx::query(
-        "INSERT INTO progress_bounds (job_class, longest_gap_seconds, samples, observed_at) \
-         VALUES ($1, $2, $3, now()) \
-         ON CONFLICT (job_class) DO UPDATE SET \
-           longest_gap_seconds = EXCLUDED.longest_gap_seconds, \
-           samples = EXCLUDED.samples, \
-           observed_at = EXCLUDED.observed_at",
-    )
-    .bind(class)
-    .bind(gap.as_secs_f64())
-    .bind(samples)
-    .execute(&mut conn)
-    .await
-    {
-        tracing::warn!(class, error = %e, "实测界没能写回去：下一趟仍按上一次的数跑");
-    }
-}
-
 /// 这一趟演练**开过工**：在收尾之前先落一行。
 ///
 /// 收尾那一行（`backup_drills`）是结论，写在最后。于是一个被容器外探针杀掉的进程
@@ -6984,21 +6922,11 @@ pub async fn run_drill(cfg: &DrillConfig, live: &PgPool) -> BackupDrillRecord {
         drill.credential_violations_state_dir = credential_violations_in(dir);
     }
 
-    // 判的是**这一步静默了多久**，不是这一趟花了多久。到点由这一跑自己收尾并落
-    // 一行，判词点名停在哪一步；而不是等 kubelet 的探针把容器杀掉——那样账上什么都
-    // 不留，「被杀」于是读作「没跑过」，集群面只看见一个重启计数，说不出是哪一份包。
-    // 上一次运行量到的极值先装进来：这一跑从开工起就有一个别人量过的界，而不是等自己
-    // 攒够样本。量不到（这个作业类还从没成功跑完过）就是没有界，这一跑不判停。
-    load_measured_bound(&cfg.database_url, DRILL_BOUND_CLASS)
-        .await
-        .adopt();
-    // 开工这一行先落下去，带着**开工时**那个界。界在收尾时可能已经不同（这一跑自己
-    // 攒到了样本），两处都写、各写各的时刻，才读得出「这一趟是按什么开始、按什么结束」。
     open_drill_attempt(
         &cfg.database_url,
         &drill.drill_id,
         drill.started_at,
-        &cog_core::declared_wall::Bound::now().words(),
+        "unbounded",
     )
     .await;
     let watch = PassWatch::new("开工");
@@ -7015,10 +6943,7 @@ pub async fn run_drill(cfg: &DrillConfig, live: &PgPool) -> BackupDrillRecord {
     // 被外部杀掉的、从没跑过的演练，事后都说不出它当时有没有一个界、界是多少。
     // 词与进度文件同一份（[`cog_core::declared_wall::Bound::words`]）：`unbounded` 是
     // 「还没有人量过」，不是缺席。
-    drill.silence_bound = Some(cog_core::declared_wall::Bound::now().words());
-    // 这一跑量到的最长一次间隔留给下一趟当开工时的界。写在收尾之后：哪怕这一趟是
-    // 被自己的判据停下的，它停下之前走过的那些步骤仍然是这个作业类的真实快慢。
-    record_measured_bound(&cfg.database_url, DRILL_BOUND_CLASS).await;
+    drill.silence_bound = None;
     // 走到这里说明这一趟看见了结尾。合上开工那一行之后，账上剩下的没合上的行就都是
     // 「开过工、结局没被任何人看见」——被探针杀掉的那一趟正是其中之一。
     close_drill_attempt(&cfg.database_url, &drill.drill_id).await;

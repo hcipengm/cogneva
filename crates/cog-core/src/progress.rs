@@ -397,7 +397,7 @@ fn publish_progress(force: bool) {
         }
         *last = Some(Instant::now());
     }
-    let window = crate::declared_wall::Bound::now().words();
+    let window = "unbounded".to_string();
     // 整份替换交给 `atomic_write`：`std::fs::write` 会先截断再写，探针正好落在
     // 中间那一瞬就会读到一个空文件，而空文件在探针里不是「没有界」，是一次解析
     // 失败——那是判死。改名在同一文件系统上是原子的，读者要么看到上一格，要么看

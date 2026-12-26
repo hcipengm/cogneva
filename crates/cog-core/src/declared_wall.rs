@@ -85,133 +85,6 @@ use crate::progress::{
     adopt_longest_gap, last_beat, longest_gap, observed_longest_gap, PROGRESS_FILE_UNBOUNDED,
 };
 
-/// 一道判据上的界：一次实测，或者「还没人量过」。
-///
-/// [`longest_gap`] 用 `Option` 说这件事，但它的读者有三种：判停的人、写进度文件的人、
-/// 写回持久面的人。三处各自把 `None` 翻成一句话，翻法就会分叉——一处写 0、一处写默认
-/// 值、一处留空，而「量不到」与「量到就是这个值」也就分不开了。做成一个值，词只有
-/// 一份（[`Bound::words`]），判据（[`stall`]）也只从它取界。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bound {
-    /// 这个作业类在它**还在干活**的时候，静默过这么久。
-    Measured(Duration),
-    /// 还没人量过：不是 0，也不是某个默认值。
-    Unmeasured,
-}
-
-/// 判停能分辨的最短静默：**两拍**。
-///
-/// 静默是每 [`crate::progress::WATCH_TICK`] 读一次读出来的。一拍之内，「这一拍没
-/// 看见动作」与「两次动作之间正好落在这一拍里」是同一幅样子，读数分辨不出来；要
-/// 分辨，至少得看满两拍都没有动作。所以界不许窄于两拍——窄于它，判的就不是进程停
-/// 没停，而是自己的采样格。
-///
-/// 这不是一个挑出来的数，是从读数节奏导出的：拍子变细，它可以跟着变细；拍子变粗，
-/// 它必须跟着变粗。
-pub const MIN_DISCERNIBLE_SILENCE: Duration =
-    Duration::from_secs(crate::progress::WATCH_TICK.as_secs() * 2);
-
-impl Bound {
-    /// 这一跑现在能用的界：自己量到的，或者开工时采纳的上一次运行。
-    ///
-    /// 量到的极值可能小于读数能分辨的一拍（实测：一处部署记下过 1.0006 秒，而拍子
-    /// 是 1 秒——那正是采样格本身）。判据用这个数，所以这里把它抬到
-    /// [`MIN_DISCERNIBLE_SILENCE`]：量到的原始值仍然按原样记着、写回持久面，抬起来
-    /// 的只是**判停用的那个窗口**。
-    pub fn now() -> Self {
-        longest_gap().map_or(Self::Unmeasured, |gap| {
-            Self::Measured(gap.max(MIN_DISCERNIBLE_SILENCE))
-        })
-    }
-
-    /// 这一跑**自己**量到的最长间隔——写回持久面的那个数，不含采纳值。
-    pub fn observed() -> Self {
-        observed_longest_gap().map_or(Self::Unmeasured, Self::Measured)
-    }
-
-    /// 持久面读回来的那一格。缺失、非正数、非有限，一律读作 [`Bound::Unmeasured`]：
-    /// 一个读不出来的数不是一道更小的界，是没有界。
-    pub fn from_stored(seconds: Option<f64>) -> Self {
-        match seconds {
-            Some(s) if s.is_finite() && s > 0.0 => Self::Measured(Duration::from_secs_f64(s)),
-            _ => Self::Unmeasured,
-        }
-    }
-
-    pub fn value(self) -> Option<Duration> {
-        match self {
-            Self::Measured(gap) => Some(gap),
-            Self::Unmeasured => None,
-        }
-    }
-
-    /// 把界装进这一跑的判据，让 [`stall`] 与 [`stall_any`] 从现在起用它。
-    ///
-    /// 只装实测值：`Unmeasured` 什么都不装，于是判据仍是「量不到 ⇒ 不判停」——
-    /// 没有一条路能从这里装进一个挑出来的数。
-    pub fn adopt(self) {
-        if let Self::Measured(gap) = self {
-            adopt_longest_gap(gap);
-        }
-    }
-
-    /// 写给人看的那一格：秒数，或者「没有界」那个词。
-    ///
-    /// 秒数**向上取整、至少 1**。这一格是容器外那个探针的判据，截断是往窄里走，
-    /// 而窄的那一侧正好是误杀：0.4 秒的界写成「0」，探针下一拍就把一个还在推进的
-    /// 容器判死。宽出去的那不到一秒是这一侧唯一可接受的方向。
-    pub fn words(self) -> String {
-        match self {
-            Self::Measured(gap) => gap.as_secs_f64().ceil().max(1.0).to_string(),
-            Self::Unmeasured => PROGRESS_FILE_UNBOUNDED.to_string(),
-        }
-    }
-}
-
-/// The stall verdict: how long this attempt has been quiet and the measured
-/// window it exceeded, or `None` when there is no evidence that it stopped.
-///
-/// One definition, read by both things that can end a run — the orchestrator's
-/// reclaim sweep and the executor router's watchdog. Two copies would be two
-/// predicates, and the day they drift is the day one side stops a run while the
-/// other keeps waiting for it, with no reading that says which is right.
-///
-/// The threshold is [`longest_gap`], not the p99.9 window, because the two
-/// errors here cost different amounts: a stopped attempt left running for
-/// another minute wastes a minute, and a working attempt stopped wastes the
-/// whole attempt. A p99.9 line would stop roughly one live attempt in a
-/// thousand on purpose; the extreme line stops an attempt only after a silence
-/// this deployment has never once produced while working.
-///
-/// `None` covers three different situations on purpose, because all three mean
-/// the same thing to a caller: nobody measured a beat for this attempt, or the
-/// deployment has not run enough steps to know what a long gap is, or the
-/// attempt is inside the window. In each case "do not stop it" is the only
-/// answer supported by evidence.
-pub fn stall(task_id: &str) -> Option<(Duration, Duration)> {
-    let last = last_beat(task_id)?;
-    let longest = Bound::now().value()?;
-    let silent = last.elapsed();
-    (silent > longest).then_some((silent, longest))
-}
-
-/// 同一件事，按一组任务问：这一组里最近的一拍到现在多久，那道实证界是多少。
-///
-/// 备份与演练的一个「步骤」由好几条通道同时作证——这一步开工（步骤拍）、搬过一块
-/// 数据（数据拍）、对面还在执行（对端拍）。把「哪一拍最年轻」算进去，判据就只看
-/// 最新的那条证据；任何一条还在动，这一步就没有静默。
-///
-/// 这条判据的强度完全取决于**每条通道是不是一个直接证据**。所以记拍的规矩是：
-/// 只有「确实搬过一个单位 / 对面确实在跑 / 内核确实在记它」才记，轮询本身不算——
-/// 一条由轮询喂着的通道会把「它在动」永远写下去，让判据永远不响，而那种从来不响
-/// 的判据读起来和「一切正常」一模一样。
-pub fn stall_any(tasks: &[&str]) -> Option<(Duration, Duration)> {
-    let last = tasks.iter().filter_map(|task| last_beat(task)).max()?;
-    let longest = Bound::now().value()?;
-    let silent = last.elapsed();
-    (silent > longest).then_some((silent, longest))
-}
-
 /// 「它还在动」——由内核替它记的那笔账，读给判据听。
 ///
 /// 判据的输入不只是「有没有打拍」。编译、链接、算一个矩阵、搬一个几 GB 的包，这些
@@ -369,7 +242,6 @@ pub async fn wait_for_settled_with<P: SettleProbe>(
     wait_past_wall(declared, what, async move {
         let mut last: Option<P::State> = None;
         loop {
-            let mut read_failed = false;
             match probe.step().await {
                 Ok(Step::Done(done)) => return Ok(done),
                 Ok(Step::Failed(why)) => return Err(why),
@@ -380,20 +252,11 @@ pub async fn wait_for_settled_with<P: SettleProbe>(
                     }
                 }
                 Err(e) => {
-                    read_failed = true;
                     tracing::warn!(
                         channel,
                         error = %e,
                         "could not read the state this wait watches; a failed read is not silence"
                     );
-                }
-            }
-            // 这一眼没读到的，这一拍就不判：静默的读数说的是「外部什么都没动」，而一次
-            // 读失败只说「我们看不见」。把后者算进前者，集群短暂不可达就会变成一条
-            // 判停判词——正是一次误杀；而它连一次都没读到，界再宽也证明不了什么。
-            if !read_failed {
-                if let Some((silent, bound)) = stall_any(&[channel]) {
-                    return Err(stall_verdict(what, silent, bound));
                 }
             }
             tokio::time::sleep(poll).await;
@@ -475,31 +338,6 @@ pub fn platform_declares_stall(generation: u64, observed: u64, readout: &str) ->
     generation_reaches(generation, observed) && saw_progress_deadline(readout)
 }
 
-/// 第二入口：装好界之后，等到**证据**说这一组通道不再动为止。
-///
-/// 返回（静默了多久，那道界）。界不是一个参数，而是 [`Bound::now`]：上一次运行量到的
-/// 极值，或这一跑自己攒到的样本。**量不到时它不返回**——没有证据就继续等，把一个
-/// 没人量过的数当界去收尾是这里最贵的错误。
-///
-/// 循环放在这里而不是每个作业类各写一遍：多久看一眼（[`cog_core::progress::WATCH_TICK`]）
-/// 是这条控制律自己的节奏，不是调用方的参数；调用方只该回答「看哪几条通道」。
-pub async fn wait_until_stalled(watched: &[&str]) -> (Duration, Duration) {
-    loop {
-        tokio::time::sleep(crate::progress::WATCH_TICK).await;
-        // 本进程的活动**不**自动算进来：很多 waiter 自己在轮询（借连接读对面的状态、
-        // 写日志），轮询本身就是 I/O，把它记成一拍会让这条通道永远新鲜，于是判停永远
-        // 不成立——一条永远不响的判据比一个钟更坏，因为它读起来像「一切正常」。证据
-        // 由调用方点名：哪个 pid 在动，谁有资格记这一拍，写在 `watch_child` 里。
-        if let Some(verdict) = stall_any(watched) {
-            return verdict;
-        }
-    }
-}
-
-/// How often the waiter wakes. It only exists so the completion of the inner
-/// future can be raced against a clock; it is not a wall.
-// cap: fixed — 只排期、从不取消任何东西：进度由内层 future 决定，这个数只定回来看一眼的节拍
-// keep: 删掉后声明墙没有回来看一眼的节拍，进度再也读不到；由「只排期、从不取消任何东西」兜住
 pub const POLL_EVERY: Duration = Duration::from_secs(15);
 
 /// 轮询间隔的测试覆盖，0 表示用 [`POLL_EVERY`]。
