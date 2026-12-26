@@ -10,7 +10,105 @@
 export function formatCpu(millicores: number): string {
   if (millicores === 0) return '0';
   if (millicores % 1000 === 0) return `${millicores / 1000} 核`;
-  return `${(millicores / 1000).toFixed(1)} 核`;
+  if (millicores < 10) return `${millicores}m`;
+  const cores = millicores / 1000;
+  const digits = cores < 10 ? 2 : 1;
+  return `${Number(cores.toFixed(digits))} 核`;
+}
+
+/** Kubernetes 的 CPU quantity → 毫核。认不出的写法返回 null，不猜。 */
+export function parseCpuMillicores(raw: string | null | undefined): number | null {
+  if (raw == null) return null;
+  const value = raw.trim();
+  if (!value) return null;
+  const match = /^([0-9]+(?:\.[0-9]+)?)(n|u|m|k|K|M|G|T|P|E)?$/.exec(value);
+  if (!match) return null;
+  const number = Number(match[1]);
+  if (!Number.isFinite(number)) return null;
+  switch (match[2]) {
+    case 'n':
+      return number / 1_000_000;
+    case 'u':
+      return number / 1_000;
+    case 'm':
+      return number;
+    case 'k':
+    case 'K':
+      return number * 1_000_000;
+    case 'M':
+      return number * 1_000_000_000;
+    case 'G':
+      return number * 1_000_000_000_000;
+    case 'T':
+      return number * 1_000_000_000_000_000;
+    case 'P':
+      return number * 1_000_000_000_000_000_000;
+    case 'E':
+      return number * 1_000_000_000_000_000_000_000;
+    default:
+      return number * 1_000;
+  }
+}
+
+/** Kubernetes 的字节 quantity → 字节。二进制后缀按 1024，十进制后缀按 1000。 */
+export function parseBytesQuantity(raw: string | null | undefined): number | null {
+  if (raw == null) return null;
+  const value = raw.trim();
+  if (!value) return null;
+  const match = /^([0-9]+(?:\.[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E)?$/.exec(value);
+  if (!match) return null;
+  const number = Number(match[1]);
+  if (!Number.isFinite(number)) return null;
+  const binary: Record<string, number> = {
+    Ki: 1024,
+    Mi: 1024 ** 2,
+    Gi: 1024 ** 3,
+    Ti: 1024 ** 4,
+    Pi: 1024 ** 5,
+    Ei: 1024 ** 6,
+  };
+  if (match[2] && match[2] in binary) return number * binary[match[2]];
+  const decimal: Record<string, number> = {
+    k: 1e3,
+    K: 1e3,
+    M: 1e6,
+    G: 1e9,
+    T: 1e12,
+    P: 1e15,
+    E: 1e18,
+  };
+  if (match[2] && match[2] in decimal) return number * decimal[match[2]];
+  return number;
+}
+
+/** 配额与 LimitRange 的原始 quantity 统一成能直接比较的写法。 */
+export function formatQuantity(resource: string, raw: string | null | undefined): string {
+  if (raw == null || !raw.trim()) return '—';
+  const name = resource.toLowerCase();
+  if (name === 'cpu' || name.endsWith('.cpu')) {
+    const millicores = parseCpuMillicores(raw);
+    return millicores == null ? raw : formatCpu(millicores);
+  }
+  if (
+    name === 'memory' ||
+    name === 'storage' ||
+    name.endsWith('.memory') ||
+    name.endsWith('.storage')
+  ) {
+    const bytes = parseBytesQuantity(raw);
+    return bytes == null ? raw : formatBytes(bytes);
+  }
+  return raw;
+}
+
+/** A finished Job Pod is still useful to inspect, but it no longer competes for
+ * node capacity or belongs on the live orbit. */
+export function isTerminalPod(pod: { phase: string }): boolean {
+  return pod.phase === 'Succeeded' || pod.phase === 'Failed';
+}
+
+export function isActivePod(pod: { phase: string }): boolean {
+  return !isTerminalPod(pod);
 }
 
 /** 字节按 1024 进位。两个有效数字够读：这一面比的是量级，不是账到字节。 */

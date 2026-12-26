@@ -833,6 +833,50 @@ export interface UsageSeries {
   rows: WindowSpend[];
 }
 
+/** 一个窗口里用掉 token 最多的执行者，只用于柱图悬停提示。 */
+export interface UsageWindowActor {
+  actor: string;
+  /** 输入（含缓存命中）+ 输出，与柱高口径一致。 */
+  tokens: number;
+}
+
+/** 一个整点窗口的合计：已经把所有执行者、上游线加起来。 */
+export interface UsageWindow {
+  window_start: string;
+  window_end: string;
+  calls: number;
+  failed_calls: number;
+  tokens_input: number;
+  tokens_output: number;
+  tokens_cached: number;
+  tokens_cache_created?: number | null;
+  top_actors: UsageWindowActor[];
+}
+
+export interface UsageWindows {
+  covered_since: string | null;
+  covered_until: string | null;
+  rows: UsageWindow[];
+}
+
+/** 过去 `hours` 小时各 actor 的令牌花销；`hours=0` 是整本折叠账。 */
+export async function getTokenUsage(hours?: number): Promise<TokenUsage> {
+  const query = hours === undefined ? '' : `?hours=${hours}`;
+  return api.get<TokenUsage>(`/api/v1/observability/token-usage${query}`);
+}
+
+/** 过去 `hours` 小时按窗口分行的令牌花销。 */
+export async function getTokenUsageSeries(hours?: number): Promise<UsageSeries> {
+  const query = hours === undefined ? '' : `?hours=${hours}`;
+  return api.get<UsageSeries>(`/api/v1/observability/token-usage/series${query}`);
+}
+
+/** 过去 `hours` 小时按窗口合计的令牌花销（时间轴与区间合计的轻量读法）。 */
+export async function getTokenUsageWindows(hours?: number): Promise<UsageWindows> {
+  const query = hours === undefined ? '' : `?hours=${hours}`;
+  return api.get<UsageWindows>(`/api/v1/observability/token-usage/windows${query}`);
+}
+
 /** 过去 `hours` 小时按窗口分行的令牌花销。端点语义与 `getTokenUsage` 相同。 */
 /** 一次调用是怎么结束的：`ok`／`error`／`refused_by_*`。 */
 export interface OutcomeLine {

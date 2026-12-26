@@ -2,6 +2,7 @@ import { useCallback, useEffect } from 'react';
 import type { AgentTrace } from '@/api/client';
 import type { Resource } from '@/hooks/useResource';
 import { useServices } from '@/shell/context';
+import { useOnStreamOpen } from '@/hooks/useStreamDrivenRefresh';
 import { useActionPlansStore } from '@/store/actionPlansStore';
 import { useProjectAuditStore } from '@/store/projectAuditStore';
 import { useEvalReportsStore } from '@/store/evalReportsStore';
@@ -16,9 +17,11 @@ import {
 
 function useProjectionRefresh(projection: string, params?: Record<string, unknown>) {
   const { clientRef } = useServices();
-  return useCallback(() => {
+  const refresh = useCallback(() => {
     clientRef.current?.requestProjection(projection, undefined, undefined, params);
   }, [clientRef, projection, params]);
+  useOnStreamOpen(refresh);
+  return refresh;
 }
 
 /** 外部系统读数（集群/监管者/拓扑/配额/健康/历史事件）走固定 op 的同源派生投影。 */
@@ -38,14 +41,15 @@ export function useClusterConsoleSection<T>(
   const refresh = useProjectionRefresh('cluster_console');
   const page = useClusterConsoleStore((s) => s.page);
   const at = useClusterConsoleStore((s) => s.at);
+  const storeError = useClusterConsoleStore((s) => s.error);
   useEffect(() => {
     if (load) refresh();
   }, [load, refresh]);
   const section = page ? pick(page) : undefined;
   return {
     data: section?.data ?? null,
-    error: section?.error ?? null,
-    loading: page === null,
+    error: section?.error ?? storeError,
+    loading: page === null && storeError === null,
     refresh,
     what,
     at,

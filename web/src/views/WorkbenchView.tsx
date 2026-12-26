@@ -34,7 +34,7 @@ import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { Icon, type IconName } from '@/shell/icons';
 import { useShell, type ActivityId } from '@/shell/store';
 import { useWorkspace } from '@/shell/context';
-import { Button } from '@/ui/primitives';
+import { Button, ReadError } from '@/ui/primitives';
 import { Note } from '@/ui/Note';
 
 /**
@@ -217,6 +217,7 @@ export function WorkbenchView() {
   const workspace = useWorkspace();
   const { clientRef } = useServices();
   const page = useWorkbenchStore((s) => s.page);
+  const error = useWorkbenchStore((s) => s.error);
   // 工作台四格由网关同源派生投影 `state@cursor(workbench)` 一次读出；帧到就重取这一帧，
   // 不再定时轮询 REST。
   const refresh = () => clientRef.current?.requestProjection('workbench');
@@ -227,8 +228,8 @@ export function WorkbenchView() {
   useKindTickedRefresh(['tasks', 'changes', 'usage'], [refresh]);
   const workbench = {
     data: page,
-    error: null as string | null,
-    loading: page === null,
+    error,
+    loading: page === null && error === null,
     refresh,
     what: '工作台（同源派生投影）',
     at: null as string | null,
@@ -251,9 +252,7 @@ export function WorkbenchView() {
       </header>
 
       {workbench.error ? (
-        <div className="p-4 text-[12px] text-[var(--danger)]">
-          读不到工作台：{workbench.error}
-        </div>
+        <ReadError what="工作台" error={workbench.error} onRetry={workbench.refresh} />
       ) : workbench.data === null ? (
         <div className="p-4 text-[12px] text-[var(--muted)]">读取中…</div>
       ) : (

@@ -4926,9 +4926,13 @@ impl UsageScanner {
                 continue;
             }
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-                // Anthropic 面没有 `[DONE]`，流的终点是 `message_stop`：两种面
-                // 各有一个"到此为止"的标记，漏认一个就让那一半的完整流看起来像断线。
-                if json.get("type").and_then(|t| t.as_str()) == Some("message_stop") {
+                // Anthropic 面没有 `[DONE]`，流的终点是 `message_stop`；Responses
+                // 面以 `response.completed` / `response.incomplete` 收尾。各面都有
+                // 一个"到此为止"的标记，漏认一个就让那一面的完整流看起来像断线。
+                if matches!(
+                    json.get("type").and_then(|t| t.as_str()),
+                    Some("message_stop" | "response.completed" | "response.incomplete")
+                ) {
                     self.saw_done = true;
                 }
                 // 两种协议面的停法：OpenAI 在 `choices[0].finish_reason`，Anthropic
@@ -5178,6 +5182,36 @@ impl UsageRecorder {
             captured,
         )
     }
+
+    /// 把这一笔落进账本，再封口正文。用在流尾与结束帧到达的那一拍：客户端看到
+    /// 结束帧时，这一轮的花费已经在账里。落不成**照样**放开流——账写不进去是
+    /// 观测面的失败，不是这次调用的失败。
+    async fn land(&mut self) {
+        let (reading, captured) = self.reading(false);
+        let latency_ms = self.start.elapsed().as_millis() as u64;
+        let landed = record_llm_tokens(
+            &self.state,
+            &self.upstream,
+            UsageResult::Ok,
+            reading,
+            latency_ms,
+            &self.request,
+        )
+        .await
+        .is_ok();
+        let response_object = seal_stream_body(&self.scanner, &self.body).await;
+        record_exchange(
+            &self.state,
+            &self.upstream,
+            &self.request,
+            if landed { "ok" } else { "not_landed" },
+            Some(&captured.bytes),
+            captured.seen,
+            latency_ms,
+            response_object,
+        )
+        .await;
+    }
 }
 
 impl Drop for UsageRecorder {
@@ -5309,60 +5343,34 @@ fn wrap_usage_scan(
         start,
         claimed: false,
     };
-    // 最后一帧压到落账之后：先落账、再转发结束帧，于是「这一轮花掉多少」在任何
-    // 结束帧到达之前就已经写进账里。落不成**照样**转发——账写不进去是观测面的
-    // 失败，不是这次调用的失败（理由见下面的注释）。
+    // 逐块原样转发，不留一跳前瞻：每个块扫完就交给调用方，只有带上结束标记的那
+    // 一块压到落账之后再放开。这样既不会因为等下一块把已到的文字扣在手里，也让
+    // 「这一轮花掉多少」在客户端看到结束帧之前就已经写进账里。没有结束标记的流在
+    // 流尾落账；调用方提前放开的流由 [`UsageRecorder`] 的 Drop 落账。
     let held = futures::stream::unfold(
-        (
-            Box::pin(scanned),
-            None::<Result<axum::body::Bytes, reqwest::Error>>,
-            Some(recorder),
-        ),
-        |(mut inner, mut pending, mut recorder)| async move {
+        (Box::pin(scanned), Some(recorder)),
+        |(mut inner, mut recorder)| async move {
             use futures::StreamExt;
-            loop {
-                match inner.next().await {
-                    Some(item) => {
-                        if let Some(previous) = pending.replace(item) {
-                            return Some((previous, (inner, pending, recorder)));
+            match inner.next().await {
+                Some(item) => {
+                    let terminal = match &item {
+                        Ok(_) => recorder
+                            .as_ref()
+                            .is_some_and(|rec| rec.scanner.lock().is_ok_and(|scan| scan.saw_done)),
+                        Err(_) => false,
+                    };
+                    if terminal {
+                        if let Some(mut rec) = recorder.take() {
+                            rec.land().await;
                         }
                     }
-                    None => {
-                        let mut rec = recorder.take()?;
-                        let (reading, captured) = rec.reading(false);
-                        let latency_ms = rec.start.elapsed().as_millis() as u64;
-                        let landed = record_llm_tokens(
-                            &rec.state,
-                            &rec.upstream,
-                            UsageResult::Ok,
-                            reading,
-                            latency_ms,
-                            &rec.request,
-                        )
-                        .await
-                        .is_ok();
-                        let response_object = seal_stream_body(&rec.scanner, &rec.body).await;
-                        record_exchange(
-                            &rec.state,
-                            &rec.upstream,
-                            &rec.request,
-                            if landed { "ok" } else { "not_landed" },
-                            Some(&captured.bytes),
-                            captured.seen,
-                            latency_ms,
-                            response_object,
-                        )
-                        .await;
-                        // 落不成也照常转发结束帧：账写不进去是观测面的失败，不是这次
-                        // 调用失败。把它折成「流没有结束帧」，客户端读到的是一次被截断
-                        // 的答复（扫描器按 abandoned 记），调用方那边就变成「服务不可
-                        // 用」——与非流式那一支同一个理由（2026-11-29 实测：三格透传
-                        // 测试空体，全是这条 `return None` 把上游答复吞掉）。丢掉的这
-                        // 一笔由 `land_usage_record` 记成读数与告警
-                        // （`llm_usage_landing_dropped_total` 带原因），
-                        // `record_exchange` 也按 `not_landed` 留底。
-                        return pending.take().map(|last| (last, (inner, None, None)));
+                    Some((item, (inner, recorder)))
+                }
+                None => {
+                    if let Some(mut rec) = recorder.take() {
+                        rec.land().await;
                     }
+                    None
                 }
             }
         },
@@ -13193,6 +13201,14 @@ mod tests {
         assert!(s.dropped_completed());
     }
 
+    /// Responses 面以 `response.completed` 收尾：断开在它之后同样是完整的流。
+    #[test]
+    fn a_responses_completion_event_counts_as_the_end_of_the_stream() {
+        let mut s = UsageScanner::default();
+        s.feed(b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\"}}\n\n");
+        assert!(s.dropped_completed());
+    }
+
     #[test]
     fn scanner_handles_split_lines() {
         let mut s = UsageScanner::default();
@@ -13457,6 +13473,82 @@ mod tests {
             tokens.is_empty(),
             "请求路径把 token 写进指标面了：{tokens:?}。这条路上只落账本，指标面从账本投影"
         );
+    }
+
+    /// 每一块扫完就走，不等下一块到达：多一拍前瞻会把每个正文 delta 扣在手里，
+    /// 上游一停顿，已经生成的文字也跟着停在网关里。
+    #[tokio::test]
+    async fn a_chunk_is_forwarded_without_waiting_for_the_next_one() {
+        use futures::StreamExt;
+
+        let upstream = test_upstream();
+        let state = test_state(vec![upstream.clone()]);
+        let (tx, rx) =
+            tokio::sync::mpsc::unbounded_channel::<Result<axum::body::Bytes, reqwest::Error>>();
+        let body = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let mut stream = Box::pin(wrap_usage_scan(
+            state.clone(),
+            upstream.clone(),
+            body,
+            std::time::Instant::now(),
+            RequestSide {
+                actor: "agent:planner".to_string(),
+                origin: "gateway_pool".to_string(),
+                task: None,
+                owner: None,
+                session: None,
+                prompt_dropped: None,
+                estimated_input: Some(4),
+                request_body: None,
+            },
+            true,
+        ));
+        tx.send(Ok(axum::body::Bytes::from_static(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+        )))
+        .unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_millis(200), stream.next())
+            .await
+            .expect("chunk must be forwarded before the next one arrives")
+            .expect("a frame")
+            .expect("ok bytes");
+        assert!(String::from_utf8_lossy(&first).contains("\"hi\""));
+
+        tx.send(Ok(axum::body::Bytes::from_static(
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":5}}\n\n",
+        )))
+        .unwrap();
+        let usage = tokio::time::timeout(std::time::Duration::from_millis(200), stream.next())
+            .await
+            .expect("a usage frame does not have to wait for [DONE]")
+            .expect("a frame")
+            .expect("ok bytes");
+        assert!(String::from_utf8_lossy(&usage).contains("usage"));
+
+        tx.send(Ok(axum::body::Bytes::from_static(b"data: [DONE]\n\n")))
+            .unwrap();
+        let done = tokio::time::timeout(std::time::Duration::from_millis(200), stream.next())
+            .await
+            .expect("done frame")
+            .expect("a frame")
+            .expect("ok bytes");
+        assert!(String::from_utf8_lossy(&done).contains("[DONE]"));
+
+        // 结束帧放开之前账已经落完：这里不再让出任务，直接读计数。
+        let totals = state
+            .pool_obs
+            .metrics
+            .query_counter_totals(cog_core::metric_names::LLM_USAGE_READINGS_TOTAL.as_str())
+            .await
+            .expect("counter reading");
+        let read: f64 = totals
+            .iter()
+            .filter(|s| s.labels.get("outcome").map(String::as_str) == Some("read"))
+            .map(|s| s.value)
+            .sum();
+        assert_eq!(read, 1.0, "[DONE] 到达之前这一笔还没落账");
     }
 
     /// 定价量的是**要发出去的那串字节**，不是消息本身。

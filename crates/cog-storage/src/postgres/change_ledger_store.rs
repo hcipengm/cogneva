@@ -19,8 +19,8 @@ use cog_core::{
     BlockCensus, BlockedReason, BlockingHolder, BlockingSurface, ChangeBlock, ChangeFunnelDay,
     ChangeIdentity, ChangeLedgerEvent, ChangeLedgerRow, ChangeLedgerStore, ChangeMeasurement,
     ChangePriority, ChangeReading, ChangeReopen, ChangeSource, ChangeState, DemandClosure,
-    DispatchState, LandedTally, PoolWait, RemeasureBacklog, RetireReason, SFError, SFResult,
-    UsageResult, WriteWindow,
+    DispatchState, LandedTally, PoolWait, RalphIteration, RemeasureBacklog, RetireReason, SFError,
+    SFResult, UsageResult, WriteWindow,
 };
 
 /// Resolve the state and reason words a query template names.
@@ -2000,27 +2000,46 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
         // the event stream because a round that failed is recorded nowhere
         // else -- the ledger only ever learns that a change has not landed.
         let since = Utc::now() - chrono::Duration::days(i64::from(days.max(1)));
-        let prefix = format!(
-            "{}%",
-            cog_core::contract::change_ledger::CHANGE_LEDGER_TASK_PREFIX
-        );
-        let rounds = sqlx::query(
-            "SELECT to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day, \
-                    count(DISTINCT payload->>'task_id') AS attempted, \
-                    count(*) AS rounds, \
-                    count(*) FILTER (WHERE payload->'payload'->>'pge_passed' = 'true') AS passed \
-               FROM cog_events \
-              WHERE event_type = $1 \
-                AND created_at >= $2 \
-                AND payload->>'task_id' LIKE $3 \
-              GROUP BY 1",
+        // `task_id` is the row's own column and `change_ledger.task_id` is the
+        // edge that says which task worked a change. The payload stays TEXT and
+        // is deliberately not queried with JSON operators: rows inside the
+        // window are fetched whole and their one counted field is parsed here.
+        // The historical shape is a serialized Event envelope with the
+        // iteration under `payload`; new rows store the iteration body directly.
+        let round_rows = sqlx::query(
+            "SELECT to_char((e.created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day, \
+                    e.task_id, \
+                    e.payload \
+               FROM cog_events e \
+               JOIN change_ledger l ON l.task_id = e.task_id \
+              WHERE e.event_type = $1 \
+                AND e.created_at >= $2",
         )
         .bind(cog_core::contract::change_ledger::RALPH_ITERATION_EVENT)
         .bind(since)
-        .bind(&prefix)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| SFError::Database(format!("funnel rounds: {e}")))?;
+        let mut round_totals: std::collections::BTreeMap<
+            String,
+            (std::collections::HashSet<String>, u64, u64),
+        > = std::collections::BTreeMap::new();
+        for row in &round_rows {
+            let day: String = row
+                .try_get("day")
+                .map_err(|e| SFError::Database(e.to_string()))?;
+            let task_id: String = row
+                .try_get("task_id")
+                .map_err(|e| SFError::Database(e.to_string()))?;
+            let payload: String = row
+                .try_get("payload")
+                .map_err(|e| SFError::Database(e.to_string()))?;
+            let iteration = decode_archived_ralph_iteration(&task_id, &payload)?;
+            let entry = round_totals.entry(day).or_default();
+            entry.0.insert(task_id);
+            entry.1 += 1;
+            entry.2 += u64::from(iteration.pge_passed);
+        }
         let landings = sqlx::query(
             "SELECT to_char((landed_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day, \
                     count(*) AS landed, \
@@ -2082,17 +2101,14 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
                 .map_err(|e| SFError::Database(e.to_string()))?;
             Ok(n.max(0) as u64)
         };
-        for row in &rounds {
-            let day: String = row
-                .try_get("day")
-                .map_err(|e| SFError::Database(e.to_string()))?;
+        for (day, (attempted, rounds, passed)) in round_totals {
             let cell = by_day.entry(day.clone()).or_insert(ChangeFunnelDay {
                 day,
                 ..Default::default()
             });
-            cell.attempted = count(row, "attempted")?;
-            cell.rounds = count(row, "rounds")?;
-            cell.passed = count(row, "passed")?;
+            cell.attempted = attempted.len() as u64;
+            cell.rounds = rounds;
+            cell.passed = passed;
         }
         for row in &landings {
             let day: String = row
@@ -2505,6 +2521,26 @@ fn day_cost(priced: u64, micros: i64, currencies: i64, currency: &Option<String>
     Some(micros)
 }
 
+/// Decode one archived `ralph_iteration` payload into its contract struct.
+///
+/// New rows store [`RalphIteration`] directly: `task_id`, `event_type`, the
+/// position and the timestamp are columns, not payload fields. Historical rows
+/// stored the serialized [`cog_core::Event`] envelope around the same body.
+/// Both decode into the one fixed struct; an envelope only counts as the old
+/// wrapper when its task and type agree with the row's own columns.
+fn decode_archived_ralph_iteration(task_id: &str, payload: &str) -> SFResult<RalphIteration> {
+    if let Ok(envelope) = serde_json::from_str::<cog_core::Event>(payload) {
+        if envelope.task_id == task_id
+            && envelope.event_type == cog_core::contract::change_ledger::RALPH_ITERATION_EVENT
+        {
+            return serde_json::from_value::<RalphIteration>(envelope.payload)
+                .map_err(|e| SFError::Database(format!("funnel round payload: {e}")));
+        }
+    }
+    serde_json::from_str::<RalphIteration>(payload)
+        .map_err(|e| SFError::Database(format!("funnel round payload: {e}")))
+}
+
 #[allow(clippy::items_after_test_module)] // runtime account readers follow this fixture module
 #[cfg(test)]
 mod templates {
@@ -2565,6 +2601,62 @@ mod templates {
             day_cost(4, 9_000, 1, &None),
             None,
             "a priced day with no currency named cannot be printed at all"
+        );
+    }
+
+    #[test]
+    fn the_funnel_decodes_ralph_iterations_from_legacy_and_bare_payloads() {
+        let iteration = |number: u32, pge_passed: bool| RalphIteration {
+            iteration: number,
+            reset_strategy: cog_core::contract::change_ledger::ResetStrategy::Modified,
+            pge_passed,
+            feedback: String::new(),
+            snapshot: serde_json::json!({}),
+            progress: None,
+            run_id: None,
+            finished_at: None,
+        };
+        let bare = serde_json::to_string(&iteration(1, true)).unwrap();
+        assert!(
+            decode_archived_ralph_iteration("change-ledger-1", &bare)
+                .unwrap()
+                .pge_passed
+        );
+        let failed = serde_json::to_string(&iteration(2, false)).unwrap();
+        assert!(
+            !decode_archived_ralph_iteration("change-ledger-1", &failed)
+                .unwrap()
+                .pge_passed,
+            "false is counted as a round, not a passed round"
+        );
+
+        let legacy = cog_core::Event {
+            offset: 0,
+            task_id: "change-ledger-1".to_string(),
+            event_type: cog_core::contract::change_ledger::RALPH_ITERATION_EVENT.to_string(),
+            payload: serde_json::to_value(iteration(1, true)).unwrap(),
+            timestamp: Utc::now(),
+        };
+        assert!(
+            decode_archived_ralph_iteration(
+                "change-ledger-1",
+                &serde_json::to_string(&legacy).unwrap()
+            )
+            .unwrap()
+            .pge_passed
+        );
+
+        let mismatched = cog_core::Event {
+            task_id: "another-task".to_string(),
+            ..legacy
+        };
+        assert!(
+            decode_archived_ralph_iteration(
+                "change-ledger-1",
+                &serde_json::to_string(&mismatched).unwrap()
+            )
+            .is_err(),
+            "an envelope disagreeing with the row's task column is not unwrapped"
         );
     }
 

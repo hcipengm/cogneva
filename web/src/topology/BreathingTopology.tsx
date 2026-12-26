@@ -5,7 +5,14 @@ import type {
   TopologyNode,
   TopologyPod,
 } from '@/api/client';
-import { clusterName, formatBytes, formatCpu, percentOf } from '@/topology/format';
+import {
+  clusterName,
+  formatBytes,
+  formatCpu,
+  isActivePod,
+  isTerminalPod,
+  percentOf,
+} from '@/topology/format';
 import { ContainerRow, Dot, EventRow, VolumeRow } from '@/topology/rows';
 
 /**
@@ -24,10 +31,12 @@ import { ContainerRow, Dot, EventRow, VolumeRow } from '@/topology/rows';
  */
 
 /** Pod 第一圈离节点中心多远，往外每多一圈再加多少。 */
-const ORBIT_NEAR = 112;
-const ORBIT_STEP = 54;
+const ORBIT_NEAR = 78;
+const ORBIT_STEP = 42;
 /** 一圈最多放几个：再多点与点之间就挤到看不清。 */
-const PER_RING = 8;
+const PER_RING = 12;
+const VIEW_W = 480;
+const NODE_CX = 180;
 /** 每个集群顶上那一行标题占多高，集群之间留多少空，节点为空的集群至少留多高。 */
 const CLUSTER_HEADER_H = 30;
 const CLUSTER_GAP = 12;
@@ -36,7 +45,7 @@ const EMPTY_CLUSTER_H = 26;
 /** 这个节点要画几圈。圈数是算出来的，行高也跟着它长——第二圈压到下一行的字上，
  * 比少画几个 Pod 更没法读。 */
 function ringsOf(node: TopologyNode): number {
-  return Math.max(1, Math.ceil(node.pods.length / PER_RING));
+  return Math.max(1, Math.ceil(node.pods.filter(isActivePod).length / PER_RING));
 }
 
 function laneHeightOf(node: TopologyNode): number {
@@ -77,7 +86,15 @@ function breathSeconds(util: number): number {
 }
 
 function place(node: TopologyNode, cx: number, cy: number): Placed[] {
-  const pods = node.pods;
+  const pods = node.pods.filter(isActivePod).sort((a, b) => {
+    const severity = (pod: TopologyPod) =>
+      pod.phase === 'Running' && pod.ready
+        ? pod.events.some((event) => event.kind === 'Warning')
+          ? 1
+          : 2
+        : 0;
+    return severity(a) - severity(b) || a.name.localeCompare(b.name);
+  });
   const placed: Placed[] = [];
   pods.forEach((pod, index) => {
     const ring = Math.floor(index / PER_RING);
@@ -110,11 +127,15 @@ function podTone(pod: TopologyPod): { fill: string; ring: string } {
 function shortName(name: string): string {
   const parts = name.split('-');
   if (parts.length <= 2) return name;
-  return parts.slice(0, -1).join('-');
+  const tail = parts[parts.length - 1] ?? '';
+  const looksLikePodHash = tail.length >= 6 && /\d/.test(tail) && /^[a-z0-9]+$/i.test(tail);
+  return looksLikePodHash ? parts.slice(0, -1).join('-') : name;
 }
 
 function hasUsage(cluster: TopologyCluster): boolean {
-  return cluster.nodes.some((node) => node.pods.some((pod) => pod.cpu_used_millicores != null));
+  return cluster.nodes.some((node) =>
+    node.pods.some((pod) => isActivePod(pod) && pod.cpu_used_millicores != null)
+  );
 }
 
 export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
@@ -152,7 +173,7 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
     offset += CLUSTER_HEADER_H;
     for (const node of cluster.nodes) {
       const laneHeight = laneHeightOf(node);
-      const cx = 120;
+      const cx = NODE_CX;
       const cy = offset + laneHeight / 2;
       lanes.push({ cluster: index, node, cx, cy, placed: place(node, cx, cy) });
       offset += laneHeight;
@@ -184,11 +205,11 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
       <div className="flex flex-col gap-2 px-4 pb-3 lg:flex-row">
         {/* 图本身多高就画多高，外层给一个上限再滚：压扁一张图换来的是一屏读不出
             名字的点，那比要滚一下更贵。 */}
-        <div className="max-h-[540px] w-full max-w-[420px] shrink-0 overflow-y-auto">
+        <div className="max-h-[540px] w-full max-w-[520px] shrink-0 overflow-y-auto">
         <svg
           role="img"
           aria-label="集群里节点与 Pod 的实时图：环的明暗与快慢来自真实用量"
-          viewBox={`0 0 400 ${height}`}
+          viewBox={`0 0 ${VIEW_W} ${height}`}
           className="w-full"
           style={{ height }}
         >
@@ -209,7 +230,7 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
                 <rect
                   x={6}
                   y={y - 12}
-                  width={388}
+                  width={VIEW_W - 12}
                   height={22}
                   rx={3}
                   fill={selected ? 'var(--ink-800)' : 'transparent'}
@@ -221,7 +242,7 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
                   {clusterName(cluster, clusters.length)}
                 </text>
                 <text
-                  x={388}
+                  x={VIEW_W - 12}
                   y={y + 3}
                   textAnchor="end"
                   className="mono"
@@ -245,6 +266,8 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
           })}
 
           {lanes.map(({ cluster, node, cx, cy, placed }) => {
+            const activePodCount = node.pods.filter(isActivePod).length;
+            const terminalPodCount = node.pods.length - activePodCount;
             const cpuShare =
               node.cpu_allocatable_millicores && node.cpu_allocatable_millicores > 0
                 ? Math.min(1, node.cpu_requested_millicores / node.cpu_allocatable_millicores)
@@ -304,7 +327,7 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
                   onClick={() => setPicked({ kind: 'node', cluster, name: node.name })}
                   style={{ cursor: 'pointer' }}
                 >
-                  <title>{`${node.name}\n${node.ready ? '就绪' : '未就绪'} · ${node.pods.length} 个 Pod\n点这里看这台机器`}</title>
+                  <title>{`${node.name}\n${node.ready ? '就绪' : '未就绪'} · ${activePodCount} 个活跃 Pod${terminalPodCount > 0 ? ` · ${terminalPodCount} 个终态 Pod` : ''}\n点这里看这台机器`}</title>
                 </circle>
                 {/* 申报量是个扇形：它决定「还排不排得进来」。 */}
                 <circle
@@ -333,7 +356,8 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
                   className="mono"
                   style={{ fill: node.ready ? 'var(--ok)' : 'var(--danger)', fontSize: 9 }}
                 >
-                  {node.pods.length} Pod · {node.ready ? '就绪' : '未就绪'}
+                  {activePodCount} 活跃{terminalPodCount > 0 ? ` · ${terminalPodCount} 终态` : ''} ·{' '}
+                  {node.ready ? '就绪' : '未就绪'}
                 </text>
 
                 {placed.map((point) => {
@@ -342,9 +366,11 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
                     picked?.kind === 'pod' &&
                     picked.cluster === cluster &&
                     picked.name === point.pod.name;
+                  const needsLabel = selected || point.warnings > 0 || !point.pod.ready;
                   return (
                     <g
                       key={`${cluster}-${point.pod.name}`}
+                      className="group"
                       onClick={() => setPicked({ kind: 'pod', cluster, name: point.pod.name })}
                       style={{ cursor: 'pointer' }}
                     >
@@ -386,7 +412,9 @@ export function BreathingTopology({ data }: { data: ClusterTopologyData }) {
                         x={point.x}
                         y={point.y + 20}
                         textAnchor="middle"
-                        className="mono"
+                        className={`mono transition-opacity ${
+                          needsLabel ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
                         style={{ fill: 'var(--muted)', fontSize: 8 }}
                       >
                         {shortName(point.pod.name)}
@@ -566,8 +594,10 @@ function ClusterDetail({
 }) {
   const placed = cluster.nodes.flatMap((node) => node.pods);
   const ready = cluster.nodes.filter((node) => node.ready).length;
+  const active = placed.filter(isActivePod).length;
   const running = placed.filter((pod) => pod.phase === 'Running' && pod.ready).length;
   const waiting = placed.filter((pod) => pod.phase === 'Running' && !pod.ready).length;
+  const succeeded = placed.filter((pod) => pod.phase === 'Succeeded').length;
   const failed = placed.filter((pod) => pod.phase === 'Failed' || pod.phase === 'Unknown').length;
   // 有采集器的节点才有这两个数：没采集器的节点上「差」是「不知道」，加进来会把
   // 不知道算成零。
@@ -604,18 +634,20 @@ function ClusterDetail({
           节点 <span className="mono">{ready}/{cluster.nodes.length}</span> 就绪
         </span>
         <span>
-          Pod <span className="mono">{placed.length}</span> 个
+          活跃 Pod <span className="mono">{active}</span> 个
         </span>
         <span>
-          在跑 <span className="mono">{running}</span>
+          运行就绪 <span className="mono">{running}</span>
         </span>
         <span>
-          未就绪 <span className="mono">{waiting}</span> · 失败 <span className="mono">{failed}</span>
+          未就绪 <span className="mono">{waiting}</span> · 终态{' '}
+          <span className="mono">{succeeded + failed}</span>（完成 {succeeded} / 失败 {failed}）
         </span>
       </div>
 
       <p className="text-[10px] leading-relaxed text-[var(--muted)]">
-        Pod 与节点都是整个集群的；事件与卷声明只读这一个命名空间。没被调度到任何节点的 {cluster.unscheduled.length} 个、
+        Pod 与节点都是整个集群的；事件与卷声明只读这一个命名空间。活跃数不含已完成 / 失败的 Job Pod。
+        没被调度到任何节点的 {cluster.unscheduled.length} 个、
         写着在某个节点但这拍没读到那台的 {cluster.unplaced.length} 个，都不在上面这个数里。
         {censused.length > 0 && (
           <>
@@ -637,22 +669,26 @@ function ClusterDetail({
             {cluster.reachable ? '这一拍没读到节点。' : '这个集群这次连不上，读不到它的节点。'}
           </p>
         ) : (
-          cluster.nodes.map((node) => (
-            <button
-              key={node.name}
-              type="button"
-              onClick={() => onPick({ kind: 'node', cluster: index, name: node.name })}
-              className="flex items-baseline gap-2 py-0.5 text-left transition-colors hover:bg-[var(--ink-800)]"
-            >
-              <Dot tone={node.ready ? 'ok' : 'danger'} />
-              <span className="mono min-w-0 flex-1 truncate text-[10.5px] text-[var(--paper-dim)]">
-                {node.name}
-              </span>
-              <span className="mono shrink-0 text-[10px] text-[var(--muted)]">
-                {node.pods.length} Pod
-              </span>
-            </button>
-          ))
+          cluster.nodes.map((node) => {
+            const activePods = node.pods.filter(isActivePod).length;
+            const terminalPods = node.pods.length - activePods;
+            return (
+              <button
+                key={node.name}
+                type="button"
+                onClick={() => onPick({ kind: 'node', cluster: index, name: node.name })}
+                className="flex items-baseline gap-2 py-0.5 text-left transition-colors hover:bg-[var(--ink-800)]"
+              >
+                <Dot tone={node.ready ? 'ok' : 'danger'} />
+                <span className="mono min-w-0 flex-1 truncate text-[10.5px] text-[var(--paper-dim)]">
+                  {node.name}
+                </span>
+                <span className="mono shrink-0 text-[10px] text-[var(--muted)]">
+                  {activePods} 活跃{terminalPods > 0 && ` · 终态 ${terminalPods}`}
+                </span>
+              </button>
+            );
+          })
         )}
       </section>
     </div>
@@ -683,6 +719,8 @@ function NodeDetail({
     node.memory_used_bytes != null && node.memory_allocatable_bytes
       ? percentOf(node.memory_used_bytes, node.memory_allocatable_bytes)
       : null;
+  const activePods = node.pods.filter(isActivePod);
+  const terminalPods = node.pods.filter(isTerminalPod);
 
   return (
     <div className="flex flex-col gap-2 px-1 py-2">
@@ -690,6 +728,9 @@ function NodeDetail({
         <span className="mono text-[12px] text-[var(--paper)]">{node.name}</span>
         <span className="text-[11px]" style={{ color: node.ready ? 'var(--ok)' : 'var(--danger)' }}>
           {node.ready ? '就绪' : '未就绪'}
+        </span>
+        <span className="mono text-[10px] text-[var(--muted)]">
+          {activePods.length} 活跃{terminalPods.length > 0 && ` · 终态 ${terminalPods.length}`}
         </span>
         {node.roles.length > 0 && (
           <span className="mono text-[10px] text-[var(--muted)]">{node.roles.join(' · ')}</span>
@@ -783,12 +824,16 @@ function NodeDetail({
 
       <section className="flex flex-col gap-0.5">
         <h4 className="text-[10px] uppercase tracking-[0.14em] text-[var(--muted)]">
-          调度在这台机器上的 Pod（点一个看它的容器与卷）
+          调度在这台机器上的活跃 Pod（点一个看它的容器与卷）
         </h4>
-        {node.pods.length === 0 ? (
-          <p className="text-[10.5px] text-[var(--muted)]">这一拍没有 Pod 被调度到这台机器上。</p>
+        {activePods.length === 0 ? (
+          <p className="text-[10.5px] text-[var(--muted)]">
+            {terminalPods.length === 0
+              ? '这一拍没有 Pod 被调度到这台机器上。'
+              : '这台机器上目前没有活跃 Pod，只有已结束或失败的 Job Pod。'}
+          </p>
         ) : (
-          node.pods.map((pod) => (
+          activePods.map((pod) => (
             <button
               key={pod.name}
               type="button"
@@ -802,6 +847,29 @@ function NodeDetail({
               <span className="mono shrink-0 text-[10px] text-[var(--muted)]">{pod.phase}</span>
             </button>
           ))
+        )}
+        {terminalPods.length > 0 && (
+          <details className="mt-1">
+            <summary className="cursor-pointer py-0.5 text-[10px] text-[var(--muted)] hover:text-[var(--paper)]">
+              终态 Pod（已完成 / 失败） {terminalPods.length} 个 · 仍可查看
+            </summary>
+            <div className="mt-1 flex flex-col gap-0.5 border-l border-[var(--line)] pl-2">
+              {terminalPods.map((pod) => (
+                <button
+                  key={pod.name}
+                  type="button"
+                  onClick={() => onPick({ kind: 'pod', cluster, name: pod.name })}
+                  className="flex items-baseline gap-2 py-0.5 text-left transition-colors hover:bg-[var(--ink-800)]"
+                >
+                  <Dot tone={pod.phase === 'Succeeded' ? 'idle' : 'danger'} />
+                  <span className="mono min-w-0 flex-1 truncate text-[10.5px] text-[var(--paper-dim)]">
+                    {pod.name}
+                  </span>
+                  <span className="mono shrink-0 text-[10px] text-[var(--muted)]">{pod.phase}</span>
+                </button>
+              ))}
+            </div>
+          </details>
         )}
       </section>
     </div>

@@ -764,6 +764,41 @@ pub struct UsageSeries {
     pub rows: Vec<WindowSpend>,
 }
 
+/// One actor's total inside one window, used as a short "who used it" hint.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UsageWindowActor {
+    pub actor: String,
+    /// Input (including cached) + output, the same total the timeline bar uses.
+    pub tokens: i64,
+}
+
+/// One closed accounting window summed across every actor and upstream line.
+///
+/// An idle window is an explicit zero row: presence of the row is what keeps
+/// "measured and had no calls" distinct from "not covered yet".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UsageWindow {
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+    pub calls: i64,
+    pub failed_calls: i64,
+    pub tokens_input: i64,
+    pub tokens_output: i64,
+    pub tokens_cached: i64,
+    #[serde(default)]
+    pub tokens_cache_created: Option<i64>,
+    #[serde(default)]
+    pub top_actors: Vec<UsageWindowActor>,
+}
+
+/// The timeline read: one row per covered window, with the range it covers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UsageWindows {
+    pub covered_since: Option<DateTime<Utc>>,
+    pub covered_until: Option<DateTime<Utc>>,
+    pub rows: Vec<UsageWindow>,
+}
+
 /// Reader of the durable token-spend rollup.
 ///
 /// Implemented by `cog-observability`, which owns the ledger and its fold, and
@@ -807,6 +842,14 @@ pub trait LlmUsageReader: Send + Sync {
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> SFResult<UsageSeries>;
+
+    /// One row per closed window with the whole window summed, plus a short
+    /// top-actor hint for the timeline tooltip.
+    async fn usage_windows(
+        &self,
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> SFResult<UsageWindows>;
 }
 
 /// One LLM call a call site decided not to make, and the recorded reason.

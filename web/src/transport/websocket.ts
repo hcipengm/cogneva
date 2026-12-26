@@ -224,7 +224,7 @@ export interface WebSocketOptions {
     payload: string;
   }) => void;
   /** 一条边界拒绝或未接（稳定 code）。 */
-  onOpError?: (code: string, message: string) => void;
+  onOpError?: (code: string, message: string, projection?: string) => void;
   onOpen?: () => void;
   onStatusChange?: (status: ConnectionStatus) => void;
   onError?: (error: Error) => void;
@@ -256,6 +256,12 @@ export class EventStreamClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private lastPongAt = 0;
+  /** Messages sent before the socket was OPEN; flushed on every successful open. */
+  private sendQueue: unknown[] = [];
+  /** Latest request per projection, re-sent after reconnect. */
+  private lastProjectionRequests = new Map<string, Record<string, unknown>>();
+  /** Identical projection request already awaiting its state frame. */
+  private inFlightProjections = new Map<string, string>();
 
   private static readonly HEARTBEAT_INTERVAL_MS = 30000;
   /** Half-open connections: no pong within this window → close + reconnect. */
@@ -289,6 +295,8 @@ export class EventStreamClient {
       this.lastPongAt = Date.now();
       this.setStatus('open');
       this.subscribe();
+      this.flushQueue();
+      this.resendProjections();
       this.startHeartbeat();
       this.options.onOpen?.();
     };
@@ -299,17 +307,21 @@ export class EventStreamClient {
 
     this.ws.onclose = () => {
       this.stopHeartbeat();
+      this.inFlightProjections.clear();
       this.setStatus('closed');
       this.scheduleReconnect();
     };
 
     this.ws.onerror = () => {
+      this.inFlightProjections.clear();
       this.setStatus('error');
     };
   }
 
   disconnect(): void {
     this.stopHeartbeat();
+    this.sendQueue = [];
+    this.inFlightProjections.clear();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -324,7 +336,12 @@ export class EventStreamClient {
   send(message: unknown): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(message));
+      return;
     }
+    // A view effect can request its first projection before the socket opens
+    // (or while a reconnect is in progress). Dropping it leaves the page on
+    // "loading" forever, so keep a small ordered queue and flush it on open.
+    if (this.sendQueue.length < 256) this.sendQueue.push(message);
   }
 
   ping(seq: number): void {
@@ -362,7 +379,7 @@ export class EventStreamClient {
     hours?: number,
     params?: Record<string, unknown>
   ): void {
-    this.send({
+    const message: Record<string, unknown> = {
       type: 'subscribe',
       kinds: [],
       projection,
@@ -370,7 +387,18 @@ export class EventStreamClient {
       ...(hours !== undefined ? { hours } : {}),
       ...(params !== undefined ? { params } : {}),
       timestamp: new Date().toISOString(),
+    };
+    const key = JSON.stringify({
+      projection,
+      limit,
+      hours,
+      params,
     });
+    this.lastProjectionRequests.set(projection, message);
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    if (this.inFlightProjections.get(projection) === key) return;
+    this.inFlightProjections.set(projection, key);
+    this.ws.send(JSON.stringify(message));
   }
 
   /** 要一份外部系统读数（Prometheus 等）；回执带出处与时刻。 */
@@ -440,6 +468,28 @@ export class EventStreamClient {
       ...(since ? { since } : {}),
       timestamp: new Date().toISOString(),
     });
+  }
+
+  private flushQueue(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const queued = this.sendQueue.splice(0, this.sendQueue.length);
+    for (const message of queued) {
+      this.ws.send(JSON.stringify(message));
+    }
+  }
+
+  private resendProjections(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    for (const [projection, message] of this.lastProjectionRequests) {
+      const key = JSON.stringify({
+        projection,
+        limit: message.limit,
+        hours: message.hours,
+        params: message.params,
+      });
+      this.inFlightProjections.set(projection, key);
+      this.ws.send(JSON.stringify(message));
+    }
   }
 
   private setStatus(status: ConnectionStatus): void {
@@ -530,8 +580,10 @@ export class EventStreamClient {
         rows?: unknown[];
         count?: number;
       };
+      const projection = typeof wire.projection === 'string' ? wire.projection : 'tasks';
+      this.inFlightProjections.delete(projection);
       this.options.onState?.({
-        projection: typeof wire.projection === 'string' ? wire.projection : 'tasks',
+        projection,
         cursor: typeof wire.cursor === 'string' ? wire.cursor : null,
         rows: Array.isArray(wire.rows) ? wire.rows : [],
         count: typeof wire.count === 'number' ? wire.count : 0,
@@ -569,10 +621,18 @@ export class EventStreamClient {
       }
       return;
     } else if (message.type === 'op_error') {
-      const wire = message as unknown as { code?: string; message?: string };
+      const wire = message as unknown as {
+        code?: string;
+        message?: string;
+        projection?: string;
+      };
+      if (typeof wire.projection === 'string') {
+        this.inFlightProjections.delete(wire.projection);
+      }
       this.options.onOpError?.(
         typeof wire.code === 'string' ? wire.code : 'op_error',
-        typeof wire.message === 'string' ? wire.message : ''
+        typeof wire.message === 'string' ? wire.message : '',
+        typeof wire.projection === 'string' ? wire.projection : undefined
       );
       return;
     } else if (message.type === 'permission_request') {

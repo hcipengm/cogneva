@@ -488,6 +488,9 @@ pub enum ServerMessage {
     OpError {
         code: String,
         message: String,
+        /// 纯投影读失败时标明是哪一页，客户端才能把错误落到对应面上。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        projection: Option<String>,
         server_time: String,
     },
     /// 这条连接上的事实订阅已经结束。

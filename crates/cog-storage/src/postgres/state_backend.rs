@@ -32,6 +32,21 @@ pub const EVENTS_PAGE_SQL: &str = r#"
     LIMIT $3
 "#;
 
+/// The body of a historical event row, which stored the serialized `Event`
+/// envelope rather than the event's own payload. New rows store the body
+/// directly. The row's own columns are the authority on `task_id` and
+/// `event_type`, so an envelope only counts as the old wrapper when those two
+/// agree with the row; decoding through [`Event`] keeps this tied to the
+/// struct instead of a hand-copied key list.
+fn legacy_event_envelope_body(
+    value: &serde_json::Value,
+    task_id: &str,
+    event_type: &str,
+) -> Option<serde_json::Value> {
+    let envelope: Event = serde_json::from_value(value.clone()).ok()?;
+    (envelope.task_id == task_id && envelope.event_type == event_type).then_some(envelope.payload)
+}
+
 /// The rows the venue board folds, read in one statement.
 ///
 /// The statement is the thing that has to hold for the board's read to be a
@@ -841,7 +856,11 @@ impl StateBackend for PostgresStateBackend {
     }
 
     async fn append_event(&self, task_id: &str, event: &Event) -> SFResult<u64> {
-        let payload = serde_json::to_string(event)?;
+        // The row is the envelope: `task_id`, `event_type` and the position are
+        // columns. Only the event body belongs in `payload`; serializing the
+        // whole `Event` here duplicated the envelope (including `task_id`)
+        // inside the payload.
+        let payload = serde_json::to_string(&event.payload)?;
         let event_type = event.event_type.clone();
 
         // The next position is one past the last the task holds, and a task's
@@ -902,30 +921,14 @@ impl StateBackend for PostgresStateBackend {
 
         let mut events = Vec::with_capacity(rows.len());
         for (event_type, payload, offset_num, created_at) in rows {
-            // The column holds the serialized event, not its payload: the writer
-            // above stores `serde_json::to_value(event)`, so an event's own
-            // payload sits under the envelope's `payload` key. Returning the
-            // column directly put a level of wrapping in front of readers that
-            // the sibling backends do not add -- Redis round-trips the event
-            // through `serde_json` and the in-memory one keeps the `Event`
-            // itself -- so the same append read back meant two different things
-            // depending on which backend the process was wired with, and the one
-            // that diverged is the one production runs. A reader that scans a
-            // payload for a field found nothing here and everything under the
-            // backend its own tests run against.
-            //
-            // Only the payload is taken from the envelope: the row's position is
-            // the offset. A row that is not an envelope comes back as itself
-            // rather than as NULL, because appending is the only way this column
-            // is ever written -- such a row is a defect elsewhere, not a shape
-            // for this read to invent.
-            // 列存的是 text：先解析回信封，再取它自己的载荷。
+            // Historical rows hold the serialized `Event` envelope; new rows
+            // hold the event body directly. Unwrap only the old envelope shape
+            // so a bare payload with its own `payload` key is preserved.
+            // 列存的是 text：历史行是整条信封，新行是载荷本体。
             let envelope: serde_json::Value =
                 serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null);
-            let payload = match envelope.get("payload") {
-                Some(inner) => inner.clone(),
-                None => envelope,
-            };
+            let payload =
+                legacy_event_envelope_body(&envelope, task_id, &event_type).unwrap_or(envelope);
             events.push(Event {
                 offset: offset_num as u64,
                 task_id: task_id.into(),

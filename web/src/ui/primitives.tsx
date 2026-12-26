@@ -289,14 +289,24 @@ export function Moment({ iso }: { iso: string | null | undefined }) {
   const then = new Date(iso);
   if (Number.isNaN(then.getTime())) return <span className="mono text-[11px]">{iso}</span>;
   const seconds = Math.round((Date.now() - then.getTime()) / 1000);
+  const abs = Math.abs(seconds);
+  const future = seconds < 0;
   const relative =
-    Math.abs(seconds) < 60
-      ? `${seconds} 秒前`
-      : Math.abs(seconds) < 3600
-        ? `${Math.round(seconds / 60)} 分钟前`
-        : Math.abs(seconds) < 86_400
-          ? `${Math.round(seconds / 3600)} 小时前`
-          : `${Math.round(seconds / 86_400)} 天前`;
+    abs < 60
+      ? future
+        ? `${abs} 秒后`
+        : `${abs} 秒前`
+      : abs < 3600
+        ? future
+          ? `还有 ${Math.max(1, Math.round(abs / 60))} 分钟`
+          : `${Math.max(1, Math.round(abs / 60))} 分钟前`
+        : abs < 86_400
+          ? future
+            ? `还有 ${Math.max(1, Math.round(abs / 3600))} 小时`
+            : `${Math.max(1, Math.round(abs / 3600))} 小时前`
+          : future
+            ? `还有 ${Math.max(1, Math.round(abs / 86_400))} 天`
+            : `${Math.max(1, Math.round(abs / 86_400))} 天前`;
   return (
     <Note className="mono text-[11px] text-[var(--paper-dim)]" text={then.toLocaleString('zh-CN')}>
       {relative}

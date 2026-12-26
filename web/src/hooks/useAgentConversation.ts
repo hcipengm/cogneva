@@ -1,6 +1,7 @@
 // census-keep: shapes=clocks — 界面上的提示计时（复制成功、提示消失之类）：只影响提示停留多久，不参与任何决定；删掉只是提示不自动消失或一直不消失
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useServices } from '@/shell/context';
+import { useOnStreamOpen } from '@/hooks/useStreamDrivenRefresh';
 import { useAgentsStore } from '@/store/agentsStore';
 import { useAgentConversationStore } from '@/store/agentConversationStore';
 import {
@@ -28,7 +29,7 @@ export function useAgentConversation(enabled: boolean, waitSecs = 0) {
   const { clientRef } = useServices();
   const rosterPage = useAgentsStore((s) => s.page);
   const agents = rosterPage?.agents ?? [];
-  const agentsError: string | null = null;
+  const agentsError = useAgentsStore((s) => s.error);
   const agentsLoaded = rosterPage !== null;
   const rosterUnits = rosterPage
     ? {
@@ -51,6 +52,7 @@ export function useAgentConversation(enabled: boolean, waitSecs = 0) {
   const refreshAgents = useCallback(() => {
     clientRef.current?.requestProjection('agents');
   }, [clientRef]);
+  useOnStreamOpen(refreshAgents);
 
   useEffect(() => {
     setSelected((current) => {

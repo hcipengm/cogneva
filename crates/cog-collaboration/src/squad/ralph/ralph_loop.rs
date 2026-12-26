@@ -10,7 +10,7 @@
 use crate::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
 use crate::squad::classify::{classify, declared_in, PACED_CLASS};
 use crate::squad::pge::pipeline::{PgePipeline, PgePipelineResult, PlanScope};
-use crate::squad::pge::stall::{made_progress, ProgressSignals};
+use crate::squad::pge::stall::{made_progress, progress_signals_from_evaluation, ProgressSignals};
 use crate::squad::pge::types::{EvaluationResult, PlannerOutput, Verdict};
 use cog_core::{Task, TaskType};
 use std::sync::Arc;
@@ -78,71 +78,7 @@ pub enum RalphVerdict {
     },
 }
 
-/// Ralph Loop 单次迭代记录。
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct RalphIteration {
-    pub iteration: u32,
-    pub reset_strategy: ResetStrategy,
-    pub pge_passed: bool,
-    pub feedback: String,
-    pub snapshot: serde_json::Value,
-    /// Progress readings for this iteration. Persisted so the stall verdict
-    /// survives a restart: an iteration's outcome is only comparable against
-    /// its predecessor, and the predecessor may live in another process.
-    /// `None` only on entries archived before the field existed — those are
-    /// skipped as unobserved, never read as zeroes. A live iteration always
-    /// records a reading: an evaluation that moved nowhere is not an
-    /// undecidable case, it is the plain statement that the iteration bought
-    /// nothing, which is exactly what the stall verdict is looking for.
-    #[serde(default)]
-    pub progress: Option<ProgressSignals>,
-    /// 这一轮属于哪一次执行——同一个 `RalphLoop` 实例同一个 id，也就是运行名字
-    /// 末尾那截短码。
-    ///
-    /// 身份此前只活在名字里（日志、沙箱目录），归档里没有它；而 `iteration`
-    /// 每次执行都从 1 重新数。于是一件活被几任 ralph 接力跑过之后，归档历史
-    /// 里出现回退的轮次时，读不出这是换了一任还是同一任换了手段。日子一久
-    /// 日志轮转掉，"这件活被跑过几任、每任跑到第几轮"就再也读不回来。
-    ///
-    /// 「第几个 ralph」不需要另立一个计数器：在**完整**归档里（`archived_iterations`
-    /// 按 offset 读全部事件）这一列第几次出现，它就是这一任的序号。计数器还要跨
-    /// 进程对齐，序号不必。注意 board 上那份 `ralph_history` 只留尾窗
-    /// （`stagnation_window` 条），拿它数出来的是"这段尾窗里的第几任"，不是绝对
-    /// 序号——问绝对值要读归档，不读 board。
-    ///
-    /// `None` 只出现在加这一列之前归档的条目上：没记过就是没记过，不补一个
-    /// 假身份。
-    #[serde(default)]
-    pub run_id: Option<String>,
-    /// 这一轮结束的时刻（Unix 秒）。board 上的历史没有时间戳，冷归档的时间
-    /// 在一次一行的事件上、不在条目里——于是只看归档的人说不出这段历史跨了
-    /// 多久、哪几轮是上游停供期间白跑的。只在这一轮自己的记录上带。
-    #[serde(default)]
-    pub finished_at: Option<u64>,
-}
-
-/// 全局重置策略。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ResetStrategy {
-    /// 完全复用相同上下文重新执行。
-    Identical,
-    /// 调整 Prompt / 参数后复用同 Squad。
-    Modified,
-    /// 更换 Agent 组合，创建新 Squad 接管。
-    Escalated,
-}
-
-impl ResetStrategy {
-    /// 读数上的那个词。与枚举名的拼法分开写：改一个变体名做可读性时，
-    /// 已经发布出去的时间序列不该跟着改名。
-    fn as_str(self) -> &'static str {
-        match self {
-            ResetStrategy::Identical => "identical",
-            ResetStrategy::Modified => "modified",
-            ResetStrategy::Escalated => "escalated",
-        }
-    }
-}
+pub use cog_core::contract::change_ledger::{RalphIteration, ResetStrategy};
 
 /// 失败原因分析结果。
 #[derive(Debug, Clone)]
@@ -894,7 +830,7 @@ impl RalphLoop {
             let evaluation = crate::squad::plan::judge_plan(&plan);
             let passed = matches!(evaluation.verdict, Verdict::Pass);
             let feedback = evaluation.feedback.clone();
-            let progress = Some(ProgressSignals::from_evaluation(&evaluation));
+            let progress = Some(progress_signals_from_evaluation(&evaluation));
 
             // 这一轮到底交没交东西：空交付物与"交了却没照判词改"是两种失败，
             // 只有后者的重试是已知的原地打转。
@@ -1469,7 +1405,7 @@ impl RalphLoop {
                 FailureAnalysis::Unrecoverable(_) => ResetStrategy::Identical,
             };
 
-            let progress = Some(ProgressSignals::from_evaluation(
+            let progress = Some(progress_signals_from_evaluation(
                 &pge_result.final_evaluation,
             ));
             let snapshot = serde_json::json!({

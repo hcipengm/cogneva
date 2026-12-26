@@ -23,11 +23,15 @@ export interface ChangesConsolePage {
 interface ChangesConsoleStore {
   page: ChangesConsolePage | null;
   at: string | null;
+  error: string | null;
   apply: (page: ChangesConsolePage, at: string) => void;
+  setError: (message: string | null) => void;
 }
 
 export const useChangesConsoleStore = create<ChangesConsoleStore>((set) => ({
   page: null,
   at: null,
-  apply: (page, at) => set({ page, at }),
+  error: null,
+  apply: (page, at) => set({ page, at, error: null }),
+  setError: (message) => set({ error: message }),
 }));

@@ -1239,6 +1239,16 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         )
         // 同一本折叠账的另一个粒度：按窗口分行，给时间轴用。合计那一读
         // 答的是「谁花得多」，这一读答的是「什么时候花的」，互相推不出来。
+        .route(
+            "/api/v1/observability/token-usage/series",
+            get(observability::token_series_handler),
+        )
+        // 时间轴用的轻量读法：每个已覆盖窗口一行合计，不再把每个执行者 ×
+        // 每个窗口的空行全部拉出来。页面上的柱图和区间合计都读这一条。
+        .route(
+            "/api/v1/observability/token-usage/windows",
+            get(observability::token_windows_handler),
+        )
         // 花销为零时唯一还有信息量的那一读：同一段窗口里每次调用是怎么结束的。
         // 它读的是逐笔账本而不是折叠表——折叠只留「失败了几次」，说不出为什么。
         .route(

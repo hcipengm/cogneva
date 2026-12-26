@@ -1,25 +1,10 @@
 //! principle: feedback_a_trait_read_method_with_no_spec_has_as_many_semantics_as_implementations
 //! What `get_events` hands back for `Event::payload`, against a live PostgreSQL.
 //!
-//! The column `cog_events.payload` holds the *serialized event*, not its
-//! payload: `append_event` writes `serde_json::to_value(event)`, so the event's
-//! own payload sits one level in, under the envelope's own `payload` key. The
-//! read has to undo exactly that much. It did not: it put the column straight
-//! into `Event::payload`, so a reader got the envelope back -- `event.payload`
-//! was the whole event, and the thing it asked for was `event.payload.payload`.
-//!
-//! Nothing noticed, because until now no Rust code read a task's events back.
-//! The two sibling backends are the tell: Redis round-trips the event through
-//! `serde_json` and the in-memory one stores the `Event` itself, so both hand
-//! back the payload -- the same event through `get_events` meant two different
-//! things depending on which backend the process was wired with, and the one
-//! that diverged is the one production runs.
-//!
-//! This is the first reader's precondition rather than a detail of it: a reader
-//! that scans an event's payload for a field (the change ledger reads back what
-//! a handover produced) would find nothing under Postgres and everything under
-//! the in-memory backend its own tests run against, which is a green test over a
-//! reading that is empty in production.
+//! Historical rows stored the serialized `Event` envelope in `cog_events.payload`;
+//! new rows store the event body directly, because the envelope's task id and
+//! position already live in columns. Reads accept both shapes and do not unwrap
+//! a bare payload just because it happens to have its own `payload` key.
 //!
 //! The rows go into the real `cog_events` table under a `task_id` prefix of
 //! their own, and each test deletes the task it wrote, so the database is left
@@ -40,6 +25,7 @@ use cog_storage::{MemoryStateBackend, PostgresStateBackend};
 
 /// The task this binary writes, and the events it appends to it.
 const TASK: &str = "events-payload-probe-round-trip";
+const LEGACY_TASK: &str = "events-payload-probe-legacy-shape";
 
 use cog_test_support::database_url;
 
@@ -61,9 +47,9 @@ fn event() -> Event {
     }
 }
 
-async fn cleanup(pool: &PgPool) {
+async fn cleanup(pool: &PgPool, task_id: &str) {
     sqlx::query("DELETE FROM cog_events WHERE task_id = $1")
-        .bind(TASK)
+        .bind(task_id)
         .execute(pool)
         .await
         .unwrap();
@@ -83,7 +69,7 @@ async fn the_payload_read_back_is_the_payload_appended_on_both_backends() {
     let pool = PgPool::connect(&database_url()).await.unwrap();
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.unwrap();
-    cleanup(&pool).await;
+    cleanup(&pool, TASK).await;
 
     let sent = event();
 
@@ -91,6 +77,25 @@ async fn the_payload_read_back_is_the_payload_appended_on_both_backends() {
     // rather than a value still in this process's hands.
     let pg = PostgresStateBackend::new(PgPool::connect(&database_url()).await.unwrap());
     pg.append_event(TASK, &sent).await.unwrap();
+
+    // The envelope's task id lives in its column, not in the payload.
+    let (stored_task_id, stored_payload): (String, String) =
+        sqlx::query_as("SELECT task_id, payload FROM cog_events WHERE task_id = $1")
+            .bind(TASK)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let stored_payload: serde_json::Value = serde_json::from_str(&stored_payload).unwrap();
+    assert_eq!(stored_task_id, TASK, "task_id is the row's envelope column");
+    assert_eq!(
+        stored_payload,
+        payload(),
+        "the payload column holds the event body, not the event envelope"
+    );
+    assert!(
+        stored_payload.get("task_id").is_none(),
+        "task_id must not be duplicated inside the payload"
+    );
 
     let memory = MemoryStateBackend::new();
     memory.append_event(TASK, &sent).await.unwrap();
@@ -123,5 +128,62 @@ async fn the_payload_read_back_is_the_payload_appended_on_both_backends() {
     assert_eq!(postgres[0].offset, 1, "the position the row holds");
     assert_eq!(memory[0].offset, 0, "the value the appender passed");
 
-    cleanup(&pool).await;
+    cleanup(&pool, TASK).await;
+}
+
+/// Legacy rows stored the serialized `Event` envelope in `payload`, while new
+/// rows store the event body directly. The reader accepts both shapes and does
+/// not unwrap a bare payload just because it happens to have a `payload` key.
+#[tokio::test]
+#[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
+async fn legacy_envelopes_and_bare_payloads_are_both_read_as_payloads() {
+    let pool = PgPool::connect(&database_url()).await.unwrap();
+    let backend = PostgresStateBackend::new(pool.clone());
+    backend.init_schema().await.unwrap();
+    cleanup(&pool, LEGACY_TASK).await;
+
+    let legacy = Event {
+        offset: 0,
+        task_id: LEGACY_TASK.to_string(),
+        event_type: "legacy_probe".to_string(),
+        payload: serde_json::json!({ "legacy": true }),
+        timestamp: chrono::Utc::now(),
+    };
+    sqlx::query(
+        "INSERT INTO cog_events (task_id, event_type, payload, offset_num) \
+         VALUES ($1, $2, $3, 1)",
+    )
+    .bind(LEGACY_TASK)
+    .bind(&legacy.event_type)
+    .bind(serde_json::to_string(&legacy).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let bare = serde_json::json!({ "payload": { "nested": true }, "probe": "bare" });
+    backend
+        .append_event(
+            LEGACY_TASK,
+            &Event {
+                offset: 0,
+                task_id: LEGACY_TASK.to_string(),
+                event_type: "bare_probe".to_string(),
+                payload: bare.clone(),
+                timestamp: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let read = backend.get_events(LEGACY_TASK, 0, 10).await.unwrap();
+    assert_eq!(read.len(), 2, "both archived rows are returned");
+    assert_eq!(read[0].event_type, "legacy_probe");
+    assert_eq!(read[0].payload, serde_json::json!({ "legacy": true }));
+    assert_eq!(read[1].event_type, "bare_probe");
+    assert_eq!(
+        read[1].payload, bare,
+        "a bare payload's own `payload` key is preserved"
+    );
+
+    cleanup(&pool, LEGACY_TASK).await;
 }
