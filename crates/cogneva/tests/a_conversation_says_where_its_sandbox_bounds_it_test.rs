@@ -100,13 +100,11 @@ fn the_executor_answers_three_lines_and_none_is_not_unknown() {
     );
 
     // 资源与超时要么量到了，要么说量不到；执行器不会「不设界」。
-    for dimension in ["资源"] {
-        let state = &line(&reading, dimension).state;
-        assert!(
-            state == "enforced" || state == "unknown",
-            "「{dimension}」读成了 {state}：执行器里没有这一格"
-        );
-    }
+    let state = &line(&reading, "资源").state;
+    assert!(
+        state == "enforced" || state == "unknown",
+        "「资源」读成了 {state}：执行器里没有这一格"
+    );
 }
 
 /// 进程内执行如实说自己不隔离。

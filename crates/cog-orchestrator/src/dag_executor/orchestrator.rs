@@ -9144,13 +9144,6 @@ mod tests {
         assert_eq!(after.retry_count, spent, "回收不动任务的重试账");
     }
 
-    /// 持有者还活着，但这个尝试已经过了实测窗口没有动一步：收它，并记在任务
-    /// 自己的账上。
-    ///
-    /// 这是旧的那道预算墙唯一想做的事，只是它读错了东西——它比的是时钟，于是
-    /// 慢但在动的一轮与卡住的一轮对它同形。实测 2026-11-08：当天 17 条任务在
-    /// 3600 秒处被回收，每条烧掉约 59 万 token、38 次工具调用，全都是一次都没
-
     /// 本进程没有它的信标就不判：那些任务由别的进程驱动，这里的「看不见」不是
     /// 「它死了」。折成停住，第一次扫描就会把整类执行器收掉。
     #[tokio::test]
@@ -10210,7 +10203,7 @@ mod tests {
     #[test]
     fn the_seeded_kind_set_is_what_event_kind_produces() {
         let now = chrono::Utc::now();
-        let events = vec![
+        let events = [
             cog_core::TaskEvent::TaskCreated {
                 task_id: "t".into(),
                 timestamp: now,
