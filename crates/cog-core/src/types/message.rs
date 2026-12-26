@@ -285,11 +285,16 @@ pub struct ChainRepair {
     pub stripped_assistants: usize,
     /// Tool result messages dropped because no assistant declared the call.
     pub dropped_tool_results: usize,
+    /// Tool result messages moved back next to the assistant that asked for
+    /// them (e.g. two concurrent runs interleaved in one journal).
+    pub reordered_tool_results: usize,
 }
 
 impl ChainRepair {
     pub fn is_clean(&self) -> bool {
-        self.stripped_assistants == 0 && self.dropped_tool_results == 0
+        self.stripped_assistants == 0
+            && self.dropped_tool_results == 0
+            && self.reordered_tool_results == 0
     }
 }
 
@@ -335,25 +340,16 @@ pub fn drop_orphan_tool_results(messages: &[Message]) -> (Vec<Message>, usize) {
 pub fn enforce_tool_chain_validity(messages: &[Message]) -> (Vec<Message>, ChainRepair) {
     use std::collections::HashSet;
 
-    let declared: HashSet<String> = messages
-        .iter()
-        .flat_map(|m| m.tool_calls())
-        .map(|c| c.id)
-        .collect();
-    let answered: HashSet<String> = messages
-        .iter()
-        .filter_map(|m| match m {
-            Message::ToolResult { tool_call_id, .. } => Some(tool_call_id.clone()),
-            _ => None,
-        })
-        .collect();
-
     let mut repair = ChainRepair::default();
+    let mut consumed = vec![false; messages.len()];
     let mut out = Vec::with_capacity(messages.len());
-    for msg in messages {
+
+    for (i, msg) in messages.iter().enumerate() {
         match msg {
-            Message::ToolResult { tool_call_id, .. } if !declared.contains(tool_call_id) => {
-                repair.dropped_tool_results += 1;
+            Message::ToolResult { .. } => {
+                // Emitted right after the assistant that declares its call.
+                // Whatever is left unconsumed at the end is an orphan and
+                // dropped below.
             }
             Message::Assistant {
                 content,
@@ -361,6 +357,31 @@ pub fn enforce_tool_chain_validity(messages: &[Message]) -> (Vec<Message>, Chain
                 usage,
                 timestamp,
             } => {
+                let call_ids: Vec<String> = content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::ToolCall { id, .. } => Some(id.clone()),
+                        _ => None,
+                    })
+                    .chain(tool_calls.iter().flatten().map(|c| c.id.clone()))
+                    .collect();
+                let mut answered: HashSet<String> = HashSet::new();
+                let mut paired: Vec<(usize, Message)> = Vec::new();
+                for id in &call_ids {
+                    if answered.contains(id) {
+                        continue;
+                    }
+                    let found = ((i + 1)..messages.len()).find(|&j| {
+                        !consumed[j]
+                            && matches!(&messages[j], Message::ToolResult { tool_call_id, .. } if tool_call_id == id)
+                    });
+                    if let Some(j) = found {
+                        consumed[j] = true;
+                        answered.insert(id.clone());
+                        paired.push((j, messages[j].clone()));
+                    }
+                }
+
                 let kept: Vec<ContentBlock> = content
                     .iter()
                     .filter(|b| match b {
@@ -369,33 +390,50 @@ pub fn enforce_tool_chain_validity(messages: &[Message]) -> (Vec<Message>, Chain
                     })
                     .cloned()
                     .collect();
-                if kept.len() == content.len() {
+                let changed = kept.len() != content.len()
+                    || tool_calls
+                        .as_ref()
+                        .is_some_and(|calls| calls.iter().any(|c| !answered.contains(&c.id)));
+                if changed {
+                    repair.stripped_assistants += 1;
+                    let mut kept = kept;
+                    if kept.is_empty() {
+                        kept.push(ContentBlock::text(
+                            "(tool calls elided: results unavailable)",
+                        ));
+                    }
+                    let kept_legacy = tool_calls.as_ref().map(|calls| {
+                        calls
+                            .iter()
+                            .filter(|c| answered.contains(&c.id))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    });
+                    out.push(Message::Assistant {
+                        content: kept,
+                        tool_calls: kept_legacy,
+                        usage: usage.clone(),
+                        timestamp: *timestamp,
+                    });
+                } else {
                     out.push(msg.clone());
-                    continue;
                 }
-                repair.stripped_assistants += 1;
-                let mut kept = kept;
-                if kept.is_empty() {
-                    kept.push(ContentBlock::text(
-                        "(tool calls elided: results unavailable)",
-                    ));
+
+                for (k, (j, result)) in paired.into_iter().enumerate() {
+                    if j != i + 1 + k {
+                        repair.reordered_tool_results += 1;
+                    }
+                    out.push(result);
                 }
-                let kept_legacy = tool_calls.as_ref().map(|calls| {
-                    calls
-                        .iter()
-                        .filter(|c| answered.contains(&c.id))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                });
-                out.push(Message::Assistant {
-                    content: kept,
-                    tool_calls: kept_legacy,
-                    usage: usage.clone(),
-                    timestamp: *timestamp,
-                });
             }
             _ => out.push(msg.clone()),
         }
     }
+
+    repair.dropped_tool_results = messages
+        .iter()
+        .enumerate()
+        .filter(|(j, m)| matches!(m, Message::ToolResult { .. }) && !consumed[*j])
+        .count();
     (out, repair)
 }
