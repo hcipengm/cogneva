@@ -8274,7 +8274,7 @@ async fn stream_forward(
         Option<String>,
         &LlmUpstream,
     )> = None;
-    for upstream in candidates {
+    'upstreams: for upstream in candidates {
         let base = upstream.base_url.trim_end_matches('/');
         // 请求面决定地址：同一个上游的两个 OpenAI 面是两个端点，把
         // Responses 形状的体发到 `/chat/completions` 只换回一个 400。
@@ -8401,26 +8401,43 @@ async fn stream_forward(
         let request_body = Arc::new(body.clone());
 
         let start = std::time::Instant::now();
-        let resp = match send_llm_post(&state, &url, upstream, style, body).await {
-            Ok(resp) => resp,
-            Err(e) => {
-                last_err = format!("连接上游 {base} 失败: {e}");
-                tracing::warn!(upstream = %base, error = %e, "LLM 上游连接失败，切换池内下一个");
-                record_llm_call(
-                    &state,
-                    upstream,
-                    UsageResult::Error,
-                    start.elapsed().as_millis() as u64,
-                    &actor,
-                    &origin,
-                    task.as_deref(),
-                    owner.as_deref(),
-                    // 连接没建立起来，没有上游正文可读——这是"没问到"，不是某一种拒绝。
-                    None,
-                )
-                .await;
-                mark_upstream_failure(&state, upstream, base, None, None, None, true).await;
-                continue;
+        // One same-upstream retry absorbs a transient transport blip before the
+        // pool marks the upstream suspect or fails over to a quota-exhausted
+        // member. Record at most one failure per caller attempt: two failed
+        // sends from one request are still one observation, not a health verdict.
+        let mut retried_transport = false;
+        let resp = loop {
+            let attempt_body = body.clone();
+            match send_llm_post(&state, &url, upstream, style, attempt_body).await {
+                Ok(resp) => break resp,
+                Err(e) if !retried_transport => {
+                    retried_transport = true;
+                    tracing::warn!(
+                        upstream = %base,
+                        error = %e,
+                        "LLM 上游连接失败，同上游重试一次"
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    last_err = format!("连接上游 {base} 失败: {e}");
+                    tracing::warn!(upstream = %base, error = %e, "LLM 上游连接失败，切换池内下一个");
+                    record_llm_call(
+                        &state,
+                        upstream,
+                        UsageResult::Error,
+                        start.elapsed().as_millis() as u64,
+                        &actor,
+                        &origin,
+                        task.as_deref(),
+                        owner.as_deref(),
+                        // 连接没建立起来，没有上游正文可读——这是"没问到"，不是某一种拒绝。
+                        None,
+                    )
+                    .await;
+                    mark_upstream_failure(&state, upstream, base, None, None, None, true).await;
+                    continue 'upstreams;
+                }
             }
         };
         let status = resp.status();
