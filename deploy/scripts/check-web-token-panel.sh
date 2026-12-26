@@ -53,7 +53,7 @@ COVERAGE = ("covered_since", "covered_until")
 # 一本账的几条读面：(请求路径, 取它的函数, 那一屏必须读出来的区间字段)。
 READS = [
     ("/api/v1/observability/token-usage", "getTokenUsage", COVERAGE, "usage"),
-    ("/api/v1/observability/token-usage/series", "getTokenUsageSeries", COVERAGE, "series"),
+    ("/api/v1/observability/token-usage/series", "getTokenUsageSeries", COVERAGE, "windows"),
     ("/api/v1/observability/token-usage/outcomes", "getTokenOutcomes", ("since", "until"), "outcomes"),
     ("/api/v1/observability/token-usage/account", "getTokenAccount", ("since", "until"), "account"),
 ]

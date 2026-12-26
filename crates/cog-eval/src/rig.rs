@@ -1433,19 +1433,6 @@ mod tests {
         }
     }
 
-    /// 一个永远不回来的壳：它模拟的是「挂在上游的一次不返回」，与「算得慢」在读数上同形。
-    struct NeverReturns;
-    #[async_trait]
-    impl AgentScaffold for NeverReturns {
-        fn name(&self) -> &str {
-            "never-returns"
-        }
-        async fn solve(&self, _c: &EvalCase, _ctx: &SolveContext) -> anyhow::Result<AgentOutput> {
-            std::future::pending::<()>().await;
-            unreachable!("pending never yields")
-        }
-    }
-
     /// 报错的壳：它交不出答案，但**不许**被当成答错。
     struct Broken;
     #[async_trait]
