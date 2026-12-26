@@ -35,6 +35,9 @@ pub struct SquadConfig {
     pub boundary_config: Option<crate::BoundaryConfig>,
     /// true = 这是一个 self_evolution 任务；使用更激进的短路径以控制延迟。
     pub is_self_evolution: bool,
+    /// 这一件活替哪位员工做：任务行上的负责人工号。座位地址（`squad:...`）
+    /// 是执行位置，不是人；名册与署名读的是这一格。
+    pub employee: Option<String>,
     /// 有人就这件活说过的方向，原文照录（`Task::stated_directions`）。
     ///
     /// 每个座位都带着它建 agent——判据是每个座位判自己产出的那把尺子。
@@ -55,6 +58,7 @@ impl Default for SquadConfig {
             pge_mode: PgeMode::Pipeline,
             boundary_config: None,
             is_self_evolution: false,
+            employee: None,
             stated_directions: Vec::new(),
             planner_skill_id: None,
             generator_skill_id: None,
@@ -489,6 +493,7 @@ impl SquadExecutor {
                 &squad.task_id,
                 cog_core::roles::PLANNER,
                 squad.config.stated_directions.clone(),
+                squad.config.employee.as_deref(),
             )
             .await
             {
@@ -540,6 +545,7 @@ impl SquadExecutor {
                     &squad.task_id,
                     cog_core::roles::PLANNER,
                     squad.config.stated_directions.clone(),
+                    squad.config.employee.as_deref(),
                 )
                 .await;
                 let generator = crate::resume::create_role_agent(
@@ -549,6 +555,7 @@ impl SquadExecutor {
                     &squad.task_id,
                     cog_core::roles::GENERATOR,
                     squad.config.stated_directions.clone(),
+                    squad.config.employee.as_deref(),
                 )
                 .await;
                 let evaluator = crate::resume::create_role_agent(
@@ -558,6 +565,7 @@ impl SquadExecutor {
                     &squad.task_id,
                     cog_core::roles::EVALUATOR,
                     squad.config.stated_directions.clone(),
+                    squad.config.employee.as_deref(),
                 )
                 .await;
                 match (planner, generator, evaluator) {

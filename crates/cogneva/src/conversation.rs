@@ -225,6 +225,7 @@ async fn bound_employee(
     fingerprint: Option<&str>,
     owner: Option<&str>,
     session_id: &str,
+    roster: Option<&Arc<dyn cog_core::AgentRegistry>>,
 ) -> cog_agent::identity::AgentName {
     let owner = owner.map(str::trim).filter(|owner| !owner.is_empty());
     let as_name = |row: cog_gateway::agents::SessionEmployee| cog_agent::identity::AgentName {
@@ -261,7 +262,7 @@ async fn bound_employee(
     }
     // 老会话：名册行上的 id 与名字就是它的人，按那一行认，不再重算。
     let existing = cog_gateway::agents::person_for_session(kv, session_id).await;
-    let employee = match existing.as_ref().and_then(|(id, row)| {
+    if let Some(employee) = existing.as_ref().and_then(|(id, row)| {
         let (persona, short) = row.display_name.split_once('#')?;
         (id == &format!("{}-{}", persona.to_lowercase(), short)).then(|| {
             cog_agent::identity::AgentName {
@@ -273,9 +274,41 @@ async fn bound_employee(
             }
         })
     }) {
-        Some(employee) => employee,
-        None => employee_named(fingerprint, session_id),
-    };
+        bind_session(kv, session_id, &employee).await;
+        bind_user(kv, owner, &employee).await;
+        return employee;
+    }
+    // 有登录身份、也有发号的名册：新会话不是又造一个名字，而是走入职那一条路
+    // 领一个工号（`E####`）。工号是唯一正本，id、名字都从它推出来。
+    if let (Some(_), Some(roster)) = (owner, roster) {
+        match roster.mint_employee_id().await {
+            Ok(id) => {
+                if let Some(number) = cog_core::employee_number_of(&id) {
+                    let employee = cog_agent::identity::AgentName {
+                        persona: cog_core::employee_name(number),
+                        short: String::new(),
+                        handle: cog_core::employee_label(number),
+                        id,
+                        stable: true,
+                    };
+                    bind_session(kv, session_id, &employee).await;
+                    bind_user(kv, owner, &employee).await;
+                    return employee;
+                }
+                tracing::warn!(
+                    agent_id = %id,
+                    "名册发出的员工 id 读不出工号；这一段对话仍按旧口径起名"
+                );
+            }
+            Err(e) => tracing::warn!(
+                error = %e,
+                "名册发不出工号；这一段对话仍按旧口径起名"
+            ),
+        }
+    }
+    // 没有名册、没有登录身份（或发号不可用）：只是这一段对话的临时身份，
+    // 不往名册里写行，也不冒领工号。
+    let employee = employee_named(fingerprint, session_id);
     bind_session(kv, session_id, &employee).await;
     bind_user(kv, owner, &employee).await;
     employee
@@ -461,7 +494,16 @@ impl PlatformConversation {
         session_id: &str,
     ) -> cog_agent::identity::AgentName {
         match self.people.as_ref() {
-            Some(kv) => bound_employee(kv, fingerprint().as_deref(), owner, session_id).await,
+            Some(kv) => {
+                bound_employee(
+                    kv,
+                    fingerprint().as_deref(),
+                    owner,
+                    session_id,
+                    self.roster.as_ref(),
+                )
+                .await
+            }
             None => employee_for(session_id),
         }
     }
@@ -1321,9 +1363,13 @@ impl ConversationTurn for PlatformConversation {
 
             // 说话的这一段时间它在名册上活着：续约间隔比名册的过期短，否则一轮
             // 长对话会在自己还在说的时候从名册上消失。
-            let lease = match self.roster.as_ref() {
-                Some(roster) => Some(EmployeeLease::take(roster.clone(), &employee).await),
-                None => None,
+            // 没有登录身份的连接只留会话记录，不在名册上产行（也没人可问它
+            // 是谁）；有身份的那一轮才把这个人挂上名册、续约到这一轮结束。
+            let lease = match (self.roster.as_ref(), owner) {
+                (Some(roster), Some(_)) => {
+                    Some(EmployeeLease::take(roster.clone(), &employee).await)
+                }
+                _ => None,
             };
 
             let mut answer = runtime
@@ -5301,7 +5347,7 @@ mod tests {
         let store = Arc::new(FakePeople::default());
         let kv: Arc<dyn cog_core::KeyValueStore> = store;
 
-        let first = bound_employee(&kv, Some("inst-7f3a"), None, "conv-1").await;
+        let first = bound_employee(&kv, Some("inst-7f3a"), None, "conv-1", None).await;
         // 同一个会话，另一个实例接手：指纹不同，按会话重算会算出另一个人。
         let unbound_after_roll = employee_named(Some("inst-9c02"), "conv-1");
         assert_ne!(
@@ -5309,7 +5355,7 @@ mod tests {
             "这条判据的前提是重算会换名；指纹已经不参与名字了，得换个前提"
         );
 
-        let after_roll = bound_employee(&kv, Some("inst-9c02"), None, "conv-1").await;
+        let after_roll = bound_employee(&kv, Some("inst-9c02"), None, "conv-1", None).await;
 
         assert_eq!(after_roll.id, first.id);
         assert_eq!(after_roll.handle, first.handle);
@@ -5335,7 +5381,7 @@ mod tests {
         .unwrap();
 
         // 升级之后接手的是另一个实例：按会话重算会得到另一个人。
-        let employee = bound_employee(&kv, Some("inst-bbbb"), None, "conv-1").await;
+        let employee = bound_employee(&kv, Some("inst-bbbb"), None, "conv-1", None).await;
 
         assert_eq!(employee.id, older.id);
         assert_eq!(employee.handle, older.handle);
@@ -5354,7 +5400,7 @@ mod tests {
         let store = Arc::new(FakePeople::default());
         let kv: Arc<dyn cog_core::KeyValueStore> = store;
 
-        let first = bound_employee(&kv, Some("inst-7f3a"), Some("user-1"), "conv-1").await;
+        let first = bound_employee(&kv, Some("inst-7f3a"), Some("user-1"), "conv-1", None).await;
         // 第二段对话换了一个实例指纹：没有登录身份这条线，重算会算出另一个人。
         let unbound_second = employee_named(Some("inst-9c02"), "conv-2");
         assert_ne!(
@@ -5362,7 +5408,7 @@ mod tests {
             "这条判据的前提是换了会话就会换人；前提没了，得换个问法"
         );
 
-        let second = bound_employee(&kv, Some("inst-9c02"), Some("user-1"), "conv-2").await;
+        let second = bound_employee(&kv, Some("inst-9c02"), Some("user-1"), "conv-2", None).await;
 
         assert_eq!(second.id, first.id);
         assert_eq!(second.handle, first.handle);
@@ -5382,6 +5428,57 @@ mod tests {
         );
     }
 
+    /// 新属主第一次开口：发一个工号（`E####`）当员工，不是按会话算个名字。
+    ///
+    /// 工号是唯一正本：id、名字都由它推出来。同一个人换一段会话仍是他；
+    /// 换一个人是另一张工号。
+    #[tokio::test]
+    async fn a_new_owner_is_given_an_employee_number_not_a_session_name() {
+        let store = Arc::new(FakePeople::default());
+        let kv: Arc<dyn cog_core::KeyValueStore> = store;
+        let roster: Arc<dyn cog_core::AgentRegistry> =
+            Arc::new(cog_storage::MemoryAgentRegistry::new());
+
+        let first = bound_employee(
+            &kv,
+            Some("inst-7f3a"),
+            Some("user-1"),
+            "conv-1",
+            Some(&roster),
+        )
+        .await;
+        assert!(
+            cog_core::employee_number_of(&first.id).is_some(),
+            "新员工没有拿工号，id 是会话算出来的名字：{}",
+            first.id
+        );
+
+        let second = bound_employee(
+            &kv,
+            Some("inst-9c02"),
+            Some("user-1"),
+            "conv-2",
+            Some(&roster),
+        )
+        .await;
+        assert_eq!(second.id, first.id, "同一个人换一段会话不该换一个工号");
+
+        let other = bound_employee(
+            &kv,
+            Some("inst-9c02"),
+            Some("user-2"),
+            "conv-3",
+            Some(&roster),
+        )
+        .await;
+        assert_ne!(other.id, first.id);
+        assert!(
+            cog_core::employee_number_of(&other.id).is_some(),
+            "第二个新员工也没有拿工号：{}",
+            other.id
+        );
+    }
+
     /// 没有登录身份的连接不往属主绑定表里写东西。
     ///
     /// 探针、升级前的老客户端、以及任何没带登录身份的连接，`owner` 都是空的。
@@ -5392,8 +5489,8 @@ mod tests {
         let store = Arc::new(FakePeople::default());
         let kv: Arc<dyn cog_core::KeyValueStore> = store;
 
-        let employee = bound_employee(&kv, Some("inst-7f3a"), None, "conv-1").await;
-        bound_employee(&kv, Some("inst-7f3a"), Some("   "), "conv-1").await;
+        let employee = bound_employee(&kv, Some("inst-7f3a"), None, "conv-1", None).await;
+        bound_employee(&kv, Some("inst-7f3a"), Some("   "), "conv-1", None).await;
 
         assert_eq!(
             cog_core::KeyValueStore::hlen(&*kv, cog_gateway::agents::USER_EMPLOYEE_KEY)

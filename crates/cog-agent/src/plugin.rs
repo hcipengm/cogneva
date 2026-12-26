@@ -606,6 +606,7 @@ impl cog_core::SystemPlugin for AgentPlugin {
             crew_id: None,
             squad_id: None,
             owner_task_id: None,
+            employee_id: None,
             // 常驻的评测员工没有一件具体的活，也就没有人就它说过方向。
             stated_directions: Vec::new(),
         };
