@@ -72,7 +72,7 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             let squad_reflection = ctx.consume_service::<dyn cog_core::SquadReflection>();
             let change_sinks = ctx.consume_all_services::<dyn cog_core::ChangeSink>();
             let reflection_engine = ctx.consume_service::<dyn cog_core::ReflectionEngine>();
-            let agent_manager = ctx.consume_service::<dyn cog_core::AgentManager>();
+            let agent_manager = ctx.require_service::<dyn cog_core::AgentManager>()?;
             let skill_registry = ctx.consume_service::<dyn cog_core::ExternalSkillRegistry>();
             let state_backend = ctx.consume_service::<dyn cog_core::StateBackend>();
             let round_events = ctx.consume_service::<dyn cog_core::RoundEvents>();
@@ -135,9 +135,7 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             if let Some(ref engine) = reflection_engine {
                 collab = collab.with_reflection_engine(engine.clone());
             }
-            if let Some(ref manager) = agent_manager {
-                collab = collab.with_agent_manager(manager.clone());
-            }
+            collab = collab.with_agent_manager(agent_manager.clone());
             if let Some(ref kb) = knowledge_backend {
                 collab = collab.with_knowledge_backend(kb.clone());
             }
