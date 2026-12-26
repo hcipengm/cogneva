@@ -65,6 +65,8 @@ static SCHEMA_SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 use cog_test_support::database_url;
 
+mod common;
+
 /// The backend, and the pool beside it for the readings taken of the table
 /// itself.
 async fn setup() -> (PostgresStateBackend, PgPool) {
@@ -97,23 +99,6 @@ async fn positions(pool: &PgPool, task_id: &str) -> (i64, i64) {
         .fetch_one(pool)
         .await
         .unwrap()
-}
-
-/// The rows one test wrote. The delete names that task rather than the shared
-/// prefix: the three tests in this file run at once in one binary against one
-/// database, so a delete by prefix takes the rows the other two are still
-/// reading. That is what a red run showed -- the overlap test's hundred rows cut
-/// to thirteen by a neighbour finishing first.
-///
-/// Each test clears its own task before it writes as well as after: the task
-/// names are fixed, so rows left behind by a run that died midway are
-/// indistinguishable from this run's history.
-async fn cleanup(pool: &PgPool, task_id: &str) {
-    sqlx::query("DELETE FROM cog_events WHERE task_id = $1")
-        .bind(task_id)
-        .execute(pool)
-        .await
-        .unwrap();
 }
 
 /// The plan of the statement the backend reads a page with, built from the
@@ -170,7 +155,7 @@ fn shared_blocks(plan: &Value) -> i64 {
 async fn a_position_is_handed_out_once_and_the_writer_moves_on() {
     let (backend, pool) = setup().await;
     let task = format!("{TASK_PREFIX}positions");
-    cleanup(&pool, &task).await;
+    common::delete_task_events(&pool, &task).await;
 
     let mut given = Vec::new();
     for _ in 0..3 {
@@ -227,7 +212,7 @@ async fn a_position_is_handed_out_once_and_the_writer_moves_on() {
         "the sequence holds a repeated position"
     );
 
-    cleanup(&pool, &task).await;
+    common::delete_task_events(&pool, &task).await;
 }
 
 #[tokio::test]
@@ -236,7 +221,7 @@ async fn appends_that_overlap_land_on_distinct_positions() {
     let (backend, pool) = setup().await;
     let backend = Arc::new(backend);
     let task = format!("{TASK_PREFIX}overlap");
-    cleanup(&pool, &task).await;
+    common::delete_task_events(&pool, &task).await;
 
     // The writers start together, each appending on its own connection: with
     // the count and the insert two round trips apart, this is where a count can
@@ -292,7 +277,7 @@ async fn appends_that_overlap_land_on_distinct_positions() {
         "the stored rows do not hold {expected} distinct positions"
     );
 
-    cleanup(&pool, &task).await;
+    common::delete_task_events(&pool, &task).await;
 }
 
 #[tokio::test]
@@ -300,7 +285,7 @@ async fn appends_that_overlap_land_on_distinct_positions() {
 async fn a_page_costs_the_same_at_the_oldest_and_the_newest_position() {
     let (backend, pool) = setup().await;
     let task = format!("{TASK_PREFIX}page");
-    cleanup(&pool, &task).await;
+    common::delete_task_events(&pool, &task).await;
 
     sqlx::query(
         "INSERT INTO cog_events (task_id, event_type, payload, offset_num)
@@ -383,5 +368,5 @@ async fn a_page_costs_the_same_at_the_oldest_and_the_newest_position() {
          the oldest one: the cost of a page follows the history rather than the position"
     );
 
-    cleanup(&pool, &task).await;
+    common::delete_task_events(&pool, &task).await;
 }

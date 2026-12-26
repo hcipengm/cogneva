@@ -326,6 +326,8 @@ pub fn platform_declares_stall(generation: u64, observed: u64, readout: &str) ->
     generation_reaches(generation, observed) && saw_progress_deadline(readout)
 }
 
+/// 等平台收尾时的轮询间隔：看一眼平台读数变了没有，不结束任何活。
+// cap: fixed — 轮询节拍，只决定多久看一次平台读数，不结束任何活
 pub const POLL_EVERY: Duration = Duration::from_secs(15);
 
 /// 轮询间隔的测试覆盖，0 表示用 [`POLL_EVERY`]。

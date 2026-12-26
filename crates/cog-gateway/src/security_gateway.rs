@@ -570,10 +570,6 @@ fn error_excerpt(text: &str) -> String {
 
 // ─── LLM 上游池健康表（进程内热切换依据）─────────────────────
 
-/// 嫌疑窗指数退避封顶：与调用侧终止退避同形，配额类终止的上游
-/// 每窗口最多烧一次最小探测调用，恢复延迟最多一个窗口。
-// cap: fixed — 与调用侧终止退避同形；配额类终止每窗口最多烧一次最小探测调用，恢复延迟最多一个窗口
-// keep: 删掉后配额类终止的退避无界，恢复延迟超过一个窗口；由「与调用侧终止退避同形」兜住
 /// Consecutive transport failures required before opening a suspect window.
 ///
 /// A single dropped connection is network noise; a real outage fails again on
@@ -581,6 +577,10 @@ fn error_excerpt(text: &str) -> String {
 /// still distinguishes a blip from a dead upstream.
 // cap: fixed — smallest run length that separates a transient blip from a dead upstream
 const TRANSPORT_FAILURES_BEFORE_SUSPECT: u32 = 2;
+/// 嫌疑窗指数退避封顶：与调用侧终止退避同形，配额类终止的上游
+/// 每窗口最多烧一次最小探测调用，恢复延迟最多一个窗口。
+// cap: fixed — 与调用侧终止退避同形；配额类终止每窗口最多烧一次最小探测调用，恢复延迟最多一个窗口
+// keep: 删掉后配额类终止的退避无界，恢复延迟超过一个窗口；由「与调用侧终止退避同形」兜住
 const SUSPECT_BACKOFF_CAP_SECS: u64 = 6 * 60 * 60;
 
 /// 限流类拒绝（配额周期类、上游没报复位时刻）的嫌疑窗起步基线。

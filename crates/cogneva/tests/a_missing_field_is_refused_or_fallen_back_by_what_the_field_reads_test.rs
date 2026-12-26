@@ -159,11 +159,12 @@ const DEFAULTED_FIELDS: &[(&str, &str, &str)] = &[
     ("PrincipleRow", "cross_cutting", "bool"),
     ("PrincipleRow", "body", "Option<String>"),
     ("PrincipleReading", "priority", "Option<ChangePriority>"),
+    ("ProgressSignals", "criteria", "Vec<(String, u32)>"),
 ];
 
 /// 缺省后得到空集合的字段类型：集合没有「哪一边」的判词，缺席就是空列表，
 /// 不发明一条有人写下的结论。它们仍要登记在 `DEFAULTED_FIELDS` 里，受扫描约束。
-const COLLECTION_ABSENCE_TYPES: &[&str] = &["Vec<String>"];
+const COLLECTION_ABSENCE_TYPES: &[&str] = &["Vec<String>", "Vec<(String, u32)>"];
 
 /// Everything the gate reads off the two contracts, taken in one pass so that no
 /// two assertions can disagree about which text they read.

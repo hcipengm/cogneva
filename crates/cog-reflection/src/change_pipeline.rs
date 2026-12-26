@@ -138,14 +138,6 @@ const NO_LINTER_NOTE: &str =
 /// the keep-going flag.
 const BUILTIN_LINT_LINE: &str = "cargo check --workspace --all-targets";
 
-/// [`ChangePipeline::run_cargo_fmt`] 里最多几趟命令：探针、判、改写、复判。
-/// 判干净就提前返回，所以这是上界不是次数。
-// cap: fixed — 探针、判、改写、复判四趟；判干净就提前返回，所以是上界不是次数
-// keep: 删掉后格式那几趟只剩一个估数，预算低估出三趟命令的钱；由「探针、判、改写、复判四趟」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-#[cfg(test)]
-const FMT_CMDS_PER_RUN_FMT: u64 = 4;
-
 /// 判这笔改动的格式化之前，先把这一侧的工具链对到 stable 的最新一次发布。
 ///
 /// 为什么刷新的必须是**判据这一侧**：这个镜像自己就是上一版 stable 编出来的，而它只在
@@ -167,49 +159,6 @@ const FMT_CMDS_PER_RUN_FMT: u64 = 4;
 /// 判的时候用 `RUSTUP_TOOLCHAIN` 指到它。版本号不钉死——每次判之前从 `rustup check`
 /// 读当前 stable 是哪一版，CI 拿到哪一版，这一侧就是哪一版。
 const BUILTIN_TOOLCHAIN_CHECK: &[&str] = &["rustup", "check"];
-
-/// `run_cargo_fmt` 之外直接跑的格式化命令有几趟。
-///
-/// 两趟，都在它之前：apply 之前读一次「这棵树本来就是格式化过的样子吗」，以及更早
-/// 那一趟定工具链的刷新（[`ChangePipeline::refresh_builtin_toolchain`]）。
-///
-/// 刷新必须排在基线检查之前，不只是「也在前面」：基线读的是一个比较——
-/// `cargo fmt --all -- --check` 在这棵树上是绿还是红——而比较的两边得是同一把
-/// rustfmt。用镜像那一把读基线、用装好的那一把改写，改写过的每一行都会出现在
-/// diff 里，于是 linter 落在这些行上的报告会被记成这条变更写的。
-// cap: fixed — 基线检查一趟，定工具链的刷新一趟
-// keep: 删掉后基线检查与工具链刷新两趟不计入，预算在变更之外先被花掉；由「基线一趟、定工具链一趟」兜住
-#[cfg(test)]
-const FMT_CMDS_OUTSIDE_RUN_FMT: u64 = 2;
-
-/// `run_cargo_fmt` 在一条变更里最多被调用几次：apply 之后那趟，加上测试失败后
-/// 读基线失败集合的那趟，门禁失败后读基线的那趟，再加 linter 红了读基线的那趟。
-///
-/// 四段基线各跑各的：测试红了要读一次，门禁红了要读一次，linter 报了东西也要读
-/// 一次（摘掉改动之后同一棵树要能重新编译），而这三次不一定在同一条变更上发生。
-/// 数的是上界，所以按加起来算。
-// cap: fixed — apply 之后那趟，加测试、门禁、linter 三处读基线各一趟
-// keep: 删掉后 apply 之后的格式趟不计入，加测试、门禁、linter 三处读基线的支出一并失踪；由「apply 后那趟加三处读基线」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-#[cfg(test)]
-const FMT_RUNS_PER_CHANGE: u64 = 4;
-
-/// 一条变更要跑几条**测试那一类**的命令：`run_cargo_clippy` 一条，
-/// `run_test_command` 两条（套件一条，测试失败后读基线失败集合再一条），
-/// 加上 linter 报了东西之后要读的那趟基线（把改动摘掉、同一条命令再跑一遍）。
-/// 最后这一条只在红的路上付，租约按上界算，所以也算进来。
-// cap: fixed — clippy 一条加测试命令两条，加读 linter 基线那一条
-// keep: 删掉后 clippy 与测试命令的开支不进入预算，变更跑到测试那一格才知道超了；由「clippy 一条、测试两条、读 linter 基线一条」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-#[cfg(test)]
-const TEST_RUNS_PER_CHANGE: u64 = 4;
-
-/// **构建那一类**里的那一条：发布构建，它的 acquire 在 `evolution_deployer` 里。
-// cap: fixed — 这一类的命令只有发布构建那一条
-// keep: 删掉后发布构建这一条不进入预算，最贵的一趟成了预算外支出；由「这一类的命令只有发布构建那一条」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-#[cfg(test)]
-const BUILD_RUNS_PER_CHANGE: u64 = 1;
 
 /// CI 工作流文件，门禁清单的唯一来源。
 const CI_WORKFLOW_FILE: &str = ".github/workflows/ci.yml";
@@ -5131,69 +5080,11 @@ mod tests {
     /// are different lines and can be moved independently.
     const TEN_LINES: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
 
-    /// [`one_change_wall_secs`] 加的是哪几段活、谁乘的是哪几趟命令，都是数着
-    /// 源码里的调用点写下来的。加一条 gated 命令、
-    /// 或让 `run_cargo_fmt` 多跑一趟，界就少算一段——而界少了的症状是停摆告警
-    /// 在健康的轮上响，所以调用点数必须钉住。这里数的都是**生产**调用点：测试
-    /// 模块里那几处调用带着 `root.path()` 这种实参，与下面这些模式不匹配。
+    /// 从 `src/` 现数一遍，把「谁在拿构建槽」钉成一份从树里读出来的名单。名单
+    /// 一变，改的人就得当场回答问题：这一处新拿一个槽是做什么的。悄悄多出来不是
+    /// 回答。
     #[test]
-    fn the_one_change_wall_counts_every_call_site_it_names() {
-        const PIPELINE: &str = include_str!("change_pipeline.rs");
-        const DEPLOYER: &str = include_str!("evolution_deployer.rs");
-        // 只看产出那一段：这个测试自己的源码里也写着下面这些模式串，整份数会把
-        // 测试自己数进去。边界由共享算法算，不按「第一处 `#[cfg(test)]`」切。
-        let pipeline = production_text(PIPELINE);
-        let deployer = production_text(DEPLOYER);
-
-        // 每条 gated 命令**函数**里恰好一次 acquire：测试、clippy 判一趟、clippy
-        // 读基线一趟三条在流水线里，发布构建一条在部署器里。
-        let acquire_sites = pipeline.matches("build_gate::acquire(").count()
-            + deployer.matches("build_gate::acquire(").count();
-        assert_eq!(acquire_sites, 4, "gated 命令的函数个数变了");
-
-        // 测试那一类的：clippy 判一趟、读基线一趟，套件与读基线失败集合各一次。
-        let test_runs = pipeline.matches("self.run_test_command(").count();
-        assert_eq!(
-            pipeline.matches("self.run_cargo_clippy(").count(),
-            2,
-            "run_cargo_clippy 的调用点数变了：判一趟、红了之后读基线一趟"
-        );
-        assert_eq!(
-            test_runs as u64 + 2,
-            TEST_RUNS_PER_CHANGE,
-            "测试那一类的命令 = clippy 两条 + run_test_command 那几条"
-        );
-
-        // 排队次数 = acquire 点 + run_test_command 多走的那一次。
-        assert_eq!(
-            acquire_sites as u64 + (test_runs as u64 - 1),
-            TEST_RUNS_PER_CHANGE + BUILD_RUNS_PER_CHANGE,
-            "构建槽排队次数与它该覆盖的命令条数对不上了"
-        );
-
-        // 格式化那一段：run_cargo_fmt 里几趟命令，加外面那两趟（基线检查、
-        // 定工具链的刷新）。
-        assert_eq!(
-            FMT_RUNS_PER_CHANGE as usize,
-            pipeline.matches("self.run_cargo_fmt(").count(),
-            "run_cargo_fmt 的调用点数变了"
-        );
-        assert_eq!(
-            pipeline.matches(".run_cargo_fmt_cmd(").count() as u64,
-            FMT_CMDS_OUTSIDE_RUN_FMT + FMT_CMDS_PER_RUN_FMT,
-            "格式化命令的调用点数变了：run_cargo_fmt 里那几处加外面那两趟"
-        );
-    }
-
-    /// 上面那条数的是「一次变更里有几条 gated 命令」，而它读的是**两份
-    /// `include_str!`**。这个形状的失败不响：别处新增一处 `build_gate::acquire(`，
-    /// 上面那个 4 一位都不会动——它数的是两份文件，不是这棵 crate。
-    ///
-    /// 所以这里从 `src/` 现数一遍，把「谁在拿构建槽」钉成一份从树里读出来的名单。
-    /// 名单一变，改的人就得当场回答问题：这一处属于一次变更（上面的计数跟着动），
-    /// 还是不属于（在这里写清它读的是什么）。两种都是回答，悄悄多出来不是。
-    #[test]
-    fn every_source_file_that_takes_the_build_slot_is_known_to_the_count_above() {
+    fn every_source_file_that_takes_the_build_slot_is_known() {
         fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
@@ -5227,9 +5118,8 @@ mod tests {
             .collect();
         holders.sort();
 
-        // `baseline_port` 那一处排的是基线，不在「一次变更」的时间界里——所以上面
-        // 那个 3 不该把它加上；但它一样在拿构建槽，漏读它就等于对「槽在谁手上」
-        // 少算一份，而槽被谁长久持着正是代价最贵的那件事。
+        // `baseline_port` 那一处排的是基线；它一样在拿构建槽，漏读它就等于对
+        // 「槽在谁手上」少算一份，而槽被谁长久持着正是代价最贵的那件事。
         assert_eq!(
             holders,
             vec![
@@ -5237,7 +5127,7 @@ mod tests {
                 "change_pipeline.rs".to_string(),
                 "evolution_deployer.rs".to_string()
             ],
-            "拿构建槽的源文件变了：上面那条计数只读了两份文件，新的一处它看不见"
+            "拿构建槽的源文件变了：新的一处从这份名单里读不出来"
         );
     }
 

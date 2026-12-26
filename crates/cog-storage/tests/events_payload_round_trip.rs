@@ -29,6 +29,8 @@ const LEGACY_TASK: &str = "events-payload-probe-legacy-shape";
 
 use cog_test_support::database_url;
 
+mod common;
+
 /// The payload an event carries. Distinctive in both directions: a reader that
 /// returned the envelope would not equal it, and it carries a nested object so
 /// a read that flattened a level would not equal it either.
@@ -47,14 +49,6 @@ fn event() -> Event {
     }
 }
 
-async fn cleanup(pool: &PgPool, task_id: &str) {
-    sqlx::query("DELETE FROM cog_events WHERE task_id = $1")
-        .bind(task_id)
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
 /// The same event, appended and read back through both backends, is the same
 /// event -- payload included.
 ///
@@ -69,7 +63,7 @@ async fn the_payload_read_back_is_the_payload_appended_on_both_backends() {
     let pool = PgPool::connect(&database_url()).await.unwrap();
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.unwrap();
-    cleanup(&pool, TASK).await;
+    common::delete_task_events(&pool, TASK).await;
 
     let sent = event();
 
@@ -128,7 +122,7 @@ async fn the_payload_read_back_is_the_payload_appended_on_both_backends() {
     assert_eq!(postgres[0].offset, 1, "the position the row holds");
     assert_eq!(memory[0].offset, 0, "the value the appender passed");
 
-    cleanup(&pool, TASK).await;
+    common::delete_task_events(&pool, TASK).await;
 }
 
 /// Legacy rows stored the serialized `Event` envelope in `payload`, while new
@@ -140,7 +134,7 @@ async fn legacy_envelopes_and_bare_payloads_are_both_read_as_payloads() {
     let pool = PgPool::connect(&database_url()).await.unwrap();
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.unwrap();
-    cleanup(&pool, LEGACY_TASK).await;
+    common::delete_task_events(&pool, LEGACY_TASK).await;
 
     let legacy = Event {
         offset: 0,
@@ -185,5 +179,5 @@ async fn legacy_envelopes_and_bare_payloads_are_both_read_as_payloads() {
         "a bare payload's own `payload` key is preserved"
     );
 
-    cleanup(&pool, LEGACY_TASK).await;
+    common::delete_task_events(&pool, LEGACY_TASK).await;
 }

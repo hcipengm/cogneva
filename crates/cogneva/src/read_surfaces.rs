@@ -316,6 +316,11 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "usage_by_actor_rolled(",
     },
     ReadSurface {
+        function: "read_token_windows",
+        path: "crates/cog-gateway/src/observability.rs",
+        delegates: "usage_windows(",
+    },
+    ReadSurface {
         function: "read",
         path: "crates/cog-gateway/src/output.rs",
         delegates: "state.evolution_admin.as_ref(",
