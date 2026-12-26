@@ -441,11 +441,21 @@ pub(crate) fn summarize_pod_states(samples: &[PodSample], now: DateTime<Utc>) ->
 /// 采样为空（一次都没取到）返回 None：没有观测就不下结论，收敛与否交回外层预算
 /// 与 soak 复查——空集合是「没有证据」，不是「健康」。
 pub(crate) fn rollout_pods_ready(samples: &[PodSample]) -> Option<bool> {
-    let own: Vec<&PodSample> = samples.iter().filter(|p| !p.terminating).collect();
+    let own: Vec<&PodSample> = samples
+        .iter()
+        .filter(|p| !p.terminating && !pod_phase_is_terminal(p))
+        .collect();
     if own.is_empty() {
         return None;
     }
     Some(own.iter().all(|p| p.ready))
+}
+
+/// A pod whose phase is Succeeded or Failed has already ended; it is not a
+/// replica of the rollout still being waited on. Historical failed pods from
+/// an earlier eviction keep the selector label and must not hold the wait open.
+fn pod_phase_is_terminal(p: &PodSample) -> bool {
+    matches!(p.phase.trim(), "Succeeded" | "Failed")
 }
 
 /// 自己的副本里有没有必死等待态（配置错误、CrashLoop、镜像引用非法）。这些副本
@@ -456,7 +466,7 @@ pub(crate) fn rollout_pods_ready(samples: &[PodSample]) -> Option<bool> {
 pub(crate) fn rollout_pods_fatal(samples: &[PodSample]) -> Option<String> {
     samples
         .iter()
-        .filter(|p| !p.terminating)
+        .filter(|p| !p.terminating && !pod_phase_is_terminal(p))
         .find(|p| FATAL_WAITING_REASONS.contains(&p.waiting_reason.as_str()))
         .map(|p| {
             let mut text = format!("{} waiting={}", p.name, p.waiting_reason);

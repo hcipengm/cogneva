@@ -15433,6 +15433,12 @@ COPY ["prompts", "/opt/cogneva/prompts"]
              gw-new|Running|true|||2026-09-17T15:46:29Z|\n",
         );
         assert_eq!(rollout_pods_ready(&done), Some(true));
+        // 历史失败副本仍在选择器里：它不是这次滚动的副本，不能把等待一直卡住。
+        let with_historical_failed = rows(
+            "gw-old-failed|Failed|false|Evicted|x|2026-09-17T15:00:00Z|\n\
+             gw-new|Running|true|||2026-09-17T15:46:29Z|\n",
+        );
+        assert_eq!(rollout_pods_ready(&with_historical_failed), Some(true));
     }
 
     /// 必死等待态立即判败（不必等预算烧完），且不认正在关停的旧副本。
