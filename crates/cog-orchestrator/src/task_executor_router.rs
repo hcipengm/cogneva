@@ -494,7 +494,11 @@ impl TaskExecutorRouter {
     /// 判据只要各写一份，就会有一天一边判停住、另一边继续等，而那正是「这条活
     /// 到底还在不在跑」没人答得上来的状态。等待的长度只决定判据最晚多久被读到
     /// 一次，不参与判定。
-    async fn execute_watching_for_stalls(&self, task: &Task) -> SFResult<TaskResult> {
+    async fn execute_watching_for_stalls(
+        &self,
+        task: &Task,
+        expected_lease_owner: Option<&str>,
+    ) -> SFResult<TaskResult> {
         let mut run = std::pin::pin!(self.execute(task));
         loop {
             tokio::select! {
@@ -502,12 +506,42 @@ impl TaskExecutorRouter {
                 // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(stall_poll_interval()) => {}
             }
+            if self
+                .attempt_was_superseded(&task.id, expected_lease_owner)
+                .await
+            {
+                return Err(SFError::Agent(
+                    "attempt superseded by a newer run; stopping this execution".into(),
+                ));
+            }
             if let Some((silent, window)) = cog_core::declared_wall::stall(&task.id) {
                 return Err(SFError::Agent(
                     crate::dag_executor::orchestrator::stall_reason(silent, window),
                 ));
             }
         }
+    }
+
+    /// Whether this execution's run is no longer the one the task row names.
+    ///
+    /// A reclaimed attempt can be restarted under a new lease while the old
+    /// future is still running in this process. The old future must stop and
+    /// must not publish a result against the newer attempt.
+    async fn attempt_was_superseded(
+        &self,
+        task_id: &str,
+        expected_lease_owner: Option<&str>,
+    ) -> bool {
+        let (Some(orch), Some(expected)) = (self.orchestrator.as_ref(), expected_lease_owner)
+        else {
+            return false;
+        };
+        matches!(
+            orch.get_task_checked(task_id).await,
+            Ok(Some(cur))
+                if cur.status != TaskStatus::Running
+                    || cur.lease_owner.as_deref() != Some(expected)
+        )
     }
 
     pub async fn execute(&self, task: &Task) -> SFResult<TaskResult> {
@@ -1336,7 +1370,37 @@ impl TaskExecutorRouter {
         // 首个阶段（建 agent、读续跑点等）就卡住的尝试永远没有可判的静默起点，
         // 租约会被持有者一直续着，任务就永远停在 Running、占着项目 running 槽。
         cog_core::progress::beat(&task.id);
-        let result = self.execute_watching_for_stalls(&task).await;
+        let attempt_lease_owner = match self.orchestrator.as_ref() {
+            Some(orch) => match orch.get_task_checked(&task.id).await {
+                Ok(Some(cur)) => cur.lease_owner,
+                _ => None,
+            },
+            None => None,
+        };
+        let result = self
+            .execute_watching_for_stalls(&task, attempt_lease_owner.as_deref())
+            .await;
+        if self
+            .attempt_was_superseded(&task.id, attempt_lease_owner.as_deref())
+            .await
+        {
+            tracing::warn!(
+                task_id = %task.id, msg_id = %msg_id,
+                "attempt superseded while running; dropping its result and acking the ready message"
+            );
+            if let Err(e) = pipe
+                .task_backend
+                .ack(
+                    &pipe.ready_stream,
+                    &pipe.group,
+                    std::slice::from_ref(&msg_id),
+                )
+                .await
+            {
+                tracing::warn!(task_id = %task.id, msg_id = %msg_id, "Failed to ack superseded ready message: {e}");
+            }
+            return;
+        }
         // The result carries the claimant's own address, not the loop's name:
         // an owned row's result gate compares it with the owner written at
         // claim time, and a generic sender can never match any owner.
