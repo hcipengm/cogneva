@@ -92,21 +92,6 @@ const BUILTIN_FMT_PROBE: &[&str] = &["cargo", "fmt", "--version"];
 const BUILTIN_FMT_CHECK: &[&str] = &["cargo", "fmt", "--all", "--", "--check"];
 const BUILTIN_FMT_CONFORM: &[&str] = &["cargo", "fmt", "--all"];
 
-/// 一条变更要跑几条 WebUI 准入命令：声明里通常只有一条（装依赖 + 打包）。
-///
-/// 这是一个**条数**，不是一个时长：每一条自己按「还在不在动」判，时长来自实测
-/// 窗口（[`progress_window_secs`]）。
-// cap: fixed — 条数不是时长：每条命令各自按动静判，时长由实测窗口供给；这个数只数「要跑几条」
-// keep: 删掉后一次变更的准入预算少了这一条，滚动会在跑到一半时超预算；由「只数要跑几条」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-const WEB_ADMISSION_RUNS_PER_CHANGE: u64 = 1;
-
-/// 一条变更跑几趟工具链供给（`rustup install`）。
-// cap: fixed — 同上，是条数：几趟供给各占一个自己的实测窗口，不按钟收尾
-// keep: 删掉后工具链那趟不计入预算，预算在最后一趟才被撞破；由「几趟供给各占一个自己的实测窗口」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-const TOOLCHAIN_RUNS_PER_CHANGE: u64 = 1;
-
 /// The linter this workspace's deployments ran while the stage was hardcoded.
 /// `--message-format=json` is what makes its findings comparable against the
 /// lines a change wrote, and it changes what the run says, not what it finds.
@@ -158,6 +143,7 @@ const BUILTIN_LINT_LINE: &str = "cargo check --workspace --all-targets";
 // cap: fixed — 探针、判、改写、复判四趟；判干净就提前返回，所以是上界不是次数
 // keep: 删掉后格式那几趟只剩一个估数，预算低估出三趟命令的钱；由「探针、判、改写、复判四趟」兜住
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
+#[cfg(test)]
 const FMT_CMDS_PER_RUN_FMT: u64 = 4;
 
 /// 判这笔改动的格式化之前，先把这一侧的工具链对到 stable 的最新一次发布。
@@ -193,6 +179,7 @@ const BUILTIN_TOOLCHAIN_CHECK: &[&str] = &["rustup", "check"];
 /// diff 里，于是 linter 落在这些行上的报告会被记成这条变更写的。
 // cap: fixed — 基线检查一趟，定工具链的刷新一趟
 // keep: 删掉后基线检查与工具链刷新两趟不计入，预算在变更之外先被花掉；由「基线一趟、定工具链一趟」兜住
+#[cfg(test)]
 const FMT_CMDS_OUTSIDE_RUN_FMT: u64 = 2;
 
 /// `run_cargo_fmt` 在一条变更里最多被调用几次：apply 之后那趟，加上测试失败后
@@ -204,15 +191,8 @@ const FMT_CMDS_OUTSIDE_RUN_FMT: u64 = 2;
 // cap: fixed — apply 之后那趟，加测试、门禁、linter 三处读基线各一趟
 // keep: 删掉后 apply 之后的格式趟不计入，加测试、门禁、linter 三处读基线的支出一并失踪；由「apply 后那趟加三处读基线」兜住
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
+#[cfg(test)]
 const FMT_RUNS_PER_CHANGE: u64 = 4;
-
-/// 格式化这一段一条变更跑几趟命令：`run_cargo_fmt` 里那几趟，加外面那两趟
-/// （基线检查、定工具链的刷新）。
-///
-/// `the_one_change_wall_counts_every_call_site_it_names` 数着源码里的调用点守着
-/// 这几个数，免得加了新调用点而界还停在旧值上。
-pub(crate) const FMT_COMMANDS_PER_CHANGE: u64 =
-    FMT_CMDS_OUTSIDE_RUN_FMT + FMT_RUNS_PER_CHANGE * FMT_CMDS_PER_RUN_FMT;
 
 /// 一条变更要跑几条**测试那一类**的命令：`run_cargo_clippy` 一条，
 /// `run_test_command` 两条（套件一条，测试失败后读基线失败集合再一条），
@@ -221,19 +201,15 @@ pub(crate) const FMT_COMMANDS_PER_CHANGE: u64 =
 // cap: fixed — clippy 一条加测试命令两条，加读 linter 基线那一条
 // keep: 删掉后 clippy 与测试命令的开支不进入预算，变更跑到测试那一格才知道超了；由「clippy 一条、测试两条、读 linter 基线一条」兜住
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
+#[cfg(test)]
 const TEST_RUNS_PER_CHANGE: u64 = 4;
 
 /// **构建那一类**里的那一条：发布构建，它的 acquire 在 `evolution_deployer` 里。
 // cap: fixed — 这一类的命令只有发布构建那一条
 // keep: 删掉后发布构建这一条不进入预算，最贵的一趟成了预算外支出；由「这一类的命令只有发布构建那一条」兜住
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
+#[cfg(test)]
 const BUILD_RUNS_PER_CHANGE: u64 = 1;
-
-/// 一条变更跑几段门禁：判定那一段，以及红了之后读基线的那一段。
-// cap: fixed — 判定一段 + 门禁失败后读基线一段
-// keep: 删掉后门禁的两段支出不计入预算，失败后读基线那一段变成预算外；由「判定一段＋失败后读基线一段」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-const REPO_GATE_RUNS_PER_CHANGE: u64 = 2;
 
 /// CI 工作流文件，门禁清单的唯一来源。
 const CI_WORKFLOW_FILE: &str = ".github/workflows/ci.yml";

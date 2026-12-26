@@ -266,7 +266,7 @@ pub async fn wait_for_settled_with<P: SettleProbe>(
 /// 而入口只交回一句话，所以这句话得有一个只有一种写法的开头。
 pub const STALL_VERDICT_MARKER: &str = "showed no movement for";
 
-/// 这句话是不是 [`stall_verdict`] 写的。判据只认那一个开头词，不认整句措辞。
+/// 这句话是不是按 [`STALL_VERDICT_MARKER`] 那个开头写的。判据只认那一个开头词，不认整句措辞。
 pub fn is_stall_verdict(why: &str) -> bool {
     why.contains(STALL_VERDICT_MARKER)
 }

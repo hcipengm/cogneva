@@ -1137,7 +1137,7 @@ impl TaskExecutorRouter {
         pipe: &ReadyPipeline,
         msg_id: String,
         bytes: &[u8],
-        hold: &crate::observable::ClaimHold,
+        _hold: &crate::observable::ClaimHold,
     ) {
         let task: Task = match serde_json::from_slice(bytes) {
             Ok(t) => t,

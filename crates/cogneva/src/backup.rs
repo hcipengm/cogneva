@@ -6577,12 +6577,6 @@ const DATA_PROGRESS_TASK: &str = "backup-data";
 /// 不进间隔水库——对面每秒报一次活会把水库填成一秒的间隔，把实测极值压低。
 const PEER_PROGRESS_TASK: &str = "backup-peer";
 
-/// 判这一步「还在不在动」的那几拍：步骤开工、搬过一块、对面还在执行。
-///
-/// 三选一即可：任何一条通道还在前进，这一步就没有静默。判据只有这一份，
-/// 看门狗、探针与账上的判词都读它。
-const WATCHED_TASKS: [&str; 3] = [DRILL_PROGRESS_TASK, DATA_PROGRESS_TASK, PEER_PROGRESS_TASK];
-
 /// 对面这条后台查询还活着的时长：自己消失了就退出，不额外留住一条连接。
 struct PeerWatch {
     handle: tokio::task::JoinHandle<()>,
@@ -6705,15 +6699,6 @@ impl PassWatch {
         cog_core::progress::beat(DRILL_PROGRESS_TASK);
     }
 }
-
-/// 这个作业类在 `progress_bounds` 里的名字。备份与演练各一行：两者的步骤快慢毫无关系，
-/// 共用一个界只会让慢的那个把快的拖进误杀。
-///
-/// 名字读的是进度面那一个，不是又写了一遍：这一行与 `cogneva_*_progress` 那几拍
-/// 记的是同一趟活，运维要把「界」与「拍子」按名字对上，两处漂开的那一刻这个 join
-/// 就断了，而断掉的样子与「这一跑没有界」同形。
-
-/// 备份那一趟自己的界。与演练分开，理由同上；名字与进度面同源，理由同上。
 
 /// 这一趟演练**开过工**：在收尾之前先落一行。
 ///
