@@ -1,3 +1,4 @@
+// 画面：员工名册与每位员工的当前状态、对话入口以卡片/徽标呈现，不是一张表。
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { hireEmployee, type AgentSummary, type PersonSummary } from '@/api/client';
 import { ConversationPane } from '@/conversation/ConversationPane';
