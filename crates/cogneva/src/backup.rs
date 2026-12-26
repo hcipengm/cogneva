@@ -6712,10 +6712,8 @@ impl PassWatch {
 /// 名字读的是进度面那一个，不是又写了一遍：这一行与 `cogneva_*_progress` 那几拍
 /// 记的是同一趟活，运维要把「界」与「拍子」按名字对上，两处漂开的那一刻这个 join
 /// 就断了，而断掉的样子与「这一跑没有界」同形。
-const DRILL_BOUND_CLASS: &str = DRILL_PROGRESS_TASK;
 
 /// 备份那一趟自己的界。与演练分开，理由同上；名字与进度面同源，理由同上。
-const BACKUP_BOUND_CLASS: &str = BACKUP_PROGRESS_TASK;
 
 /// 这一趟演练**开过工**：在收尾之前先落一行。
 ///
