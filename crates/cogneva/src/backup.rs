@@ -5338,13 +5338,12 @@ async fn restore_seaweedfs(
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
     let Some(target) = target else {
-        tracing::warn!(
-            files = report.files,
-            bytes = report.bytes,
-            "package carries SeaweedFS data but no restore directory was named; mount the \
-             seaweedfs volume and set COGNEVA_RESTORE_SEAWEEDFS_DIR"
-        );
-        return Ok(());
+        return Err(format!(
+            "package carries SeaweedFS data ({} file(s)/{} byte(s)) but no restore directory was named; \
+             mount the seaweedfs volume and set COGNEVA_RESTORE_SEAWEEDFS_DIR",
+            report.files, report.bytes
+        )
+        .into());
     };
     std::fs::create_dir_all(&target)?;
     let (files, bytes) = copy_tree(&source, &target)?;
