@@ -171,15 +171,6 @@ const UNNAMED: &[(&str, &str)] = &[
          own ledger. Its header carries the one-line way to run it against a \
          scratch database.",
     ),
-    (
-        "crates/cog-storage/tests/pge_stage_store_reads_text_products.rs",
-        "It needs a throwaway PostgreSQL to prove that a stage product written as \
-         TEXT reads back through the same store. The normal suite has no database, \
-         and the error it guards against -- sqlx decoding TEXT as JSONB, making \
-         every resume silently return nothing -- only appears when a real driver \
-         reads a real row. Run it with COGNEVA_TEST_DATABASE_URL pointing at a \
-         scratch database and --ignored.",
-    ),
 ];
 
 /// What a step selects, as far as naming tests goes.

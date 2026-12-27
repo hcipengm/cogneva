@@ -906,12 +906,17 @@ pub trait EventStore: Send + Sync {
         Ok(None)
     }
 
-    /// 按任务的阶段标记取该阶段最近一次调用（索引丢失时的定位兜底）。
-    async fn llm_call_for_stage(
-        &self,
-        _task_id: &str,
-        _stage: &str,
-    ) -> crate::SFResult<Option<crate::LlmCall>> {
+    /// 按阶段标记取该阶段最近一次 `llm_call`（阶段位置写在调用自身的 `stage` 上，
+    /// 不再另存一张阶段索引表）。
+    async fn llm_call_for_stage(&self, _stage: &str) -> crate::SFResult<Option<crate::LlmCall>> {
+        Ok(None)
+    }
+
+    /// 按阶段标记取该阶段最近一条收割正文的 `tool_call` 事实。
+    ///
+    /// Generator 从工作树 `git diff` 换入最终交付物时，正文落既有大对象载体，
+    /// 由这条 `tool_call` 事实携带指针与哈希；索引不再单独存指针。
+    async fn stage_tool_call(&self, _stage: &str) -> crate::SFResult<Option<crate::ToolCallEvent>> {
         Ok(None)
     }
 

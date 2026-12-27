@@ -22,7 +22,7 @@ mod common;
 use chrono::Utc;
 use sqlx::PgPool;
 
-use cog_core::{EventPayload, EventStore, FactEvent, LlmCall};
+use cog_core::{BodyStore, EventPayload, EventStore, FactEvent, LlmCall};
 use cog_storage::postgres::body_store::PostgresBodyStore;
 use cog_storage::postgres::event_log::EventLogStore;
 use cog_storage::LlmCallEventStore;
@@ -56,6 +56,7 @@ impl Scratch {
                 "143_event_attribute_columns.up.sql",
                 "150_envelope_terminal_shape.up.sql",
                 "151_event_stream_partitioned.up.sql",
+                "178_pge_stage_facts.up.sql",
             ],
         )
         .await;
@@ -206,5 +207,99 @@ async fn replaying_the_same_call_writes_nothing_the_second_time() {
         1,
         "a retried call is the same spend, not a second one"
     );
+    scratch.done().await;
+}
+
+/// Stages are found from the marker on `llm_call` itself, and a harvested tree
+/// diff is a `tool_call` fact whose body sits in the existing large-object
+/// carrier. No stage index table is created or read.
+#[tokio::test]
+#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
+async fn stage_markers_and_harvest_facts_are_read_from_the_event_stream() {
+    let scratch = Scratch::new("stage").await;
+    let store = EventLogStore::new(scratch.pool.clone(), "probe-deployment");
+    let body_store = PostgresBodyStore::new(scratch.pool.clone());
+    let marker = "task=stage-probe;gen=1;repair=0;stage=generated;req=abc";
+    let response_text =
+        "{\"content\":[{\"type\":\"text\",\"text\":\"diff --git a/wrong.rs b/wrong.rs\\n\"}]}";
+    let response_ref = cog_core::store_body(&body_store, response_text.as_bytes())
+        .await
+        .expect("store response body");
+    let mut call = call("stage-call-1");
+    call.task_id = Some("stage-probe".into());
+    call.stage = Some(marker.into());
+    call.response_body_oid = Some(response_ref.oid);
+    call.response_sha256 = Some(response_ref.sha256.clone());
+    call.response_bytes = Some(response_ref.bytes);
+    call.response_seen_bytes = Some(response_ref.bytes);
+    store
+        .append(FactEvent::new(EventPayload::LlmCall(call)))
+        .await
+        .expect("append llm call");
+    let found = store
+        .llm_call_for_stage(marker)
+        .await
+        .expect("read by marker")
+        .expect("the staged call is found");
+    assert_eq!(
+        found.response_body.as_deref(),
+        Some(response_text),
+        "stage lookup hydrates the canonical response"
+    );
+
+    let tree = b"diff --git a/x.rs b/x.rs\n";
+    let diff_ref = cog_core::store_body(&body_store, tree)
+        .await
+        .expect("store harvested diff");
+    let harvest = cog_core::ToolCallEvent::from_bytes(
+        "pge-harvest:stage-call-1",
+        "stage-probe",
+        cog_core::PGE_HARVEST_TOOL,
+        None,
+        "agent:generator",
+        b"{}",
+        Some(tree),
+        "ok",
+        None,
+        None,
+        Some(cog_core::body_artifact(diff_ref.oid)),
+        Some(marker.into()),
+        None,
+        Utc::now(),
+    );
+    store
+        .append(FactEvent::new(EventPayload::ToolCall(harvest)))
+        .await
+        .expect("append harvest fact");
+    let found = store
+        .stage_tool_call(marker)
+        .await
+        .expect("read harvest fact")
+        .expect("the harvest fact is found by its session marker");
+    let uri = found.artifact.as_deref().expect("artifact pointer");
+    let oid = cog_core::body_oid_from_artifact(uri).expect("large object pointer");
+    assert_eq!(
+        PostgresBodyStore::new(scratch.pool.clone())
+            .read(oid)
+            .await
+            .unwrap(),
+        tree
+    );
+    let indexed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_indexes \
+          WHERE schemaname = current_schema() \
+            AND indexname = 'idx_cogneva_event_llm_stage'",
+    )
+    .fetch_one(&scratch.pool)
+    .await
+    .expect("read index catalogue");
+    assert!(indexed > 0, "the stage marker partial index exists");
+
+    cog_storage::postgres::large_object::unlink(&scratch.pool, response_ref.oid)
+        .await
+        .expect("cleanup response body");
+    cog_storage::postgres::large_object::unlink(&scratch.pool, diff_ref.oid)
+        .await
+        .expect("cleanup harvested body");
     scratch.done().await;
 }

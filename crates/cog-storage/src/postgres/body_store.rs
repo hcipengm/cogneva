@@ -64,4 +64,8 @@ impl BodyStore for PostgresBodyStore {
             written: std::sync::atomic::AtomicU64::new(0),
         }))
     }
+
+    async fn read(&self, oid: u32) -> SFResult<Vec<u8>> {
+        large_object::read_all(&self.pool, oid).await
+    }
 }

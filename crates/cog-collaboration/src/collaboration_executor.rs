@@ -71,13 +71,12 @@ pub struct CollaborationExecutor {
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
     intent_reader: Option<Arc<dyn cog_core::IntentReader>>,
     intent_events: Option<Arc<dyn cog_core::EventStore>>,
+    /// 正文载体：PGE harvest 的最终 diff 写这里，事件只带指针。
+    body_store: Option<Arc<dyn cog_core::BodyStore>>,
     /// Ralph Loop 预算与停滞窗口（配置面 `ralph` 段；None = 默认）。
     ralph: Option<crate::squad::ralph::RalphLoopConfig>,
     /// 局部修复预算（配置面 `pge` 段；None = [`crate::DEFAULT_LOCAL_REPAIR_MAX`]）。
     local_repair_max: Option<u32>,
-    /// 阶段产物的持久化存储；每个任务现建的 SquadExecutor 都要拿到它，
-    /// 否则一次运行断在两条调用之间，已经付过费的计划和 diff 就跟着进程没了。
-    stage_store: Option<Arc<dyn cog_core::PgeStageStore>>,
     /// 上游池的暂停开关；每个任务现建的 SquadExecutor 都要拿到它，否则那条
     /// 循环在上游停供期间照样一轮一轮地开新轮。
     pause_gate: Option<Arc<dyn cog_core::SchedulerGate>>,
@@ -199,9 +198,9 @@ impl CollaborationExecutor {
             state_backend: None,
             intent_reader: None,
             intent_events: None,
+            body_store: None,
             ralph: None,
             local_repair_max: None,
-            stage_store: None,
             pause_gate: None,
             terminal_revisions: None,
             round_events: None,
@@ -323,6 +322,12 @@ impl CollaborationExecutor {
         self
     }
 
+    /// 接上正文载体：PGE 工作树 harvest 的最终 diff 写这里，事件流带着指针。
+    pub fn with_body_store(mut self, bodies: Arc<dyn cog_core::BodyStore>) -> Self {
+        self.body_store = Some(bodies);
+        self
+    }
+
     /// Override Ralph Loop budget/stagnation knobs for all squads
     /// (from the `ralph` config section).
     pub fn with_ralph_config(mut self, config: crate::squad::ralph::RalphLoopConfig) -> Self {
@@ -334,12 +339,6 @@ impl CollaborationExecutor {
     /// (from the `pge` config section).
     pub fn with_local_repair_max(mut self, max: u32) -> Self {
         self.local_repair_max = Some(max);
-        self
-    }
-
-    /// 每个阶段产物在下一通调用之前记下来的位置。
-    pub fn with_stage_store(mut self, store: Arc<dyn cog_core::PgeStageStore>) -> Self {
-        self.stage_store = Some(store);
         self
     }
 
@@ -698,6 +697,9 @@ impl CollaborationExecutor {
         if let Some(ref events) = self.intent_events {
             squad_executor = squad_executor.with_intent_events(events.clone());
         }
+        if let Some(ref bodies) = self.body_store {
+            squad_executor = squad_executor.with_body_store(bodies.clone());
+        }
         if let Some(ref ledger) = self.change_ledger {
             squad_executor = squad_executor.with_change_ledger(ledger.clone());
         }
@@ -718,9 +720,6 @@ impl CollaborationExecutor {
         }
         if let Some(max) = self.local_repair_max {
             squad_executor = squad_executor.with_local_repair_max(max);
-        }
-        if let Some(ref store) = self.stage_store {
-            squad_executor = squad_executor.with_stage_store(store.clone());
         }
         if let Some(ref gate) = self.pause_gate {
             squad_executor = squad_executor.with_pause_gate(gate.clone());
@@ -872,6 +871,9 @@ impl CollaborationExecutor {
         if let Some(ref events) = self.intent_events {
             squad_executor = squad_executor.with_intent_events(events.clone());
         }
+        if let Some(ref bodies) = self.body_store {
+            squad_executor = squad_executor.with_body_store(bodies.clone());
+        }
         if let Some(ref ledger) = self.change_ledger {
             squad_executor = squad_executor.with_change_ledger(ledger.clone());
         }
@@ -908,9 +910,6 @@ impl CollaborationExecutor {
         }
         if let Some(max) = self.local_repair_max {
             squad_executor = squad_executor.with_local_repair_max(max);
-        }
-        if let Some(ref store) = self.stage_store {
-            squad_executor = squad_executor.with_stage_store(store.clone());
         }
         if let Some(ref gate) = self.pause_gate {
             squad_executor = squad_executor.with_pause_gate(gate.clone());

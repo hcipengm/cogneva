@@ -550,6 +550,15 @@ mod tests {
                 buf: std::sync::Mutex::new(Vec::new()),
             }))
         }
+
+        async fn read(&self, oid: u32) -> SFResult<Vec<u8>> {
+            self.rows
+                .lock()
+                .unwrap()
+                .get(&oid)
+                .cloned()
+                .ok_or_else(|| cog_core::SFError::Validation(format!("no recorded body {oid}")))
+        }
     }
 
     /// 一发调用落一行，带触发它的任务、成本主体与用量；批号就是任务 id。

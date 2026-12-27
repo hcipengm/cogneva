@@ -234,7 +234,6 @@ live_check db 'Live-DB call events' cargo test -p cog-storage --test llm_call_ev
 live_check db 'Live-DB transition events' cargo test -p cog-storage --test a_task_transition_leaves_one_event_test -- --ignored
 live_check db 'Live-DB task fold parity server and client' cargo test -p cog-storage --test task_fold_parity_test -- --ignored
 live_check db 'Live-DB edit completion transaction' cargo test -p cog-storage --test record_edit_completion_test -- --ignored
-live_check db 'Live-DB usage readers agree' cargo test -p cogneva --test the_usage_readers_agree_row_by_row -- --ignored
 # 下面两条普查读的是 public 上的表，而这一跑建出来的库是空的：前面那些用例各建
 # 各的 schema，没有一条把迁移落到 public 上。不先建表，普查只看见零列、判了个空集，
 # 看起来绿，其实什么都没问；而问得着的那些又红在「量不到」上——2026-12-11 实测
@@ -253,7 +252,6 @@ live_check db 'Live-DB loss census' python3 scripts/db-loss-census.py --check
 # 台账 N116 在部署后手工跑 `python3 scripts/db-generation-lineage-census.py --check`。
 # 判据器与离线夹具都还在，删的只是这一条 live_check。
 live_check db 'Live-DB batch cost' cargo test -p cogneva --test a_batch_id_answers_what_the_batch_cost_test -- --ignored
-live_check db 'Live-DB rollup is gone' cargo test -p cogneva --test the_rollup_is_gone_test -- --ignored
 live_check db 'Live-DB round events' cargo test -p cog-storage --test round_events -- --ignored
 live_check db 'Live-DB partitioned stream: an_envelope_is_written_once_across_partitions_test' cargo test -p cog-storage --test an_envelope_is_written_once_across_partitions_test -- --ignored
 live_check db 'Live-DB principles bundle: a_sealed_bundle_declares_every_row_it_names_test' cargo test -p cogneva --test a_sealed_bundle_declares_every_row_it_names_test -- --ignored
@@ -584,7 +582,6 @@ live_check db 'Live-DB alert row sweep' cargo test -p cog-observability --test a
 # reported per batch rather than once per pass, which is the difference
 # between a first run against a grown backlog and a loop that looks
 # stopped for as long as that run lasts.
-live_check db 'Live-DB LLM exchange retention' cargo test -p cog-observability --test exchange_retention -- --ignored
 # The per-task event archive retires whole streams, and every claim that
 # makes it safe is the server's: that a quiet stream goes in full and that
 # a stream whose newest event is inside the retention keeps even the
@@ -609,7 +606,6 @@ live_check db 'Live-DB task event retention' cargo test -p cog-storage --test ta
 # because the backfill walks the fold's oldest window backwards toward the
 # ledger's oldest row: a sweep that read the floor once would stop retiring
 # anything the moment the fold started catching up.
-live_check db 'Live-DB LLM usage retention' cargo test -p cog-observability --test usage_retention -- --ignored
 # Which replica may act is decided by one statement, and the acceptance
 # for it is a question about two processes: two asks landing at once leave
 # exactly one holder, and a holder that stops renewing loses the role to
@@ -709,7 +705,6 @@ live_check db 'Live-DB notification store' cargo test -p cog-storage --test noti
 # server: without this step a column that never gets written, or a
 # migration that rewrites the rows it lands beside, leaves every DB-free
 # test green.
-live_check db 'Live-DB LLM usage ledger' cargo test -p cog-observability --test usage_store_ledger -- --ignored
 # The money read is a statement, and the projection above it is tested
 # against a stand-in: a `GROUP BY` that forgets `price_book` returns a
 # plausible total no price list produced, and a `SUM` wrapped in

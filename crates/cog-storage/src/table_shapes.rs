@@ -797,13 +797,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "pge_stage_call",
-        class: CensusClass::Legacy {
-            successor: Some("llm_call"),
-            why: "PGE 阶段索引：只存 (task, generation, repair, stage) → call_id，输出按 llm_call 响应现算，不复制解析结果",
-        },
-    },
-    CensusRow {
         table: "platform_identities",
         class: CensusClass::Legacy {
             successor: None,
@@ -986,9 +979,9 @@ pub const EVIDENCE_CARRIERS: &[EvidenceCarrier] = &[
         retention: CarrierRetention::Permanent,
     },
     EvidenceCarrier {
-        name: "LLM 调用正文",
+        name: "LLM 调用与阶段正文",
         carrier: "pg_largeobject",
-        pointed_by: "`llm_call` 载荷的 `request_body_oid` / `response_body_oid`",
+        pointed_by: "`llm_call` 载荷的 `request_body_oid` / `response_body_oid` 与 PGE harvest `tool_call` 的 `artifact`",
         retention: CarrierRetention::Permanent,
     },
     EvidenceCarrier {

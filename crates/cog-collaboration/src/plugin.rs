@@ -77,7 +77,7 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             let state_backend = ctx.consume_service::<dyn cog_core::StateBackend>();
             let round_events = ctx.consume_service::<dyn cog_core::RoundEvents>();
             let intent_events = ctx.consume_service::<dyn cog_core::EventStore>();
-            let stage_store = ctx.consume_service::<dyn cog_core::PgeStageStore>();
+            let body_store = ctx.consume_service::<dyn cog_core::BodyStore>();
             let principle_ledger = ctx.consume_service::<dyn cog_core::PrincipleLedgerStore>();
             let change_ledger = ctx.consume_service::<dyn cog_core::ChangeLedgerStore>();
 
@@ -98,14 +98,13 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
                 collab = collab.with_pge_schemas(pge.schemas.clone());
             }
             collab = collab.with_local_repair_max(pge.local_repair_max);
-            // 每个阶段产物在下一通调用之前就记下来：这条流水线一次运行要串起
-            // 最多七通推理调用，任何一通因为上游配额耗尽而失败都会把已经付过费
-            // 的计划、diff 与判词一起带走——而下一趟还会再买一遍。
-            match stage_store {
-                Some(store) => collab = collab.with_stage_store(store),
+            // 阶段输出从 llm_call 的 stage 标记现查；只有工作树 harvest 改写的
+            // 最终 diff 需要正文载体的写读面。缺了它续跑仍能重算模型答复，只是
+            // 拿不到 harvest 后的树 diff，所以缺它要有一条具名日志。
+            match body_store {
+                Some(bodies) => collab = collab.with_body_store(bodies),
                 None => warn!(
-                    "no PGE stage index published; a run that dies between two inference \
-                     calls buys its plan, diff and verdict again"
+                    "no body store published; PGE harvested tree diffs cannot be recorded or read back"
                 ),
             }
 

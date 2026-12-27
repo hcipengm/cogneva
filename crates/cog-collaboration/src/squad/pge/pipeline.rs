@@ -116,7 +116,10 @@ pub trait DesignDocDraftHandler: Send + Sync {
 
 pub struct PgePipeline {
     config: PgePipelineConfig,
-    archive: Option<GenerationArchive>,
+    /// 事件流：阶段输出按 llm_call 自己的 stage 标记查，harvest 事实也从这里读。
+    events: Option<std::sync::Arc<dyn cog_core::EventStore>>,
+    /// 正文载体：harvest 的树 diff 正文写这里，事件只带指针与封口读数。
+    bodies: Option<std::sync::Arc<dyn cog_core::BodyStore>>,
     surface_adapters: cog_core::contract::observable_surface::SurfaceAdapterRegistry,
     design_doc_draft_handler: Option<std::sync::Arc<dyn DesignDocDraftHandler>>,
 }
@@ -134,40 +137,25 @@ impl std::fmt::Debug for PgePipeline {
     }
 }
 
-/// Where each stage of a task's run is written down as it is produced.
+/// The request a stage answered, as its stage marker keeps it.
 ///
-/// A run is a chain of up to seven inference calls, and every one of them
-/// produces something the next one consumes and nobody can rebuild for free.
-/// Keeping them only in memory means a run that dies halfway — an upstream
-/// quota running out between two calls is the observed case — throws away
-/// everything it had already paid for, and the next pass over the same task
-/// buys the same bytes again.
-///
-/// One row per `(task, generation, repair iteration, stage)`. The row is
-/// rewritten when the same stage is reached a second time, so a reader always
-/// finds how far this generation got without having to ask the process that
-/// wrote it — and the next pass over the same task starts from there instead of
-/// buying the same bytes again.
-///
-/// The rows live in the same database as the change ledger, keyed by the task's
-/// own id, which a dispatched change already fixes from its identity. The
-/// previous form of this kept one file per generation on the evolution volume;
-/// a local volume is bound to the node it was written on and invisible to every
-/// reader except the process that owns the directory.
-#[derive(Clone)]
-pub struct GenerationArchive {
-    store: std::sync::Arc<dyn cog_core::PgeStageStore>,
-    /// 读阶段正本的入口：索引里只有 call_id，阶段输出按它从 `llm_call` 现算。
-    events: Option<std::sync::Arc<dyn cog_core::EventStore>>,
-    task_id: String,
-}
-
-impl std::fmt::Debug for GenerationArchive {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GenerationArchive")
-            .field("task_id", &self.task_id)
-            .finish_non_exhaustive()
-    }
+/// Hashed rather than stored: the request text would otherwise be copied into
+/// every stage marker, and it already lives verbatim in the `llm_call` body.
+/// What a resume has to answer is "is this the same request", and a hash
+/// answers exactly that. The id is half of the request: the Ralph loop re-asks
+/// the same goal under a new task id after choosing a different reset strategy,
+/// and the id is the only thing that says so.
+fn request_sha256(task: &cog_core::Task) -> String {
+    use sha2::{Digest, Sha256};
+    let Ok(input) = serde_json::to_vec(&task.input) else {
+        return String::new();
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(task.id.as_bytes());
+    hasher.update([0]);
+    hasher.update(&input);
+    let digest = hasher.finalize();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What an earlier pass over this task already bought for one generation.
@@ -200,7 +188,7 @@ fn stage_marker(task: &cog_core::Task, attempt: u32, repair: u32, stage: &str) -
         attempt,
         repair,
         stage,
-        GenerationArchive::request_sha256(task)
+        request_sha256(task)
     )
 }
 
@@ -217,17 +205,13 @@ fn task_at_stage(task: &cog_core::Task, attempt: u32, repair: u32, stage: &str) 
 
 async fn stage_call_value(
     events: &std::sync::Arc<dyn cog_core::EventStore>,
-    task: &cog_core::Task,
-    attempt: u32,
-    repair: u32,
-    stage: &str,
+    marker: &str,
 ) -> Option<serde_json::Value> {
-    let marker = stage_marker(task, attempt, repair, stage);
-    match events.llm_call_for_stage(&task.id, &marker).await {
+    match events.llm_call_for_stage(marker).await {
         Ok(Some(call)) => cog_core::role_result_from_call(&call),
         Ok(None) => None,
         Err(e) => {
-            tracing::warn!(task_id = %task.id, stage = %marker, error = %e, "could not look up the stage call by its marker");
+            tracing::warn!(stage = %marker, error = %e, "could not look up the stage call by its marker");
             None
         }
     }
@@ -266,7 +250,8 @@ impl PgePipeline {
     pub fn new(config: PgePipelineConfig) -> Self {
         Self {
             config,
-            archive: None,
+            events: None,
+            bodies: None,
             surface_adapters:
                 cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
             design_doc_draft_handler: None,
@@ -301,163 +286,173 @@ impl PgePipeline {
         &self.surface_adapters
     }
 
-    /// Write every stage product to `store` the moment it is produced.
-    ///
-    /// `task_id` is the task the run is on behalf of, which is not the id of
-    /// the throwaway request each pass is issued under: the record is read
-    /// later to answer "what did this task's run produce", and the per-pass id
-    /// answers no such question.
-    pub fn with_stage_store(
-        mut self,
-        store: std::sync::Arc<dyn cog_core::PgeStageStore>,
-        task_id: impl Into<String>,
-    ) -> Self {
-        self.archive = Some(GenerationArchive {
-            store,
-            events: None,
-            task_id: task_id.into(),
-        });
-        self
-    }
-
-    /// 接上事件流读面：续跑时按索引里的 `call_id` 取回原响应并重算阶段输出；
-    /// 索引本身不保存任何解析后的 product。
+    /// 接上事件流：阶段输出按 `llm_call` 自己的 `stage` 标记现查现算，不再另存索引表。
     pub fn with_llm_events(mut self, events: std::sync::Arc<dyn cog_core::EventStore>) -> Self {
-        if let Some(archive) = self.archive.as_mut() {
-            archive.events = Some(events);
-        }
+        self.events = Some(events);
         self
     }
 
-    /// 把一个阶段的产物写下来，供本次运行之外的读者取用。
+    /// 接上正文载体：工作树 harvest 的最终 diff 落这里，事件只带指针与哈希。
+    pub fn with_body_store(mut self, bodies: std::sync::Arc<dyn cog_core::BodyStore>) -> Self {
+        self.bodies = Some(bodies);
+        self
+    }
+
+    /// 把工作树 `git diff` 换入后的最终交付正文记成一条 `tool_call` 事实。
     ///
-    /// 写失败不终止运行：这份记录是这次生成多出来的一份保险，不是运行的前置条件，
-    /// 为它放弃一份已经付费的 diff 就本末倒置了。但失败要留下一条具名日志，
-    /// 否则「以为存了」与「存了」在任何读数上都没有分别。
-    async fn archive_stage(
+    /// `llm_call` 已经先落盘（正文是模型原始答复），但 harvest 改写了交付物；
+    /// 把改写后的正文存进既有正文载体，并由事件流里带同一阶段标记的 `tool_call`
+    /// 事实携带指针与哈希——续跑从事件流读回它，不靠任何索引表上的指针。
+    async fn record_harvested_output(
         &self,
         task: &cog_core::Task,
         attempt: u32,
         repair_iteration: u32,
-        stage: cog_core::PgeStage,
-        call_id: Option<String>,
-        output: Option<&str>,
+        call_id: Option<&str>,
+        content_override: Option<&str>,
     ) {
-        let Some(archive) = self.archive.as_ref() else {
+        let Some(diff) = content_override else {
             return;
         };
-        let Some(call_id) = call_id else {
-            // 没有调用身份就没有可指向的正本：不编一个、不存解析结果。
-            tracing::debug!(
-                task_id = %archive.task_id,
+        let (Some(events), Some(bodies)) = (self.events.as_ref(), self.bodies.as_ref()) else {
+            tracing::warn!(
+                task_id = %task.id,
                 attempt,
                 repair_iteration,
-                stage = stage.as_str(),
-                "no canonical call_id for this stage; nothing indexed"
+                "harvested tree diff was not recorded: event stream or body store is not attached"
             );
             return;
         };
-        let record = cog_core::PgeStageCall {
-            task_id: archive.task_id.clone(),
-            generation: attempt,
-            repair_iteration,
-            stage,
-            request_sha256: GenerationArchive::request_sha256(task),
-            change_identity: task
-                .input
-                .get(cog_core::INPUT_CHANGE_IDENTITY)
-                .filter(|v| !v.is_null())
-                .cloned(),
-            call_id,
-            output_oid: None,
-            output_sha256: None,
-            output_bytes: None,
+        let marker = stage_marker(task, attempt, repair_iteration, "generated");
+        let body = match cog_core::store_body(bodies.as_ref(), diff.as_bytes()).await {
+            Ok(body) => body,
+            Err(e) => {
+                tracing::warn!(
+                    task_id = %task.id,
+                    attempt,
+                    repair_iteration,
+                    error = %e,
+                    "could not store the harvested tree diff body"
+                );
+                return;
+            }
         };
-        let stored = match output {
-            Some(text) => archive.store.record_output(&record, text.as_bytes()).await,
-            None => archive.store.record(&record).await,
-        };
-        match stored {
-            Ok(()) => tracing::debug!(
-                task_id = %archive.task_id,
-                attempt,
-                repair_iteration,
-                stage = stage.as_str(),
-                "stage call indexed"
-            ),
-            Err(e) => tracing::warn!(
-                task_id = %archive.task_id,
-                attempt,
-                repair_iteration,
-                stage = stage.as_str(),
-                error = %e,
-                "could not index this stage's call; a later pass over this task will buy it again"
-            ),
-        }
-    }
-
-    async fn archive_plan(&self, task: &cog_core::Task, attempt: u32, call_id: Option<String>) {
-        self.archive_stage(task, attempt, 0, cog_core::PgeStage::Planned, call_id, None)
-            .await;
-    }
-
-    async fn archive_generation(
-        &self,
-        task: &cog_core::Task,
-        attempt: u32,
-        repair_iteration: u32,
-        generation: &GeneratorOutput,
-        call_id: Option<String>,
-        content_override: Option<&str>,
-    ) {
-        if generation.is_empty_envelope() {
-            return;
-        }
-        self.archive_stage(
-            task,
-            attempt,
-            repair_iteration,
-            cog_core::PgeStage::Generated,
-            call_id,
-            content_override,
-        )
-        .await;
-    }
-
-    async fn archive_evaluation(
-        &self,
-        task: &cog_core::Task,
-        attempt: u32,
-        repair_iteration: u32,
-        generation: &GeneratorOutput,
-        evaluation: &EvaluationResult,
-        call_id: Option<String>,
-    ) {
-        if generation.is_empty_envelope() {
-            return;
-        }
-        // 确定性判词（没有模型调用）不建索引：下次重算零成本，不该多一行。
-        if evaluation.is_terminal_env_failure() {
-            return;
-        }
-        self.archive_stage(
-            task,
-            attempt,
-            repair_iteration,
-            cog_core::PgeStage::Evaluated,
-            call_id,
+        let identity = call_id.unwrap_or(marker.as_str());
+        let arguments = serde_json::json!({ "stage": marker }).to_string();
+        let call = cog_core::ToolCallEvent::from_bytes(
+            format!("pge-harvest:{identity}"),
+            task.id.clone(),
+            cog_core::PGE_HARVEST_TOOL,
             None,
-        )
-        .await;
+            "agent:generator",
+            arguments.as_bytes(),
+            Some(diff.as_bytes()),
+            "ok",
+            None,
+            None,
+            Some(cog_core::body_artifact(body.oid)),
+            Some(marker.clone()),
+            None,
+            chrono::Utc::now(),
+        );
+        if let Err(e) = events
+            .append(cog_core::FactEvent::new(cog_core::EventPayload::ToolCall(
+                call,
+            )))
+            .await
+        {
+            tracing::warn!(
+                task_id = %task.id,
+                attempt,
+                repair_iteration,
+                error = %e,
+                "could not append the harvested tree diff fact"
+            );
+            return;
+        }
+        tracing::debug!(
+            task_id = %task.id,
+            attempt,
+            repair_iteration,
+            oid = body.oid,
+            bytes = body.bytes,
+            "harvested tree diff recorded on the event stream"
+        );
+    }
+
+    /// 读回这个阶段 harvest 的最终交付正文；没有或校验不过时返回 `None`。
+    async fn harvested_output(
+        &self,
+        task: &cog_core::Task,
+        attempt: u32,
+        repair_iteration: u32,
+    ) -> Option<String> {
+        let (Some(events), Some(bodies)) = (self.events.as_ref(), self.bodies.as_ref()) else {
+            return None;
+        };
+        let marker = stage_marker(task, attempt, repair_iteration, "generated");
+        let call = match events.stage_tool_call(&marker).await {
+            Ok(Some(call)) => call,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!(
+                    task_id = %task.id,
+                    stage = %marker,
+                    error = %e,
+                    "could not look up the harvested tree diff fact"
+                );
+                return None;
+            }
+        };
+        let Some(uri) = call.artifact.as_deref() else {
+            tracing::warn!(task_id = %task.id, stage = %marker, "harvested diff fact has no body pointer");
+            return None;
+        };
+        let Some(oid) = cog_core::body_oid_from_artifact(uri) else {
+            tracing::warn!(
+                task_id = %task.id,
+                stage = %marker,
+                pointer = %uri,
+                "harvested diff pointer does not name a body object"
+            );
+            return None;
+        };
+        let bytes = match bodies.read(oid).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                tracing::warn!(
+                    task_id = %task.id,
+                    stage = %marker,
+                    oid,
+                    error = %e,
+                    "could not read the harvested tree diff body"
+                );
+                return None;
+            }
+        };
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if call.result_sha256.as_deref() != Some(digest.as_str())
+            || call.result_bytes != bytes.len() as u64
+        {
+            tracing::warn!(
+                task_id = %task.id,
+                stage = %marker,
+                oid,
+                "harvested tree diff body does not match its event hash"
+            );
+            return None;
+        }
+        Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// What an earlier pass over this task already bought for this generation.
     ///
     /// Only reused when the request is the same one recorded: the same task id
     /// can be re-issued against a different goal, and a generation produced for
-    /// the previous one is not an answer to this one. The comparison is over the
-    /// request's hash, which is what the row keeps — the request text itself is
-    /// in the exchange ledger, not copied onto every stage row.
+    /// the previous one is not an answer to this one. The stage marker itself
+    /// carries the request hash and the position, so a changed request simply
+    /// matches no marker.
     ///
     /// A read that fails is treated as "nothing to resume", with a log: a store
     /// that is briefly unreachable must cost a run its savings, not its result.
@@ -466,113 +461,16 @@ impl PgePipeline {
         task: &cog_core::Task,
         attempt: u32,
     ) -> Option<ResumedAttempt> {
-        let archive = self.archive.as_ref()?;
-        let events = archive.events.as_ref()?;
-        let rows = match archive.store.generation(&archive.task_id, attempt).await {
-            Ok(rows) => rows,
-            Err(e) => {
-                tracing::warn!(
-                    task_id = %archive.task_id,
-                    attempt,
-                    error = %e,
-                    "could not read the stage index for this generation; \
-                     this pass buys its plan and diff again"
-                );
-                return None;
-            }
-        };
-        let want = GenerationArchive::request_sha256(task);
+        let events = self.events.as_ref()?;
         let goal = task
             .input
             .get("goal")
             .and_then(serde_json::Value::as_str)
             .unwrap_or(task.id.as_str());
         let mut resumed = ResumedAttempt::default();
-        // Rows arrive in the order they were reached (repair iteration, then
-        // stage). Each row names the canonical `llm_call`; its response is parsed
-        // again here instead of trusting a second stored copy.
-        for row in rows.iter().filter(|row| row.request_sha256 == want) {
-            let record = match events.llm_call_by_id(&row.call_id).await {
-                Ok(Some(record)) => record,
-                Ok(None) => continue,
-                Err(e) => {
-                    tracing::warn!(
-                        task_id = %archive.task_id,
-                        call_id = %row.call_id,
-                        error = %e,
-                        "could not load the canonical call behind a stage index row; skipping it"
-                    );
-                    continue;
-                }
-            };
-            let Some(value) = cog_core::role_result_from_call(&record) else {
-                continue;
-            };
-            let value = if row.stage == cog_core::PgeStage::Generated && row.output_oid.is_some() {
-                match archive.store.output(row).await {
-                    Ok(Some(bytes)) => serde_json::json!({
-                        "content": String::from_utf8_lossy(&bytes),
-                    }),
-                    Ok(None) => value,
-                    Err(e) => {
-                        tracing::warn!(task_id = %archive.task_id, call_id = %row.call_id, error = %e, "could not read the harvested stage output; falling back to the call response");
-                        value
-                    }
-                }
-            } else {
-                value
-            };
-            match row.stage {
-                cog_core::PgeStage::Planned => {
-                    resumed.plan = Some(crate::squad::pge::parse_planner_output(&value, goal));
-                }
-                cog_core::PgeStage::Generated => {
-                    let generation = crate::squad::pge::parse_generator_output(&value);
-                    let generation = (!generation.is_empty_envelope()).then_some(generation);
-                    let slot = if row.repair_iteration == 0 {
-                        &mut resumed.initial
-                    } else {
-                        resumed.repairs.entry(row.repair_iteration).or_default()
-                    };
-                    slot.generation = generation;
-                    slot.evaluation = None;
-                }
-                cog_core::PgeStage::Evaluated => {
-                    let plan = resumed.plan.clone().unwrap_or_else(|| PlannerOutput {
-                        definition: None,
-                        summary: String::new(),
-                        plan: serde_json::json!({}),
-                        sub_tasks: Vec::new(),
-                        acceptance_criteria: Vec::new(),
-                        targets: Vec::new(),
-                        items: Vec::new(),
-                        design_doc_draft: None,
-                    });
-                    let mut evaluation =
-                        crate::squad::pge::types::completion_evaluation_from_answer(
-                            &value,
-                            &plan.items,
-                        );
-                    let slot = if row.repair_iteration == 0 {
-                        &mut resumed.initial
-                    } else {
-                        resumed.repairs.entry(row.repair_iteration).or_default()
-                    };
-                    if let Some(generation) = slot.generation.as_ref() {
-                        evaluation.enforce_change_artifact_integrity(
-                            generation.change_artifact_defect(task),
-                        );
-                        slot.evaluation = Some(evaluation);
-                    }
-                }
-            }
-        }
-        // 索引行可能因进程死在「调用已落盘、索引未写」之间而缺失；阶段标记写在
-        // `llm_call` 自身属性上，按同一（task, generation, repair, stage, req）兜底找。
-        if resumed.plan.is_none() {
-            if let Some(value) = stage_call_value(events, task, attempt, 0, "planned").await {
-                resumed.plan = Some(crate::squad::pge::parse_planner_output(&value, goal));
-            }
+        let planned_marker = stage_marker(task, attempt, 0, "planned");
+        if let Some(value) = stage_call_value(events, &planned_marker).await {
+            resumed.plan = Some(crate::squad::pge::parse_planner_output(&value, goal));
         }
         let plan_items = resumed
             .plan
@@ -580,28 +478,21 @@ impl PgePipeline {
             .map(|plan| plan.items.clone())
             .unwrap_or_default();
         for repair_iteration in 0..=self.config.local_repair_max {
-            let missing_generation = if repair_iteration == 0 {
-                resumed.initial.generation.is_none()
-            } else {
-                resumed
-                    .repairs
-                    .get(&repair_iteration)
-                    .is_none_or(|slot| slot.generation.is_none())
-            };
-            if missing_generation {
-                if let Some(value) =
-                    stage_call_value(events, task, attempt, repair_iteration, "generated").await
-                {
-                    let generation = crate::squad::pge::parse_generator_output(&value);
-                    if !generation.is_empty_envelope() {
-                        let slot = if repair_iteration == 0 {
-                            &mut resumed.initial
-                        } else {
-                            resumed.repairs.entry(repair_iteration).or_default()
-                        };
-                        slot.generation = Some(generation);
-                        slot.evaluation = None;
-                    }
+            let generated_marker = stage_marker(task, attempt, repair_iteration, "generated");
+            if let Some(value) = stage_call_value(events, &generated_marker).await {
+                let value = match self.harvested_output(task, attempt, repair_iteration).await {
+                    Some(diff) => serde_json::json!({ "content": diff }),
+                    None => value,
+                };
+                let generation = crate::squad::pge::parse_generator_output(&value);
+                if !generation.is_empty_envelope() {
+                    let slot = if repair_iteration == 0 {
+                        &mut resumed.initial
+                    } else {
+                        resumed.repairs.entry(repair_iteration).or_default()
+                    };
+                    slot.generation = Some(generation);
+                    slot.evaluation = None;
                 }
             }
             let has_generation = if repair_iteration == 0 {
@@ -612,34 +503,24 @@ impl PgePipeline {
                     .get(&repair_iteration)
                     .is_some_and(|slot| slot.generation.is_some())
             };
-            let missing_evaluation = if repair_iteration == 0 {
-                resumed.initial.evaluation.is_none()
-            } else {
-                resumed
-                    .repairs
-                    .get(&repair_iteration)
-                    .is_none_or(|slot| slot.evaluation.is_none())
-            };
-            if has_generation && missing_evaluation {
-                if let Some(value) =
-                    stage_call_value(events, task, attempt, repair_iteration, "evaluated").await
-                {
-                    let mut evaluation =
-                        crate::squad::pge::types::completion_evaluation_from_answer(
-                            &value,
-                            &plan_items,
-                        );
-                    let slot = if repair_iteration == 0 {
-                        &mut resumed.initial
-                    } else {
-                        resumed.repairs.entry(repair_iteration).or_default()
-                    };
-                    if let Some(generation) = slot.generation.as_ref() {
-                        evaluation.enforce_change_artifact_integrity(
-                            generation.change_artifact_defect(task),
-                        );
-                        slot.evaluation = Some(evaluation);
-                    }
+            if !has_generation {
+                continue;
+            }
+            let evaluated_marker = stage_marker(task, attempt, repair_iteration, "evaluated");
+            if let Some(value) = stage_call_value(events, &evaluated_marker).await {
+                let mut evaluation = crate::squad::pge::types::completion_evaluation_from_answer(
+                    &value,
+                    &plan_items,
+                );
+                let slot = if repair_iteration == 0 {
+                    &mut resumed.initial
+                } else {
+                    resumed.repairs.entry(repair_iteration).or_default()
+                };
+                if let Some(generation) = slot.generation.as_ref() {
+                    evaluation
+                        .enforce_change_artifact_integrity(generation.change_artifact_defect(task));
+                    slot.evaluation = Some(evaluation);
                 }
             }
         }
@@ -732,7 +613,6 @@ impl PgePipeline {
             },
         )
         .await
-        .0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -745,7 +625,7 @@ impl PgePipeline {
         generation: &GeneratorOutput,
         context: &serde_json::Value,
         boundary: CompletionBoundary<'_>,
-    ) -> (EvaluationResult, Option<String>) {
+    ) -> EvaluationResult {
         let fixed_batch = boundary.batch_tasks.is_some();
         let mut surfaces = match boundary.batch_tasks {
             Some(batch_tasks) => batch_tasks
@@ -762,16 +642,13 @@ impl PgePipeline {
             }
         }
         if let Some(reason) = registry.unmeasured_reason(&surfaces) {
-            return (
-                EvaluationResult {
-                    verdict: Verdict::Fail,
-                    feedback: reason,
-                    score: Some(0),
-                    criteria: Vec::new(),
-                    details: None,
-                },
-                None,
-            );
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: reason,
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
         }
         let artifacts: Vec<(String, String, String)> = generation
             .change_diff()
@@ -793,16 +670,13 @@ impl PgePipeline {
         let observations = match registry.observe_all(&surfaces, &world) {
             Ok(observations) => observations,
             Err(reason) => {
-                return (
-                    EvaluationResult {
-                        verdict: Verdict::Fail,
-                        feedback: reason,
-                        score: Some(0),
-                        criteria: Vec::new(),
-                        details: None,
-                    },
-                    None,
-                )
+                return EvaluationResult {
+                    verdict: Verdict::Fail,
+                    feedback: reason,
+                    score: Some(0),
+                    criteria: Vec::new(),
+                    details: None,
+                };
             }
         };
         let changed_any = observations.iter().any(|observation| observation.changed);
@@ -818,28 +692,22 @@ impl PgePipeline {
         };
         let non_empty_deliverable = content_non_empty;
         if !non_empty_deliverable && !changed_any {
-            return (
-                EvaluationResult {
-                    verdict: Verdict::Fail,
-                    feedback: "empty_output: the run handed back no non-empty deliverable and no observable change".into(),
-                    score: Some(0),
-                    criteria: Vec::new(),
-                    details: None,
-                },
-                None,
-            );
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: "empty_output: the run handed back no non-empty deliverable and no observable change".into(),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
         }
         if !observations.is_empty() && !changed_any && non_empty_deliverable {
-            return (
-                EvaluationResult {
+            return EvaluationResult {
                     verdict: Verdict::Fail,
                     feedback: "unchanged_from_baseline: the delivered change did not move any declared observable surface".into(),
                     score: Some(0),
                     criteria: Vec::new(),
                     details: None,
-                },
-                None,
-            );
+                };
         }
         if !observations.is_empty() && changed_any && !in_scope_any {
             let detail = observations
@@ -854,16 +722,13 @@ impl PgePipeline {
                             .collect::<Vec<_>>()
                     )
                 });
-            return (
-                EvaluationResult {
-                    verdict: Verdict::Fail,
-                    feedback: format!("out_of_scope: {detail}"),
-                    score: Some(0),
-                    criteria: Vec::new(),
-                    details: None,
-                },
-                None,
-            );
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: format!("out_of_scope: {detail}"),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
         }
         let change_fingerprint = if !surfaces.is_empty() {
             Some(cog_core::contract::observable_surface::combined_fingerprint(&observations))
@@ -917,13 +782,12 @@ impl PgePipeline {
                         crate::squad::pge::types::EvaluationResult,
                     >(cached.clone())
                     {
-                        return (reused, None);
+                        return reused;
                     }
                 }
             }
         }
         let deliverable = serde_json::json!({ "content": generation.content });
-        let model_called = !boundary.items.is_empty();
         let mut evaluation = evaluator
             .completion_evaluation_with_deliverable_and_design_docs(
                 goal,
@@ -934,10 +798,7 @@ impl PgePipeline {
             )
             .await;
         evaluation.enforce_change_artifact_integrity(generation.change_artifact_defect(task));
-        let call_id = model_called
-            .then(|| evaluator.last_call_id(&task.id))
-            .flatten();
-        (evaluation, call_id)
+        evaluation
     }
 
     /// Run the pipeline with a structured [`cog_core::Task`] instead of a plain `goal` string.
@@ -1049,7 +910,6 @@ impl PgePipeline {
 
             // Stage 1: Planner — or, on a declared scope, the plan the request
             // already states.
-            let mut plan_call_id = None;
             let mut plan = match resumed.as_ref().and_then(|r| r.plan.clone()) {
                 Some(plan) => plan,
                 None => match scope {
@@ -1065,7 +925,6 @@ impl PgePipeline {
                                 None,
                             )
                             .await;
-                        plan_call_id = planner.last_call_id(&task.id);
                         plan
                     }
                     PlanScope::Declared(declared) => (*declared).clone(),
@@ -1091,10 +950,6 @@ impl PgePipeline {
                 let generation = GeneratorOutput::none();
                 return Self::terminal_result(attempt, plan, generation, None, history);
             }
-
-            // 计划一拿到就记下来：生成是这条链上最贵、也最可能没被问到的那一通，
-            // 运行死在两者之间时，已经付过费的计划不该在下一趟里再买一次。
-            self.archive_plan(task, attempt, plan_call_id).await;
 
             if let Some(draft) = plan.design_doc_draft.clone() {
                 let generation = GeneratorOutput::none();
@@ -1175,15 +1030,13 @@ impl PgePipeline {
                 return Self::terminal_result(attempt, plan, generation, None, history);
             }
 
-            // 信封在评估之前落盘：从这里往后每一通调用都可能因为上游配额耗尽而
-            // 中断整条流水线，而中断带走的是内存里的这一份 generation。落盘放在
-            // 评估之前，才有「下一通调用失败时 diff 已经在盘上」这个性质。
-            self.archive_generation(
+            // 模型原始答复已由调用写入口落进 llm_call 正本；只有工作树 harvest
+            // 改写了交付正文时，才把它记成事件流上的 tool_call 事实，且在评估之前。
+            self.record_harvested_output(
                 task,
                 attempt,
                 0,
-                &generation,
-                generation_call_id.clone(),
+                generation_call_id.as_deref(),
                 generation_override.as_deref(),
             )
             .await;
@@ -1193,7 +1046,6 @@ impl PgePipeline {
             // so the evaluator's only possible answer is "there is nothing
             // here". Judge it deterministically under its own cause instead, and
             // hand the repair loop a name it can act on.
-            let mut evaluation_call_id: Option<String> = None;
             let mut evaluation = if let Some(recorded) =
                 resumed.as_ref().and_then(|r| r.initial.evaluation.clone())
             {
@@ -1215,7 +1067,7 @@ impl PgePipeline {
                     .unwrap_or_default()
                     .to_string();
                 let staged_task = task_at_stage(task, attempt, 0, "evaluated");
-                let (evaluation, call_id) = Self::judge_completion_with(
+                Self::judge_completion_with(
                     &self.surface_adapters,
                     evaluator,
                     &goal,
@@ -1228,9 +1080,7 @@ impl PgePipeline {
                         batch_tasks: fixed_batch.map(|b| b.tasks),
                     },
                 )
-                .await;
-                evaluation_call_id = call_id;
-                evaluation
+                .await
             };
 
             // Same guard as the two above, on the third role: an evaluator that
@@ -1251,18 +1101,6 @@ impl PgePipeline {
                 );
             }
 
-            // 判词与它判的那份生成写在同一份记录里：读的人不会拿到一个没有对象
-            // 的分数，重入时也不用再问一次。
-            self.archive_evaluation(
-                task,
-                attempt,
-                0,
-                &generation,
-                &evaluation,
-                evaluation_call_id.clone(),
-            )
-            .await;
-
             let mut local_repairs: Vec<LocalRepairAttempt> = Vec::new();
             let mut repair_stall = StallDetector::new(self.config.stall_threshold);
 
@@ -1278,8 +1116,6 @@ impl PgePipeline {
                     .and_then(|r| r.repairs.get(&repair_iteration))
                     .cloned();
 
-                let mut repair_generation_call_id = None;
-                let mut repair_generation_override = None;
                 match resumed_repair.as_ref().and_then(|r| r.generation.clone()) {
                     Some(recorded) => generation = recorded,
                     None => {
@@ -1301,8 +1137,8 @@ impl PgePipeline {
                                 None,
                             )
                             .await;
-                        repair_generation_call_id = generator.last_call_id(&task.id);
-                        repair_generation_override = generator.last_content_override();
+                        let repair_generation_call_id = generator.last_call_id(&task.id);
+                        let repair_generation_override = generator.last_content_override();
 
                         // Same terminal-failure guard as the initial generation: a
                         // repair that produced nothing for environment reasons must
@@ -1322,13 +1158,12 @@ impl PgePipeline {
                             );
                         }
 
-                        // 与首轮同一条：修复出来的信封在下一次调用之前就落盘。
-                        self.archive_generation(
+                        // 与首轮同一条：harvest 改写过的交付正文在评估之前记成事件流事实。
+                        self.record_harvested_output(
                             task,
                             attempt,
                             repair_iteration,
-                            &generation,
-                            repair_generation_call_id.clone(),
+                            repair_generation_call_id.as_deref(),
                             repair_generation_override.as_deref(),
                         )
                         .await;
@@ -1338,7 +1173,6 @@ impl PgePipeline {
                 // Same rule as the initial generation: a repair that delivered
                 // nothing is judged under its own cause, not spent on an
                 // inference call that can only answer "there is nothing here".
-                let mut repair_evaluation_call_id: Option<String> = None;
                 evaluation = if let Some(recorded) =
                     resumed_repair.as_ref().and_then(|r| r.evaluation.clone())
                 {
@@ -1358,7 +1192,7 @@ impl PgePipeline {
                         .unwrap_or_default()
                         .to_string();
                     let staged_task = task_at_stage(task, attempt, repair_iteration, "evaluated");
-                    let (evaluation, call_id) = Self::judge_completion_with(
+                    Self::judge_completion_with(
                         &self.surface_adapters,
                         evaluator,
                         &goal,
@@ -1371,9 +1205,7 @@ impl PgePipeline {
                             batch_tasks: fixed_batch.map(|b| b.tasks),
                         },
                     )
-                    .await;
-                    repair_evaluation_call_id = call_id;
-                    evaluation
+                    .await
                 };
 
                 if let Some(reason) = evaluation.terminal_env_failure_reason() {
@@ -1389,24 +1221,6 @@ impl PgePipeline {
                         Some(reason),
                         history,
                     );
-                }
-
-                // 修复出来的那一代同样把判词写在自己的记录里：重入时读到的是
-                // 「这一代已经判过了」，而不是「还要再问一次」。
-                if resumed_repair
-                    .as_ref()
-                    .and_then(|r| r.evaluation.as_ref())
-                    .is_none()
-                {
-                    self.archive_evaluation(
-                        task,
-                        attempt,
-                        repair_iteration,
-                        &generation,
-                        &evaluation,
-                        repair_evaluation_call_id.clone(),
-                    )
-                    .await;
                 }
 
                 local_repairs.push(LocalRepairAttempt {
@@ -1501,41 +1315,6 @@ impl PgePipeline {
     }
 }
 
-impl GenerationArchive {
-    /// The request a stage answered, as the row keeps it.
-    ///
-    /// Hashed rather than stored: the request text is copied onto every stage
-    /// row otherwise, and it already lives verbatim in the gateway's exchange
-    /// ledger. What a resume has to answer is "is this the same request", and a
-    /// hash answers exactly that.
-    ///
-    /// The id is half of the request, not decoration on it. Two attempts can
-    /// hand the pipeline byte-identical input and still be different requests:
-    /// the Ralph loop re-asks the same goal under a new task id after choosing a
-    /// different reset strategy, and the id is the only thing that says so. Hash
-    /// the input alone and the second iteration resumes the first one's plan and
-    /// generation, so the strategy it was told to try is never tried and the run
-    /// stalls on a diff it already judged. Within one task the id is fixed —
-    /// a re-dispatched change moves only its generation suffix — so hashing both
-    /// halves still lets a crashed pass resume what it paid for.
-    ///
-    /// A request that cannot be serialized hashes to nothing, which matches no
-    /// row — resume then buys the stage again rather than reusing a product
-    /// that was produced for something this build cannot compare.
-    fn request_sha256(task: &cog_core::Task) -> String {
-        use sha2::{Digest, Sha256};
-        let Ok(input) = serde_json::to_vec(&task.input) else {
-            return String::new();
-        };
-        let mut hasher = Sha256::new();
-        hasher.update(task.id.as_bytes());
-        hasher.update([0]);
-        hasher.update(&input);
-        let digest = hasher.finalize();
-        digest.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1592,8 +1371,8 @@ mod tests {
     #[async_trait::async_trait]
     impl cog_core::Agent for MockAgent {
         fn last_call_id(&self, _task_id: &str) -> Option<String> {
-            // 测试里没有事件流：把脚本答复本身当作正本身份，MemoryCallStore
-            // 按它合成一条 llm_call 响应，续跑从这条正本重算输出。
+            // 测试里没有真实调用写入口：把脚本答复本身当作正本身份，harvest
+            // 事实的 call_id 用它区分同一阶段的两次生成。
             Some(self.response.to_string())
         }
 
@@ -3312,95 +3091,29 @@ mod tests {
         );
     }
 
-    /// 一份只活在测试进程里的阶段产物记录。
-    ///
-    /// 与真库同一条读写语义：同一个 `(task, generation, repair, stage)` 只留
-    /// 最后写的那一份，读出来的顺序是「先修复轮次、后阶段」。
+    /// 测试用事件流：预载按阶段标记定位的 `llm_call`，并接住 pipeline
+    /// 追加的 harvest `tool_call` 事实。
     #[derive(Default)]
-    struct MemoryStageStore {
-        rows: std::sync::Mutex<Vec<cog_core::PgeStageCall>>,
-        outputs: std::sync::Mutex<std::collections::HashMap<u32, Vec<u8>>>,
+    struct RecordingEvents {
+        calls: std::sync::Mutex<std::collections::HashMap<String, cog_core::LlmCall>>,
+        tool_calls: std::sync::Mutex<Vec<cog_core::ToolCallEvent>>,
     }
 
-    impl MemoryStageStore {
-        fn stage(
-            &self,
-            task_id: &str,
-            generation: u32,
-            stage: cog_core::PgeStage,
-        ) -> Option<cog_core::PgeStageCall> {
-            self.rows
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|row| {
-                    row.task_id == task_id && row.generation == generation && row.stage == stage
-                })
-                .cloned()
+    impl RecordingEvents {
+        fn with_calls(mut entries: Vec<(String, cog_core::LlmCall)>) -> Self {
+            let events = Self::default();
+            {
+                let mut calls = events.calls.lock().unwrap();
+                for (key, call) in entries.drain(..) {
+                    calls.insert(key, call);
+                }
+            }
+            events
         }
     }
 
     #[async_trait::async_trait]
-    impl cog_core::PgeStageStore for MemoryStageStore {
-        async fn record(&self, call: &cog_core::PgeStageCall) -> cog_core::SFResult<()> {
-            let mut rows = self.rows.lock().unwrap();
-            rows.retain(|row| {
-                !(row.task_id == call.task_id
-                    && row.generation == call.generation
-                    && row.repair_iteration == call.repair_iteration
-                    && row.stage == call.stage)
-            });
-            rows.push(call.clone());
-            Ok(())
-        }
-
-        async fn record_output(
-            &self,
-            call: &cog_core::PgeStageCall,
-            output: &[u8],
-        ) -> cog_core::SFResult<()> {
-            let oid = (self.outputs.lock().unwrap().len() as u32) + 1;
-            self.outputs.lock().unwrap().insert(oid, output.to_vec());
-            let mut indexed = call.clone();
-            indexed.output_oid = Some(oid);
-            indexed.output_sha256 = Some(format!("sha-{}", output.len()));
-            indexed.output_bytes = Some(output.len() as u64);
-            self.record(&indexed).await
-        }
-
-        async fn output(
-            &self,
-            call: &cog_core::PgeStageCall,
-        ) -> cog_core::SFResult<Option<Vec<u8>>> {
-            Ok(call
-                .output_oid
-                .and_then(|oid| self.outputs.lock().unwrap().get(&oid).cloned()))
-        }
-
-        async fn generation(
-            &self,
-            task_id: &str,
-            generation: u32,
-        ) -> cog_core::SFResult<Vec<cog_core::PgeStageCall>> {
-            let mut rows: Vec<_> = self
-                .rows
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|row| row.task_id == task_id && row.generation == generation)
-                .cloned()
-                .collect();
-            rows.sort_by_key(|row| (row.repair_iteration, row.stage.rank()));
-            Ok(rows)
-        }
-    }
-
-    /// 测试用事件流：身份就是响应的 JSON 文本，按它合成一条带响应正文的
-    /// `llm_call`（正文仍在 LlmCall 的内存字段上，交给同一份重算逻辑）。
-    struct MemoryCallStore;
-
-    #[async_trait::async_trait]
-    impl cog_core::EventStore for MemoryCallStore {
+    impl cog_core::EventStore for RecordingEvents {
         fn writer(&self) -> &str {
             "probe"
         }
@@ -3409,68 +3122,152 @@ mod tests {
             "E".into()
         }
 
-        async fn append(&self, _event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+        async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+            if let cog_core::EventPayload::ToolCall(call) = event.payload {
+                self.tool_calls.lock().unwrap().push(call);
+            }
             Ok(())
         }
 
-        async fn llm_call_by_id(
+        async fn llm_call_for_stage(
             &self,
-            call_id: &str,
+            stage: &str,
         ) -> cog_core::SFResult<Option<cog_core::LlmCall>> {
-            let response = serde_json::json!({
-                "content": [{"type": "text", "text": call_id}]
-            });
-            Ok(Some(cog_core::LlmCall {
-                call_id: call_id.to_string(),
-                upstream: "-".into(),
-                api_style: "-".into(),
-                model: "m".into(),
-                result: "ok".into(),
-                input_tokens: 0,
-                output_tokens: 0,
-                cached_tokens: 0,
-                cache_created_tokens: None,
-                origin: "gateway_pool".into(),
-                owner: None,
-                latency_ms: Some(1),
-                task_id: None,
-                actor: "agent:test".into(),
-                cost_micros: None,
-                price_book: None,
-                batch_id: None,
-                session: None,
-                pace: None,
-                tokens_reasoning: None,
-                refusal_kind: None,
-                retry_after_secs: None,
-                usage_outcome: None,
-                estimated_input: None,
-                refused_scope: None,
-                finish_reason: None,
-                ttft_ms: None,
-                prompt_manifest: None,
-                prompt_dropped: None,
-                request_sha256: None,
-                request_bytes: None,
-                response_sha256: None,
-                response_bytes: None,
-                response_seen_bytes: None,
-                request_body_oid: None,
-                response_body_oid: None,
-                stage: None,
-                request_body: None,
-                response_body: Some(response.to_string()),
-                at: chrono::Utc::now(),
+            Ok(self.calls.lock().unwrap().get(stage).cloned())
+        }
+
+        async fn stage_tool_call(
+            &self,
+            stage: &str,
+        ) -> cog_core::SFResult<Option<cog_core::ToolCallEvent>> {
+            Ok(self
+                .tool_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|call| call.session.as_deref() == Some(stage))
+                .cloned())
+        }
+    }
+
+    /// 测试用正文载体：与真库同一条语义，封口后按 oid 读回。
+    #[derive(Default)]
+    struct MemoryBodies {
+        next: std::sync::atomic::AtomicU32,
+        rows: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, Vec<u8>>>>,
+    }
+
+    struct MemoryBodyWriter {
+        oid: u32,
+        rows: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, Vec<u8>>>>,
+        buf: std::sync::Mutex<Vec<u8>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::BodyWriter for MemoryBodyWriter {
+        async fn write(&self, chunk: &[u8]) -> cog_core::SFResult<()> {
+            self.buf.lock().unwrap().extend_from_slice(chunk);
+            Ok(())
+        }
+
+        fn oid(&self) -> u32 {
+            self.oid
+        }
+
+        async fn seal(&self) -> cog_core::SFResult<(String, u64)> {
+            use sha2::{Digest, Sha256};
+            let bytes = self.buf.lock().unwrap().clone();
+            let len = bytes.len() as u64;
+            self.rows.lock().unwrap().insert(self.oid, bytes.clone());
+            Ok((format!("{:x}", Sha256::digest(&bytes)), len))
+        }
+
+        async fn discard(&self) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::BodyStore for MemoryBodies {
+        async fn open(&self) -> cog_core::SFResult<Box<dyn cog_core::BodyWriter>> {
+            let oid = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Ok(Box::new(MemoryBodyWriter {
+                oid,
+                rows: std::sync::Arc::clone(&self.rows),
+                buf: std::sync::Mutex::new(Vec::new()),
             }))
         }
 
-        async fn latest_llm_call(
-            &self,
-            _actor: &str,
-            _task_id: Option<&str>,
-        ) -> cog_core::SFResult<Option<cog_core::LlmCall>> {
-            Ok(None)
+        async fn read(&self, oid: u32) -> cog_core::SFResult<Vec<u8>> {
+            self.rows
+                .lock()
+                .unwrap()
+                .get(&oid)
+                .cloned()
+                .ok_or_else(|| cog_core::SFError::Validation(format!("no memory body {oid}")))
         }
+    }
+
+    fn stage_call_with_response(call_id: &str, response: serde_json::Value) -> cog_core::LlmCall {
+        let response_body = serde_json::json!({
+            "content": [{"type": "text", "text": response.to_string()}]
+        })
+        .to_string();
+        cog_core::LlmCall {
+            call_id: call_id.to_string(),
+            upstream: "-".into(),
+            api_style: "-".into(),
+            model: "m".into(),
+            result: "ok".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: 0,
+            cache_created_tokens: None,
+            origin: "gateway_pool".into(),
+            owner: None,
+            latency_ms: Some(1),
+            task_id: None,
+            actor: "agent:test".into(),
+            cost_micros: None,
+            price_book: None,
+            batch_id: None,
+            session: None,
+            pace: None,
+            tokens_reasoning: None,
+            refusal_kind: None,
+            retry_after_secs: None,
+            usage_outcome: None,
+            estimated_input: None,
+            refused_scope: None,
+            finish_reason: None,
+            ttft_ms: None,
+            prompt_manifest: None,
+            prompt_dropped: None,
+            request_sha256: None,
+            request_bytes: None,
+            response_sha256: None,
+            response_bytes: None,
+            response_seen_bytes: None,
+            request_body_oid: None,
+            response_body_oid: None,
+            stage: None,
+            request_body: None,
+            response_body: Some(response_body),
+            at: chrono::Utc::now(),
+        }
+    }
+
+    fn staged_call(
+        task: &cog_core::Task,
+        attempt: u32,
+        repair: u32,
+        stage: &str,
+        response: serde_json::Value,
+    ) -> (String, cog_core::LlmCall) {
+        let marker = stage_marker(task, attempt, repair, stage);
+        let call = stage_call_with_response(&marker, response);
+        (marker, call)
     }
 
     fn config() -> PgePipelineConfig {
@@ -3478,22 +3275,6 @@ mod tests {
             local_repair_max: 2,
             stall_threshold: 2,
         }
-    }
-
-    fn planning_agent() -> PlannerActor {
-        PlannerActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({
-                "summary": "s",
-                "definition": "这一类：改出一份可读的改动；做完＝树上那段代码就是它说的样子",
-                "plan": {"steps": ["edit"]},
-                "sub_tasks": [],
-                "acceptance_criteria": [],
-                // 完成判读的是待办的三格；没有一条时它答「计划没有写出一条待办」，
-                // 而这些用例要量的正是判者那一侧的结局。
-                "items": [{"id": "t1", "terminal": "the workspace holds the edit the plan describes",
-                           "now": "no edit yet", "gap": "the edit is not in the tree"}]
-            }),
-        }))
     }
 
     fn diff_generator(diff: &str) -> GeneratorActor {
@@ -3577,108 +3358,6 @@ mod tests {
         );
     }
 
-    /// 生成在评估之前就记下来了。
-    ///
-    /// 一次运行要串起最多七通推理调用，任何一通因为上游配额耗尽而失败都会把
-    /// 内存里那份已经付过费的 diff 一起带走——而跑不完的运行恰恰是最需要那份
-    /// diff 的。这里让评估这一格直接炸掉：它能被证明的唯一方式是记录在它被
-    /// 问到之前已经写下，而不是运行结束时顺手写的。
-    #[tokio::test]
-    async fn a_generation_is_recorded_before_the_evaluator_is_asked_for_a_verdict() {
-        use futures::FutureExt;
-        let store = std::sync::Arc::new(MemoryStageStore::default());
-        let pipeline = PgePipeline::new(config())
-            .with_stage_store(store.clone(), "change-ledger-abc")
-            .with_llm_events(std::sync::Arc::new(MemoryCallStore));
-
-        let planner = planning_agent();
-        let diff =
-            "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n";
-        let generator = diff_generator(diff);
-        let evaluator = EvaluatorActor::new(std::sync::Arc::new(never_asked()));
-
-        let task = test_task("edit x.rs");
-        let outcome = std::panic::AssertUnwindSafe(pipeline.execute_task(
-            &task,
-            serde_json::json!({}),
-            &planner,
-            &generator,
-            &evaluator,
-        ))
-        .catch_unwind()
-        .await;
-        assert!(
-            outcome.is_err(),
-            "the evaluator must have panicked, or this test proves nothing about ordering"
-        );
-
-        let plan = store
-            .stage("change-ledger-abc", 1, cog_core::PgeStage::Planned)
-            .expect("the plan was written before the evaluator was asked");
-        assert!(
-            plan.call_id.contains("\"steps\":[\"edit\"]"),
-            "the index points at the planner's canonical call: {}",
-            plan.call_id
-        );
-        let generation = store
-            .stage("change-ledger-abc", 1, cog_core::PgeStage::Generated)
-            .expect("the generation was written before the evaluator was asked");
-        assert!(
-            generation.call_id.contains("diff --git a/x.rs b/x.rs"),
-            "the index points at the generator's canonical call: {}",
-            generation.call_id
-        );
-        assert!(
-            store
-                .stage("change-ledger-abc", 1, cog_core::PgeStage::Evaluated)
-                .is_none(),
-            "the evaluator never answered, so no verdict can be on record"
-        );
-    }
-
-    /// A dispatched change's stage products carry the change they belong to.
-    ///
-    /// The ledger recomputes a change's task id from the identity it holds, so
-    /// the id alone can lead back to the change; the identity is also copied onto
-    /// the row so a reader of this table alone can place the product without
-    /// knowing that hash scheme. A row that lost it would make "which change
-    /// produced this diff" a question only the ledger's own reader could answer.
-    #[tokio::test]
-    async fn a_dispatched_change_stamps_its_identity_on_every_stage_row() {
-        let store = std::sync::Arc::new(MemoryStageStore::default());
-        let pipeline = PgePipeline::new(config())
-            .with_stage_store(store.clone(), "change-ledger-abc")
-            .with_llm_events(std::sync::Arc::new(MemoryCallStore));
-
-        let mut task = test_task("edit x.rs");
-        task.input[cog_core::INPUT_CHANGE_IDENTITY] = serde_json::json!({
-            "kind": "grep",
-            "scope": "crates/a",
-            "literal": "fn thing",
-        });
-
-        let _ = pipeline
-            .execute_task(
-                &task,
-                serde_json::json!({}),
-                &planning_agent(),
-                &diff_generator("diff --git a/x.rs b/x.rs\n"),
-                &passing_evaluator(),
-            )
-            .await;
-
-        let rows = store.rows.lock().unwrap();
-        assert!(!rows.is_empty(), "the run produced stage products");
-        for row in rows.iter() {
-            assert_eq!(
-                row.change_identity.as_ref().and_then(|v| v.get("literal")),
-                Some(&serde_json::json!("fn thing")),
-                "the {} row lost the change it was produced for",
-                row.stage.as_str()
-            );
-        }
-    }
-
     /// 同一个目标在另一件活名下再问一次，不是同一个请求。
     ///
     /// Ralph 每一轮都换一个任务 id 把同一个目标重新问一遍——目标逐字不变，
@@ -3690,14 +3369,14 @@ mod tests {
         let asked_once = test_task("edit x.rs");
         let mut asked_again = asked_once.clone();
         assert_eq!(
-            GenerationArchive::request_sha256(&asked_once),
-            GenerationArchive::request_sha256(&asked_again),
+            request_sha256(&asked_once),
+            request_sha256(&asked_again),
             "同一件活重问一次，还是同一个请求"
         );
         asked_again.id = format!("{}-r1", asked_once.id);
         assert_ne!(
-            GenerationArchive::request_sha256(&asked_once),
-            GenerationArchive::request_sha256(&asked_again),
+            request_sha256(&asked_once),
+            request_sha256(&asked_again),
             "另一件活问同一件事，是另一个请求"
         );
     }
@@ -3708,39 +3387,48 @@ mod tests {
     /// 这里让第二趟的三个角色都炸掉——它能跑完，唯一的原因是它们根本没说上话。
     #[tokio::test]
     async fn a_second_pass_over_the_same_task_buys_neither_plan_nor_generation_again() {
-        let store = std::sync::Arc::new(MemoryStageStore::default());
-        let archive = || {
-            PgePipeline::new(config())
-                .with_stage_store(store.clone(), "change-ledger-abc")
-                .with_llm_events(std::sync::Arc::new(MemoryCallStore))
-        };
-
         let task = test_task("edit x.rs");
         let diff =
             "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n";
-
-        let bought = archive()
-            .execute_task(
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            staged_call(
                 &task,
-                serde_json::json!({}),
-                &planning_agent(),
-                &diff_generator(diff),
-                &passing_evaluator(),
-            )
-            .await;
-        assert!(
-            bought.passed,
-            "the first pass has to pass for the second to resume"
-        );
-        assert!(
-            store
-                .stage("change-ledger-abc", 1, cog_core::PgeStage::Evaluated)
-                .is_some(),
-            "the verdict is recorded under the generation it judged"
-        );
-
-        // 第二趟：三个角色都被问到就炸，跑完即证明一次上游都没打过。
-        let resumed = archive()
+                1,
+                0,
+                "planned",
+                serde_json::json!({
+                    "summary": "s",
+                    "plan": {"steps": ["edit"]},
+                    "items": [{
+                        "id": "t1",
+                        "terminal": "the edit is in the tree",
+                        "now": "no edit yet",
+                        "gap": "the edit is missing"
+                    }]
+                }),
+            ),
+            staged_call(
+                &task,
+                1,
+                0,
+                "generated",
+                serde_json::json!({"content": diff}),
+            ),
+            staged_call(
+                &task,
+                1,
+                0,
+                "evaluated",
+                serde_json::json!({
+                    "verdict": "pass",
+                    "feedback": "good",
+                    "score": 100,
+                    "criteria": []
+                }),
+            ),
+        ]));
+        let resumed = PgePipeline::new(config())
+            .with_llm_events(events)
             .execute_task(
                 &task,
                 serde_json::json!({}),
@@ -3749,7 +3437,6 @@ mod tests {
                 &EvaluatorActor::new(std::sync::Arc::new(never_asked())),
             )
             .await;
-
         assert!(
             resumed.passed,
             "the second pass judged what the first pass recorded, got: {:?}",
@@ -3760,55 +3447,34 @@ mod tests {
             serde_json::json!(diff),
             "the resumed pass carries the generation the first pass paid for"
         );
+        assert_eq!(resumed.final_plan.plan["steps"][0], "edit");
     }
 
     /// 只买到计划的运行，下一趟只补生成，不重买计划。
     ///
     /// 计划与生成是两条独立的付款：运行死在两者之间时，上一趟买到的是计划。
-    /// 把两份产物合成一条记录，会让「有生成才算买到过」变成唯一的重用条件，
-    /// 于是下一趟把那份已经付过费的计划再买一次。
     #[tokio::test]
     async fn a_run_that_stopped_after_planning_resumes_without_buying_the_plan_again() {
-        use futures::FutureExt;
-        let store = std::sync::Arc::new(MemoryStageStore::default());
-        let archive = || {
-            PgePipeline::new(config())
-                .with_stage_store(store.clone(), "change-ledger-abc")
-                .with_llm_events(std::sync::Arc::new(MemoryCallStore))
-        };
-
         let task = test_task("edit x.rs");
         let diff = "diff --git a/x.rs b/x.rs\n";
-
-        // 第一趟：计划买到了，生成这一格直接炸掉。
-        let stopped = std::panic::AssertUnwindSafe(archive().execute_task(
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![staged_call(
             &task,
-            serde_json::json!({}),
-            &planning_agent(),
-            &GeneratorActor::new(std::sync::Arc::new(never_asked())),
-            &passing_evaluator(),
-        ))
-        .catch_unwind()
-        .await;
-        assert!(
-            stopped.is_err(),
-            "the generator panicked, so the run stopped"
-        );
-        assert!(
-            store
-                .stage("change-ledger-abc", 1, cog_core::PgeStage::Planned)
-                .is_some(),
-            "the plan was recorded before the generator was asked"
-        );
-        assert!(
-            store
-                .stage("change-ledger-abc", 1, cog_core::PgeStage::Generated)
-                .is_none(),
-            "nothing generated, so nothing to record"
-        );
-
-        // 第二趟：planer 被问到就炸。跑完即证明计划是从记录里拿的。
-        let resumed = archive()
+            1,
+            0,
+            "planned",
+            serde_json::json!({
+                "summary": "s",
+                "plan": {"steps": ["edit"]},
+                "items": [{
+                    "id": "t1",
+                    "terminal": "the edit is in the tree",
+                    "now": "no edit yet",
+                    "gap": "the edit is missing"
+                }]
+            }),
+        )]));
+        let resumed = PgePipeline::new(config())
+            .with_llm_events(events)
             .execute_task(
                 &task,
                 serde_json::json!({}),
@@ -3831,30 +3497,37 @@ mod tests {
     /// 同一个任务换了请求，就不许拿旧产物顶上。
     ///
     /// 任务 id 可以被重新用作另一件事的编号；上一趟那份 diff 回答的是上一个
-    /// 目标，拿它当这一次的答案就是答非所问，而且这个错永远不会以失败的形式
-    /// 出现——它会长成一份看起来能通过的生成。
+    /// 目标，拿它当这一次的答案就是答非所问。
     #[tokio::test]
     async fn a_different_request_under_the_same_task_id_buys_its_own_generation() {
-        let store = std::sync::Arc::new(MemoryStageStore::default());
-        let archive = || {
-            PgePipeline::new(config())
-                .with_stage_store(store.clone(), "change-ledger-abc")
-                .with_llm_events(std::sync::Arc::new(MemoryCallStore))
-        };
-
         let first = test_task("edit x.rs");
-        let _ = archive()
-            .execute_task(
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            staged_call(
                 &first,
-                serde_json::json!({}),
-                &planning_agent(),
-                &diff_generator("diff --git a/x.rs b/x.rs\n"),
-                &passing_evaluator(),
-            )
-            .await;
-
-        // 同一个任务 id、不同的请求：计划与生成都必须是这一趟自己的。
-        let second = test_task("edit y.rs");
+                1,
+                0,
+                "planned",
+                serde_json::json!({
+                    "summary": "s",
+                    "plan": {"steps": ["edit"]},
+                    "items": [{
+                        "id": "t1",
+                        "terminal": "the edit is in the tree",
+                        "now": "no edit yet",
+                        "gap": "the edit is missing"
+                    }]
+                }),
+            ),
+            staged_call(
+                &first,
+                1,
+                0,
+                "generated",
+                serde_json::json!({"content": "diff --git a/x.rs b/x.rs\n"}),
+            ),
+        ]));
+        let mut second = test_task("edit y.rs");
+        second.id = first.id.clone();
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "summary": "another goal",
@@ -3864,7 +3537,8 @@ mod tests {
             }),
         }));
         let fresh_diff = "diff --git a/y.rs b/y.rs\n";
-        let resumed = archive()
+        let resumed = PgePipeline::new(config())
+            .with_llm_events(events)
             .execute_task(
                 &second,
                 serde_json::json!({}),
@@ -3873,7 +3547,6 @@ mod tests {
                 &passing_evaluator(),
             )
             .await;
-
         assert_eq!(
             resumed.final_plan.plan["steps"][0], "edit differently",
             "the plan is the one this request bought, not the one a previous goal did"
@@ -3885,51 +3558,53 @@ mod tests {
         );
     }
 
-    /// 只把报告写在 `content` 里、`artifacts` 为空的交付，也是一份付过费的生成。
+    /// 只把报告写在 `content` 里、没有变更 diff 的交付，也是一份付过费的生成。
     ///
-    /// 曾经这里按 `artifacts.is_empty()` 跳过落盘，于是运行时/报告类任务每重试
-    /// 一次都要重新调用 Generator 与 Evaluator；第二趟三个角色都被问到就炸，
-    /// 能跑完才证明它们从记录里接着用。
+    /// 第二趟三个角色都被问到就炸，能跑完才证明它们从 llm_call 正本里接着用。
     #[tokio::test]
     async fn a_content_only_deliverable_is_reused_by_the_next_pass() {
-        let store = std::sync::Arc::new(MemoryStageStore::default());
-        let archive = || {
-            PgePipeline::new(config())
-                .with_stage_store(store.clone(), "change-ledger-report")
-                .with_llm_events(std::sync::Arc::new(MemoryCallStore))
-        };
         let task = test_task("write the terminal verification report");
-        let report = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({
-                "content": {"report": "six nodes ready; every workload on the new revision"},
-                "artifacts": [],
-            }),
-        }));
-
-        let bought = archive()
-            .execute_task(
+        let content =
+            serde_json::json!({"report": "six nodes ready; every workload on the new revision"});
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            staged_call(
                 &task,
-                serde_json::json!({}),
-                &planning_agent(),
-                &report,
-                &passing_evaluator(),
-            )
-            .await;
-        assert!(bought.passed, "the content-only generation passes");
-        assert!(
-            store
-                .stage("change-ledger-report", 1, cog_core::PgeStage::Generated)
-                .is_some(),
-            "a content-only generation must be recorded"
-        );
-        assert!(
-            store
-                .stage("change-ledger-report", 1, cog_core::PgeStage::Evaluated)
-                .is_some(),
-            "the verdict on that generation must be recorded too"
-        );
-
-        let resumed = archive()
+                1,
+                0,
+                "planned",
+                serde_json::json!({
+                    "summary": "s",
+                    "plan": {"steps": ["write"]},
+                    "items": [{
+                        "id": "t1",
+                        "terminal": "the report is delivered",
+                        "now": "no report yet",
+                        "gap": "the report is missing"
+                    }]
+                }),
+            ),
+            staged_call(
+                &task,
+                1,
+                0,
+                "generated",
+                serde_json::json!({ "content": content }),
+            ),
+            staged_call(
+                &task,
+                1,
+                0,
+                "evaluated",
+                serde_json::json!({
+                    "verdict": "pass",
+                    "feedback": "good",
+                    "score": 100,
+                    "criteria": []
+                }),
+            ),
+        ]));
+        let resumed = PgePipeline::new(config())
+            .with_llm_events(events)
             .execute_task(
                 &task,
                 serde_json::json!({}),
@@ -3948,13 +3623,11 @@ mod tests {
         );
     }
 
-    /// 同一次尝试里的局部修复也是付过费的：重入时从记录接着判/接着修，不重买。
+    /// 同一次尝试里的局部修复也是付过费的：重入时从阶段标记接着判/接着修，不重买。
     #[tokio::test]
     async fn recorded_local_repairs_are_replayed_without_buying_them_again() {
-        let store = std::sync::Arc::new(MemoryStageStore::default());
         let task = test_task("produce the report");
-        let request = GenerationArchive::request_sha256(&task);
-        let plan: PlannerOutput = serde_json::from_value(serde_json::json!({
+        let plan = serde_json::json!({
             "summary": "s",
             "plan": {"steps": ["write"]},
             "items": [{
@@ -3963,79 +3636,30 @@ mod tests {
                 "now": "no report yet",
                 "gap": "the report is missing"
             }]
-        }))
-        .unwrap();
-        let initial: GeneratorOutput = serde_json::from_value(serde_json::json!({
-            "content": {"report": "draft"},
-            "artifacts": [],
-        }))
-        .unwrap();
-        let initial_eval: EvaluationResult = serde_json::from_value(serde_json::json!({
+        });
+        let initial = serde_json::json!({"content": {"report": "draft"}});
+        let initial_eval = serde_json::json!({
             "verdict": "fail",
             "feedback": "add the sampling timestamps",
             "score": 40,
             "criteria": []
-        }))
-        .unwrap();
-        let repaired: GeneratorOutput = serde_json::from_value(serde_json::json!({
-            "content": {"report": "final with timestamps"},
-            "artifacts": [],
-        }))
-        .unwrap();
-        let repaired_eval: EvaluationResult = serde_json::from_value(serde_json::json!({
+        });
+        let repaired = serde_json::json!({"content": {"report": "final with timestamps"}});
+        let repaired_eval = serde_json::json!({
             "verdict": "pass",
             "feedback": "good",
             "score": 95,
             "criteria": []
-        }))
-        .unwrap();
-
-        let row = |repair_iteration, stage, product: serde_json::Value| cog_core::PgeStageCall {
-            task_id: "change-ledger-repairs".into(),
-            generation: 1,
-            repair_iteration,
-            stage,
-            request_sha256: request.clone(),
-            change_identity: None,
-            call_id: product.to_string(),
-            output_oid: None,
-            output_sha256: None,
-            output_bytes: None,
-        };
-        {
-            let mut rows = store.rows.lock().unwrap();
-            rows.extend([
-                row(
-                    0,
-                    cog_core::PgeStage::Planned,
-                    serde_json::to_value(&plan).unwrap(),
-                ),
-                row(
-                    0,
-                    cog_core::PgeStage::Generated,
-                    serde_json::to_value(&initial).unwrap(),
-                ),
-                row(
-                    0,
-                    cog_core::PgeStage::Evaluated,
-                    serde_json::to_value(&initial_eval).unwrap(),
-                ),
-                row(
-                    1,
-                    cog_core::PgeStage::Generated,
-                    serde_json::to_value(&repaired).unwrap(),
-                ),
-                row(
-                    1,
-                    cog_core::PgeStage::Evaluated,
-                    serde_json::to_value(&repaired_eval).unwrap(),
-                ),
-            ]);
-        }
-
+        });
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            staged_call(&task, 1, 0, "planned", plan),
+            staged_call(&task, 1, 0, "generated", initial),
+            staged_call(&task, 1, 0, "evaluated", initial_eval),
+            staged_call(&task, 1, 1, "generated", repaired),
+            staged_call(&task, 1, 1, "evaluated", repaired_eval),
+        ]));
         let resumed = PgePipeline::new(config())
-            .with_stage_store(store.clone(), "change-ledger-repairs")
-            .with_llm_events(std::sync::Arc::new(MemoryCallStore))
+            .with_llm_events(events)
             .execute_task(
                 &task,
                 serde_json::json!({}),
@@ -4044,7 +3668,6 @@ mod tests {
                 &EvaluatorActor::new(std::sync::Arc::new(never_asked())),
             )
             .await;
-
         assert!(resumed.passed, "the recorded repair pass is resumed");
         assert_eq!(
             resumed.final_generation.content["report"],
@@ -4056,160 +3679,70 @@ mod tests {
             "add the sampling timestamps"
         );
     }
-    fn stage_call_with_response(call_id: &str, response: serde_json::Value) -> cog_core::LlmCall {
-        let response_body = serde_json::json!({
-            "content": [{"type": "text", "text": response.to_string()}]
-        })
-        .to_string();
-        cog_core::LlmCall {
-            call_id: call_id.to_string(),
-            upstream: "-".into(),
-            api_style: "-".into(),
-            model: "m".into(),
-            result: "ok".into(),
-            input_tokens: 0,
-            output_tokens: 0,
-            cached_tokens: 0,
-            cache_created_tokens: None,
-            origin: "gateway_pool".into(),
-            owner: None,
-            latency_ms: Some(1),
-            task_id: None,
-            actor: "agent:test".into(),
-            cost_micros: None,
-            price_book: None,
-            batch_id: None,
-            session: None,
-            pace: None,
-            tokens_reasoning: None,
-            refusal_kind: None,
-            retry_after_secs: None,
-            usage_outcome: None,
-            estimated_input: None,
-            refused_scope: None,
-            finish_reason: None,
-            ttft_ms: None,
-            prompt_manifest: None,
-            prompt_dropped: None,
-            request_sha256: None,
-            request_bytes: None,
-            response_sha256: None,
-            response_bytes: None,
-            response_seen_bytes: None,
-            request_body_oid: None,
-            response_body_oid: None,
-            stage: None,
-            request_body: None,
-            response_body: Some(response_body),
-            at: chrono::Utc::now(),
-        }
-    }
 
-    struct StageCallEvents {
-        calls: std::sync::Mutex<std::collections::HashMap<String, cog_core::LlmCall>>,
-    }
-
-    impl StageCallEvents {
-        fn new(mut entries: Vec<(String, cog_core::LlmCall)>) -> Self {
-            let mut calls = std::collections::HashMap::new();
-            for (key, call) in entries.drain(..) {
-                calls.insert(key, call);
-            }
-            Self {
-                calls: std::sync::Mutex::new(calls),
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl cog_core::EventStore for StageCallEvents {
-        fn writer(&self) -> &str {
-            "probe"
-        }
-
-        fn next_event_id(&self) -> String {
-            "E".into()
-        }
-
-        async fn append(&self, _event: cog_core::FactEvent) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
-        async fn llm_call_for_stage(
-            &self,
-            task_id: &str,
-            stage: &str,
-        ) -> cog_core::SFResult<Option<cog_core::LlmCall>> {
-            Ok(self
-                .calls
-                .lock()
-                .unwrap()
-                .get(&format!("{task_id}\0{stage}"))
-                .cloned())
-        }
-    }
-
+    /// 工作树 harvest 的最终 diff 记成事件流上的 `tool_call` 事实，续跑从那里读回。
+    ///
+    /// 原来的阶段表把指针挂在索引行上，索引丢了就找不回正文；现在正文在既有
+    /// 正文载体，指针、哈希与阶段标记都在事件流里，索引表本身已删掉。
     #[tokio::test]
-    async fn a_harvested_tree_diff_is_reused_from_the_stage_output_body() {
-        let store = std::sync::Arc::new(MemoryStageStore::default());
+    async fn a_harvested_tree_diff_is_recorded_on_the_event_stream_and_reused() {
         let task = test_task("edit x.rs");
-        let request = GenerationArchive::request_sha256(&task);
-        let plan_value = serde_json::json!({
-            "summary": "s",
-            "plan": {"steps": ["edit"]},
-            "items": [{
-                "id": "t1",
-                "terminal": "the tree holds the edit",
-                "now": "no edit yet",
-                "gap": "the edit is missing"
-            }]
-        });
-        let wrong = "diff --git a/wrong.rs b/wrong.rs\n--- a/wrong.rs\n+++ b/wrong.rs\n@@ -1 +1 @@\n-old\n+new\n";
-        let tree = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new\n";
-        let generated_call = serde_json::json!({"content": wrong}).to_string();
-        let row = |stage, call_id: String| cog_core::PgeStageCall {
-            task_id: "change-ledger-abc".into(),
-            generation: 1,
-            repair_iteration: 0,
-            stage,
-            request_sha256: request.clone(),
-            change_identity: None,
-            call_id,
-            output_oid: None,
-            output_sha256: None,
-            output_bytes: None,
-        };
-        cog_core::PgeStageStore::record(
-            store.as_ref(),
-            &row(cog_core::PgeStage::Planned, plan_value.to_string()),
-        )
-        .await
-        .unwrap();
-        cog_core::PgeStageStore::record_output(
-            store.as_ref(),
-            &row(cog_core::PgeStage::Generated, generated_call),
-            tree.as_bytes(),
-        )
-        .await
-        .unwrap();
-        cog_core::PgeStageStore::record(
-            store.as_ref(),
-            &row(
-                cog_core::PgeStage::Evaluated,
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            staged_call(
+                &task,
+                1,
+                0,
+                "planned",
+                serde_json::json!({
+                    "summary": "s",
+                    "plan": {"steps": ["edit"]},
+                    "items": [{
+                        "id": "t1",
+                        "terminal": "the tree holds the edit",
+                        "now": "no edit yet",
+                        "gap": "the edit is missing"
+                    }]
+                }),
+            ),
+            staged_call(
+                &task,
+                1,
+                0,
+                "generated",
+                serde_json::json!({"content": "diff --git a/wrong.rs b/wrong.rs\n"}),
+            ),
+            staged_call(
+                &task,
+                1,
+                0,
+                "evaluated",
                 serde_json::json!({
                     "verdict": "pass",
                     "feedback": "good",
                     "score": 100,
                     "criteria": []
-                })
-                .to_string(),
+                }),
             ),
-        )
-        .await
-        .unwrap();
-        let resumed = PgePipeline::new(config())
-            .with_stage_store(store.clone(), "change-ledger-abc")
-            .with_llm_events(std::sync::Arc::new(MemoryCallStore))
+        ]));
+        let bodies = std::sync::Arc::new(MemoryBodies::default());
+        let pipeline = PgePipeline::new(config())
+            .with_llm_events(events.clone())
+            .with_body_store(bodies.clone());
+        let tree = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        pipeline
+            .record_harvested_output(&task, 1, 0, Some("c-gen"), Some(tree))
+            .await;
+        let recorded = events.tool_calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1, "one harvest fact is appended");
+        let marker = stage_marker(&task, 1, 0, "generated");
+        assert_eq!(recorded[0].session.as_deref(), Some(marker.as_str()));
+        assert_eq!(recorded[0].tool, cog_core::PGE_HARVEST_TOOL);
+        let uri = recorded[0].artifact.as_deref().expect("body pointer");
+        let oid = cog_core::body_oid_from_artifact(uri).expect("large object pointer");
+        use cog_core::BodyStore;
+        assert_eq!(bodies.read(oid).await.unwrap(), tree.as_bytes());
+
+        let resumed = pipeline
             .execute_task(
                 &task,
                 serde_json::json!({}),
@@ -4226,9 +3759,9 @@ mod tests {
         );
     }
 
+    /// 阶段输出直接按 `llm_call` 自带的 stage 标记查到，没有索引表可缺。
     #[tokio::test]
-    async fn a_stage_call_missing_its_index_row_is_found_by_the_stage_marker() {
-        let store = std::sync::Arc::new(MemoryStageStore::default());
+    async fn stage_outputs_are_found_by_the_marker_on_the_llm_call() {
         let task = test_task("edit x.rs");
         let plan_value = serde_json::json!({
             "summary": "s",
@@ -4247,23 +3780,19 @@ mod tests {
             "score": 100,
             "criteria": []
         });
-        let events = StageCallEvents::new(vec![
-            (
-                format!("{}\0{}", task.id, stage_marker(&task, 1, 0, "planned")),
-                stage_call_with_response("c-plan", plan_value),
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            staged_call(&task, 1, 0, "planned", plan_value),
+            staged_call(
+                &task,
+                1,
+                0,
+                "generated",
+                serde_json::json!({"content": diff}),
             ),
-            (
-                format!("{}\0{}", task.id, stage_marker(&task, 1, 0, "generated")),
-                stage_call_with_response("c-gen", serde_json::json!({"content": diff})),
-            ),
-            (
-                format!("{}\0{}", task.id, stage_marker(&task, 1, 0, "evaluated")),
-                stage_call_with_response("c-eval", eval_value),
-            ),
-        ]);
+            staged_call(&task, 1, 0, "evaluated", eval_value),
+        ]));
         let resumed = PgePipeline::new(config())
-            .with_stage_store(store, "change-ledger-abc")
-            .with_llm_events(std::sync::Arc::new(events))
+            .with_llm_events(events)
             .execute_task(
                 &task,
                 serde_json::json!({}),

@@ -1,6 +1,7 @@
 //! 唯一事实源门：LLM 调用事实只落 `cogneva_event` 的 `llm_call`，正文复用既有
 //! 正文载体（大对象）并用指针写进载荷；旧留底/用量表、第二张正文表与对话日志
-//! 表都不在生产代码里；PGE 阶段只存指向 call_id 的索引；Generator 只有一个载体。
+//! 表都不在生产代码里；PGE 阶段位置只写在 llm_call 自身的 stage 标记上，harvest
+//! 正文由事件流里的 tool_call 事实指向既有正文载体；Generator 只有一个载体。
 
 use crate::common::routes::repo_root;
 use crate::common::rust_production::{production_text, production_texts};
@@ -56,21 +57,44 @@ fn the_only_llm_fact_is_llm_call_on_the_event_stream() {
         event_inserters[0]
     );
 
-    // PGE 阶段索引只存 call_id，不存解析后的 product。
-    let stage =
-        std::fs::read_to_string(root.join("crates/cog-storage/src/postgres/pge_stage_store.rs"))
-            .expect("pge_stage_store.rs");
-    assert!(stage.contains("call_id TEXT NOT NULL"));
-    assert!(!stage.contains("product TEXT"));
-    assert!(!stage.contains("pge_stage_product"));
+    // PGE 阶段不再有索引表/副本表：阶段位置写在 llm_call 的 stage 标记上，
+    // harvest 正文由事件流里的 tool_call 事实指向既有正文载体。
+    for (path, full) in &texts {
+        let text = production_text(full);
+        let name = path.to_string_lossy();
+        for table in ["pge_stage_call", "pge_stage_product"] {
+            for statement in [
+                format!("CREATE TABLE IF NOT EXISTS {table}"),
+                format!("INSERT INTO {table}"),
+                format!("FROM {table}"),
+            ] {
+                assert!(
+                    !text.contains(statement.as_str()),
+                    "{name} still has stage index table SQL `{statement}`"
+                );
+            }
+        }
+        assert!(
+            !text.contains("PgeStageStore") && !text.contains("PgeStageCall"),
+            "{name} still references the deleted PGE stage index"
+        );
+    }
 
-    // 续跑从 llm_call 响应现算，不读第二份解析副本。
+    // 续跑按 llm_call 的 stage 标记现查现算，不读第二份解析副本；harvest 正文从
+    // 事件流里的 tool_call 事实取指针。
     let pipeline =
         std::fs::read_to_string(root.join("crates/cog-collaboration/src/squad/pge/pipeline.rs"))
             .expect("pipeline.rs");
     assert!(pipeline.contains("role_result_from_call"));
-    assert!(pipeline.contains("llm_call_by_id"));
+    assert!(pipeline.contains("llm_call_for_stage"));
+    assert!(pipeline.contains("stage_tool_call"));
+    assert!(pipeline.contains("PGE_HARVEST_TOOL"));
     assert!(!pipeline.contains("row.product"));
+    let event_log =
+        std::fs::read_to_string(root.join("crates/cog-storage/src/postgres/event_log.rs"))
+            .expect("event_log.rs");
+    assert!(event_log.contains("llm_call_for_stage"));
+    assert!(event_log.contains("stage_tool_call"));
 
     // GeneratorOutput 只有一个载体 content。
     let types =

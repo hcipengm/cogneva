@@ -151,7 +151,10 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
             ("outcome", "结局词（ok / error）"),
             ("latency_ms", "调用耗时；拿不到为 null"),
             ("path", "点名的文件路径；与文件无关为 null"),
-            ("artifact", "正文的存放处（artifact://…）"),
+            (
+                "artifact",
+                "正文的存放处（artifact://… 或 pg_largeobject:<oid>）",
+            ),
         ],
     },
     PayloadField {

@@ -126,8 +126,8 @@ pub struct SquadExecutor {
     /// 局部修复预算（来自配置面 `pge` 段）。None = 由
     /// [`crate::DEFAULT_LOCAL_REPAIR_MAX`] 兜底。
     local_repair_max: Option<u32>,
-    /// 阶段产物的持久化存储。None = 只留在内存里，运行一断就没了。
-    stage_store: Option<Arc<dyn cog_core::PgeStageStore>>,
+    /// 正文载体：工作树 harvest 的最终交付 diff 存在这里，事件只带指针。
+    body_store: Option<Arc<dyn cog_core::BodyStore>>,
     /// 上游池的暂停开关。None = 这个进程不认识那道闸，行为与从前一样。
     pub(crate) pause_gate: Option<Arc<dyn cog_core::SchedulerGate>>,
     /// 判据的修订读面。None = 计划定下之后判据不再变，与从前一样。
@@ -163,8 +163,8 @@ pub(crate) struct SquadDeps {
     pub ralph: RalphLoopConfig,
     /// 局部修复预算（配置面 `pge` 段）。None = [`crate::DEFAULT_LOCAL_REPAIR_MAX`]。
     pub local_repair_max: Option<u32>,
-    /// 阶段索引的持久化存储。None = 只留在内存里。
-    pub stage_store: Option<Arc<dyn cog_core::PgeStageStore>>,
+    /// 正文载体：harvest 的最终交付 diff 写这里，续跑从事件流指针读回。
+    pub body_store: Option<Arc<dyn cog_core::BodyStore>>,
     /// 上游池的暂停开关，原样交给每一条 Ralph 循环。
     pub pause_gate: Option<Arc<dyn cog_core::SchedulerGate>>,
     /// 判据的修订读面，原样交给每一条 Ralph 循环。
@@ -181,17 +181,15 @@ pub(crate) struct SquadDeps {
         Option<Arc<dyn crate::squad::pge::pipeline::DesignDocDraftHandler>>,
 }
 
-/// 给流水线挂上阶段产物的记录位置。
-///
-/// 挂的是任务自己的 id，不是每一趟 PGE 请求的 id：记录回答的是「这件活产出了
-/// 什么」，而每趟请求的 id 只是那一路调用的编号。
-fn archive_generations(pipeline: PgePipeline, squad: &Squad, deps: &SquadDeps) -> PgePipeline {
-    let pipeline = match deps.stage_store.as_ref() {
-        Some(store) => pipeline.with_stage_store(store.clone(), squad.task_id.clone()),
-        None => pipeline,
-    };
+/// 给流水线接上事件流与正文载体：阶段输出按 llm_call 的 stage 标记现算，
+/// harvest 的最终交付正文落正文载体并由事件流里的 tool_call 事实指回来。
+fn archive_generations(pipeline: PgePipeline, _squad: &Squad, deps: &SquadDeps) -> PgePipeline {
     let pipeline = match deps.intent_events.as_ref() {
         Some(events) => pipeline.with_llm_events(events.clone()),
+        None => pipeline,
+    };
+    let pipeline = match deps.body_store.as_ref() {
+        Some(bodies) => pipeline.with_body_store(bodies.clone()),
         None => pipeline,
     };
     match deps.design_doc_draft_handler.as_ref() {
@@ -312,10 +310,9 @@ impl SquadExecutor {
         self
     }
 
-    /// 让每个阶段产物在下一通调用之前就记下来。
-    /// Unset = 只在内存里，运行一断这份 diff 就没了。
-    pub fn with_stage_store(mut self, store: Arc<dyn cog_core::PgeStageStore>) -> Self {
-        self.stage_store = Some(store);
+    /// 接上正文载体：harvest 的最终交付 diff 写这里，续跑按事件指针读回。
+    pub fn with_body_store(mut self, bodies: Arc<dyn cog_core::BodyStore>) -> Self {
+        self.body_store = Some(bodies);
         self
     }
 
@@ -402,7 +399,7 @@ impl SquadExecutor {
             intent_events: self.intent_events.clone(),
             ralph: self.ralph,
             local_repair_max: self.local_repair_max,
-            stage_store: self.stage_store.clone(),
+            body_store: self.body_store.clone(),
             pause_gate: self.pause_gate.clone(),
             terminal_revisions: self.terminal_revisions.clone(),
             round_events: self.round_events.clone(),
