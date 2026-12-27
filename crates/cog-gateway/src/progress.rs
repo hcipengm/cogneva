@@ -81,9 +81,6 @@ pub struct TaskProgress {
     /// 开着的、行上没有 `owner_unit`、而且本来该有人领的活。它们不在任何一个
     /// `owners` 条目里。
     pub unowned_open: u64,
-    /// 开着、没有归属、但本来就不该被谁领的行：目标的占位行。它们是没闭上的
-    /// 目标，不是没人认领的活——两件事要的处置不同，所以不并进上面那一格。
-    pub unowned_goals: u64,
     /// 状态还是 pending、行上却带着一段错的活。
     ///
     /// 一条活只有在出过错之后才带着错；它还是 pending 又说得出错，说明它没有
@@ -185,7 +182,6 @@ pub fn task_progress(
     let mut by_status: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut open = 0u64;
     let mut unowned_open = 0u64;
-    let mut unowned_goals = 0u64;
     let mut returned_to_line = 0u64;
     let mut owned: BTreeMap<String, Vec<(cog_core::TaskStatus, DateTime<Utc>)>> = BTreeMap::new();
 
@@ -204,11 +200,7 @@ pub fn task_progress(
                 .push((task.status, task.created_at)),
             None => {
                 if !task.status.is_terminal() {
-                    if task.is_executable {
-                        unowned_open += 1;
-                    } else {
-                        unowned_goals += 1;
-                    }
+                    unowned_open += 1;
                 }
             }
         }
@@ -238,7 +230,6 @@ pub fn task_progress(
         rows: tasks.len() as u64,
         open,
         unowned_open,
-        unowned_goals,
         returned_to_line,
         by_state,
         owners,

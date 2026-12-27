@@ -39,25 +39,36 @@ pub struct GoalGroup {
     pub tasks: Vec<ProcessTask>,
 }
 
-/// 目标行的终答与收口状态，按任务 id 取。
+/// 一组任务的终答与收口状态，按组内任务求。
 ///
-/// 行不存在、或收口了没写答案，都读作没有：按任务条数推出来的「做完」会比
-/// DAG 写下的多。
-fn goal_row_answer(
-    event_id: &str,
+/// 一整组都进终态才算收口；终答取最近进入终态且写了 `final_answer` 的那一条。
+/// 没有收口行可抄，也不按任务条数编一条答案。
+fn group_outcome(
+    rows: &[ProcessTask],
     rows_by_id: &HashMap<&str, &cog_core::Task>,
 ) -> (Option<String>, bool) {
-    match rows_by_id.get(event_id) {
-        Some(row) => (
-            row.result
-                .as_ref()
-                .and_then(|result| result.get("final_answer"))
-                .and_then(|answer| answer.as_str())
-                .map(str::to_string),
-            row.status.is_terminal(),
-        ),
-        None => (None, false),
+    let mut finished = !rows.is_empty();
+    let mut latest: Option<&cog_core::Task> = None;
+    for row in rows {
+        let terminal = matches!(row.status.as_str(), "completed" | "failed" | "cancelled");
+        if !terminal {
+            finished = false;
+        }
+        if !terminal {
+            continue;
+        }
+        if let Some(task) = rows_by_id.get(row.id.as_str()) {
+            if latest.is_none_or(|held| task.updated_at > held.updated_at) {
+                latest = Some(task);
+            }
+        }
     }
+    let answer = latest
+        .and_then(|task| task.result.as_ref())
+        .and_then(|result| result.get("final_answer"))
+        .and_then(|answer| answer.as_str())
+        .map(str::to_string);
+    (answer, finished)
 }
 
 #[derive(Debug, Serialize)]
@@ -186,7 +197,7 @@ pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiE
             } else {
                 0.0
             };
-            let (final_answer, finished) = goal_row_answer(&event_id, &rows_by_id);
+            let (final_answer, finished) = group_outcome(&tasks, &rows_by_id);
             GoalGroup {
                 event_id,
                 total,
@@ -388,36 +399,62 @@ mod tests {
         );
     }
 
+    fn process_row(id: &str, status: &str) -> ProcessTask {
+        ProcessTask {
+            id: id.to_string(),
+            task_type: "generator".into(),
+            status: status.to_string(),
+            agent_id: None,
+            blocked_by: vec![],
+            retry_count: 0,
+            max_retries: 0,
+            error: None,
+            created_at: chrono::Utc::now(),
+            started_at: None,
+        }
+    }
+
     #[test]
-    fn a_settled_goal_row_hands_through_the_answer_it_wrote() {
-        let mut goal = cog_core::Task::goal_row("goal-a", "ship it");
+    fn a_settled_group_hands_through_the_answer_it_wrote() {
+        let mut goal = cog_core::Task::new(
+            "goal-a",
+            cog_core::TaskType::Generator,
+            serde_json::json!({"goal": "ship it"}),
+        );
         goal.status = cog_core::TaskStatus::Completed;
         goal.result = Some(serde_json::json!({ "final_answer": "shipped" }));
         let tasks = vec![goal];
+        let rows = vec![process_row("goal-a", "completed")];
         assert_eq!(
-            goal_row_answer("goal-a", &index(&tasks)),
+            group_outcome(&rows, &index(&tasks)),
             (Some("shipped".to_string()), true)
         );
     }
 
     #[test]
-    fn a_goal_row_settled_without_an_answer_is_finished_but_says_nothing() {
-        let mut goal = cog_core::Task::goal_row("goal-b", "ship it");
+    fn a_group_settled_without_an_answer_is_finished_but_says_nothing() {
+        let mut goal = cog_core::Task::new(
+            "goal-b",
+            cog_core::TaskType::Generator,
+            serde_json::json!({"goal": "ship it"}),
+        );
         goal.status = cog_core::TaskStatus::Failed;
-        goal.error = Some("分解失败".into());
+        goal.error = Some("failed".into());
         let tasks = vec![goal];
-        assert_eq!(goal_row_answer("goal-b", &index(&tasks)), (None, true));
+        let rows = vec![process_row("goal-b", "failed")];
+        assert_eq!(group_outcome(&rows, &index(&tasks)), (None, true));
     }
 
     #[test]
-    fn a_group_whose_goal_row_is_absent_reads_open_and_unanswered() {
+    fn a_group_with_an_open_task_reads_open_and_unanswered() {
         let mut child = cog_core::Task::new(
             "child-1",
             cog_core::TaskType::Custom("change_ledger".into()),
             serde_json::json!({ "goal": "ship it" }),
         );
-        child.event_id = Some("goal-c".into());
+        child.status = cog_core::TaskStatus::Pending;
         let tasks = vec![child];
-        assert_eq!(goal_row_answer("goal-c", &index(&tasks)), (None, false));
+        let rows = vec![process_row("child-1", "pending")];
+        assert_eq!(group_outcome(&rows, &index(&tasks)), (None, false));
     }
 }

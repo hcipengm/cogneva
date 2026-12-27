@@ -5342,14 +5342,11 @@ mod active_alert_merge_tests {
     fn distinct_durable_rules_are_both_listed() {
         let merged = merge_active_alerts(
             vec![],
-            vec![
-                durable("decomposition_orphaned"),
-                durable("pod_restarting_fast"),
-            ],
+            vec![durable("promotion_stall"), durable("pod_restarting_fast")],
         );
         let mut ids: Vec<&str> = merged.iter().map(|a| a.event_type.as_str()).collect();
         ids.sort();
-        assert_eq!(ids, vec!["decomposition_orphaned", "pod_restarting_fast"]);
+        assert_eq!(ids, vec!["pod_restarting_fast", "promotion_stall"]);
     }
 
     /// One rule can fire for several series at once — one row per node, one per

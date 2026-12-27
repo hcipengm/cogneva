@@ -3923,8 +3923,6 @@ spec:
               optional: true
         - name: COGNEVA_REQUIRE_TOOL_IDENTITY
           value: 'true'
-        - name: COGNEVA_DECOMPOSITION_ORPHAN_WATCH_ENABLED
-          value: 'false'
         - name: COGNEVA_DATA_VOLUME_CLAIM
           value: cogneva-evolution-v2-data
         - name: COGNEVA_DATA_VOLUME_MOUNTS
@@ -4235,8 +4233,6 @@ spec:
               optional: true
         - name: COGNEVA_REQUIRE_TOOL_IDENTITY
           value: 'true'
-        - name: COGNEVA_DECOMPOSITION_ORPHAN_WATCH_ENABLED
-          value: 'false'
         - name: COGNEVA_CLAIM_STORE_METRICS_URL
           value: http://cogneva-claim-store.cogneva.svc:9100/metrics
         - name: COGNEVA_REGISTRY_SITE_CONTROLLER

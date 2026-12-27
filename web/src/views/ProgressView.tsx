@@ -115,12 +115,6 @@ export function ProgressView() {
                 note="开着的活里没有 owner_unit 的那些。它们不在任何一个责任人名下，所以也不会出现在下面的表里。"
               />
               <Reading
-                label="没闭的目标"
-                value={tasks.unowned_goals}
-                tone={tasks.unowned_goals > 0 ? 'warn' : 'plain'}
-                note="开着、没有负责人、本来也不该被谁领的行：目标占位行。它们不是没人认领的活，处置也不同。"
-              />
-              <Reading
                 label="被放回队里"
                 value={tasks.returned_to_line}
                 tone={tasks.returned_to_line > 0 ? 'danger' : 'ok'}

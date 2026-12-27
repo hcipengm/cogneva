@@ -391,29 +391,6 @@ pub trait ActiveAlertSource: Send + Sync {
     ) -> Result<Option<DateTime<Utc>>, String>;
 }
 
-/// Rule name for alerts raised when goal decomposition ends without any
-/// executable task after the bounded retries.
-pub const ALERT_RULE_DECOMPOSITION_EMPTY: &str = "decomposition_empty";
-/// Rule name for alerts raised by the stalled-orphan reconciler: a
-/// non-executable parent placeholder with no children stuck pending.
-pub const ALERT_RULE_DECOMPOSITION_ORPHANED: &str = "decomposition_orphaned";
-/// Rule name for alerts raised when a decomposition does not name exactly one
-/// task as the one carrying the answer: zero (the pieces never converge, so
-/// nothing holds the goal's answer) or more than one (no single task does).
-///
-/// Kept separate from [`ALERT_RULE_DECOMPOSITION_EMPTY`], which fires only when
-/// there are no tasks at all: a reader of that rule has to be able to conclude
-/// "the planner produced nothing", and a plan with pieces but no single closing
-/// task is a different condition with a different answer.
-pub const ALERT_RULE_DECOMPOSITION_SINK_COUNT: &str = "decomposition_sink_count";
-/// Rule name for alerts raised when a decomposition is structurally not a work
-/// breakdown: a parent pointer naming a task outside the plan, a parent cycle, a
-/// work package with no acceptance criteria, or a declared child that does not
-/// exist. Separate from [`ALERT_RULE_DECOMPOSITION_EMPTY`] and
-/// [`ALERT_RULE_DECOMPOSITION_SINK_COUNT`] because the repair is different:
-/// those two ask for another decomposition, this one names the pieces that are
-/// wrong and what is wrong with them, which a re-ask does not get from "empty".
-pub const ALERT_RULE_DECOMPOSITION_WBS: &str = "decomposition_wbs";
 /// Rule name for alerts raised when the promotion ledger has gone whole weeks
 /// without a single promotion. Distinct from the trend rule: a flat zero has no
 /// decided samples, so every success-rate comparison skips it and the loudest

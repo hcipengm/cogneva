@@ -139,7 +139,6 @@ pub(crate) struct LedgerRow {
     // db-column: task_ledger_cache.declared_duration_seconds — not-a-bound — 缓存行复制的任务声明时长（输入，不是我们设的界）
     // db-column: task_definition_read.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
     pub declared_duration_seconds: i64,
-    pub is_executable: bool,
     pub blocked_by: Vec<String>,
     pub agent_id: Option<String>,
     pub event_id: Option<String>,
@@ -241,7 +240,6 @@ impl LedgerRow {
             event_id: self.event_id,
             parent_task_id: self.parent_task_id,
             sink_task_id: self.sink_task_id,
-            is_executable: self.is_executable,
             face_id: self.face_id,
             venue: self.venue,
             owner_unit: self.owner_unit,
@@ -302,7 +300,6 @@ SELECT t.workspace_id       AS workspace_id,
        t.priority           AS priority,
        t.max_retries        AS max_retries,
        t.declared_duration_seconds    AS declared_duration_seconds,
-       t.is_executable      AS is_executable,
        t.blocked_by         AS blocked_by,
        t.agent_id           AS agent_id,
        t.event_id            AS event_id,
@@ -419,25 +416,25 @@ pub(crate) async fn save_definition(
                    workspace_id = $2
                    AND kind = $3 AND NULLIF(input, '')::jsonb = $4::jsonb AND created_at = $5
                    AND priority = $6 AND max_retries = $7
-                   AND declared_duration_seconds = $8 AND is_executable = $9
-                   AND blocked_by = $10
-                   AND agent_id IS NOT DISTINCT FROM $11
-                   AND event_id IS NOT DISTINCT FROM $12
-                   AND parent_task_id IS NOT DISTINCT FROM $13
-                   AND sink_task_id IS NOT DISTINCT FROM $14
-                   AND face_id IS NOT DISTINCT FROM $15
-                   AND venue IS NOT DISTINCT FROM $16
-                   AND owner_unit IS NOT DISTINCT FROM $17
-                   AND bound_by_handover_id IS NOT DISTINCT FROM $18
-                   AND submitted_by IS NOT DISTINCT FROM $19
-                   AND planner_verified IS NOT DISTINCT FROM $20
-                   AND planner_source IS NOT DISTINCT FROM $21
-                   AND planner_version IS NOT DISTINCT FROM $22
-                   AND planner_note IS NOT DISTINCT FROM $23
-                   AND planner_confidence IS NOT DISTINCT FROM $24
-                   AND planner_at IS NOT DISTINCT FROM $25
-                   AND terminal = $26 AND now = $27 AND gap = $28
-                   AND design_docs::jsonb = $29::jsonb
+                   AND declared_duration_seconds = $8
+                   AND blocked_by = $9
+                   AND agent_id IS NOT DISTINCT FROM $10
+                   AND event_id IS NOT DISTINCT FROM $11
+                   AND parent_task_id IS NOT DISTINCT FROM $12
+                   AND sink_task_id IS NOT DISTINCT FROM $13
+                   AND face_id IS NOT DISTINCT FROM $14
+                   AND venue IS NOT DISTINCT FROM $15
+                   AND owner_unit IS NOT DISTINCT FROM $16
+                   AND bound_by_handover_id IS NOT DISTINCT FROM $17
+                   AND submitted_by IS NOT DISTINCT FROM $18
+                   AND planner_verified IS NOT DISTINCT FROM $19
+                   AND planner_source IS NOT DISTINCT FROM $20
+                   AND planner_version IS NOT DISTINCT FROM $21
+                   AND planner_note IS NOT DISTINCT FROM $22
+                   AND planner_confidence IS NOT DISTINCT FROM $23
+                   AND planner_at IS NOT DISTINCT FROM $24
+                   AND terminal = $25 AND now = $26 AND gap = $27
+                   AND design_docs::jsonb = $28::jsonb
                ), FALSE)
           FROM task_definition_read
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_definition_read WHERE task_id = $1)
@@ -451,7 +448,6 @@ pub(crate) async fn save_definition(
     .bind(task.priority)
     .bind(task.max_retries as i32)
     .bind(task.declared_duration_seconds as i64)
-    .bind(task.is_executable)
     .bind(&task.blocked_by)
     .bind(&task.agent_id)
     .bind(&task.event_id)

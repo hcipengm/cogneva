@@ -128,12 +128,6 @@ pub struct ActionPlanOrchestrator {
     vector_backend: Option<Arc<dyn VectorBackend>>,
     vector_collection: String,
     embedder: Option<Arc<dyn EmbeddingProvider>>,
-    /// Decomposition attempts per goal delivery before an empty result is
-    /// treated as a hard failure (clamped to >= 1).
-    decomposition_max_attempts: u32,
-    /// Optional persistent alert port for decomposition failures. Attached
-    /// after plugin init (the store is published by another plugin).
-    alert_sink: tokio::sync::RwLock<Option<Arc<dyn cog_core::PersistentAlertSink>>>,
     /// 和 `dag_executor` 同一个存储后端：分解产出的计划基线写在任务行的旁边，
     /// 两个库分开就不是「这条任务的计划」了。
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
@@ -188,8 +182,6 @@ impl ActionPlanOrchestrator {
             vector_backend: None,
             vector_collection: "patterns".into(),
             embedder: None,
-            decomposition_max_attempts: 2,
-            alert_sink: tokio::sync::RwLock::new(None),
             state_backend: None,
             workspace_id: "default".into(),
             pool_source: tokio::sync::OnceCell::new(),
@@ -296,23 +288,6 @@ impl ActionPlanOrchestrator {
     pub fn with_dag_executor(mut self, dag: Arc<dyn cog_core::DagExecutor>) -> Self {
         self.dag_executor = Some(dag);
         self
-    }
-
-    /// Configure how many times decomposition is retried within one goal
-    /// delivery when it returns zero atomic tasks.
-    pub fn with_decomposition_max_attempts(mut self, attempts: u32) -> Self {
-        self.decomposition_max_attempts = attempts.max(1);
-        self
-    }
-
-    /// Attach the persistent alert port. Used by plugin wiring after init,
-    /// once the storage plugin has published the sink.
-    pub async fn attach_alert_sink(&self, sink: Arc<dyn cog_core::PersistentAlertSink>) {
-        *self.alert_sink.write().await = Some(sink);
-    }
-
-    async fn alert_sink(&self) -> Option<Arc<dyn cog_core::PersistentAlertSink>> {
-        self.alert_sink.read().await.clone()
     }
 
     pub async fn pattern_db(&self) -> Vec<PatternEntry> {
@@ -671,32 +646,6 @@ impl ActionPlanOrchestrator {
         out
     }
 
-    /// 这一行是不是一句话就说清了「跑什么、怎样算完」。
-    ///
-    /// 两个判据都读提交方自己写下的字段，不读目标文本、不做措辞判断：同一种行
-    /// 换一套说法不该换一条路，而措辞是唯一会让它换路的东西。
-    ///
-    /// `task_kind` 是提交方给这个执行器起的名字。有它，说明这道活的种类是**被
-    /// 声明过的**，不需要模型再从目标文本里猜一遍。
-    ///
-    /// `acceptance` 是提交方自己写的「怎样算完」。缺了它直通也跑不起来：派发器只
-    /// 开工「说了怎样算完」的行，放行一条没有判据的行等于把它吊在原地，比分解更糟。
-    fn states_its_own_work(task: &Task) -> bool {
-        if task.is_chat_intent_batch() {
-            // The batch carries a triage+planning request whose answers are the
-            // sub-tasks it files; it cannot be injected as a single executable
-            // row, or the planner's sub-tasks never reach the graph.
-            return false;
-        }
-        task.is_executable
-            && task.states_how_it_ends()
-            && task
-                .input
-                .get(cog_core::INPUT_TASK_KIND)
-                .and_then(|v| v.as_str())
-                .is_some_and(|kind| !kind.trim().is_empty())
-    }
-
     /// 一条行自己带着待办三格时，它的终态就是它的验收标准。
     ///
     /// 「按定义整段做、判据按 items 判」在入口上的落地：调用方或员工已经知道
@@ -810,7 +759,7 @@ impl ActionPlanOrchestrator {
         // 分解出来的子任务又拿不到这三格。
         let mut tasks = tasks;
         Self::fill_acceptance_from_task_cells(&mut tasks);
-        let mut batch: Vec<Task> = tasks.into_iter().filter(|t| t.is_executable).collect();
+        let mut batch: Vec<Task> = tasks;
         if batch.is_empty() {
             return Err(SFError::Validation(
                 "a submission must carry at least one executable task; there is no decomposition meta-task"
@@ -855,159 +804,6 @@ impl ActionPlanOrchestrator {
             "batch injected directly; no decomposition"
         );
         return Ok(queued);
-    }
-
-    /// Drive a decomposition alert through the persistent alert port when
-    /// one is attached; degrade to error logging otherwise so the condition
-    /// stays visible even without the observability plugin.
-    ///
-    /// 判词要落的每一格都取自**同一行**：谁、哪一面、这一行原本要做成什么，
-    /// 分开传就允许调用方把三样凑成一行在图上从没同时成立过的样子。
-    async fn fire_decomposition_alert(
-        &self,
-        rule: &str,
-        event_id: &str,
-        row: Option<&Task>,
-        attempts: u32,
-        reason: &str,
-    ) {
-        let task_id = row.map(|t| t.id.as_str());
-        let task_part = task_id.unwrap_or("-");
-        let dedup_key = format!("{rule}:{event_id}:{task_part}");
-        let message = format!(
-            "goal {event_id} task {task_part}: {reason}; self-discovery will re-drive the work via a new intent"
-        );
-        let mut labels = serde_json::json!({
-            "event_id": event_id,
-            "parent_task_id": task_id,
-            "attempts": attempts,
-            "source": "action_planner",
-            "task_goal": cog_core::bounded_task_goal(
-                row.map(|t| &t.input),
-                cog_core::ALERT_LABEL_VALUE_MAX_CHARS,
-            ),
-        });
-        // 服务哪一面随行落进告警行。归属读数按行问「这一行带没带面、那个面有没有
-        // 人」——没有这一格，一条分解判退就只能读成 `no_face`，谁也说不清该谁动，
-        // 而判退恰恰是「这件事要有人接」的那一类。目标行没指定面时不写这一格：
-        // 空字符串会被读成一个名叫「空」的面，那比缺席更糟。
-        if let Some(face) = row
-            .and_then(|t| t.face_id.as_deref())
-            .map(str::trim)
-            .filter(|f| !f.is_empty())
-        {
-            labels[cog_core::ALERT_FACE_LABEL] = serde_json::json!(face);
-        }
-        if let Some(sink) = self.alert_sink().await {
-            let draft = cog_core::PersistentAlertDraft {
-                rule: rule.to_string(),
-                dedup_key: dedup_key.clone(),
-                severity: cog_core::AlertSeverity::Warning.as_str().to_string(),
-                message: message.clone(),
-                labels,
-            };
-            if let Err(e) = sink.set_persistent_alert(true, &draft).await {
-                tracing::error!(rule, dedup_key = %dedup_key, error = %e, "failed to persist decomposition alert");
-            }
-        } else {
-            tracing::error!(rule, dedup_key = %dedup_key, labels = %labels, "{message} (no persistent alert sink attached)");
-        }
-    }
-
-    /// 分解成功的那一刻，把这个目标名下还开着的判退行关掉。
-    ///
-    /// 告警是「这件事此刻坏着」的断言，不是日记。判退时写了一行，重分解成功说明它
-    /// 已经不成立了——但没有任何一步会回头关它，于是这一行一直 firing，读到的人只会
-    /// 看见「还在坏」。2026-11-02 实测：两行 `decomposition_wbs` 停在前一晚，目标那
-    /// 时早已不在这条路上。
-    ///
-    /// 三条判退规则共用这一个出口：当时写的是哪一条不重要，成立与否由同一件事回答
-    /// ——这个目标这一次分解成了。只碰这一族：同一个目标名下还有别的规则在跑（重试
-    /// 耗尽、执行失败），那些条件与分解成不成无关，替它们答「不成立了」就是撒谎。
-    async fn resolve_decomposition_alerts(&self, event_id: &str) {
-        let Some(sink) = self.alert_sink().await else {
-            return;
-        };
-        for rule in [
-            cog_core::ALERT_RULE_DECOMPOSITION_EMPTY,
-            cog_core::ALERT_RULE_DECOMPOSITION_SINK_COUNT,
-            cog_core::ALERT_RULE_DECOMPOSITION_WBS,
-            cog_core::ALERT_RULE_DECOMPOSITION_ORPHANED,
-        ] {
-            // dedup_key 是 `{rule}:{event_id}:{task_id}`，三段都按原样拼出来再比前缀：
-            // 只比 `event_id` 会连别的规则的行一起关掉，只比规则会把别的目标关掉。
-            let ours = format!("{rule}:{event_id}:");
-            for row in sink.list_active_persistent_alerts(rule, 200).await {
-                if !row.dedup_key.starts_with(&ours) {
-                    continue;
-                }
-                let draft = cog_core::PersistentAlertDraft {
-                    rule: row.rule,
-                    dedup_key: row.dedup_key,
-                    severity: row.severity,
-                    message: row.message,
-                    labels: row.labels,
-                };
-                if let Err(e) = sink.set_persistent_alert(false, &draft).await {
-                    tracing::warn!(
-                        event_id,
-                        dedup_key = %draft.dedup_key,
-                        error = %e,
-                        "failed to resolve a decomposition alert after a successful plan"
-                    );
-                }
-            }
-        }
-    }
-
-    /// 这份提交判退：把判词写进一条持久告警，原始行做成 Failed 的非可执行占位。
-    ///
-    /// 这是分解失败的**唯一**出口——「一点也没产出」与「产出里没有唯一的收口任务」都要
-    /// 落同样的东西，分成两份写就是两份判据，迟早只改其中一份。判退不是猜一条顶上：
-    /// 原始行判 Failed 会让读者（含轮询的调用方）看到失败本身，而不是一个永远 Pending 的
-    /// 占位。
-    ///
-    /// 没有 DagExecutor 时判词只有日志与告警能落，返回空表而不是谎报已记录的行 id。
-    async fn fail_submission(
-        &self,
-        rule: &str,
-        event_id: &str,
-        attempts: u32,
-        tasks: Vec<Task>,
-        reason: String,
-    ) -> SFResult<Vec<String>> {
-        tracing::error!(rule = %rule, event_id = %event_id, "{reason}");
-        self.fire_decomposition_alert(rule, event_id, tasks.first(), attempts, &reason)
-            .await;
-        let Some(ref dag) = self.dag_executor else {
-            // No DagExecutor: the verdict was logged and alerted but recorded
-            // nowhere, so there is no id to report as recorded.
-            return Ok(Vec::new());
-        };
-        let now = Utc::now();
-        let mut failed_ids = Vec::new();
-        let mut failed_rows = Vec::with_capacity(tasks.len());
-        for mut original in tasks {
-            original.event_id = Some(event_id.to_string());
-            original.is_executable = false;
-            original.status = cog_core::TaskStatus::Failed;
-            original.error = Some(reason.clone());
-            original.updated_at = now;
-            failed_ids.push(original.id.clone());
-            failed_rows.push(original);
-        }
-        // Batch injection is idempotent: redelivery after a partial
-        // write skips rows that already landed instead of erroring.
-        let queued = dag.add_tasks_batch(failed_rows).await?;
-        for held in failed_ids.iter().filter(|id| !queued.contains(id)) {
-            let status = Self::held_status(dag.as_ref(), held).await;
-            tracing::warn!(
-                task_id = %held,
-                status = %status,
-                "failed-outcome row held by an existing task; the verdict was not recorded"
-            );
-        }
-        Ok(queued)
     }
 
     /// Retrieve top-k patterns from the pattern DB using semantic similarity.
@@ -1575,8 +1371,8 @@ mod tests {
     ///
     /// 分解只保证 id 在自己这一份计划里唯一，图要的是全局唯一，所以入图时 id 被
     /// 收进目标行的作用域里。测试照着写，才是在读图上真有的那个 id。
-    fn scoped(goal_row: &str, id: &str) -> String {
-        format!("{goal_row}/{id}")
+    fn scoped(scope: &str, id: &str) -> String {
+        format!("{scope}/{id}")
     }
 
     /// Mock [`TaskExecutor`] that returns a fixed list of [`AtomicTask`]s.
@@ -2207,7 +2003,6 @@ mod tests {
         let registry = SkillRegistry::new();
 
         let mut probe = hint_task("probe-1");
-        probe.is_executable = true;
         probe.add_how_it_ends("探针跑完并带回一条可判的结局");
         probe.input["task_kind"] = serde_json::json!("capability_discovery");
 
@@ -2559,7 +2354,6 @@ mod tests {
         assert_eq!(ids, vec!["github-issue-10".to_string()]);
         assert!(dag.get_task("child-should-not-exist").await.is_none());
         let stored = dag.get_task("github-issue-10").await.unwrap();
-        assert!(stored.is_executable);
         assert_eq!(stored.status, cog_core::TaskStatus::Pending);
         // 自我进化任务不领一个时长预算：计划器不再往行上写一个秒数当墙。
         assert_eq!(
@@ -2656,7 +2450,6 @@ mod tests {
             "the held id is not among the queued ones"
         );
         let stored = dag.get_task("github-issue-11").await.unwrap();
-        assert!(stored.is_executable);
         assert_eq!(
             stored.declared_duration_seconds, 1234,
             "planner 把提交方声明的耐心覆盖成了自己的快照"
@@ -2715,10 +2508,6 @@ mod tests {
             "a row that states its own work must not cost a decomposition"
         );
         let stored = dag.get_task("DSC-20261105-AAAA/t0").await.unwrap();
-        assert!(
-            stored.is_executable,
-            "the row has to be runnable: an outcome can only be read off a row that ran"
-        );
         assert!(stored.action_planner_meta.as_ref().unwrap().verified);
     }
 
@@ -2735,8 +2524,7 @@ mod tests {
         let executor = Arc::new(CountingExecutor::default());
         let planner = ActionPlanOrchestrator::new()
             .with_task_executor(executor.clone())
-            .with_dag_executor(dag.clone())
-            .with_decomposition_max_attempts(1);
+            .with_dag_executor(dag.clone());
         let registry = SkillRegistry::new();
 
         let mut row = Task::new(
@@ -2793,7 +2581,6 @@ mod tests {
             .iter()
             .map(|id| {
                 let mut t = hint_task(id);
-                t.is_executable = true;
                 t.action_planner_meta = Some(cog_core::ActionPlannerMeta {
                     verified: true,
                     version: None,
@@ -2823,7 +2610,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_verified_task_with_goal_row_is_injected_without_decomposition() {
+    async fn a_verified_task_is_injected_without_decomposition() {
         let dag: Arc<dyn cog_core::DagExecutor> = Arc::new(crate::DagExecutor::new(
             "ws-verified-with-anchor".to_string(),
         ));
@@ -2833,7 +2620,6 @@ mod tests {
             .with_dag_executor(dag.clone());
         let registry = SkillRegistry::new();
         let mut task = hint_task("t-work");
-        task.is_executable = true;
         task.terminal = "done".into();
         task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
             verified: true,
@@ -2843,7 +2629,7 @@ mod tests {
             confidence: None,
             timestamp: Some(Utc::now()),
         });
-        let rows = vec![task, Task::goal_row("goal-anchor", "do the work")];
+        let rows = vec![task];
         let ids = planner
             .process_goal_impl("do the work", rows, &registry)
             .await
@@ -2851,7 +2637,7 @@ mod tests {
         assert!(ids.contains(&"t-work".to_string()), "{ids:?}");
         assert!(
             executor.seen.lock().unwrap().is_empty(),
-            "the anchor row must not make a verified batch look unverified"
+            "a verified batch goes straight in"
         );
     }
 

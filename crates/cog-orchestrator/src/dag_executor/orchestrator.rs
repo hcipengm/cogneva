@@ -2549,45 +2549,6 @@ impl DagExecutor {
         ready
     }
 
-    /// Pure classifier for decomposition orphans: Pending, non-executable
-    /// parent placeholders that no task claims as its parent and that have
-    /// not been touched since `stall_before`. Such tasks can never be
-    /// scheduled and never fail on their own — they only exist when
-    /// decomposition persisted the placeholder without any children
-    /// (empty LLM result, partial write, crash mid-injection).
-    pub fn decomposition_orphans<'a>(
-        tasks: impl IntoIterator<Item = &'a Task>,
-        stall_before: chrono::DateTime<chrono::Utc>,
-    ) -> Vec<String> {
-        let tasks: Vec<&Task> = tasks.into_iter().collect();
-        let has_child: std::collections::HashSet<&str> = tasks
-            .iter()
-            .filter_map(|t| t.parent_task_id.as_deref())
-            .collect();
-        tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Pending)
-            .filter(|t| !t.is_executable)
-            .filter(|t| !has_child.contains(t.id.as_str()))
-            .filter(|t| t.updated_at < stall_before)
-            .map(|t| t.id.clone())
-            .collect()
-    }
-
-    /// Scan the DAG for childless non-executable placeholders stalled in
-    /// Pending since before `stall_before`.
-    pub async fn find_decomposition_orphans(
-        &self,
-        stall_before: chrono::DateTime<chrono::Utc>,
-    ) -> Vec<Task> {
-        let tasks = self.all_tasks_unified().await;
-        let ids: std::collections::HashSet<String> =
-            Self::decomposition_orphans(&tasks, stall_before)
-                .into_iter()
-                .collect();
-        tasks.into_iter().filter(|t| ids.contains(&t.id)).collect()
-    }
-
     /// Pure classifier for tasks whose ready message was consumed without the
     /// task ever reaching `Running`.
     ///
@@ -2758,94 +2719,6 @@ impl DagExecutor {
             }
         }
         cancelled
-    }
-
-    /// Validate that a task is a terminable orphan: Pending non-executable
-    /// placeholder with no child task pointing at it.
-    fn ensure_terminable_orphan<'a>(
-        task_id: &str,
-        tasks: impl Iterator<Item = &'a Task>,
-    ) -> SFResult<()> {
-        let tasks: Vec<&Task> = tasks.collect();
-        let task = tasks.iter().find(|t| t.id == task_id).ok_or_else(|| {
-            cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: "Task not found".into(),
-            }
-        })?;
-        if task.status != TaskStatus::Pending || task.is_executable {
-            return Err(cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: format!(
-                    "Task {} is not a pending non-executable placeholder (status={:?})",
-                    task_id, task.status
-                ),
-            });
-        }
-        if tasks
-            .iter()
-            .any(|t| t.parent_task_id.as_deref() == Some(task_id))
-        {
-            return Err(cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: format!(
-                    "Task {} still has child tasks; only a childless placeholder can be terminated as a decomposition orphan",
-                    task_id
-                ),
-            });
-        }
-        Ok(())
-    }
-
-    /// Move a stalled decomposition orphan from Pending straight to Failed
-    /// without retry/cascade semantics: the task was never runnable and has
-    /// no edges, so the regular fail_task path (retry matrix, dependents
-    /// cancellation) does not apply.
-    pub async fn terminate_decomposition_orphan(
-        &self,
-        task_id: &str,
-        reason: String,
-    ) -> SFResult<()> {
-        if let Some(be) = self.fg().cloned() {
-            let all = be.dag_get_all_tasks(&self.workspace_id).await?;
-            Self::ensure_terminable_orphan(task_id, all.iter())?;
-            let task_error = reason.clone();
-            self.store_transition(
-                task_id,
-                &[TaskStatus::Pending],
-                "Cannot terminate decomposition orphan in {} state",
-                move |t| {
-                    t.status = TaskStatus::Failed;
-                    t.error = Some(task_error.clone());
-                },
-                Some(cog_core::TaskEvent::TaskFailed {
-                    task_id: task_id.into(),
-                    error: reason,
-                    retried: false,
-                    cancelled: Vec::new(),
-                    timestamp: chrono::Utc::now(),
-                }),
-            )
-            .await?;
-            return Ok(());
-        }
-        let mut inner = self.inner.write().await;
-        Self::ensure_terminable_orphan(task_id, inner.tasks.values())?;
-        let task = inner.tasks.get_mut(task_id).expect("validated above");
-        task.status = TaskStatus::Failed;
-        task.error = Some(reason.clone());
-        task.updated_at = chrono::Utc::now();
-        drop(inner);
-        self.emit_event(cog_core::TaskEvent::TaskFailed {
-            task_id: task_id.into(),
-            error: reason,
-            retried: false,
-            cancelled: Vec::new(),
-            timestamp: chrono::Utc::now(),
-        })
-        .await;
-        self.persist_state().await;
-        Ok(())
     }
 
     /// 接活：把一条待接的行交给 `claimant`，写负责人与租约，原子地。
@@ -3168,101 +3041,28 @@ impl DagExecutor {
         Ok(())
     }
 
-    /// 任务走到终态时要做的事：先把它名下的 agent 放掉，再把它的终态与答案
-    /// 抄到声明了它的那一行上。
+    /// 任务走到终态时，把它名下的 agent 放掉。
     ///
-    /// 两件事共用这一个判据，因为**终态只有一处定义**：多叫一次只是多读一行、
-    /// 多回收一次（回收是幂等的），叫漏一次不会写错——漏掉的那条路只会让目标行
-    /// 停在 Pending，由孤儿对账器兜住；而漏掉的回收会让名册一直涨。
-    ///
-    /// 目标行（不可执行的父占位）自己不执行，谁也不会按它跑出一个结果来——它的终态只能是
-    /// 抄来的。抄谁由**声明**说了算：`parent_task_id` 指向的那一行上写着 `sink_task_id`，
-    /// 只有它等于本任务的 id 时才抄。读的是声明，不是「谁没有下游」——按后者全局重算，会把
-    /// 别的目标的行、单独提交的行一起算成汇点，那正是声明要替掉的那种算法。
+    /// 只按终态回收：回队列的重试（`retried == true`）本来就不调这里，它们下一次
+    /// 执行接的应该是同一个对象；按失败回收会让每次记账重试都换一个新对象、丢一次
+    /// 上下文、重开一条连接。
     async fn on_task_terminal(&self, task_id: &str) {
-        // 读不出来时不能按「这一行不在了」收场：目标行会一直停在 Pending，
-        // 而屏幕上一个字都没有，读的人只能等孤儿对账器兜底，却不知道兜的是
-        // 什么。两条读不到的路各说一句，说完才返回。
-        let mut sink = match self.get_task_checked(task_id).await {
-            Ok(Some(sink)) => sink,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(
-                    task_id = %task_id,
-                    "cannot read the task that reached a terminal state: {e}; \
-                     its goal row's terminal state was not derived"
-                );
-                return;
+        match self.get_task_checked(task_id).await {
+            Ok(Some(sink))
+                if matches!(
+                    sink.status,
+                    TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+                ) =>
+            {
+                self.retire_task_agents(task_id).await;
             }
-        };
-        if !matches!(
-            sink.status,
-            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
-        ) {
-            return;
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                task_id = %task_id,
+                "cannot read the task that reached a terminal state: {e}; \
+                 its agents were not retired"
+            ),
         }
-        // 回收排在抄写之前，且对每个终态任务都做——汇点只是终态任务里的一小类。
-        //
-        // 只按终态回收：回队列的重试（`retried == true`）本来就不调这里，它们下一次
-        // 执行接的应该是同一个对象；按失败回收会让每次记账重试都换一个新对象、丢一次
-        // 上下文、重开一条连接。
-        self.retire_task_agents(task_id).await;
-        let Some(parent_id) = sink.parent_task_id.clone() else {
-            return;
-        };
-        let mut row = match self.get_task_checked(&parent_id).await {
-            Ok(Some(row)) => row,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(
-                    goal_row = %parent_id,
-                    sink = %task_id,
-                    "cannot read the goal row this sink is declared on: {e}; \
-                     its terminal state was not derived"
-                );
-                return;
-            }
-        };
-        if row.sink_task_id.as_deref() != Some(task_id) {
-            return;
-        }
-        let completed = sink.status == TaskStatus::Completed;
-        row.status = sink.status;
-        // 答案只长在跑成的那条路上；判死与取消的行不留半个结果。
-        row.result = if completed { sink.result.take() } else { None };
-        row.error = sink.error.take();
-        row.error_cause = sink.error_cause.take();
-        row.updated_at = chrono::Utc::now();
-        if let Some(be) = self.fg() {
-            if let Err(e) = be.dag_set_task(&self.workspace_id, &parent_id, &row).await {
-                tracing::warn!(
-                    goal_row = %parent_id,
-                    sink = %task_id,
-                    "cannot record the goal row's terminal state: {e}"
-                );
-                return;
-            }
-        } else {
-            let mut inner = self.inner.write().await;
-            match inner.tasks.get_mut(&parent_id) {
-                Some(existing) => *existing = row,
-                None => {
-                    tracing::warn!(
-                        goal_row = %parent_id,
-                        sink = %task_id,
-                        "the goal row this sink is declared on is not in memory; the derived \
-                         terminal state was not recorded"
-                    );
-                    return;
-                }
-            }
-        }
-        tracing::info!(
-            goal_row = %parent_id,
-            sink = %task_id,
-            status = ?sink.status,
-            "goal row terminal derived from its sink"
-        );
     }
 
     /// 放掉一个终态任务名下的 agent。
@@ -4737,14 +4537,6 @@ fn missing_enrichment(held: &Task, incoming: &Task) -> Vec<&'static str> {
     if !held.states_how_it_ends() && incoming.states_how_it_ends() {
         missing.push("terminal");
     }
-    // One direction only. A promotion may turn a row into a placeholder -- it
-    // is the row the goal hangs under, and the row `sink_task_id` names answers
-    // for it -- but never the other way round: making a placeholder executable
-    // would put a row whose `input` is the goal text, not an instruction, in
-    // front of an executor.
-    if held.is_executable && !incoming.is_executable {
-        missing.push("is_executable");
-    }
     missing
 }
 
@@ -4839,9 +4631,6 @@ fn carry_enrichment(held: &mut Task, incoming: &Task) {
     }
     if !held.states_how_it_ends() {
         held.terminal = incoming.terminal.clone();
-    }
-    if !incoming.is_executable {
-        held.is_executable = false;
     }
     // The row did change, so its timestamp has to move with it: a reader that
     // sorts by `updated_at` would otherwise show a promoted row as untouched
@@ -5196,10 +4985,6 @@ fn claim_refusal_as_error(
         )),
         Refused::NamesAnotherOwner(owner) => SFError::Conflict(format!(
             "task {task_id} names {owner} as the unit that runs it; {claimant} is not that unit"
-        )),
-        Refused::NoBodyToRun => SFError::Validation(format!(
-            "task {task_id} has no body to run: it is a graph node or a face's standing duty, \
-             not work"
         )),
         Refused::NoCriterion => SFError::Validation(format!(
             "task {task_id} states no acceptance criterion, so taking it would start work \
@@ -6477,7 +6262,6 @@ mod tests {
         );
         promoted.event_id = Some("g-1".into());
         promoted.sink_task_id = Some("sink-1".into());
-        promoted.is_executable = false;
         let queued = dag.add_tasks_batch(vec![promoted]).await.unwrap();
         assert!(queued.is_empty(), "nothing new is queued: {queued:?}");
 
@@ -6494,10 +6278,6 @@ mod tests {
             held.sink_task_id.as_deref(),
             Some("sink-1"),
             "without the carrier declaration the row never publishes an answer"
-        );
-        assert!(
-            !held.is_executable,
-            "the promotion also says this row is a placeholder, not work"
         );
         assert_eq!(
             dag.get_all_tasks().await.len(),
@@ -6621,91 +6401,6 @@ mod tests {
         assert!(pod_a.all_completed().await);
     }
 
-    /// 目标行（不可执行、声明了汇点）+ 汇点一条，两条一起进图。
-    async fn add_goal_and_sink(
-        dag: &DagExecutor,
-        event_id: &str,
-        declared_sink: &str,
-        sink_id: &str,
-    ) {
-        let mut goal_row = Task::goal_row(event_id, "a question");
-        goal_row.sink_task_id = Some(declared_sink.to_string());
-        let mut sink = Task::new(sink_id, TaskType::Generator, serde_json::json!({}));
-        sink.parent_task_id = Some(event_id.to_string());
-        dag.add_tasks_batch(vec![goal_row, sink]).await.unwrap();
-    }
-
-    /// 汇点走到终态时，目标行跟着它走：目标行自己不执行，它的终态只能是抄来的。
-    #[tokio::test]
-    async fn a_completed_sink_hands_its_terminal_state_to_the_goal_row() {
-        let dag = DagExecutor::new("ws-sink-complete".into());
-        add_goal_and_sink(&dag, "goal-1", "child-1", "child-1").await;
-
-        dag.schedule_task("child-1").await.unwrap();
-        dag.start_task("child-1").await.unwrap();
-        dag.complete_task("child-1", serde_json::json!({"answer": 42}))
-            .await
-            .unwrap();
-
-        let row = dag.get_task("goal-1").await.unwrap();
-        assert_eq!(row.status, TaskStatus::Completed);
-        assert_eq!(row.result, Some(serde_json::json!({"answer": 42})));
-        assert!(!row.is_executable, "抄来的终态不改「它自己不执行」");
-    }
-
-    /// 抄的是**被声明的那一条**：没被声明的任务走完终态不动目标行，被声明的那条判死
-    /// 就让目标行跟着判死，且不留半个结果。
-    #[tokio::test]
-    async fn a_goal_row_derives_only_from_the_sink_it_declares() {
-        let dag = DagExecutor::new("ws-sink-declared".into());
-        add_goal_and_sink(&dag, "goal-1", "child-2", "child-1").await;
-        let mut declared = Task::new("child-2", TaskType::Generator, serde_json::json!({}));
-        declared.parent_task_id = Some("goal-1".into());
-        // 终败由**失败类**给出：靠重跑清除不了的失败一次也不给（重试不再按次数判，
-        // 拿 `retry_count` 逼近上限的写法在新口径下不再意味着终败）。
-        dag.add_task(declared).await.unwrap();
-
-        dag.schedule_task("child-1").await.unwrap();
-        dag.start_task("child-1").await.unwrap();
-        dag.complete_task("child-1", serde_json::json!({"answer": "not the one"}))
-            .await
-            .unwrap();
-        let row = dag.get_task("goal-1").await.unwrap();
-        assert_eq!(row.status, TaskStatus::Pending);
-        assert_eq!(row.result, None);
-
-        dag.schedule_task("child-2").await.unwrap();
-        dag.start_task("child-2").await.unwrap();
-        let terminal = "terminal_env_failure: environment_error";
-        let (retried, _, _) = dag
-            .fail_task("child-2", terminal.into(), None)
-            .await
-            .unwrap();
-        assert!(!retried);
-        let row = dag.get_task("goal-1").await.unwrap();
-        assert_eq!(row.status, TaskStatus::Failed);
-        assert_eq!(row.error.as_deref(), Some(terminal));
-        assert_eq!(row.result, None, "判死的行不留半个结果");
-    }
-
-    /// 存储权威模式同一条规则：终态落在共享存储里的那一行上，两个 pod 读到的是同一份。
-    #[tokio::test]
-    async fn a_sink_terminal_derives_the_goal_row_across_pods() {
-        let (pod_a, pod_b) = fg_pods();
-        add_goal_and_sink(&pod_a, "goal-1", "child-1", "child-1").await;
-
-        pod_a.schedule_task("child-1").await.unwrap();
-        pod_b.start_task("child-1").await.unwrap();
-        pod_b
-            .complete_task("child-1", serde_json::json!({"answer": "shared"}))
-            .await
-            .unwrap();
-
-        let row = pod_a.get_task("goal-1").await.unwrap();
-        assert_eq!(row.status, TaskStatus::Completed);
-        assert_eq!(row.result, Some(serde_json::json!({"answer": "shared"})));
-    }
-
     #[tokio::test]
     async fn test_fg_fail_terminal_cascades_cancel_across_pods() {
         let (pod_a, pod_b) = fg_pods();
@@ -6816,131 +6511,6 @@ mod tests {
         pod_a.delete_task("child").await.unwrap();
         assert!(pod_b.get_task("child").await.is_none());
         assert_eq!(pod_b.get_all_tasks().await.len(), 1);
-    }
-
-    fn placeholder(id: &str, updated_at: chrono::DateTime<chrono::Utc>) -> Task {
-        let mut t = Task::new(id, TaskType::Generator, serde_json::json!({}));
-        t.is_executable = false;
-        t.updated_at = updated_at;
-        t
-    }
-
-    #[test]
-    fn test_decomposition_orphans_classifier() {
-        let now = chrono::Utc::now();
-        let stale = now - chrono::Duration::minutes(60);
-        let fresh = now - chrono::Duration::minutes(1);
-        let stall_before = now - chrono::Duration::minutes(30);
-
-        // Stale childless non-executable placeholder is the only orphan.
-        let orphan = placeholder("orphan", stale);
-
-        // Same shape but a child task points at it: not an orphan.
-        let parent_with_child = placeholder("parent", stale);
-        let mut child = Task::new("child", TaskType::Generator, serde_json::json!({}));
-        child.parent_task_id = Some("parent".into());
-
-        // Executable pending task, even stale and childless: runnable, not orphan.
-        let mut runnable = Task::new("runnable", TaskType::Generator, serde_json::json!({}));
-        runnable.updated_at = stale;
-
-        // Fresh childless placeholder: within the stall window, not orphan yet.
-        let fresh_placeholder = placeholder("fresh", fresh);
-
-        // Already-terminated placeholder is no longer stuck Pending.
-        let mut terminated = placeholder("terminated", stale);
-        terminated.status = TaskStatus::Failed;
-
-        let tasks = [
-            orphan,
-            parent_with_child,
-            child,
-            runnable,
-            fresh_placeholder,
-            terminated,
-        ];
-        let orphans = DagExecutor::decomposition_orphans(tasks.iter(), stall_before);
-        assert_eq!(orphans, vec!["orphan".to_string()]);
-
-        // Boundary: updated_at exactly at stall_before is not older → not orphan.
-        let boundary = placeholder("boundary", stall_before);
-        assert!(DagExecutor::decomposition_orphans([&boundary], stall_before).is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_find_and_terminate_stale_orphan_in_memory() {
-        let dag = DagExecutor::new("ws-orphan".into());
-        let stale = chrono::Utc::now() - chrono::Duration::minutes(60);
-
-        let parent = placeholder("sig-alert-stale", stale);
-        let mut child = Task::new("child-1", TaskType::Generator, serde_json::json!({}));
-        child.parent_task_id = Some("parent-live".into());
-        let live_parent = placeholder("parent-live", stale);
-
-        dag.add_task(parent).await.unwrap();
-        dag.add_task(live_parent).await.unwrap();
-        dag.add_task(child).await.unwrap();
-
-        let stall_before = chrono::Utc::now() - chrono::Duration::minutes(30);
-        let orphans = dag.find_decomposition_orphans(stall_before).await;
-        assert_eq!(orphans.len(), 1);
-        assert_eq!(orphans[0].id, "sig-alert-stale");
-
-        dag.terminate_decomposition_orphan(
-            "sig-alert-stale",
-            "decomposition produced no executable tasks".into(),
-        )
-        .await
-        .unwrap();
-
-        let view = dag.get_task("sig-alert-stale").await.unwrap();
-        assert_eq!(view.status, TaskStatus::Failed);
-        assert!(!view.is_executable);
-        assert!(view
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("no executable tasks"));
-
-        // Once terminated it drops out of future scans.
-        assert!(dag
-            .find_decomposition_orphans(stall_before)
-            .await
-            .is_empty());
-
-        // Terminating a placeholder that still has children is rejected.
-        let err = dag
-            .terminate_decomposition_orphan("parent-live", "must fail".into())
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("still has child tasks"));
-    }
-
-    #[tokio::test]
-    async fn test_terminate_stale_orphan_in_store_mode() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-orphan-fg".into()).with_state_backend(backend);
-        let stale = chrono::Utc::now() - chrono::Duration::minutes(60);
-        dag.add_task(placeholder("sig-alert-store", stale))
-            .await
-            .unwrap();
-
-        let stall_before = chrono::Utc::now() - chrono::Duration::minutes(30);
-        assert_eq!(
-            dag.find_decomposition_orphans(stall_before)
-                .await
-                .into_iter()
-                .map(|t| t.id)
-                .collect::<Vec<_>>(),
-            vec!["sig-alert-store".to_string()]
-        );
-
-        dag.terminate_decomposition_orphan("sig-alert-store", "empty plan".into())
-            .await
-            .unwrap();
-        let view = dag.get_task("sig-alert-store").await.unwrap();
-        assert_eq!(view.status, TaskStatus::Failed);
-        assert!(view.error.as_deref().unwrap().contains("empty plan"));
     }
 
     /// 判定只看「前驱会不会变成 Completed」这一件事：Completed 与仍在路上的
@@ -8089,82 +7659,6 @@ mod tests {
         );
     }
 
-    /// 告警收口读不到父行：这一趟跳过它，不把它读成「任务已经不在了」。
-    ///
-    /// 「行真的没了」与「读不出来」在返回值上同形，而收掉一条正在响的告警是这一趟
-    /// 里唯一不可逆的决定——下一趟的采纳不会再看到它。
-    #[tokio::test]
-    async fn an_alert_whose_parent_cannot_be_read_keeps_firing() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = Arc::new(
-            DagExecutor::new("ws-alert-unreadable".into()).with_state_backend(backend.clone()),
-        );
-        let log = Arc::new(ResolveLog::default());
-        let sink: Arc<dyn cog_core::PersistentAlertSink> = log.clone();
-        let key = "decomposition_wbs:goal-1:t-1".to_string();
-        let mut firing = HashMap::new();
-        firing.insert(
-            key.clone(),
-            crate::dag_executor::OrphanWatch {
-                parent_id: "t-parent".into(),
-                event_id: Some("goal-1".into()),
-                resolve_after: chrono::Utc::now() - chrono::Duration::minutes(1),
-            },
-        );
-
-        let warns = warn_text();
-        backend
-            .task_read_fail_on
-            .store(1, std::sync::atomic::Ordering::Relaxed);
-        crate::dag_executor::orphan_reconcile_tick(
-            &dag,
-            Some(&sink),
-            &chrono::Duration::minutes(30),
-            &chrono::Duration::minutes(5),
-            &mut firing,
-        )
-        .await;
-
-        assert!(
-            warns.any("cannot read the task this alert watches"),
-            "读不出来要自己说出来：{:?}",
-            warns.said()
-        );
-        assert!(
-            log.0.lock().unwrap().is_empty(),
-            "读不到不是「任务没了」：这一条告警不能被收掉"
-        );
-        assert!(firing.contains_key(&key), "它还在响，下一趟就该还看得见它");
-    }
-
-    /// WBS 判词重算读不到整份行表：判词维持原样，不下「不再成立」的结论。
-    ///
-    /// 空计划与读不出来在返回值上同形，而「不再成立」会让下一段把告警撤掉。
-    #[tokio::test]
-    async fn a_wbs_verdict_that_cannot_read_the_rows_stands() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = Arc::new(
-            DagExecutor::new("ws-wbs-unreadable".into()).with_state_backend(backend.clone()),
-        );
-
-        let warns = warn_text();
-        backend
-            .all_read_fails
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let no_longer_holds =
-            crate::dag_executor::wbs_verdict_no_longer_holds(&dag, Some("goal-1")).await;
-
-        assert!(
-            !no_longer_holds,
-            "读不到行表时不能答「判词不再成立」：那会撤掉一条仍然成立的告警"
-        );
-        assert!(
-            warns.any("cannot read the rows to re-check a WBS verdict"),
-            "读不出来要自己说出来，不能借用「没有行」那条返回值：{:?}",
-            warns.said()
-        );
-    }
-
     /// 清扫读不到自己那份行表时，说的是「这一趟没看见」，不是「没有要收的行」。
     ///
     /// 两种处境给同一个返回值 0，屏幕上那一行是唯一的区别。折了之后，库坏掉的
@@ -8274,101 +7768,6 @@ mod tests {
             warns.any("cannot re-read the row after a refused conditional write"),
             "两份错误都要留在屏幕上：{:?}",
             warns.said()
-        );
-    }
-
-    /// 终态任务那一读答不上来：目标行没有拿到终态，这件事要有人知道。
-    ///
-    /// 折了之后唯一的痕迹是目标行一直停在 Pending——那与「它还没跑完」同形，
-    /// 读的人只能等孤儿对账器兜底，却不知道兜的是什么。
-    #[tokio::test]
-    async fn a_terminal_task_that_cannot_be_read_says_the_goal_row_got_nothing() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-terminal-read".into()).with_state_backend(backend.clone());
-        let mut sink = Task::new("sink", TaskType::DagNode, serde_json::json!({}));
-        sink.status = TaskStatus::Completed;
-        sink.parent_task_id = Some("goal".into());
-        let mut goal = Task::new("goal", TaskType::DagNode, serde_json::json!({}));
-        goal.sink_task_id = Some("sink".into());
-        backend.tasks.lock().await.extend([sink, goal]);
-
-        let warns = warn_text();
-
-        backend
-            .task_read_fail_on
-            .store(1, std::sync::atomic::Ordering::Relaxed);
-        dag.on_task_terminal("sink").await;
-        assert!(
-            warns.any("its goal row's terminal state was not derived"),
-            "读不到时要说的是「没有抄过去」，不是什么都不说：{:?}",
-            warns.said()
-        );
-        assert_eq!(
-            backend
-                .tasks
-                .lock()
-                .await
-                .iter()
-                .find(|t| t.id == "goal")
-                .unwrap()
-                .status,
-            TaskStatus::Pending,
-            "读不到时目标行确实没有拿到终态：这条 warn 说的是真的发生的事"
-        );
-
-        // 读回来之后同一件事做得成：那条 warn 不是「本来就不抄」的替身。
-        backend
-            .task_read_fail_on
-            .store(0, std::sync::atomic::Ordering::Relaxed);
-        dag.on_task_terminal("sink").await;
-        assert_eq!(
-            backend
-                .tasks
-                .lock()
-                .await
-                .iter()
-                .find(|t| t.id == "goal")
-                .unwrap()
-                .status,
-            TaskStatus::Completed,
-            "读得到的时候终态照抄：修法改的只是读不到那一支"
-        );
-    }
-
-    /// 目标行（父占位）那一读答不上来：同一个意思，换一行说。
-    #[tokio::test]
-    async fn a_goal_row_that_cannot_be_read_says_it_got_nothing() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-goal-unreadable".into()).with_state_backend(backend.clone());
-        let mut sink = Task::new("sink", TaskType::DagNode, serde_json::json!({}));
-        sink.status = TaskStatus::Completed;
-        sink.parent_task_id = Some("goal".into());
-        let mut goal = Task::new("goal", TaskType::DagNode, serde_json::json!({}));
-        goal.sink_task_id = Some("sink".into());
-        backend.tasks.lock().await.extend([sink, goal]);
-
-        let warns = warn_text();
-
-        // sink 那一读照常，父行那一次答不上来。
-        backend
-            .task_read_fail_on
-            .store(2, std::sync::atomic::Ordering::Relaxed);
-        dag.on_task_terminal("sink").await;
-        assert!(
-            warns.any("cannot read the goal row this sink is declared on"),
-            "父行读不出来要按它自己的名字说：{:?}",
-            warns.said()
-        );
-        assert_eq!(
-            backend
-                .tasks
-                .lock()
-                .await
-                .iter()
-                .find(|t| t.id == "goal")
-                .unwrap()
-                .status,
-            TaskStatus::Pending
         );
     }
 

@@ -82,24 +82,7 @@ fn work_nobody_owns_is_counted_on_its_own() {
     // 无主的行不进任何一条 owners，所以责任人名下的未结合计加上无主的那两批，
     // 要正好等于开着的活——这条等式是「没有活被藏起来」唯一读得出来的形状。
     let owned_open: u64 = progress.owners.iter().map(|row| row.open).sum();
-    assert_eq!(
-        owned_open + progress.unowned_open + progress.unowned_goals,
-        progress.open
-    );
-}
-
-#[test]
-fn a_goal_row_nobody_owns_is_a_goal_not_unclaimed_work() {
-    let mut goal = task("g", TaskStatus::Pending, None);
-    goal.is_executable = false;
-    let tasks = vec![goal, task("w", TaskStatus::Pending, None)];
-
-    let progress = task_progress(&tasks, &BTreeMap::new());
-    assert_eq!(
-        progress.unowned_goals, 1,
-        "占位行是没闭的目标，不是没人领的活"
-    );
-    assert_eq!(progress.unowned_open, 1);
+    assert_eq!(owned_open + progress.unowned_open, progress.open);
 }
 
 #[test]

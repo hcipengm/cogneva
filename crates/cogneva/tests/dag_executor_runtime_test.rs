@@ -49,7 +49,6 @@ fn make_test_task(id: &str) -> Task {
         face_id: None,
         owner_unit: None,
         bound_by_handover_id: None,
-        is_executable: true,
         // 可执行的活必须说得出“怎样算做完”，否则调度面会把它按在 Pending 上：
         // 这一条判据是准入，不是注释。夹具跟着它走，测的仍是消费者/发布者那半边。
         venue: None,

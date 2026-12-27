@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # reading: producer=project_face
 # reading: series=cogneva_project_face_tasks,cogneva_project_face_tasks_with_parent,cogneva_project_face_tasks_with_acceptance,cogneva_project_face_tasks_with_plan,cogneva_project_face_projects,cogneva_project_face_governance_workspace_rows,cogneva_project_face_face_rows,cogneva_project_face_measured,cogneva_project_face_tasks_sharing_a_project
-# reading: note=项目管理面·**范围结构被用起来没有**：四个读面（WBS / 看板 / 甘特 / 挣值）写得很细，但此前没有一条常驻读数量过「这些数被谁改过」，于是一个面可以看起来完整、而整片数据停在它第一次被写进来的样子——2026-10-27 晚上补了两格，起因是这条读数当晚被读错过两次。第一次：「一个项目平均一个任务 ⇒ goal_id 没被当成 WBS 的根用过」——差一点被当成误判推翻，因为按 `task_type.custom` 是否存在去分类会数出 3943 行「带 custom」，看着像几乎全是治理文档；那个分类是错的，真正的 DAG 任务也带 `task_type.custom`，那只是活的种类。按工作区分才对：`default` 3879 行是真任务，`__governance__` 80 行才是面节点与治理文档。于是原来那句是对的——把 `default` 按种类分开数，`change_ledger` 2419 行 2419 个 goal、`self_signal` 1314 行 1314 个 goal，一类一比一，没有一类是两个任务共用一个根，范围树确实是平的。第二次读错就是上面那个只看 `custom` 不看 `workspace_id` 的读法。所以后面两格（`governance_workspace_rows` / `face_rows`）是前五格的分母说明书：前者回答「不在 DAG 工作区里的有多少」，后者回答「里面节点有多少」，让下一个人不必再靠猜来判断分母装的是什么。读库不读接口：`/api/v1/projects` 要凭据，而它的每一格都是 `cog_dag_tasks`（`parent_task_id` / `acceptance` / `goal_id` 都在 `task` 这个 JSONB 里，不在列上）与 `task_plan` 的直接投影。五个数在同一条语句里取，比例才落在同一拍；库读不回来退 3、一条序列都不印（「这套部署还没建过项目」＝五个真 0，那是答案不是故障）。五条都不标判词：它们量的是「用得多不多」，不是「坏没坏」，红了没有既定动作，标进判词只会把分母撑大　第八格 `tasks_sharing_a_project` 是 2026-10-27 深夜补的：前七格量出「树是平的」，这一格量「平到什么程度、以及修法有没有生效」——它量的是和别的任务共用一个 goal 的行数，当晚实读 7。平的原因是交接出去的活在生产者侧一任务一 goal（变更账 2419 行、信号 1314 行各自一一对应），修法按 scope／触发条件给 goal，读数应当从 7 涨到几千；`projects` 那一格不会动，因为存量行的 goal 不改。
+# reading: note=项目管理面·**范围结构被用起来没有**：四个读面（WBS / 看板 / 甘特 / 挣值）写得很细，但此前没有一条常驻读数量过「这些数被谁改过」，于是一个面可以看起来完整、而整片数据停在它第一次被写进来的样子——2026-10-27 晚上补了两格，起因是这条读数当晚被读错过两次。第一次：「一个项目平均一个任务 ⇒ event_id 没被当成 WBS 的根用过」——差一点被当成误判推翻，因为按 `task_type.custom` 是否存在去分类会数出 3943 行「带 custom」，看着像几乎全是治理文档；那个分类是错的，真正的 DAG 任务也带 `task_type.custom`，那只是活的种类。按工作区分才对：`default` 3879 行是真任务，`__governance__` 80 行才是面节点与治理文档。于是原来那句是对的——把 `default` 按种类分开数，`change_ledger` 2419 行 2419 个 goal、`self_signal` 1314 行 1314 个 goal，一类一比一，没有一类是两个任务共用一个根，范围树确实是平的。第二次读错就是上面那个只看 `custom` 不看 `workspace_id` 的读法。所以后面两格（`governance_workspace_rows` / `face_rows`）是前五格的分母说明书：前者回答「不在 DAG 工作区里的有多少」，后者回答「里面节点有多少」，让下一个人不必再靠猜来判断分母装的是什么。读库不读接口：`/api/v1/projects` 要凭据，而它的每一格都是 `cog_dag_tasks`（`parent_task_id` / `acceptance` / `event_id` 都在 `task` 这个 JSONB 里，不在列上）与 `task_plan` 的直接投影。五个数在同一条语句里取，比例才落在同一拍；库读不回来退 3、一条序列都不印（「这套部署还没建过项目」＝五个真 0，那是答案不是故障）。五条都不标判词：它们量的是「用得多不多」，不是「坏没坏」，红了没有既定动作，标进判词只会把分母撑大　第八格 `tasks_sharing_a_project` 是 2026-10-27 深夜补的：前七格量出「树是平的」，这一格量「平到什么程度、以及修法有没有生效」——它量的是和别的任务共用一个 goal 的行数，当晚实读 7。平的原因是交接出去的活在生产者侧一任务一 goal（变更账 2419 行、信号 1314 行各自一一对应），修法按 scope／触发条件给 goal，读数应当从 7 涨到几千；`projects` 那一格不会动，因为存量行的 goal 不改。
 # 项目管理面：**范围结构在这套数据里被用起来没有**。
 #
 # 为什么需要这一格：项目面此前一条常驻读数都没有。四个读面写得很细（出处、未排期、
@@ -27,7 +27,7 @@
 #
 # 后两格是 2026-10-27 晚上补的，因为前五格在那一天被读错过两次。
 #
-# 第一次读错是「一个项目平均一个任务 ⇒ goal_id 没被当成 WBS 的根用过」——差一点被当成
+# 第一次读错是「一个项目平均一个任务 ⇒ event_id 没被当成 WBS 的根用过」——差一点被当成
 # 误判推翻：按 `task_type.custom` 是否存在去分类，数出来 3943 行「带 custom」，于是有人说
 # 分母里几乎全是治理文档、这张表根本没有任务。**那个分类是错的**：真正的 DAG 任务也带
 # `task_type.custom`，那只是活的种类（`self_signal` / `change_ledger` / `change_rework` …），
@@ -106,7 +106,7 @@ read_rows() {
     with ids as (select distinct task_id from task_definition_read),
     tasks as (
       select i.task_id, d.workspace_id, d.input::jsonb as input,
-             d.goal_id, d.parent_task_id, d.terminal
+             d.event_id, d.parent_task_id, d.terminal
         from ids i
         join lateral (
           select * from task_definition_read d
@@ -118,8 +118,8 @@ read_rows() {
            count(*) filter (where nullif(parent_task_id,'') is not null),
            count(*) filter (where nullif(terminal,'') is not null),
            (select count(*) from task_plan),
-           count(distinct nullif(goal_id,''))
-             + case when count(*) filter (where nullif(goal_id,'') is null) > 0
+           count(distinct nullif(event_id,''))
+             + case when count(*) filter (where nullif(event_id,'') is null) > 0
                     then 1 else 0 end,
            count(*) filter (where workspace_id = '__governance__'),
            -- 面名优先读它自己的列（迁移 130 起面节点行会写 `face_id`）；列还空着的那段
@@ -128,8 +128,8 @@ read_rows() {
            (select coalesce(sum(sharing), 0)
               from (select count(*) as sharing
                       from tasks
-                     where nullif(goal_id,'') is not null
-                     group by goal_id
+                     where nullif(event_id,'') is not null
+                     group by event_id
                     having count(*) > 1) grouped)
       from tasks;"
   # 凭据用容器内环境变量取，不写死在命令行上：进程表是全局可读的。

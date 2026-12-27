@@ -228,16 +228,13 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         // 计划基线按 workspace 分区存，而 `workspace_id` 在上面已经被移进执行器
         // 配置里了，所以在那之前留一份给读面用。
         let plan_workspace_id = workspace_id.clone();
-        let decomposition_max_attempts =
-            ctx.config().dag_executor.decomposition_max_attempts.max(1);
         let mut action_plan_orchestrator = crate::ActionPlanOrchestrator::new()
             .with_object_backend(object_backend)
             .with_max_pattern_db_size(pattern_db_max_size)
             .with_max_pattern_age_days(pattern_max_age_days)
             .with_task_executor(exec_loop_arc.clone())
             .with_dag_executor(shared_orchestrator.clone())
-            .with_plan_store(state_backend.clone(), plan_workspace_id.clone())
-            .with_decomposition_max_attempts(decomposition_max_attempts);
+            .with_plan_store(state_backend.clone(), plan_workspace_id.clone());
 
         if let Some(vb) = ctx.consume_service::<dyn cog_core::VectorBackend>() {
             info!("VectorBackend connected for pattern-db hybrid retrieval");
@@ -390,18 +387,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 "OrchestratorPlugin: no LLM pool status source; goal decomposition does not consult the pool"
             ),
             (None, _) => {}
-        }
-
-        // Persistent alert port, published by the observability plugin in
-        // init; attach before any goal message can be processed.
-        let alert_sink = ctx.consume_service::<dyn cog_core::PersistentAlertSink>();
-        if alert_sink.is_none() {
-            warn!("no PersistentAlertSink; decomposition failures degrade to error logging");
-        }
-        if let Some(planner) = &self.action_planner {
-            if let Some(sink) = alert_sink.clone() {
-                planner.attach_alert_sink(sink).await;
-            }
         }
 
         if let Some(ref orch) = self.shared_orchestrator {
@@ -917,24 +902,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                 );
                             }
                         }
-
-                        // Decomposition orphan reconciler.
-                        let reconcile_shutdown = dag_shutdown.clone();
-                        let reconcile_runtime = runtime.clone();
-                        let reconcile_sink = alert_sink.clone();
-                        let orphan_cfg = ctx.config().dag_executor.clone();
-                        tokio::spawn(async move {
-                            reconcile_runtime
-                                .run_orphan_reconciler(
-                                    orphan_cfg.decomposition_orphan_watch_enabled,
-                                    orphan_cfg.decomposition_orphan_poll_interval_secs,
-                                    orphan_cfg.decomposition_orphan_stall_after_secs,
-                                    orphan_cfg.decomposition_orphan_alert_dwell_secs,
-                                    reconcile_sink,
-                                    reconcile_shutdown,
-                                )
-                                .await;
-                        });
 
                         // TaskExecutorRouter task consumer.
                         let exec_shutdown = dag_shutdown.clone();

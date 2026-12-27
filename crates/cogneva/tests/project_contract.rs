@@ -132,7 +132,7 @@ async fn project_contract_create_then_read_back() {
         .find(|p| p["id"] == serde_json::Value::String(id.clone()))
         .unwrap_or_else(|| panic!("新建的项目必须在列表里: {listing}"));
     assert_eq!(found["kind"], "goal");
-    assert_eq!(found["tasks"], 1, "根那一行就是它自己的第一条任务");
+    assert_eq!(found["tasks"], 0, "项目是分组元数据，不是一条任务行");
 }
 
 /// A task placed under the project's root, then read back as a nested tree.
@@ -166,23 +166,20 @@ async fn project_contract_a_task_lands_under_its_parent_in_the_tree() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {child}");
     let child_id = child["id"].as_str().expect("id").to_string();
-    assert_eq!(
-        child["parent_task_id"],
-        serde_json::Value::String(project.clone())
+    assert!(
+        child["parent_task_id"].is_null(),
+        "把项目 id 当父节点就是顶层任务，不落成一条指向元数据的悬空父指针: {child}"
     );
 
     let wbs = project_wbs(&state, admin_caller(), &project)
         .await
         .expect("wbs reads");
-    assert_eq!(wbs["total"], 2, "根 + 一片: {wbs}");
+    assert_eq!(wbs["total"], 1, "只有新建的那一片任务: {wbs}");
     let roots = wbs["roots"].as_array().expect("roots");
-    assert_eq!(roots.len(), 1, "只有根是顶层: {wbs}");
-    assert_eq!(roots[0]["id"], serde_json::Value::String(project.clone()));
-    let children = roots[0]["children"].as_array().expect("children");
-    assert_eq!(children.len(), 1);
-    assert_eq!(children[0]["id"], serde_json::Value::String(child_id));
-    assert_eq!(children[0]["depth"], 1);
-    assert_eq!(children[0]["acceptance"], 1);
+    assert_eq!(roots.len(), 1, "它是这一项目的第一片顶层任务: {wbs}");
+    assert_eq!(roots[0]["id"], serde_json::Value::String(child_id));
+    assert_eq!(roots[0]["depth"], 0);
+    assert_eq!(roots[0]["acceptance"], 1);
     assert_eq!(wbs["orphan_parents"], serde_json::json!([]));
     assert_eq!(wbs["cycles"], serde_json::json!([]));
 }
@@ -252,9 +249,9 @@ async fn project_contract_the_board_returns_the_cards_it_counts() {
         .unwrap_or_else(|| panic!("the new task is not on the board: {pending}"));
     assert_eq!(card["status"], "pending");
     assert_eq!(card["title"], "能被挪的一片");
-    assert_eq!(
-        card["parent_task_id"],
-        serde_json::Value::String(project.clone())
+    assert!(
+        card["parent_task_id"].is_null(),
+        "项目不是任务父节点: {card}"
     );
     assert_eq!(card["has_acceptance"], true);
     assert_eq!(card["blocked"], false);
@@ -347,12 +344,12 @@ async fn project_contract_a_cross_project_parent_is_refused() {
         "判词长在稳定的码上，客户端按它分支: {body}"
     );
 
-    // 被拒之后什么都没落下：甲里仍然只有根那一行.
+    // 被拒之后什么都没落下：甲里一行任务也没有。
     let wbs = project_wbs(&state, admin_caller(), &a)
         .await
         .expect("wbs reads");
     assert_eq!(
-        wbs["total"], 1,
+        wbs["total"], 0,
         "拒绝必须是拒绝，不是「报错但写进去了」: {wbs}"
     );
 }
@@ -537,6 +534,32 @@ impl cog_storage::postgres::ProjectAuditLog for RowRecorder {
         _limit: i64,
     ) -> cog_core::SFResult<Vec<cog_storage::postgres::AuditRow>> {
         Ok(vec![])
+    }
+
+    async fn projects(&self) -> cog_core::SFResult<Vec<cog_core::ProjectRecord>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.action == "project.created")
+            .map(|entry| cog_core::ProjectRecord {
+                id: entry.project_id.clone(),
+                name: entry
+                    .after
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                workspace_id: entry
+                    .after
+                    .get("workspace_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default")
+                    .to_string(),
+                created_at: None,
+            })
+            .collect())
     }
 }
 

@@ -1466,7 +1466,6 @@ export interface TaskRow {
   venue?: string | null;
   /** 这道活怎样算做完，一句一句写在行上。 */
   acceptance?: string[];
-  is_executable?: boolean;
   result?: Record<string, unknown> | null;
   /**
    * 这一行带着的待办三格。状态按行自己的结局现算：**完成且差距已空**才是
@@ -1508,7 +1507,6 @@ export interface ProjectRow {
   kind: 'goal' | 'ungrouped';
   tasks: number;
   /** 可被调度的任务数。与 `tasks` 的差是只做层级与查询的占位行。 */
-  executables: number;
   by_status: ProjectStatusCount[];
   blocked: number;
   first_created_at: string | null;
@@ -2672,7 +2670,6 @@ export interface TaskProgress {
   /** 开着、行上却没有 `owner_unit`、而且本来该有人领的活。它们不在任何一个责任人名下。 */
   unowned_open: number;
   /** 开着、没有归属、但本来就不该被谁领的行：没闭上的目标占位行。 */
-  unowned_goals: number;
   /** 还是 pending、行上却带着错的活：被放回队里、从未开工的那一批。 */
   returned_to_line: number;
   by_state: ProgressStateCell[];

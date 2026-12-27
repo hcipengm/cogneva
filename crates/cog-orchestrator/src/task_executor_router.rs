@@ -1780,7 +1780,6 @@ mod ready_pipeline_tests {
             "retry_count": 0,
             "max_retries": 3,
             "declared_duration_seconds": declared_seconds,
-            "is_executable": true
         }))
         .unwrap();
         task
@@ -2891,7 +2890,6 @@ mod ready_permit_fast_lane_tests {
             "retry_count": 0,
             "max_retries": 3,
             "declared_duration_seconds": 5,
-            "is_executable": true
         }))
         .unwrap()
     }

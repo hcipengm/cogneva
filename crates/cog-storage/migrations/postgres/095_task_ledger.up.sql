@@ -36,7 +36,6 @@ CREATE TABLE IF NOT EXISTS task_defined (
     priority             INTEGER     NOT NULL DEFAULT 0,
     max_retries          INTEGER     NOT NULL DEFAULT 0,
     timeout_seconds      BIGINT      NOT NULL DEFAULT 0,
-    is_executable        BOOLEAN     NOT NULL DEFAULT TRUE,
     acceptance           TEXT[]      NOT NULL DEFAULT '{}',
     blocked_by           TEXT[]      NOT NULL DEFAULT '{}',
     agent_id             TEXT,
@@ -233,7 +232,7 @@ BEGIN
 
     INSERT INTO task_defined (
         task_id, rev, at, workspace_id, kind, input, created_at, priority,
-        max_retries, timeout_seconds, is_executable, acceptance, blocked_by,
+        max_retries, timeout_seconds, acceptance, blocked_by,
         agent_id, event_id, parent_task_id, sink_task_id, face_id, venue,
         owner_unit, bound_by_handover_id, submitted_by,
         planner_verified, planner_version, planner_note, planner_source,
@@ -253,7 +252,6 @@ BEGIN
         COALESCE((task ->> 'priority')::integer, 0),
         COALESCE((task ->> 'max_retries')::integer, 0),
         COALESCE((task ->> 'timeout_seconds')::bigint, 0),
-        COALESCE((task ->> 'is_executable')::boolean, TRUE),
         CASE WHEN jsonb_typeof(task -> 'acceptance') = 'array'
              THEN ARRAY(SELECT jsonb_array_elements_text(task -> 'acceptance'))
              ELSE '{}'::text[] END,

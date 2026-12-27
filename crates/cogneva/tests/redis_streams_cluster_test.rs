@@ -65,7 +65,6 @@ fn make_task(id: &str, task_type: TaskType, blocked_by: Vec<String>, workspace: 
         face_id: None,
         owner_unit: None,
         bound_by_handover_id: None,
-        is_executable: true,
         venue: None,
     }
 }

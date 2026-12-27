@@ -296,28 +296,6 @@ pub struct DagExecutorConfig {
     /// Interval between archive scans (seconds).
     #[serde(default = "default_archive_poll_interval_secs")]
     pub archive_poll_interval_secs: u64,
-    /// Number of decomposition attempts within one goal delivery before an
-    /// empty atomic-task result is treated as a hard failure (minimum 1).
-    #[serde(default = "default_decomposition_max_attempts")]
-    pub decomposition_max_attempts: u32,
-    /// Enable the background reconciler that terminates non-executable
-    /// parent placeholders with no children stuck in Pending.
-    #[serde(default = "default_decomposition_orphan_watch_enabled")]
-    pub decomposition_orphan_watch_enabled: bool,
-    /// Reconciler scan interval (seconds).
-    #[serde(default = "default_decomposition_orphan_poll_interval_secs")]
-    pub decomposition_orphan_poll_interval_secs: u64,
-    /// How long a childless non-executable placeholder may stay Pending
-    /// before the reconciler terminates it and raises an alert (seconds).
-    #[serde(default = "default_decomposition_orphan_stall_after_secs")]
-    pub decomposition_orphan_stall_after_secs: u64,
-    /// Minimum lifetime of an orphan alert before it may resolve (seconds). The
-    /// alert consumer (signal watcher) polls on its own cadence; resolving the
-    /// moment the placeholder is terminal can make the firing window shorter
-    /// than one consumer poll, so the alert stays up for at least this long.
-    /// Default is twice the default reconciler / watcher poll interval.
-    #[serde(default = "default_decomposition_orphan_alert_dwell_secs")]
-    pub decomposition_orphan_alert_dwell_secs: u64,
     /// How long a task-result message may stay unacknowledged before the
     /// consumer's sweep reclaims and replays it (seconds). A result is acked
     /// only after its state transition is applied, so anything still pending
@@ -569,12 +547,6 @@ impl Default for DagExecutorConfig {
             archive_enabled: default_archive_enabled(),
             archive_after_secs: default_archive_after_secs(),
             archive_poll_interval_secs: default_archive_poll_interval_secs(),
-            decomposition_max_attempts: default_decomposition_max_attempts(),
-            decomposition_orphan_watch_enabled: default_decomposition_orphan_watch_enabled(),
-            decomposition_orphan_poll_interval_secs:
-                default_decomposition_orphan_poll_interval_secs(),
-            decomposition_orphan_stall_after_secs: default_decomposition_orphan_stall_after_secs(),
-            decomposition_orphan_alert_dwell_secs: default_decomposition_orphan_alert_dwell_secs(),
             result_claim_idle_secs: default_result_claim_idle_secs(),
             result_claim_interval_secs: default_result_claim_interval_secs(),
             result_claim_batch: default_result_claim_batch(),
@@ -883,34 +855,6 @@ fn default_archive_after_secs() -> u64 {
 // keep: 删掉后归档没有走一遍的节拍，部署开启归档后不知道隔多久再走；由「与归档年龄同一档」兜住
 fn default_archive_poll_interval_secs() -> u64 {
     (5 * crate::day::SECONDS_PER_MINUTE) as u64
-}
-// 两遍：一次拆不出原子任务，可能是提供方在那一刻抽出了一个坏结果；两遍都空，
-// 说明这个目标本身拆不出可执行的任务，再试只是把同一个坏提示词反复送去烧 token。
-// cap: fixed — 两遍：一次是抽样，两遍还空是目标真拆不出来
-// keep: 删掉后拆解没有次数界，目标拆不出来时一遍遍重拆；由「一次是抽样、两遍还空是真拆不出来」兜住
-const DECOMPOSITION_MAX_ATTEMPTS: u32 = 2;
-
-fn default_decomposition_max_attempts() -> u32 {
-    DECOMPOSITION_MAX_ATTEMPTS
-}
-fn default_decomposition_orphan_watch_enabled() -> bool {
-    true
-}
-// cap: fixed — 五拍：一拍＝`DEFAULT_READY_CLAIM_IDLE_SECS`，孤儿是「连续五拍没人续租」才开始看
-// keep: 删掉后回到「五拍：一拍＝`DEFAULT_READY_CLAIM_IDLE_SECS`，孤儿是「连续五拍没人续租」才开始看」所描述的情形；由这条约定兜住
-fn default_decomposition_orphan_poll_interval_secs() -> u64 {
-    (5 * crate::day::SECONDS_PER_MINUTE) as u64
-}
-// cap: fixed — 三百拍：五拍一扫、扫到六十次都没人续租才算停住
-// keep: 删掉后没有人续租的节点没有停住的时刻，孤儿永远不算停；由「五拍一扫、六十次都没人续租」兜住
-fn default_decomposition_orphan_stall_after_secs() -> u64 {
-    // 半小时。
-    crate::day::SECONDS_PER_HOUR as u64 / 2
-}
-// cap: fixed — 一百二十拍：停住之后再看两分钟，避免一次抖动就报警
-// keep: 删掉后停住之后立刻报警，一次抖动就被读成事故；由「停住之后再看两分钟」兜住
-fn default_decomposition_orphan_alert_dwell_secs() -> u64 {
-    (10 * crate::day::SECONDS_PER_MINUTE) as u64
 }
 fn default_result_claim_idle_secs() -> u64 {
     // 与就绪流的清扫窗口同一个数：发布方的停止阈值与清扫者的认领阈值是同一条。
@@ -2734,7 +2678,6 @@ mod tests {
     #[test]
     fn the_dag_executor_retry_and_claim_defaults_read_their_names() {
         let cfg = DagExecutorConfig::default();
-        assert_eq!(cfg.decomposition_max_attempts, DECOMPOSITION_MAX_ATTEMPTS);
         assert_eq!(cfg.result_claim_batch, RESULT_CLAIM_BATCH);
     }
 

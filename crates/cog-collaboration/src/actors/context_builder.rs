@@ -19,7 +19,6 @@ impl StandardTaskContextBuilder {
         json!({
             "goal": task.input.get("goal").cloned().unwrap_or(json!(task.task_type)),
             "task_type": format!("{:?}", task.task_type),
-            "is_executable": task.is_executable,
             "task_id": task.id,
         })
     }
@@ -150,7 +149,6 @@ mod tests {
         assert_eq!(ctx["previous_score"], json!(60));
         assert_eq!(ctx["previous_generation"], prev_gen);
         assert_eq!(ctx["context_board"], board);
-        assert_eq!(ctx["is_executable"], json!(true));
     }
 
     #[test]

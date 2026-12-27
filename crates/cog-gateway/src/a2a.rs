@@ -225,7 +225,7 @@ fn card_v03(base: &str) -> Value {
     json!({
         "protocolVersion": "0.3",
         "name": "cogneva",
-        "description": "Cogneva autonomous multi-agent collaboration platform. Every message is recorded as an arrival and triaged as talk or task; only a task creates a goal decomposed into work. A question may stay talk instead of becoming work.",
+        "description": "Cogneva autonomous multi-agent collaboration platform. Every message is recorded as an arrival and filed as a real executable task; progress is followed by task id.",
         "url": format!("{base}{A2A_RPC}"),
         "version": env!("CARGO_PKG_VERSION"),
         "capabilities": capabilities_wire(),
@@ -246,7 +246,7 @@ fn card_v10(base: &str) -> Value {
     let endpoint = format!("{base}{A2A_RPC}");
     json!({
         "name": "cogneva",
-        "description": "Cogneva autonomous multi-agent collaboration platform. Every message is recorded as an arrival and triaged as talk or task; only a task creates a goal decomposed into work. A question may stay talk instead of becoming work.",
+        "description": "Cogneva autonomous multi-agent collaboration platform. Every message is recorded as an arrival and filed as a real executable task; progress is followed by task id.",
         "supportedInterfaces": [
             {"url": endpoint, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
             {"url": endpoint, "protocolBinding": "JSONRPC", "protocolVersion": "0.3"},
@@ -727,8 +727,8 @@ fn requested_history(body: &Value) -> usize {
 /// 类假承诺，只是更难看见：端点答了 200，形状也对，空的那一格没人会去核对。
 ///
 /// 本平台不落 message 表，但这条任务**是由一条 message 建出来的**，那句话就在
-/// `input.goal` 上（`Task::goal_row` 的唯一形状）。所以能给的恰好就是一条：
-/// 建出这个任务的那条用户消息。给不出时回空，而不是编一条。
+/// `input.goal` 上。所以能给的恰好就是一条：建出这个任务的那条用户消息。
+/// 给不出时回空，而不是编一条。
 fn history_of(task: &Task, wanted: usize) -> Vec<TaskMessage> {
     if wanted == 0 {
         return Vec::new();
@@ -880,10 +880,6 @@ fn parse_list_query(body: &Value) -> Result<ListQuery, String> {
 fn list_page(tasks: Vec<Task>, query: &ListQuery) -> (Vec<Task>, String, usize) {
     let mut matched: Vec<Task> = tasks
         .into_iter()
-        // 只列承载行：A2A 的任务就是一次被委派的工作，分解出来的 DAG 是实现
-        // 细节。`tasks/get` 读得到子任务，是为了排障，不是它们也成了对端建的
-        // 任务——列出来会让对端看见一堆它从没发过的 id。
-        .filter(Task::is_goal_row)
         .filter(|task| {
             query
                 .context_id
@@ -1055,30 +1051,93 @@ async fn message_stream_for(
         }
     };
     let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
-    let arrival = record_a2a_arrival(
-        state.as_ref(),
+    match accept_a2a_message(state.as_ref(), &request, caller_claims).await {
+        Ok(task) => {
+            tracing::info!(task_id = %task.id, "a2a message/stream filed a task");
+            goal_stream_response(&state, task.id, request.rpc_id, version)
+        }
+        Err(message) => {
+            let frame = sse_frame(&json!({
+                "jsonrpc": "2.0",
+                "id": request.rpc_id,
+                "error": {"code": -32603, "message": message},
+            }));
+            single_frame_stream(frame)
+        }
+    }
+}
+
+/// 把一个 A2A message 落成一条真实可执行任务。
+///
+/// 到达事实先行（幂等键是 `messageId`），随后以同一到达事件为该批任务的
+/// `event_id`，并通过统一分诊写口送入任务图。任务 id 取对端的 `messageId`，
+/// 同一 message 重投落到同一条任务而不是再造一条。
+async fn accept_a2a_message(
+    state: &GatewayState,
+    request: &StreamRequest,
+    caller: Option<&Claims>,
+) -> Result<Task, String> {
+    let arrival = record_a2a_arrival(state, &request.goal, request.message_id.as_deref(), caller)
+        .await
+        .ok_or_else(|| "the message could not be recorded as an arrival".to_string())?;
+    let task_id = request
+        .message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| arrival.clone());
+    let mut task = Task::new(
+        task_id,
+        cog_core::TaskType::Custom("a2a".into()),
+        json!({
+            "goal": request.goal,
+            "task": request.goal,
+            (cog_core::INPUT_TASK_KIND): "a2a",
+        }),
+    );
+    task.terminal = "请求得到最终答复并写回任务结果".to_string();
+    task.event_id = Some(arrival.clone());
+    task.workspace_id = std::env::var(cog_core::env::WORKSPACE_ID)
+        .ok()
+        .map(|workspace| workspace.trim().to_string())
+        .filter(|workspace| !workspace.is_empty());
+    let said_by = caller.map(|claims| claims.sub.trim()).unwrap_or("");
+    if !said_by.is_empty() {
+        task.owner_unit = Some(said_by.to_string());
+        task.submitted_by = Some(said_by.to_string());
+    }
+    task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
+        verified: true,
+        version: None,
+        note: Some("A2A message submitted as an executable task".into()),
+        source: Some(cog_core::ActionPlannerSource::UserProvided),
+        confidence: None,
+        timestamp: Some(chrono::Utc::now()),
+    });
+    let actor = if said_by.is_empty() { "a2a" } else { said_by };
+    cog_core::submit_triaged_task(
+        state.intent_events.as_ref(),
+        state.orchestrator.as_ref(),
+        Some(&arrival),
         &request.goal,
-        request.message_id.as_deref(),
-        caller_claims,
+        task.clone(),
+        actor,
+        "A2A message accepted as an executable task",
     )
-    .await;
-    let Some(arrival) = arrival else {
-        let frame = sse_frame(&json!({
-            "jsonrpc": "2.0",
-            "id": request.rpc_id,
-            "error": {
-                "code": -32603,
-                "message": "the message could not be recorded as an arrival; triage cannot begin",
-            },
-        }));
-        return single_frame_stream(frame);
+    .await
+    .map_err(|e| format!("the task could not be submitted: {e}"))?;
+    Ok(task)
+}
+
+/// 一帧任务快照结果：0.3 直接是 Task，1.0 包在 `task` 成员里。
+fn task_snapshot_frame(rpc_id: &Value, version: A2aVersion, task: &Task) -> Value {
+    let body = a2a_task(task).to_wire(version);
+    let result = match version {
+        A2aVersion::V03 => body,
+        A2aVersion::V10 => json!({"task": body}),
     };
-    tracing::info!(arrival = %arrival, "a2a message/stream recorded an arrival for triage");
-    single_frame_stream(sse_frame(&arrival_frame(
-        &request.rpc_id,
-        version,
-        &arrival,
-    )))
+    jsonrpc_result(rpc_id, result)
 }
 
 /// 一条 SSE 帧组成的流：到达一经落下就没有任务可追，流在回执之后收口。
@@ -1097,23 +1156,6 @@ fn single_frame_stream(frame: Bytes) -> Response {
             )
                 .into_response()
         })
-}
-
-/// 到达回执的 JSON-RPC 结果：0.3 直接是一条 Message，1.0 包在 `message` 成员里。
-fn arrival_frame(rpc_id: &Value, version: A2aVersion, arrival: &str) -> Value {
-    let message = TaskMessage {
-        message_id: arrival.to_string(),
-        role: "agent".into(),
-        parts: vec![MessagePart::Text {
-            text: "Received. The message is recorded as an arrival and will be triaged as talk or task."
-                .into(),
-        }],
-    };
-    let result = match version {
-        A2aVersion::V03 => message.to_wire(version),
-        A2aVersion::V10 => json!({"message": message.to_wire(version)}),
-    };
-    jsonrpc_result(rpc_id, result)
 }
 
 /// 按版本把一行任务跟到底的 SSE 响应。
@@ -1354,31 +1396,17 @@ async fn rpc_message_send(
         }
     };
     let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
-    let arrival = record_a2a_arrival(
-        state.as_ref(),
-        &request.goal,
-        request.message_id.as_deref(),
-        caller_claims,
-    )
-    .await;
-    let Some(arrival) = arrival else {
-        tracing::error!(rpc_id = ?rpc_id, "a2a message/send could not record an arrival");
-        return (
-            StatusCode::OK,
-            Json(rpc_error(
-                rpc_id,
-                -32603,
-                "the message could not be recorded as an arrival; triage cannot begin",
-            )),
-        )
-            .into_response();
-    };
-    tracing::info!(arrival = %arrival, "a2a message/send recorded an arrival for triage");
-    (
-        StatusCode::OK,
-        Json(arrival_frame(rpc_id, version, &arrival)),
-    )
-        .into_response()
+    match accept_a2a_message(state.as_ref(), &request, caller_claims).await {
+        Ok(task) => {
+            tracing::info!(task_id = %task.id, "a2a message/send filed a task");
+            (
+                StatusCode::OK,
+                Json(task_snapshot_frame(rpc_id, version, &task)),
+            )
+                .into_response()
+        }
+        Err(message) => (StatusCode::OK, Json(rpc_error(rpc_id, -32603, message))).into_response(),
+    }
 }
 
 /// `tasks/get`：按 id 读一行，带上它已有的结果与失败原因。
@@ -1692,31 +1720,13 @@ mod tests {
         assert!(blank.idempotency_key.is_none());
     }
 
-    /// 契约写在对端读得到的那张名片上：每条 message 是到达，由分诊定为 talk 或
-    /// task，只有 task 才建 goal。对端据此知道问句不必被迫变成一件活。
+    /// 契约写在对端读得到的那张名片上：每条 message 落成真实可执行任务。
     #[test]
     fn the_card_says_what_an_a2a_message_becomes() {
         for card in [card_v03("http://x"), card_v10("http://x")] {
             let text = card["description"].as_str().expect("a description");
-            assert!(text.contains("triaged as talk or task"), "{text}");
-            assert!(text.contains("only a task creates a goal"), "{text}");
+            assert!(text.contains("real executable task"), "{text}");
         }
-    }
-
-    /// 到达回执在 0.3 直接是 `message`，1.0 包在 `message` 成员里；两版都带
-    /// 到达事件 id 作为 messageId，对端据此关联重投。
-    #[test]
-    fn an_arrival_ack_is_a_message_in_both_versions() {
-        let v03 = arrival_frame(&json!(1), A2aVersion::V03, "01ARRIVAL");
-        assert_eq!(v03["result"]["kind"], json!("message"));
-        assert_eq!(v03["result"]["messageId"], json!("01ARRIVAL"));
-        assert_eq!(v03["result"]["role"], json!("agent"));
-        assert!(v03["result"].get("task").is_none());
-
-        let v10 = arrival_frame(&json!(2), A2aVersion::V10, "01ARRIVAL");
-        assert_eq!(v10["result"]["message"]["messageId"], json!("01ARRIVAL"));
-        assert_eq!(v10["result"]["message"]["role"], json!("ROLE_AGENT"));
-        assert!(v10["result"].get("kind").is_none());
     }
 
     use axum::http::HeaderValue;
@@ -1765,7 +1775,11 @@ mod tests {
             let Some(step) = script.get(nth).or_else(|| script.last()).cloned().flatten() else {
                 return Ok(None);
             };
-            let mut row = Task::goal_row(event_id.to_string(), "a goal");
+            let mut row = Task::new(
+                event_id.to_string(),
+                cog_core::TaskType::Custom("a2a".into()),
+                json!({"goal": "a goal"}),
+            );
             row.status = step;
             row.result = self.result.clone();
             row.error = self.error.clone();
@@ -1943,7 +1957,7 @@ mod tests {
     /// 这是本文件里最容易被写没的一条：让 unfold 到点直接返回 None 是最自然的写法，
     /// 读起来也正常——而它把「提交没落地」和「任务一步都没动」变成同一个形状。
     #[tokio::test]
-    async fn a_goal_row_that_never_appears_ends_the_stream_with_an_error_frame() {
+    async fn a_task_that_never_appears_ends_the_stream_with_an_error_frame() {
         let reader = ScriptedReader::new(vec![None]);
         let mut state = state_of(reader);
         state.deadline = tokio::time::Instant::now() + Duration::from_millis(30);
@@ -2025,7 +2039,11 @@ mod tests {
     /// 说，不该由一件内容为空的产物说。
     #[test]
     fn a_row_with_neither_result_nor_error_has_no_artifact() {
-        let row = Task::goal_row(String::from("g-1"), "a goal");
+        let row = Task::new(
+            String::from("g-1"),
+            cog_core::TaskType::Custom("a2a".into()),
+            json!({"goal": "a goal"}),
+        );
         assert!(artifacts_of(&row).is_empty());
     }
 
@@ -2038,7 +2056,11 @@ mod tests {
     #[test]
     fn a_note_on_a_row_that_is_still_queued_is_not_a_failure_artifact() {
         let note = "never started: the task sat in Scheduled and was put back in line";
-        let mut row = Task::goal_row(String::from("g-2"), "a goal");
+        let mut row = Task::new(
+            String::from("g-2"),
+            cog_core::TaskType::Custom("a2a".into()),
+            json!({"goal": "a goal"}),
+        );
         row.error = Some(note.into());
         assert!(
             artifacts_of(&row).is_empty(),
@@ -2187,7 +2209,11 @@ mod tests {
     /// 而不是一个永远空的格子。
     #[test]
     fn a_task_returns_the_message_that_created_it_when_history_is_asked_for() {
-        let row = Task::goal_row(String::from("g-1"), "刷新接口未区分访问令牌");
+        let row = Task::new(
+            String::from("g-1"),
+            cog_core::TaskType::Custom("a2a".into()),
+            json!({"goal": "刷新接口未区分访问令牌"}),
+        );
 
         // 没要就不给：空历史在 `to_wire` 里连这个键都不写。
         let none = a2a_task_with_history(&row, 0).to_wire(A2aVersion::V03);
@@ -2234,9 +2260,13 @@ mod tests {
         );
     }
 
-    /// 一条 goal 承载行，时间与状态由用例给定。
-    fn goal_row_at(id: &str, status: TaskStatus, minutes: i64) -> Task {
-        let mut row = Task::goal_row(String::from(id), "a goal");
+    /// 一条对端建出的任务，时间与状态由用例给定。
+    fn a2a_task_at(id: &str, status: TaskStatus, minutes: i64) -> Task {
+        let mut row = Task::new(
+            String::from(id),
+            cog_core::TaskType::Custom("a2a".into()),
+            json!({"goal": "a goal"}),
+        );
         row.status = status;
         row.updated_at = chrono::DateTime::parse_from_rfc3339("2026-10-23T10:00:00Z")
             .unwrap()
@@ -2245,7 +2275,7 @@ mod tests {
         row
     }
 
-    /// 一条分解出来的子任务：不是承载行，列任务时不该出现。
+    /// 一条同批提交的普通任务：它同样是真实任务，列任务时也该出现。
     fn sub_task(id: &str, minutes: i64) -> Task {
         let mut row = Task::new(
             String::from(id),
@@ -2253,7 +2283,6 @@ mod tests {
             json!({"description": "a step"}),
         );
         row.event_id = Some(String::from("g-1"));
-        row.is_executable = true;
         row.updated_at = chrono::DateTime::parse_from_rfc3339("2026-10-23T10:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc)
@@ -2261,15 +2290,14 @@ mod tests {
         row
     }
 
-    /// 一页按新→旧取、只取承载行，游标接着上一页结束的位置。
-    /// 判据：把 `.filter(Task::is_goal_row)` 摘掉，这条会因为多出一条子任务而红。
+    /// 一页按新→旧取，游标接着上一页结束的位置；真实任务都在列，没有承载行过滤。
     #[test]
-    fn a_page_lists_the_goal_rows_newest_first_and_the_cursor_continues_where_it_stopped() {
+    fn a_page_lists_tasks_newest_first_and_the_cursor_continues_where_it_stopped() {
         let tasks = vec![
-            goal_row_at("g-old", TaskStatus::Completed, 0),
+            a2a_task_at("g-old", TaskStatus::Completed, 0),
             sub_task("sub-1", 5),
-            goal_row_at("g-new", TaskStatus::Running, 10),
-            goal_row_at("g-mid", TaskStatus::Pending, 5),
+            a2a_task_at("g-new", TaskStatus::Running, 10),
+            a2a_task_at("g-mid", TaskStatus::Pending, 5),
         ];
 
         let first = parse_list_query(&json!({"params": {"pageSize": 2}})).expect("plain query");
@@ -2277,18 +2305,19 @@ mod tests {
         assert_eq!(
             page.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["g-new", "g-mid"],
-            "newest first, and the decomposition step is not a task the peer created"
+            "newest first"
         );
-        assert_eq!(total, 3);
+        assert_eq!(total, 4);
         assert_eq!(next, "2");
 
         let second = parse_list_query(&json!({"params": {"pageSize": 2, "pageToken": next}}))
             .expect("the token we just issued");
         let (page, next, total) = list_page(tasks, &second);
-        assert_eq!(page.len(), 1);
-        assert_eq!(page[0].id, "g-old");
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].id, "sub-1");
+        assert_eq!(page[1].id, "g-old");
         assert_eq!(next, "", "the last page says there is no next one");
-        assert_eq!(total, 3, "the total counts the whole filter, not the page");
+        assert_eq!(total, 4, "the total counts the whole filter, not the page");
     }
 
     /// 读不出来的一张表不能答成「你有 0 条任务」。
@@ -2314,7 +2343,11 @@ mod tests {
     #[test]
     fn a_task_list_that_was_read_passes_through() {
         let rows = task_rows_or_error(
-            Ok(vec![Task::goal_row("g-1".to_string(), "a goal")]),
+            Ok(vec![Task::new(
+                "g-1".to_string(),
+                cog_core::TaskType::Custom("a2a".into()),
+                json!({"goal": "a goal"}),
+            )]),
             &json!(7),
         )
         .expect("读到的一页");
@@ -2358,9 +2391,9 @@ mod tests {
     #[test]
     fn the_state_context_and_time_filters_each_narrow_the_page() {
         let tasks = vec![
-            goal_row_at("g-1", TaskStatus::Completed, 0),
-            goal_row_at("g-2", TaskStatus::Running, 5),
-            goal_row_at("g-3", TaskStatus::Failed, 10),
+            a2a_task_at("g-1", TaskStatus::Completed, 0),
+            a2a_task_at("g-2", TaskStatus::Running, 5),
+            a2a_task_at("g-3", TaskStatus::Failed, 10),
         ];
 
         let running = parse_list_query(&json!({"params": {"status": "TASK_STATE_WORKING"}}))

@@ -295,9 +295,6 @@ function ProjectStrip({
             </Note>
             <span className="mono text-[11px] text-[var(--paper-dim)]">
               {r.tasks} 条
-              {r.executables !== r.tasks && (
-                <span className="text-[var(--muted)]"> · 可执行 {r.executables}</span>
-              )}
             </span>
             <span
               className="mono w-16 text-right text-[11px]"
@@ -545,9 +542,6 @@ function ScopePanel({ project }: { project: ProjectRow }) {
               </Note>
               {orphan && (
                 <span className="mono text-[10px] text-[var(--danger)]">父不在图里</span>
-              )}
-              {node.is_executable === false && (
-                <span className="mono text-[10px] text-[var(--muted)]">占位</span>
               )}
               <span className="w-24 shrink-0 text-right">
                 <Status value={live.get(node.id)?.status ?? node.status} />

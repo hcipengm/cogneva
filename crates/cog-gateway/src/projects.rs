@@ -22,7 +22,7 @@ use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use serde::Serialize;
 
-use cog_core::{Task, TaskStatus};
+use cog_core::{ProjectRecord, Task, TaskStatus};
 
 use crate::error::ApiError;
 use crate::tasks::visible_to_claims;
@@ -96,9 +96,6 @@ pub struct ProjectRow {
     /// `goal` 或 `ungrouped`。前端据此决定这一行能不能点进任务图。
     pub kind: &'static str,
     pub tasks: usize,
-    /// 可被调度的任务数。与 `tasks` 的差是那些只做层级与查询的占位行——
-    /// 把两者混成一个数，读者会把「没有活可干」读成「活都干完了」。
-    pub executables: usize,
     pub by_status: Vec<StatusCount>,
     /// 依赖还没满足的任务数。
     pub blocked: usize,
@@ -151,7 +148,13 @@ pub async fn export_csv_handler(
     let tasks = visible_tasks(&state, claims).await?;
     let rows = tasks_of_project(&tasks, &id);
     if rows.is_empty() && id != UNGROUPED {
-        return Err(ApiError::not_found(format!("project {id}")));
+        let known = visible_project_records_for_claims(claims)
+            .await?
+            .iter()
+            .any(|record| record.id == id);
+        if !known {
+            return Err(ApiError::not_found(format!("project {id}")));
+        }
     }
 
     let mut body = String::new();
@@ -648,6 +651,65 @@ async fn visible_tasks_for_caller(
         .collect())
 }
 
+/// 项目是分组元数据：登记在审计存储的 `project.created` 投影里，不是任务行。
+fn project_record_visible_to_caller(
+    record: &ProjectRecord,
+    caller: crate::fact_ops::Caller<'_>,
+) -> bool {
+    caller.admin
+        || caller.workspaces.is_empty()
+        || caller
+            .workspaces
+            .iter()
+            .any(|held| held == &record.workspace_id)
+}
+
+fn project_record_visible_to_claims(
+    record: &ProjectRecord,
+    claims: Option<&cog_core::Claims>,
+) -> bool {
+    match claims {
+        None => true,
+        Some(claims) => {
+            claims.workspace_ids.is_empty()
+                || claims
+                    .workspace_ids
+                    .iter()
+                    .any(|held| held == &record.workspace_id)
+        }
+    }
+}
+
+async fn all_project_records() -> Result<Vec<ProjectRecord>, ApiError> {
+    match crate::project_audit::projects().await {
+        Ok(Some(records)) => Ok(records),
+        Ok(None) => Ok(Vec::new()),
+        Err(e) => Err(ApiError::service_unavailable(format!(
+            "project metadata could not be read: {e}"
+        ))),
+    }
+}
+
+async fn visible_project_records(
+    caller: crate::fact_ops::Caller<'_>,
+) -> Result<Vec<ProjectRecord>, ApiError> {
+    let records = all_project_records().await?;
+    Ok(records
+        .into_iter()
+        .filter(|record| project_record_visible_to_caller(record, caller))
+        .collect())
+}
+
+async fn visible_project_records_for_claims(
+    claims: Option<&cog_core::Claims>,
+) -> Result<Vec<ProjectRecord>, ApiError> {
+    let records = all_project_records().await?;
+    Ok(records
+        .into_iter()
+        .filter(|record| project_record_visible_to_claims(record, claims))
+        .collect())
+}
+
 /// 读这个部署里的全部计划基线，读不到时返回 `None` 而不是空表。
 ///
 /// 空表的意思是「这些任务都没排过期」，读不到的意思是「没人问得出」。两个都
@@ -755,7 +817,6 @@ fn build_project_rows(
                 id: id.clone(),
                 kind: ProjectKind::of(id).as_str(),
                 tasks: rows.len(),
-                executables: rows.iter().filter(|t| t.is_executable).count(),
                 by_status: status_counts(rows),
                 blocked: blocked_count(rows),
                 first_created_at: first.map(|d| d.to_rfc3339()),
@@ -776,9 +837,35 @@ fn projects_response(
     tasks: &[Task],
     plans: Option<&BTreeMap<String, cog_core::TaskPlan>>,
     page: &ListProjectsQuery,
+    known_projects: &[ProjectRecord],
 ) -> ProjectsResponse {
     let total_tasks = tasks.len();
-    let all = build_project_rows(tasks, plans);
+    let mut all = build_project_rows(tasks, plans);
+    let present: std::collections::BTreeSet<String> =
+        all.iter().map(|row| row.id.clone()).collect();
+    for record in known_projects {
+        if present.contains(&record.id) {
+            continue;
+        }
+        let created = record.created_at.map(|at| at.to_rfc3339());
+        all.push(ProjectRow {
+            id: record.id.clone(),
+            kind: ProjectKind::Goal.as_str(),
+            tasks: 0,
+            by_status: TaskStatus::ALL
+                .iter()
+                .map(|status| StatusCount {
+                    status: status.as_str().to_string(),
+                    count: 0,
+                })
+                .collect(),
+            blocked: 0,
+            first_created_at: created.clone(),
+            last_updated_at: created,
+            planned: false,
+        });
+    }
+    all.sort_by(|a, b| b.tasks.cmp(&a.tasks).then_with(|| a.id.cmp(&b.id)));
     let total_projects = all.len();
     let limit = page
         .limit
@@ -806,7 +893,8 @@ pub async fn read_projects_for_caller(
 ) -> Result<ProjectsResponse, ApiError> {
     let tasks = visible_tasks_for_caller(state, caller).await?;
     let plans = readable_plans(&state.orchestrator).await;
-    Ok(projects_response(&tasks, plans.as_ref(), page))
+    let known = visible_project_records(caller).await?;
+    Ok(projects_response(&tasks, plans.as_ref(), page, &known))
 }
 
 fn tasks_of_project<'a>(tasks: &'a [Task], id: &str) -> Vec<&'a Task> {
@@ -912,12 +1000,12 @@ async fn board_response(
     _state: &Arc<GatewayState>,
     tasks: &[Task],
     id: &str,
+    known: bool,
 ) -> Result<BoardResponse, ApiError> {
     let rows = tasks_of_project(tasks, id);
 
-    // 项目不存在与项目为空是两件事：前者是路径写错了，后者是这个 goal 还没
-    // 分解出任何任务。都返回空列的话，读者分不出该去改 URL 还是该去看分解。
-    if rows.is_empty() && id != UNGROUPED {
+    // 项目不存在与项目为空是两件事：前者是路径写错了，后者是登记了但还没有任务。
+    if rows.is_empty() && id != UNGROUPED && !known {
         return Err(ApiError::not_found(format!("project {id}")));
     }
 
@@ -950,9 +1038,10 @@ async fn gantt_response(
     state: &Arc<GatewayState>,
     tasks: &[Task],
     id: &str,
+    known: bool,
 ) -> Result<GanttResponse, ApiError> {
     let rows = tasks_of_project(tasks, id);
-    if rows.is_empty() && id != UNGROUPED {
+    if rows.is_empty() && id != UNGROUPED && !known {
         return Err(ApiError::not_found(format!("project {id}")));
     }
     // 基线读不到时不是「没有基线」：把原因带回去，行才不会被整屏读成未排期。
@@ -964,9 +1053,10 @@ async fn evm_response(
     state: &Arc<GatewayState>,
     tasks: &[Task],
     id: &str,
+    known: bool,
 ) -> Result<EvmResponse, ApiError> {
     let rows = tasks_of_project(tasks, id);
-    if rows.is_empty() && id != UNGROUPED {
+    if rows.is_empty() && id != UNGROUPED && !known {
         return Err(ApiError::not_found(format!("project {id}")));
     }
     Ok(evm_view(state, id.to_string(), &rows).await)
@@ -979,7 +1069,15 @@ pub async fn read_project_board(
     id: &str,
 ) -> Result<BoardResponse, ApiError> {
     let tasks = visible_tasks_for_caller(state, caller).await?;
-    board_response(state, &tasks, id).await
+    let known = if tasks_of_project(&tasks, id).is_empty() && id != UNGROUPED {
+        visible_project_records(caller)
+            .await?
+            .iter()
+            .any(|record| record.id == id)
+    } else {
+        false
+    };
+    board_response(state, &tasks, id, known).await
 }
 
 pub async fn read_project_gantt(
@@ -988,7 +1086,15 @@ pub async fn read_project_gantt(
     id: &str,
 ) -> Result<GanttResponse, ApiError> {
     let tasks = visible_tasks_for_caller(state, caller).await?;
-    gantt_response(state, &tasks, id).await
+    let known = if tasks_of_project(&tasks, id).is_empty() && id != UNGROUPED {
+        visible_project_records(caller)
+            .await?
+            .iter()
+            .any(|record| record.id == id)
+    } else {
+        false
+    };
+    gantt_response(state, &tasks, id, known).await
 }
 
 pub async fn read_project_evm(
@@ -997,7 +1103,15 @@ pub async fn read_project_evm(
     id: &str,
 ) -> Result<EvmResponse, ApiError> {
     let tasks = visible_tasks_for_caller(state, caller).await?;
-    evm_response(state, &tasks, id).await
+    let known = if tasks_of_project(&tasks, id).is_empty() && id != UNGROUPED {
+        visible_project_records(caller)
+            .await?
+            .iter()
+            .any(|record| record.id == id)
+    } else {
+        false
+    };
+    evm_response(state, &tasks, id, known).await
 }
 
 pub async fn project_board_handler(
@@ -1007,7 +1121,15 @@ pub async fn project_board_handler(
 ) -> Result<Json<BoardResponse>, ApiError> {
     let claims = claims.as_ref().map(|Extension(c)| c);
     let tasks = visible_tasks(&state, claims).await?;
-    Ok(Json(board_response(&state, &tasks, &id).await?))
+    let known = if tasks_of_project(&tasks, &id).is_empty() && id != UNGROUPED {
+        visible_project_records_for_claims(claims)
+            .await?
+            .iter()
+            .any(|record| record.id == id)
+    } else {
+        false
+    };
+    Ok(Json(board_response(&state, &tasks, &id, known).await?))
 }
 
 pub async fn project_gantt_handler(
@@ -1017,7 +1139,15 @@ pub async fn project_gantt_handler(
 ) -> Result<Json<GanttResponse>, ApiError> {
     let claims = claims.as_ref().map(|Extension(c)| c);
     let tasks = visible_tasks(&state, claims).await?;
-    Ok(Json(gantt_response(&state, &tasks, &id).await?))
+    let known = if tasks_of_project(&tasks, &id).is_empty() && id != UNGROUPED {
+        visible_project_records_for_claims(claims)
+            .await?
+            .iter()
+            .any(|record| record.id == id)
+    } else {
+        false
+    };
+    Ok(Json(gantt_response(&state, &tasks, &id, known).await?))
 }
 
 pub async fn project_evm_handler(
@@ -1027,7 +1157,15 @@ pub async fn project_evm_handler(
 ) -> Result<Json<EvmResponse>, ApiError> {
     let claims = claims.as_ref().map(|Extension(c)| c);
     let tasks = visible_tasks(&state, claims).await?;
-    Ok(Json(evm_response(&state, &tasks, &id).await?))
+    let known = if tasks_of_project(&tasks, &id).is_empty() && id != UNGROUPED {
+        visible_project_records_for_claims(claims)
+            .await?
+            .iter()
+            .any(|record| record.id == id)
+    } else {
+        false
+    };
+    Ok(Json(evm_response(&state, &tasks, &id, known).await?))
 }
 
 /// 一次挣值的完整读数：三张表的取数与拼装。
@@ -1585,7 +1723,13 @@ pub async fn read_project_wbs(
     let tasks = visible_tasks_for_caller(state, caller).await?;
     let rows = tasks_of_project(&tasks, id);
     if rows.is_empty() && id != UNGROUPED {
-        return Err(ApiError::not_found(format!("project {id}")));
+        let known = visible_project_records(caller)
+            .await?
+            .iter()
+            .any(|record| record.id == id);
+        if !known {
+            return Err(ApiError::not_found(format!("project {id}")));
+        }
     }
     Ok(build_wbs_tree(id.to_string(), &rows))
 }
@@ -1606,8 +1750,9 @@ async fn project_audit_response(
     tasks: &[Task],
     id: &str,
     requested_limit: Option<i64>,
+    known: bool,
 ) -> Result<serde_json::Value, ApiError> {
-    if tasks_of_project(tasks, id).is_empty() && id != UNGROUPED {
+    if tasks_of_project(tasks, id).is_empty() && id != UNGROUPED && !known {
         return Err(ApiError::not_found(format!("project {id}")));
     }
     let limit = requested_limit.unwrap_or(100).clamp(1, 500);
@@ -1643,7 +1788,15 @@ pub async fn read_project_audit_for_caller(
     limit: Option<i64>,
 ) -> Result<serde_json::Value, ApiError> {
     let tasks = visible_tasks_for_caller(state, caller).await?;
-    project_audit_response(&tasks, id, limit).await
+    let known = if tasks_of_project(&tasks, id).is_empty() && id != UNGROUPED {
+        visible_project_records(caller)
+            .await?
+            .iter()
+            .any(|record| record.id == id)
+    } else {
+        false
+    };
+    project_audit_response(&tasks, id, limit, known).await
 }
 
 /// 新建一个项目：它就是一整棵 goal 树的根。
@@ -1734,24 +1887,6 @@ pub async fn create_project_handler(
     }
 
     let project_id = uuid::Uuid::new_v4().to_string();
-    let mut root = Task::goal_row(project_id.clone(), name);
-    root.workspace_id = Some(workspace.clone());
-    if let Some((_arrival, triage_id)) = crate::tasks::record_task_door_arrival(
-        state.intent_events.as_ref(),
-        name,
-        claims.map(|c| c.sub.as_str()).unwrap_or(""),
-        &project_id,
-    )
-    .await
-    {
-        if !root.input.is_object() {
-            root.input = serde_json::json!({});
-        }
-        if let Some(object) = root.input.as_object_mut() {
-            object.insert("intent_id".into(), serde_json::json!(triage_id));
-        }
-    }
-    state.orchestrator.add_task(root).await?;
 
     if let Some(ref stream) = state.audit_stream {
         crate::audit::append_or_warn(
@@ -1975,9 +2110,6 @@ pub(crate) fn build_project_task(
     task.workspace_id = Some(workspace.to_string());
     task.terminal = req.acceptance.clone().join("；");
     task.blocked_by = req.blocked_by.clone();
-    // 人建出来的一片活默认是可执行的叶子；它是不是父节点由别人挂不挂在它下面
-    // 决定，不由这一行自己声明。
-    task.is_executable = true;
     task
 }
 
@@ -1995,7 +2127,7 @@ pub async fn create_project_task_handler(
     Json(req): Json<CreateProjectTaskRequest>,
 ) -> Result<(StatusCode, Json<CreateProjectTaskResponse>), ApiError> {
     let claims = claims.as_ref().map(|Extension(c)| c);
-    let title = req.title.trim();
+    let title = req.title.trim().to_string();
     if title.is_empty() {
         return Err(ApiError::bad_request(
             "title is empty: a task with no name draws on the board as its id",
@@ -2010,14 +2142,43 @@ pub async fn create_project_task_handler(
 
     let tasks = visible_tasks(&state, claims).await?;
     let rows = tasks_of_project(&tasks, &id);
+    let mut record_workspace: Option<String> = None;
     if rows.is_empty() && id != UNGROUPED {
-        return Err(ApiError::not_found(format!("project {id}")));
+        let record = visible_project_records_for_claims(claims)
+            .await?
+            .into_iter()
+            .find(|record| record.id == id)
+            .ok_or_else(|| ApiError::not_found(format!("project {id}")))?;
+        record_workspace = Some(record.workspace_id);
     }
 
+    // 项目是分组容器，不是任务行：把项目 id 当作父节点就是顶层任务。
+    let mut req = req;
+    if req.parent_task_id.as_deref() == Some(id.as_str()) {
+        req.parent_task_id = None;
+    }
+    if let Some(parent) = req.parent_task_id.as_deref() {
+        if !tasks.iter().any(|task| task.id == parent) {
+            let other_project = visible_project_records_for_claims(claims)
+                .await?
+                .iter()
+                .any(|record| record.id == parent);
+            if other_project {
+                return Err(PlacementError::ParentInAnotherProject {
+                    parent: parent.to_string(),
+                    project: parent.to_string(),
+                }
+                .into_api());
+            }
+        }
+    }
     check_placement(&id, &tasks, req.parent_task_id.as_deref(), &req.blocked_by)
         .map_err(PlacementError::into_api)?;
-    let workspace =
-        project_workspace(&rows, req.workspace_id.as_deref()).map_err(PlacementError::into_api)?;
+    let workspace = match record_workspace {
+        Some(workspace) if req.workspace_id.is_none() => workspace,
+        _ => project_workspace(&rows, req.workspace_id.as_deref())
+            .map_err(PlacementError::into_api)?,
+    };
 
     // 与任务面同一条判据：往别人的租户里放活的请求，连写都没开始就被拒。
     if let Some(c) = claims {
@@ -2044,7 +2205,7 @@ pub async fn create_project_task_handler(
     let parent = task.parent_task_id.clone();
     if let Some((_arrival, triage_id)) = crate::tasks::record_task_door_arrival(
         state.intent_events.as_ref(),
-        title,
+        &title,
         claims.map(|c| c.sub.as_str()).unwrap_or(""),
         &task_id,
     )
@@ -2072,7 +2233,7 @@ pub async fn create_project_task_handler(
                 "project_id": id,
                 "parent_task_id": parent,
                 "workspace_id": workspace,
-                "title": title,
+                "title": &title,
             }),
         )
         .await;
@@ -2089,7 +2250,7 @@ pub async fn create_project_task_handler(
         after: serde_json::json!({
             "parent_task_id": parent,
             "workspace_id": workspace,
-            "title": title,
+            "title": &title,
         }),
     })
     .await;
@@ -2143,24 +2304,6 @@ mod tests {
             .expect("没有 event_id 的任务要有一个具名桶");
         assert_eq!(ungrouped.kind, "ungrouped");
         assert_eq!(ungrouped.tasks, 2, "空字符串的 event_id 与缺失同义");
-    }
-
-    /// 可执行数与总数必须分开报：把两者混成一个数，读者会把「都是占位行、
-    /// 没有活可干」读成「活都干完了」。
-    #[test]
-    fn executables_are_counted_apart_from_the_row_total() {
-        let mut goal_row = Task::goal_row("g1", "做一个东西");
-        goal_row.event_id = Some("g1".into());
-        let mut child = task("c1", Some("g1"));
-        child.is_executable = true;
-        let mut placeholder = task("c2", Some("g1"));
-        placeholder.is_executable = false;
-
-        let tasks = vec![goal_row, child, placeholder];
-        let rows = build_project_rows(&tasks, None);
-        let row = rows.iter().find(|r| r.id == "g1").expect("g1 要有一行");
-        assert_eq!(row.tasks, 3);
-        assert_eq!(row.executables, 1);
     }
 
     /// 堵住的判据是「依赖没全部完成」，不是「有依赖边」。只看边会让一条依赖早就
@@ -2929,8 +3072,7 @@ mod tests {
     /// 一棵正常的树：父节点带着它的子节点，深度按层递增。
     #[test]
     fn the_wbs_tree_nests_children_under_their_parent() {
-        let mut root = task("g1", Some("g1"));
-        root.is_executable = false;
+        let root = task("g1", Some("g1"));
         let mut child = task("c1", Some("g1"));
         child.parent_task_id = Some("g1".into());
         let mut grandchild = task("c2", Some("g1"));
@@ -3039,6 +3181,5 @@ mod tests {
             "标题两端的空白不该进名字"
         );
         assert_eq!(t.status, TaskStatus::Pending);
-        assert!(t.is_executable);
     }
 }

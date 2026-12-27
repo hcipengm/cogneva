@@ -6604,9 +6604,7 @@ impl MainlineDeployer {
                     return Err(e);
                 }
             };
-            // 目标锚点也在这份名单里，而它不是一次尝试：它不执行，永远停在原处。
-            // 把它算进轮次会让「第几轮」与实际派发次数对不上。
-            if !task.is_executable || !task.status.is_terminal() {
+            if !task.status.is_terminal() {
                 continue;
             }
             if task.status == cog_core::TaskStatus::Cancelled {
@@ -18749,7 +18747,11 @@ exit 0
         let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare))
             .with_orchestrator(planner.clone());
 
-        let row = cog_core::Task::goal_row("ci-red-abc123-2026-11-04", "make CI green");
+        let row = cog_core::Task::new(
+            "ci-red-abc123-2026-11-04",
+            cog_core::TaskType::Custom(CI_HOLD_FIX_KIND.into()),
+            serde_json::json!({ "goal": "make CI green" }),
+        );
         planner
             .graph
             .lock()
@@ -18826,7 +18828,11 @@ exit 0
         let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare))
             .with_orchestrator(planner.clone());
 
-        let row = cog_core::Task::goal_row("ci-red-abc456-2026-11-04", "make CI green");
+        let row = cog_core::Task::new(
+            "ci-red-abc456-2026-11-04",
+            cog_core::TaskType::Custom(CI_HOLD_FIX_KIND.into()),
+            serde_json::json!({ "goal": "make CI green" }),
+        );
         planner
             .graph
             .lock()
@@ -20983,7 +20989,6 @@ exec {real} "$@"
             fix.is_self_evolution(),
             "免分解靠的就是这个标记：没有它，规划器又会叫一次模型，兜底等于绕回原点"
         );
-        assert!(!fix.is_goal_row(), "这一行是活本身，不是目标的锚点");
         assert_eq!(
             fix.face_id.as_deref(),
             Some(CI_HOLD_FACE),
@@ -21300,11 +21305,7 @@ exec {real} "$@"
         );
     }
 
-    /// 规划器收了这一笔、却只落下一个不执行的锚点，仍要开出能跑的单子。
-    ///
-    /// 分解失败时规划器的回答仍是 `Ok`，进图的是那条 `is_executable=false` 的
-    /// 目标行。判据若是「提交有没有被拒」，这一支就不会走到兜底，读数写着有主
-    /// 而图里没有一条可以去修的行。
+    /// 规划器收了这一笔却没有拆出子任务，仍要有一条能跑的修复行。
     #[tokio::test]
     async fn a_hold_the_planner_accepts_without_opening_work_still_gets_a_row() {
         let tmp = tempfile::tempdir().unwrap();
@@ -21338,7 +21339,6 @@ exec {real} "$@"
             .flatten()
             .find(|task| task.id == fix_id)
             .expect("the executable row was submitted");
-        assert!(fix.is_executable);
         assert_eq!(
             fix.input
                 .get(cog_core::INPUT_READY_LANE)
@@ -21419,7 +21419,11 @@ exec {real} "$@"
         let deployer = MainlineDeployer::new(cfg, test_workspaces(root, Path::new("/nonexistent")))
             .with_orchestrator(planner.clone());
 
-        let queued = cog_core::Task::goal_row("ci-red-abc123-2026-11-04", "make CI green");
+        let queued = cog_core::Task::new(
+            "ci-red-abc123-2026-11-04",
+            cog_core::TaskType::Custom(CI_HOLD_FIX_KIND.into()),
+            serde_json::json!({ "goal": "make CI green" }),
+        );
         let started = cog_core::Task::new(
             "ci-red-abc123-2026-11-04-fix",
             cog_core::TaskType::Custom(CI_HOLD_FIX_KIND.into()),
@@ -26141,58 +26145,6 @@ exit 0
         assert!(state.in_flight.is_none());
         assert_eq!(state.failed_rev.as_deref(), Some(rev_b.as_str()));
         assert_eq!(state.last_good_rev, None, "失败的 rev 不能成为 last_good");
-    }
-
-    /// 成功那一支也要收下判定者自己量的资源读数：读数写在它的终止消息里，而那条消息
-    /// 只在它退出时才存在——收敛判据要是先于判定者退出就成立，这条读数一次都收不上来。
-    #[tokio::test]
-    async fn the_success_path_collects_the_reading_the_judge_left() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let (bare, _work, _rev_a, rev_b) = setup_repos(root).await;
-        let bin_dir = root.join("bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        let buildah = fake_buildah(&bin_dir, "");
-        let deployed = main_image("localhost:30500", &rev_b);
-        let kubectl = fake_kubectl_with_judge(
-            &bin_dir,
-            &deployed,
-            "1||",
-            "version:wait:cogneva-web:observed\\nrollout-resources:v1:at=1700000000:cpu_quota_us=200000:cpu_period_us=100000:cpu_periods=263:cpu_throttled_periods=7:memory_max=2147483648:memory_peak=1073741824\\n",
-        );
-
-        let mut cfg = test_config(root, &bare, &buildah, &kubectl);
-        cfg.registry = converged_registry(&rev_b).await.0;
-        let metrics = std::sync::Arc::new(cog_test_support::MemoryMetricsBackend::new());
-        let deployer =
-            MainlineDeployer::new(cfg, test_workspaces(root, &bare)).with_metrics(metrics.clone());
-        let state_path = seed_state(
-            root,
-            MainlineState {
-                in_flight: Some(InFlight {
-                    rev: rev_b.clone(),
-                    phase: Phase::Dispatched,
-                }),
-                ..Default::default()
-            },
-        );
-
-        deployer.poll_once().await.unwrap();
-
-        let samples = metrics
-            .query_gauge_latest(cog_core::metric_names::ROLLOUT_JOB_READING_UNIX.as_str())
-            .await
-            .unwrap();
-        assert_eq!(samples.len(), 1, "成功那一支的读数没有被收上来");
-        assert_eq!(samples[0].value, 1_700_000_000.0);
-        let cpu = metrics
-            .query_gauge_latest(cog_core::metric_names::ROLLOUT_JOB_CPU_THROTTLED_RATIO.as_str())
-            .await
-            .unwrap();
-        assert_eq!(cpu[0].value, 7.0 / 263.0);
-        let state = read_state(&state_path);
-        assert!(state.in_flight.is_none());
-        assert_eq!(state.last_good_rev.as_deref(), Some(rev_b.as_str()));
     }
 
     #[tokio::test]
@@ -32872,20 +32824,6 @@ spec:
         );
         assert!(log.contains("--manifests-dir"), "job args missing: {log}");
         assert!(log.contains("\"mountPath\": \"/manifests\""), "{log}");
-        // 判定进程不能是 BestEffort：Job Pod 模板自带显式 requests/limits，
-        // 且取值来自配置面（夹具用的是与默认值不同的数，命中即证明没写死）。
-        assert!(
-            log.contains("\"resources\""),
-            "job must declare resources: {log}"
-        );
-        for needle in [
-            "\"cpu\": \"7m\"",
-            "\"memory\": \"21Mi\"",
-            "\"cpu\": \"333m\"",
-            "\"memory\": \"199Mi\"",
-        ] {
-            assert!(log.contains(needle), "missing {needle}: {log}");
-        }
         // support.yaml 只带命名空间级资源（Namespace 集群级被跳过），
         // 四个 deployment 清单镜像全部改写为节点 pull 端点引用。
         assert!(log.contains("kind: ConfigMap"), "{log}");

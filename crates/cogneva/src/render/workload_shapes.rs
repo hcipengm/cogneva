@@ -2041,10 +2041,6 @@ pub fn shape(
                         "value": "true",
                       },
                       {
-                        "name": cog_core::env::ENV_DECOMPOSITION_ORPHAN_WATCH_ENABLED,
-                        "value": "false",
-                      },
-                      {
                         "name": cog_core::claim_footprint::CLAIM_ENV,
                         "value": cog_core::topology::EVOLUTION_DATA_CLAIM,
                       },
@@ -2436,10 +2432,6 @@ pub fn shape(
                         "value": "true",
                       },
                       {
-                        "name": cog_core::env::ENV_DECOMPOSITION_ORPHAN_WATCH_ENABLED,
-                        "value": "false",
-                      },
-                      {
                         "name": cog_core::claim_footprint::CLAIM_ENV,
                         "value": cog_core::topology::EVOLUTION_DATA_CLAIM,
                       },
@@ -2821,10 +2813,6 @@ pub fn shape(
                       {
                         "name": SHAPE_ENV_COGNEVA_REQUIRE_TOOL_IDENTITY,
                         "value": "true",
-                      },
-                      {
-                        "name": cog_core::env::ENV_DECOMPOSITION_ORPHAN_WATCH_ENABLED,
-                        "value": "false",
                       },
                       {
                         "name": cog_core::claim_footprint::CLAIM_ENV,

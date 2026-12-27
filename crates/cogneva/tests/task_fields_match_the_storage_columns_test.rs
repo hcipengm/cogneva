@@ -63,7 +63,6 @@ const PLACES: &[(&str, Where)] = &[
     ("event_id", Definition("event_id")),
     ("parent_task_id", Definition("parent_task_id")),
     ("sink_task_id", Definition("sink_task_id")),
-    ("is_executable", Definition("is_executable")),
     ("face_id", Definition("face_id")),
     ("venue", Definition("venue")),
     ("owner_unit", Definition("owner_unit")),

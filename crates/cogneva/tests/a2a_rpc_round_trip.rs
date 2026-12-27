@@ -103,7 +103,12 @@ fn path_of(url: &str) -> String {
 
 /// Put a task row into the graph directly: what a triaged task would have landed.
 async fn seed_goal(state: &Arc<cog_gateway::GatewayState>, id: &str, goal: &str) {
-    let mut row = Task::goal_row(id.to_string(), goal);
+    let mut row = Task::new(
+        id.to_string(),
+        cog_core::TaskType::Custom("a2a".into()),
+        serde_json::json!({"goal": goal}),
+    );
+    row.terminal = "请求得到最终答复并写回任务结果".into();
     row.workspace_id = None;
     state
         .orchestrator
@@ -112,11 +117,11 @@ async fn seed_goal(state: &Arc<cog_gateway::GatewayState>, id: &str, goal: &str)
         .expect("the seeded goal is accepted by the graph");
 }
 
-/// A non-streaming peer sends a message and gets an arrival receipt, not a task:
-/// the message is recorded as `intent_received` and the semantic triage decides
-/// later whether it is talk or task. Only a task decision creates a goal.
+/// A non-streaming peer sends a message and gets the real task it created back:
+/// the message is recorded as `intent_received` and filed as an executable task
+/// whose id is the messageId.
 #[tokio::test]
-async fn a_peer_that_does_not_stream_can_send_a_message_for_triage() {
+async fn a_peer_that_does_not_stream_can_send_a_message_and_gets_a_real_task() {
     let (state, events) = router_state::with_intent_events();
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-rpc-probe").await;
@@ -134,32 +139,32 @@ async fn a_peer_that_does_not_stream_can_send_a_message_for_triage() {
     )
     .await;
     assert_eq!(
-        answer["result"]["kind"], "message",
-        "message/send answers an arrival receipt until triage creates a task: {answer}"
+        answer["result"]["kind"], "task",
+        "message/send files and returns a real task: {answer}"
     );
-    let arrival = answer["result"]["messageId"]
-        .as_str()
-        .expect("the receipt names the arrival")
-        .to_string();
-
-    let rows = events.rows();
-    assert_eq!(
-        rows.len(),
-        1,
-        "one arrival, no triage and no task yet: {rows:?}"
-    );
-    match &rows[0].payload {
-        cog_core::EventPayload::IntentRecorded(row) => {
-            assert_eq!(row.source, "a2a");
-            assert_eq!(row.text, "probe goal");
-            assert_eq!(row.idempotency_key.as_deref(), Some("a2a:probe-1"));
-            assert_eq!(row.event_id, arrival);
-        }
-        other => panic!("expected an arrival, got {}", other.kind()),
-    }
+    assert_eq!(answer["result"]["id"], json!("probe-1"));
+    assert_eq!(answer["result"]["status"]["state"], json!("submitted"));
+    let arrival = events
+        .rows()
+        .iter()
+        .find_map(|row| match &row.payload {
+            cog_core::EventPayload::IntentRecorded(row) if row.source == "a2a" => {
+                Some(row.event_id.clone())
+            }
+            _ => None,
+        })
+        .expect("the arrival fact was recorded");
+    assert!(!arrival.is_empty());
+    let row = state
+        .orchestrator
+        .get_task("probe-1")
+        .await
+        .expect("the task is in the graph");
+    assert_eq!(row.event_id.as_deref(), Some(arrival.as_str()));
+    assert_eq!(row.input["goal"], json!("probe goal"));
     assert!(
-        state.orchestrator.get_all_tasks().await.is_empty(),
-        "recording an arrival must not create a task before triage"
+        !row.terminal.trim().is_empty(),
+        "a real task says what done means"
     );
 
     // A task the peer does not have is a refusal in the envelope, not an empty
@@ -670,21 +675,24 @@ async fn a_retry_carrying_the_same_message_id_answers_the_same_arrival() {
     let again = post(&app, &token, send("retry-probe-1")).await;
     let other = post(&app, &token, send("retry-probe-2")).await;
 
-    let first_id = first["result"]["messageId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("the first send answers an arrival receipt: {first}"));
+    assert_eq!(first["result"]["id"], json!("retry-probe-1"), "{first}");
     assert_eq!(
-        again["result"]["messageId"], first["result"]["messageId"],
-        "the same messageId is the same arrival: {again}"
+        again["result"]["id"], first["result"]["id"],
+        "the same messageId is the same task: {again}"
     );
-    assert_ne!(
-        other["result"]["messageId"],
-        json!(first_id),
-        "a different message is a different arrival: {other}"
-    );
+    assert_eq!(other["result"]["id"], json!("retry-probe-2"), "{other}");
+    let arrivals = events
+        .rows()
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.payload,
+                cog_core::EventPayload::IntentRecorded(row) if row.source == "a2a"
+            )
+        })
+        .count();
     assert_eq!(
-        events.rows().len(),
-        2,
+        arrivals, 2,
         "the retry landed on one arrival; the new message added one more"
     );
 }
@@ -783,18 +791,17 @@ async fn the_card_address_serves_the_stream_method_too() {
         content_type.starts_with("text/event-stream"),
         "the stream method has to answer with a stream here, not with a refusal: {content_type}"
     );
-    let bytes = to_bytes(response.into_body(), usize::MAX)
+    let mut body = response.into_body().into_data_stream();
+    let mut buf = String::new();
+    let frame = read_frame(&mut body, &mut buf)
         .await
-        .expect("the stream body comes back and ends");
-    let text = String::from_utf8_lossy(&bytes);
-    let first = text
-        .lines()
-        .find_map(|line| line.strip_prefix("data: "))
-        .unwrap_or_else(|| panic!("the stream carries one receipt frame: {text}"));
-    let frame: serde_json::Value = serde_json::from_str(first).expect("the frame is JSON");
+        .expect("an accepted stream speaks before it goes quiet");
     assert_eq!(frame["id"], 9);
-    assert_eq!(frame["result"]["kind"], "message");
-    assert_eq!(events.rows().len(), 1, "the stream recorded one arrival");
+    assert_eq!(frame["result"]["kind"], "task");
+    assert!(events
+        .rows()
+        .iter()
+        .any(|row| matches!(&row.payload, cog_core::EventPayload::IntentRecorded(_))));
 }
 
 /// A frame off the SSE body, split into its `event:` name and its `data:` JSON.
@@ -1275,11 +1282,10 @@ async fn post_version(
     serde_json::from_slice(&bytes).expect("the endpoint answers JSON-RPC")
 }
 
-/// A 1.0 `SendMessage` records the arrival and answers its receipt in the
-/// `message` branch of the SendMessageResponse oneof. It does not block on a
-/// task: whether this message becomes a task is decided by triage.
+/// A 1.0 `SendMessage` records the arrival and answers the real task in the
+/// `task` branch of the SendMessageResponse oneof.
 #[tokio::test]
-async fn v10_send_records_arrival_and_returns_the_message_branch() {
+async fn v10_send_records_arrival_and_returns_the_task_branch() {
     let (state, events) = router_state::with_intent_events();
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-v10-send").await;
@@ -1299,32 +1305,23 @@ async fn v10_send_records_arrival_and_returns_the_message_branch() {
         }),
     )
     .await;
-    let message = &answer["result"]["message"];
-    assert_eq!(message["role"], "ROLE_AGENT", "{answer}");
-    let arrival = message["messageId"]
-        .as_str()
-        .expect("the receipt names the arrival");
-    assert!(
-        answer["result"].get("task").is_none(),
-        "no task exists before triage: {answer}"
-    );
+    let task = &answer["result"]["task"];
+    assert_eq!(task["id"], json!("v10-1"), "{answer}");
+    assert_eq!(task["status"]["state"], json!("TASK_STATE_SUBMITTED"));
     let rows = events.rows();
-    assert_eq!(rows.len(), 1);
-    match &rows[0].payload {
+    assert!(rows.iter().any(|event| match &event.payload {
         cog_core::EventPayload::IntentRecorded(row) => {
-            assert_eq!(row.source, "a2a");
-            assert_eq!(row.text, "v10 arrival probe");
-            assert_eq!(row.idempotency_key.as_deref(), Some("a2a:v10-1"));
-            assert_eq!(row.event_id, arrival);
+            row.source == "a2a"
+                && row.text == "v10 arrival probe"
+                && row.idempotency_key.as_deref() == Some("a2a:v10-1")
         }
-        other => panic!("expected an arrival, got {}", other.kind()),
-    }
+        _ => false,
+    }));
 }
 
-/// 0.3 `message/send` answers the arrival receipt directly, with the same
-/// no-task-before-triage property.
+/// 0.3 `message/send` answers the real task snapshot directly.
 #[tokio::test]
-async fn v03_send_records_arrival_and_returns_the_message() {
+async fn v03_send_records_arrival_and_returns_the_task() {
     let (state, events) = router_state::with_intent_events();
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-v03-send").await;
@@ -1342,8 +1339,14 @@ async fn v03_send_records_arrival_and_returns_the_message() {
         }),
     )
     .await;
-    assert_eq!(answer["result"]["kind"], "message", "{answer}");
-    assert_eq!(answer["result"]["role"], "agent");
-    assert!(answer["result"].get("task").is_none());
-    assert_eq!(events.rows().len(), 1);
+    assert_eq!(answer["result"]["kind"], "task", "{answer}");
+    let task_id = answer["result"]["id"]
+        .as_str()
+        .expect("the task snapshot carries its id");
+    assert!(!task_id.is_empty(), "{answer}");
+    assert_eq!(answer["result"]["status"]["state"], json!("submitted"));
+    assert!(events
+        .rows()
+        .iter()
+        .any(|row| matches!(&row.payload, cog_core::EventPayload::IntentRecorded(_))));
 }

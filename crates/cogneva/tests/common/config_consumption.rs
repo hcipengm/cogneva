@@ -1817,15 +1817,15 @@ mod tests {
     fn a_field_type_keeps_the_crate_that_declares_it() {
         let graph = graph();
         let fields = [field(
-            "dag_executor.decomposition_orphan_watch_enabled",
-            "decomposition_orphan_watch_enabled",
+            "dag_executor.archive_after_secs",
+            "archive_after_secs",
             "DagExecutorConfig",
         )];
         let paths: BTreeSet<String> = BTreeSet::new();
         // `DagExecutorConfig` 在 cog-core 与 cog-orchestrator 各有一份；从
         // `cog_core::Config` 的字段走过来的那一份是 cog-core 的。
         let text = "fn f(c: &cog_core::Config) {\n\
-                    let on = c.dag_executor.decomposition_orphan_watch_enabled;\n\
+                    let on = c.dag_executor.archive_after_secs;\n\
                     drop(on);\n}\n";
         let evidence = scan_text(text, &graph, Path::new("crates/x/src/a.rs"), &paths);
         assert!(

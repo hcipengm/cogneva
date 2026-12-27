@@ -304,10 +304,6 @@ pub struct Task {
     /// 一次分解失败，整份提交判退，不会静默挑一条。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sink_task_id: Option<String>,
-    /// 是否可被 DagExecutor 调度执行。
-    /// 原始整体任务保留注入时设为 false，仅作为层级占位与查询用。
-    #[serde(default = "default_true")]
-    pub is_executable: bool,
     /// 这道任务属于哪个面。
     ///
     /// 面本身也是任务图里的一行（不可执行、只做登记），所以这一列在两处都有意义：
@@ -355,10 +351,6 @@ pub struct Task {
     pub submitted_by: Option<String>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 /// 提交方写的种类是开集：已知拼法落回枚举，其余原样进 `Custom`。
 ///
 /// 序列化形状不变：`Custom` 仍然写成 `{"custom": "…"}`（冻结的载荷字节不动），
@@ -398,12 +390,6 @@ fn default_max_retries() -> u32 {
 fn default_declared_duration_seconds() -> u64 {
     DEFAULT_DECLARED_DURATION_SECS
 }
-
-/// 承载一道目标的那一行的类型拼写。
-///
-/// 写侧按它造行、读侧按它认行（分解时它被排除在规划输入之外，读面靠它区分「目标行」
-/// 与「活」），所以这个字符串只留一处。
-const GOAL_ROW_TASK_TYPE: &str = "goal";
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -1256,7 +1242,6 @@ impl Task {
             event_id: None,
             parent_task_id: None,
             sink_task_id: None,
-            is_executable: true,
             venue: None,
             face_id: None,
             owner_unit: None,
@@ -1297,39 +1282,6 @@ impl Task {
             }
         }
         Ok(self)
-    }
-
-    /// 一次目标提交里承载这道目标的那一行：不可执行，只做层级与查询。
-    ///
-    /// 这道目标的答案落在这里。分解出的子任务从这一行取 `event_id`，用 `parent_task_id`
-    /// 指回它；分解点出的唯一收口任务写在它的 `sink_task_id` 上；它自己不执行，终态与
-    /// 结果是收口任务跑完后抄回来的。判退也一样落在这行上（判成 Failed 并带着原因）——
-    /// 没有这一行，一次提交无论成败在读面上都不存在。
-    ///
-    /// 所以「一次提交至少要有一条这样的行」是提交侧的契约：调用方带了自己的目标行就
-    /// 用它自己的（id 就是客户端拿到的那个），一条行都不给时由分解侧补一条。形状只留
-    /// 这一处构造，两处各写一遍会各自漂——读面按 `Custom("goal")`、`{"goal": …}`、
-    /// `is_executable=false` 认这一行。
-    pub fn goal_row(id: impl Into<String>, goal: &str) -> Self {
-        let id = id.into();
-        let mut task = Task::new(
-            id.clone(),
-            TaskType::Custom(GOAL_ROW_TASK_TYPE.to_string()),
-            serde_json::json!({ "goal": goal }),
-        );
-        task.event_id = Some(id);
-        task.is_executable = false;
-        task
-    }
-
-    /// 这一行是不是一次目标提交的承载行（[`Self::goal_row`] 造出来的那种）。
-    ///
-    /// 判据只有一处，因为标记本身只在这里：让读面各自去比 `Custom("goal")`，
-    /// 就是把同一个私有字面量抄进别的 crate，改名时只会改到其中一份，而认错的
-    /// 后果是「列出任务时多出一堆分解出来的子任务」或「一行都列不出来」——两种
-    /// 都不会报错。
-    pub fn is_goal_row(&self) -> bool {
-        matches!(&self.task_type, TaskType::Custom(kind) if kind == GOAL_ROW_TASK_TYPE)
     }
 
     /// 进入 Running 的唯一入口：开始时刻与租约一起落定。
@@ -2497,29 +2449,6 @@ mod tests {
             );
         }
         assert_eq!(labels.len(), GoalClassSource::ALL.len());
-    }
-
-    /// 目标行的形状由这一个构造定死：读面靠这几个字段认它，任一处漂了都会让
-    /// 「这道目标的答案在哪一行」重新变成猜。
-    #[test]
-    fn the_goal_row_carries_its_identity_and_is_not_work() {
-        let row = Task::goal_row("goal-1", "刷新接口未区分访问令牌");
-        assert_eq!(row.id, "goal-1");
-        assert_eq!(row.event_id.as_deref(), Some("goal-1"));
-        assert_eq!(row.task_type, TaskType::Custom("goal".to_string()));
-        assert_eq!(
-            row.input["goal"],
-            serde_json::json!("刷新接口未区分访问令牌")
-        );
-        assert!(
-            !row.is_executable,
-            "the goal row is a marker for the goal, never schedulable work"
-        );
-        assert!(
-            !row.is_self_evolution(),
-            "a goal row must not be read as an evolution intent"
-        );
-        assert!(row.sink_task_id.is_none(), "the sink is declared later");
     }
 
     /// 这条名字是线上的事实，不是格式选择：部署里已经存在按这个拼法建的消费

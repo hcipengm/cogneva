@@ -855,11 +855,6 @@ async fn owned_task(
         }
     }
     if designated || taken {
-        if !task.is_executable {
-            return Err(
-                format!("task {task_id} is a graph node, not work; it has no body to run").into(),
-            );
-        }
         return Ok(task);
     }
     Err(format!(
@@ -904,7 +899,6 @@ fn claim_refused_reason(
             "task {task_id} is designated to {owner}; {unit} can only take work nobody is \
              designated for"
         ),
-        Refused::NoBodyToRun => format!("task {task_id} has no body to run"),
         Refused::NoCriterion => format!(
             "task {task_id} states no acceptance criterion; taking it would start work nobody \
              can close"
@@ -1070,9 +1064,6 @@ async fn queue(
         // 两种说法都算「这件活是我的」：提交方指定给我，或者我在任务板上接走了。
         // 只读第一种，接来的活就从这个人的队列里消失——他接了却看不到它。
         .filter(|t| t.owner_unit.as_deref() == Some(unit) || t.claimed_by() == Some(unit))
-        // Face nodes name their owner on the same field and are not work: the
-        // roster is read with `cogneva governance`, not from the queue.
-        .filter(|t| t.is_executable)
         .filter(|t| {
             matches!(
                 t.status,
@@ -1259,7 +1250,7 @@ fn ready_owned(tasks: Vec<Task>, deps: &HashMap<String, Task>, unit: &str) -> (V
         let designated = task.owner_unit.as_deref() == Some(unit);
         // 「还欠我几件活」这个读数必须把接来的也算进去：只数指定的，一个人从
         // 任务板上接得越多，他看上去越闲。
-        if (!designated && task.claimed_by() != Some(unit)) || !task.is_executable {
+        if !designated && task.claimed_by() != Some(unit) {
             continue;
         }
         owned += 1;
@@ -1464,10 +1455,7 @@ mod tests {
         blocked.priority = 9;
         let mut other = owned("someone-elses", "6e");
         other.priority = 100;
-        let mut face = owned("a-face", "8b");
-        face.is_executable = false;
-
-        let (picked, owned_count) = ready_owned(vec![ready, blocked, other, face], &dag, "8b");
+        let (picked, owned_count) = ready_owned(vec![ready, blocked, other], &dag, "8b");
         assert_eq!(
             picked.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["ready"],
@@ -1475,7 +1463,7 @@ mod tests {
         );
         assert_eq!(
             owned_count, 2,
-            "the face node and another unit's task are not this unit's work"
+            "another unit's task is not this unit's work"
         );
     }
 

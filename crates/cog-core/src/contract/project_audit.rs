@@ -53,9 +53,23 @@ pub struct AuditRow {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// 一个项目的分组元数据：项目是任务的归属容器，不是任务行。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectRecord {
+    pub id: String,
+    pub name: String,
+    pub workspace_id: String,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// 写者与读者的契约。
 #[async_trait]
 pub trait ProjectAuditLog: Send + Sync {
     async fn record(&self, entry: AuditEntry) -> SFResult<()>;
     async fn recent(&self, project_id: &str, limit: i64) -> SFResult<Vec<AuditRow>>;
+
+    /// 已登记的项目（`project.created` 投影）。后端不支持时返回空表。
+    async fn projects(&self) -> SFResult<Vec<ProjectRecord>> {
+        Ok(Vec::new())
+    }
 }

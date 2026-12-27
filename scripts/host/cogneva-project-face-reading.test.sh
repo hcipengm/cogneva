@@ -101,7 +101,7 @@ ck_rc "未知参数 ⇒ 2" "$?" 2
 prod="$(cat "$PRODUCER")"
 ck_has "父节点是列" "$prod" "parent_task_id"
 ck_has "验收标准是列" "$prod" "nullif(terminal,'') is not null"
-ck_has "goal_id 是列" "$prod" "nullif(goal_id"
+ck_has "event_id 是列" "$prod" "nullif(event_id"
 ck_has "面名优先读自己的列" "$prod" "coalesce(nullif(face_id"
 ck_not "不再查已退役的 cog_dag_tasks" "$prod" "from cog_dag_tasks"
 

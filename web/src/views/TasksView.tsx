@@ -450,7 +450,6 @@ function TaskDetail({
           {task.parent_task_id ? ` · 父 ${task.parent_task_id.slice(0, 18)}` : ''}
           {task.sink_task_id ? ` · 收口 ${task.sink_task_id.slice(0, 18)}` : ''}
         </Field>
-        <Field label="可调度">{task.is_executable === false ? '否（占位行）' : '是'}</Field>
         <Field label="等谁">
           <Refs ids={task.blocked_by} onSelect={onSelect} empty="不依赖任何任务" />
         </Field>

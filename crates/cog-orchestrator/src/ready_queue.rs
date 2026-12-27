@@ -147,8 +147,7 @@ pub fn is_stop_the_line(task: &Task) -> bool {
 /// submission path that accepted such a row -- and dropped the criterion its
 /// caller had stated -- is how two live rows sat here for a day.
 pub fn is_dispatchable_work(task: &Task) -> bool {
-    task.is_executable
-        && states_what_done_means(task)
+    states_what_done_means(task)
         && !is_waiting_for_design_doc_projection(task)
         && !task.is_blocked_out_of_batch()
 }
@@ -174,7 +173,7 @@ pub fn is_waiting_for_design_doc_projection(task: &Task) -> bool {
 /// Writing the second as `!states_what_done_means(task)` alone would count face
 /// duties and non-executable rows, which are left alone for reasons of their own.
 pub fn held_for_want_of_a_criterion(task: &Task) -> bool {
-    task.is_executable && !states_what_done_means(task)
+    !states_what_done_means(task)
 }
 
 /// Whether the row says what would close it.
@@ -206,7 +205,6 @@ pub enum ClaimRefusal {
     /// 这条行指定了另一个人来做。
     NamesAnotherOwner(String),
     /// 这条行不是一个能执行的体力活（面值班行、图节点）。
-    NoBodyToRun,
     /// 这条行没说怎么算做完。接走它只会让一件谁也关不掉的行看起来有人在干。
     NoCriterion,
     /// 这条行在等终态设计文档回写投影完成，投影前不进入编辑。
@@ -223,7 +221,6 @@ impl ClaimRefusal {
             ClaimRefusal::MovedOn(_) => "moved_on",
             ClaimRefusal::HeldByAnother(_) => "held_by_another",
             ClaimRefusal::NamesAnotherOwner(_) => "names_another_owner",
-            ClaimRefusal::NoBodyToRun => "no_body_to_run",
             ClaimRefusal::NoCriterion => "no_criterion",
             ClaimRefusal::WaitingForDesignDocProjection => "waiting_for_design_doc_projection",
             ClaimRefusal::CriterionReviewRefused => "criterion_review_refused",
@@ -273,10 +270,6 @@ pub fn approve_claim_for(
     let claimant = claimant.trim();
     if claimant.is_empty() {
         return Err(ClaimRefusal::Anonymous);
-    }
-    // 「能不能接」先于「谁在接」：一条不是活的行的状态永远不值得解释。
-    if !task.is_executable {
-        return Err(ClaimRefusal::NoBodyToRun);
     }
     if !states_what_done_means(task) {
         return Err(ClaimRefusal::NoCriterion);
@@ -1439,7 +1432,6 @@ mod tests {
             cog_core::TaskType::Custom("change_ledger".into()),
             serde_json::json!({"goal": "g"}),
         );
-        assert!(row.is_executable);
         assert!(!is_dispatchable_work(&row), "没有判据的活不该被派发");
         assert!(!states_what_done_means(&row));
 
@@ -1487,14 +1479,6 @@ mod tests {
             .remove("criterion_review_refused");
         assert!(is_dispatchable_work(&row));
     }
-    #[test]
-    fn a_row_with_no_body_to_run_is_excluded_for_its_own_reason() {
-        let mut goal_row = Task::goal_row("goal-1", "ship it");
-        goal_row.add_how_it_ends("目标由一段被放行的变更达成");
-        assert!(!is_dispatchable_work(&goal_row));
-        assert!(states_what_done_means(&goal_row));
-    }
-
     #[test]
     fn a_measurement_covering_part_of_the_pool_is_no_bound() {
         // One member's window summed as if it were the pool's repeats the

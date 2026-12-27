@@ -216,18 +216,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "读不到被读成「不是别的单元的」，别人的结果被照常应用",
     ),
     (
-        DAG_CONSUMER,
-        "async fn orphan_reconcile_tick",
-        "get_task_checked",
-        "读不到被读成「任务已经不在了」，一条正在响的告警被收掉",
-    ),
-    (
-        DAG_CONSUMER,
-        "async fn wbs_verdict_no_longer_holds",
-        "all_tasks_checked",
-        "读不到被读成「没有行」，一条仍然成立的判词被撤掉",
-    ),
-    (
         ACTION_PLANNER,
         "pub async fn process_goal_impl",
         "get_task_checked",

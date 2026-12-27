@@ -18,7 +18,7 @@
 use async_trait::async_trait;
 use sqlx::PgPool;
 
-pub use cog_core::contract::project_audit::{AuditEntry, AuditRow, ProjectAuditLog};
+pub use cog_core::contract::project_audit::{AuditEntry, AuditRow, ProjectAuditLog, ProjectRecord};
 
 /// `users.id` 是 UUID 列；把 `system` 这类非 UUID 身份绑上去会让整条语句失败，
 /// 而失败的是「查人」那一半，不该连「做过什么」一起丢。
@@ -136,5 +136,45 @@ impl ProjectAuditLog for PgProjectAuditLog {
                 },
             )
             .collect())
+    }
+
+    async fn projects(&self) -> cog_core::SFResult<Vec<ProjectRecord>> {
+        let rows: Vec<(String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+            "SELECT DISTINCT ON (project_id) project_id, details, created_at \
+                   FROM audit_logs \
+                  WHERE action = 'project.created' \
+                    AND resource_type = 'project' \
+                    AND project_id IS NOT NULL \
+                  ORDER BY project_id, created_at DESC, id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| cog_core::SFError::Database(format!("audit_logs project read failed: {e}")))?;
+        let mut out = Vec::new();
+        for (project_id, details, created_at) in rows {
+            let payload: serde_json::Value =
+                serde_json::from_str(&details).unwrap_or(serde_json::Value::Null);
+            let after = payload
+                .get("after")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let name = after
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&project_id)
+                .to_string();
+            let workspace_id = after
+                .get("workspace_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default")
+                .to_string();
+            out.push(ProjectRecord {
+                id: project_id,
+                name,
+                workspace_id,
+                created_at: Some(created_at),
+            });
+        }
+        Ok(out)
     }
 }

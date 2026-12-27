@@ -85,7 +85,6 @@ async fn a_fixture_document_lands_its_tasks_in_the_dag() {
         .get_task("release-checks:build")
         .await
         .expect("the first row is in the DAG");
-    assert!(built.is_executable, "a task the document declared is work");
     assert_eq!(built.status, TaskStatus::Pending);
     assert!(built.blocked_by.is_empty());
 

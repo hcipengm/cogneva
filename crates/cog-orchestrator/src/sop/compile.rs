@@ -182,7 +182,6 @@ pub fn compile(face_source: &TaskFaceSource, sop_md: &str) -> Result<Vec<Task>, 
             .iter()
             .map(|dep| format!("{}:{}", doc.face, dep))
             .collect();
-        compiled.is_executable = true;
         compiled.event_id = Some(event_id.clone());
         compiled.action_planner_meta = Some(ActionPlannerMeta {
             verified: true,
@@ -258,7 +257,6 @@ tasks:
 
         let a1 = &tasks[0];
         assert_eq!(a1.task_type, TaskType::Custom("fact.verify".into()));
-        assert!(a1.is_executable);
         assert_eq!(a1.status, TaskStatus::Pending);
         assert_eq!(a1.event_id.as_deref(), Some("face:example-face"));
         assert!(a1.blocked_by.is_empty());

@@ -127,26 +127,6 @@ fn default_env_mappings() -> HashMap<String, String> {
         "dag_executor.archive_poll_interval_secs".into(),
     );
     m.insert(
-        "COGNEVA_DECOMPOSITION_MAX_ATTEMPTS".into(),
-        "dag_executor.decomposition_max_attempts".into(),
-    );
-    m.insert(
-        cog_core::env::ENV_DECOMPOSITION_ORPHAN_WATCH_ENABLED.into(),
-        "dag_executor.decomposition_orphan_watch_enabled".into(),
-    );
-    m.insert(
-        "COGNEVA_DECOMPOSITION_ORPHAN_POLL_INTERVAL_SECS".into(),
-        "dag_executor.decomposition_orphan_poll_interval_secs".into(),
-    );
-    m.insert(
-        "COGNEVA_DECOMPOSITION_ORPHAN_STALL_AFTER_SECS".into(),
-        "dag_executor.decomposition_orphan_stall_after_secs".into(),
-    );
-    m.insert(
-        "COGNEVA_DECOMPOSITION_ORPHAN_ALERT_DWELL_SECS".into(),
-        "dag_executor.decomposition_orphan_alert_dwell_secs".into(),
-    );
-    m.insert(
         "COGNEVA_RESULT_CLAIM_IDLE_SECS".into(),
         "dag_executor.result_claim_idle_secs".into(),
     );
@@ -1392,8 +1372,8 @@ mod tests {
     fn the_copies_of_the_env_table_agree_on_where_a_name_goes() {
         let builtin = default_env_mappings();
         assert!(
-            builtin.len() >= 100,
-            "built-in table parsed {} entries, floor 100 — suspect the reader",
+            builtin.len() >= 95,
+            "built-in table parsed {} entries, floor 95 — suspect the reader",
             builtin.len()
         );
         let documents = documents_with_an_env_map();

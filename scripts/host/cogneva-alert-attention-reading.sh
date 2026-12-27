@@ -119,7 +119,7 @@ if [ -n "${COGNEVA_ALERT_ATTENTION_ROWS+x}" ]; then
   printf '%s\n' "$COGNEVA_ALERT_ATTENTION_ROWS" >"$work/rows.txt"
 else
   # 第五列是「机器接没接」：`signal_watcher` 给每条 firing 告警开的任务把目标写成
-  # `goal_id = 'signal:persisted_alert/<规则>'`，所以这条 join 落在**真列**上，不解析
+  # `event_id = 'signal:persisted_alert/<规则>'`，所以这条 join 落在**真列**上，不解析
   # 输入文本。按规则判与任务本身同粒度：那条任务就是「这条规则有人接了」。
   # 不按任务 id 反推：id 是 `dedup_key` 的哈希，SQL 里算不出来，而按哈希的字面量去猜
   # 等于把生产者的实现细节抄进读者。
@@ -130,7 +130,7 @@ else
             case when a.notified_at is null then 'f' else 't' end,
             case when exists (
                    select 1 from task_definition_read t
-                    where t.goal_id = 'signal:persisted_alert/' || a.rule
+                    where t.event_id = 'signal:persisted_alert/' || a.rule
                  ) then 't' else 'f' end
        from alerts a
       where a.state = 'firing'

@@ -465,23 +465,6 @@ pub fn estimated_goal_tokens(goal: &str, payload_chars: usize) -> u64 {
     (((goal.len() + payload_chars) / 4) as u64).max(1)
 }
 
-/// 把一次提交展开成进 DAG 的初始任务。
-///
-/// 显式给出的任务带着客户端的 `event_id` 原样下去。**裸 goal（没有任何可执行行）也必须
-/// 有一条承载 `event_id` 的行**：分解在协调器里是从 `tasks.first()` 取 event_id 的，一个空的
-/// `tasks` 会让它当场另生成一个 uuid，客户端拿到的 event_id 就永远匹配不到任何行——
-/// `?event_id=` 恒空，那条「按下发的 goal 找回它派生的那批任务」的路等于没建。
-///
-/// 判据是「展开后一条可执行行都没有」，**不是**「`tasks` 字段缺席」：显式 `tasks: []` 与
-/// 缺省一样落到这里——两者都表示「这是一次要平台自己规划的裸 goal」，不能一条行都不给。
-///
-/// 合成的这条 goal 行（id 与 event_id 都取客户端那一个）交下去后，由协调器存成占位行
-/// （分解成功）或 Failed 行（分解没产出），返回值本身因此就是可寻址的那一行。
-/// 它设 `is_executable=false`：它是这次目标的标记，不是活——不接 planner 的回退路径
-/// 也不该把它当任务调度出去（协调器组 hints 时按这个键把它排除在规划输入之外）。
-///
-///
-/// 一条行都不带的调用方（例如聊天入口）由分解侧补出同样的行。
 async fn resolve_bindings(
     _state: &GatewayState,
     items: &mut [Task],
@@ -521,15 +504,19 @@ fn row_with_zero_duration(req: &CreateTaskRequest) -> Option<&str> {
 /// 把一次提交展开成进 DAG 的初始任务。
 ///
 /// 交上来的就是事件流里的那份 `Task`：门的请求体只补三件提交者不拥有的东西——
-/// 工作区、目标号、以及从令牌里来的提交人。没有 `TaskItem`，也没有第二套字段名。
+/// 工作区、提交事件 id、以及从令牌里来的提交人。没有 `TaskItem`，也没有第二套字段名。
 ///
-/// 裸 goal（没有任何可执行行）仍要有一条承载 `event_id` 的行：分解在协调器里是从
-///
+/// 一次提交至少要有一条真实任务：没有可执行行的请求是错误，没有占位行可补。
 fn submitted_tasks(
     req: &CreateTaskRequest,
     event_id: &str,
     submitted_by: Option<&str>,
 ) -> Result<Vec<Task>, ApiError> {
+    if req.tasks.as_ref().is_none_or(|items| items.is_empty()) {
+        return Err(ApiError::bad_request(
+            "a submission needs at least one executable task; there is no decomposition meta-task",
+        ));
+    }
     let mut rows: Vec<Task> = Vec::new();
     for task in req.tasks.clone().unwrap_or_default() {
         let mut task = task.seal_for_submission().map_err(ApiError::bad_request)?;
@@ -753,8 +740,9 @@ pub async fn create_task_handler(
                 .map(str::to_string)
         })
     });
+    let mut event_id = event_id;
     if let Some(text) = door_text {
-        if let Some((_arrival, triage_id)) = record_task_door_arrival(
+        if let Some((arrival, triage_id)) = record_task_door_arrival(
             state.intent_events.as_ref(),
             &text,
             submitted_by.as_deref().unwrap_or(""),
@@ -762,46 +750,31 @@ pub async fn create_task_handler(
         )
         .await
         {
+            event_id = arrival;
             for task in &mut tasks {
+                task.event_id = Some(event_id.clone());
                 task.input["intent_id"] = serde_json::json!(triage_id);
             }
         }
     }
 
-    // 异步受理：goal 分解需要多轮 LLM 调用（实测 50-90s），远超网关超时层。
-    // 同步等待会在超时后丢弃 future，分解结果永远注入不了 DAG（2026-08-06
-    // 双副本验证时两次裸 goal 提交均 408 丢任务）。改为立即 202 受理、
-    // 后台 spawn 完成分解+注入，客户端按 event_id 轮询任务图。
-    let orchestrator = state.orchestrator.clone();
-    // 目标就是根任务：第一条任务的终态就是那句话。
+    // 一次提交就是一批真实任务：等它们落进任务图再回 202。回执里的 task_ids
+    // 是图真正接收下来的行，客户端不必再猜 event_id 对应哪些任务。
     let goal = tasks
         .first()
         .map(|task| task.terminal.clone())
         .unwrap_or_default();
-    let spawn_event_id = event_id.clone();
-    let spawn_goal = goal.clone();
-    tokio::spawn(async move {
-        match cog_core::submit_to_graph(orchestrator.as_ref(), &spawn_goal, tasks).await {
-            Ok(ids) => {
-                tracing::info!(
-                    event_id = %spawn_event_id,
-                    task_count = ids.len(),
-                    "goal decomposed and injected"
-                );
-            }
-            Err(e) => {
-                tracing::error!(event_id = %spawn_event_id, "submit_goal_auto failed: {}", e);
-            }
-        }
-    });
+    let task_ids = cog_core::submit_to_graph(state.orchestrator.as_ref(), &goal, tasks)
+        .await
+        .map_err(|e| ApiError::internal(format!("task submission failed: {e}")))?;
     record_task_op(&state, "submit").await;
 
     Ok((
         StatusCode::ACCEPTED,
         Json(CreateTaskResponse {
             goal,
-            task_count: 0,
-            task_ids: Vec::new(),
+            task_count: task_ids.len(),
+            task_ids,
             event_id: Some(event_id),
         }),
     ))
@@ -1660,26 +1633,11 @@ pub(crate) async fn update_task_fields(
     }
 
     if let Some(parent) = req.parent_task_id.as_ref() {
-        let is_project_root = task.event_id.as_deref() == Some(task.id.as_str());
         match parent.as_deref() {
             None => {
-                if is_project_root {
-                    return Err(ApiError::bad_request(
-                        "this row is the root of a project: it has no parent to be moved to, \
-                         and giving it one would put a whole project inside another",
-                    )
-                    .with_code("root_cannot_be_reparented"));
-                }
                 task.parent_task_id = None;
             }
             Some(new_parent) => {
-                if is_project_root {
-                    return Err(ApiError::bad_request(
-                        "this row is the root of a project: it has no parent to be moved to, \
-                         and giving it one would put a whole project inside another",
-                    )
-                    .with_code("root_cannot_be_reparented"));
-                }
                 let target = visible.iter().find(|t| t.id == new_parent).ok_or_else(|| {
                     ApiError::bad_request(format!(
                         "parent '{new_parent}' does not exist in anything you can see"
@@ -2265,7 +2223,6 @@ mod tests {
             TaskType::DagNode,
             serde_json::json!({}),
         );
-        task.is_executable = true;
         let mut req = CreateTaskRequest {
             tasks: Some(vec![task.clone()]),
             workspace_id: "default".into(),
@@ -2877,14 +2834,8 @@ mod tests {
         let mut t = task("child", cog_core::TaskStatus::Completed, "custom_thing", 0);
         t.event_id = Some("goal-1".into());
         t.parent_task_id = Some("orig".into());
-        t.is_executable = false;
-
         assert_eq!(t.event_id.as_deref(), Some("goal-1"));
         assert_eq!(t.parent_task_id.as_deref(), Some("orig"));
-        assert!(
-            !t.is_executable,
-            "a re-injected placeholder is not schedulable work"
-        );
     }
 
     /// 点名一组 id 就只读这几行，其余一律不出现；不给就与从前逐字相同。
@@ -3018,20 +2969,15 @@ mod tests {
         assert!(newest_page(vec![at("a", 1), at("b", 2)], 0).is_empty());
     }
 
-    /// 裸 goal：客户端拿到的 event_id 必须落在一条行上，否则 `?event_id=` 恒空，
-    /// 「按下发的 goal 找回它派生的那批任务」这条路就还是断的。
+    /// 没有任务行的提交是错误：不存在合成占位行。
     #[test]
-    fn a_bare_goal_carries_its_id_onto_a_row_so_the_client_can_poll_it() {
+    fn a_submission_without_rows_is_refused() {
         let req = CreateTaskRequest {
             tasks: None,
             workspace_id: "ws".into(),
             intent_kind: IntentKind::Goal,
         };
-        let tasks = submitted_tasks(&req, "goal-1", None).expect("submission");
-        assert!(
-            tasks.is_empty(),
-            "a bare goal has no synthetic meta-task row"
-        );
+        assert!(submitted_tasks(&req, "goal-1", None).is_err());
     }
 
     /// 显式任务：各自保留自己的 id，同时都带同一个 event_id（这是分解用的载体，
@@ -3104,17 +3050,15 @@ mod tests {
         );
     }
 
-    /// 显式空数组 `tasks: []` 与字段缺省是同一件事：没有可执行行 ⇒ 裸 goal，
-    /// 同样要有一条承载 id 的 goal 行。按「字段缺席」判就会漏掉这一条，`?event_id=` 又变恒空。
+    /// 显式空数组与字段缺省一样被拒绝。
     #[test]
-    fn an_explicit_empty_task_list_is_the_same_bare_goal() {
+    fn an_explicit_empty_task_list_is_refused() {
         let req = CreateTaskRequest {
             tasks: Some(vec![]),
             workspace_id: "ws".into(),
             intent_kind: IntentKind::Goal,
         };
-        let tasks = submitted_tasks(&req, "goal-empty", None).expect("submission");
-        assert!(tasks.is_empty());
+        assert!(submitted_tasks(&req, "goal-empty", None).is_err());
     }
 
     fn task_item(id: &str, verified: Option<bool>) -> Task {

@@ -60,7 +60,6 @@ BEGIN
                'event_id', d.event_id,
                'parent_task_id', d.parent_task_id,
                'sink_task_id', d.sink_task_id,
-               'is_executable', d.is_executable,
                'face_id', d.face_id,
                'venue', d.venue,
                'owner_unit', d.owner_unit,

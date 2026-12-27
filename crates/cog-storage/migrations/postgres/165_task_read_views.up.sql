@@ -26,10 +26,6 @@ SELECT
         (a.body->'task'->>'declared_duration_seconds')::bigint,
         0
     ) AS declared_duration_seconds,
-    COALESCE(
-        (a.body->'task'->>'is_executable')::boolean,
-        TRUE
-    ) AS is_executable,
     CASE
         WHEN jsonb_typeof(a.body->'task'->'blocked_by') = 'array'
         THEN ARRAY(
@@ -122,7 +118,6 @@ SELECT
         ELSE e.attributes::jsonb->'task'->>'task_type'
     END AS kind,
     NULLIF(e.attributes::jsonb->'task'->>'venue', '') AS venue,
-    COALESCE((e.attributes::jsonb->'task'->>'is_executable')::boolean, TRUE) AS is_executable,
     NULLIF(e.attributes::jsonb->'task'->>'face_id', '') AS face_id
 FROM cogneva_event e
 WHERE e.kind IN ('task_defined', 'task.defined')

@@ -125,7 +125,6 @@ payload AS (
                    'max_retries', m.max_retries,
                    'created_at', to_jsonb(m.created_at),
                    'declared_duration_seconds', m.declared_duration_seconds,
-                   'is_executable', m.is_executable,
                    'agent_id', m.agent_id,
                    'event_id', m.event_id,
                    'parent_task_id', m.parent_task_id,

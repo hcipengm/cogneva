@@ -973,21 +973,8 @@ fn intent_action(existing: Option<&Task>, may_redrive: bool) -> IntentAction {
         return IntentAction::None;
     }
     match task.status {
-        // A failed row is re-driven only when re-driving it can put work in
-        // front of an executor. The orphan reconciler terminates exactly the
-        // rows that cannot run -- non-executable, childless, Pending -- and the
-        // failure it leaves behind is that same non-executable row.
-        // `retry_task` moves a row back to Pending and changes nothing else, so
-        // re-driving one of those hands the reconciler's next pass the same
-        // placeholder: a reap, an alert and a retry every stall window, and not
-        // one runnable row ever created. The alert says the work is re-driven as
-        // a new intent, and that is what clearing the row makes true. Measured
-        // 2026-11-02 on `self-signal-alert-c770d6810d2e5a93`: terminated
-        // 02:04:48, back to Pending at 02:07:32, still not executable.
-        TaskStatus::Failed if task.is_executable => IntentAction::Redrive,
-        TaskStatus::Failed | TaskStatus::Completed | TaskStatus::Cancelled => {
-            IntentAction::Resubmit
-        }
+        TaskStatus::Failed => IntentAction::Redrive,
+        TaskStatus::Completed | TaskStatus::Cancelled => IntentAction::Resubmit,
         _ => IntentAction::None,
     }
 }
@@ -1130,57 +1117,6 @@ fn signal_acceptance(detail: &serde_json::Value, project: Option<&str>) -> Strin
     }
 }
 
-/// The task kind of the row that anchors one signal's project.
-///
-/// Not [`SIGNAL_PROJECT_PREFIX`]'s kind: a reader counting signal work must not
-/// count the anchor, and the anchor is not work — nothing reads it as a signal
-/// and the queue must never start it.
-pub const SIGNAL_PROJECT_ROOT_KIND: &str = "self_signal_project";
-
-/// What a signal project's anchor id starts with.
-///
-/// Derived from the project key, so the same project always names the same
-/// anchor: a round that finds the row already there writes nothing, and a
-/// project never opens a second root.
-const SIGNAL_PROJECT_ROOT_PREFIX: &str = "signal-project:";
-
-/// The row that anchors one signal's project.
-///
-/// A project is the group of rows under one `event_id` whose root is the row with
-/// no parent, and the root is where replanning hangs new work. The watcher files
-/// one row per round for as long as a condition keeps firing, so without an
-/// anchor the group grows a new root every round — and replanning refuses a
-/// group with two roots outright rather than guessing which one to hang under.
-/// Measured on 2026-10-30: 9 signal projects held two or more roots, 64 rows in
-/// all, the largest with 41.
-///
-/// A stable anchor rather than "hang it under whichever row is the root today":
-/// a finished row is deleted when the signal is resubmitted, so a group whose
-/// root is one of its own rows loses the parent of everything under it at the
-/// first resubmission. The anchor is submitted with every filing and is never a
-/// signal, so it is never the row that gets cleared.
-///
-/// The anchor carries the project's face. It is the row a goal is identified by
-/// — the planner reads `face_id` off the goal's own row and hands it to every
-/// piece it breaks the goal into — so an anchor without one makes the whole
-/// project faceless however well each filing below it is labelled.
-fn signal_project_root(project: &str, face: Option<&str>) -> Task {
-    let mut root = Task::new(
-        signal_project_root_id(project),
-        TaskType::Custom(SIGNAL_PROJECT_ROOT_KIND.into()),
-        serde_json::json!({
-            "goal": format!("signals filed under {project}"),
-            (cog_core::INPUT_TASK_KIND): SIGNAL_PROJECT_ROOT_KIND,
-        }),
-    );
-    root.event_id = Some(project.to_string());
-    root.parent_task_id = None;
-    root.face_id = face.map(str::to_string);
-    // The anchor is where work hangs, not work: nothing ever runs it.
-    root.is_executable = false;
-    root
-}
-
 /// The task type every row this watcher files carries.
 ///
 /// It is what the back-fill reads to decide a row is its own: the type survives
@@ -1195,13 +1131,6 @@ const SIGNAL_TASK_TYPE: &str = "self_signal";
 /// it by this kind rather than by a project prefix.
 const SELF_AUDIT_SIGNAL_KIND: &str = "self_audit";
 
-fn signal_project_root_id(project: &str) -> String {
-    let scope = project
-        .strip_prefix(SIGNAL_PROJECT_PREFIX)
-        .unwrap_or(project);
-    format!("{SIGNAL_PROJECT_ROOT_PREFIX}{scope}")
-}
-
 /// How many rows one settle is allowed to rewrite.
 ///
 /// The first settle after a filing starts writing a criterion has a thousand
@@ -1215,8 +1144,6 @@ const SIGNAL_SETTLE_BATCH: usize = 250;
 /// What one settle of the signal projects did, cell by cell.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct SettledSignals {
-    anchored: usize,
-    reparented: usize,
     criteria: usize,
     /// Criterion back-filled onto a rework row this process filed.
     rework_criteria: usize,
@@ -1228,111 +1155,24 @@ struct SettledSignals {
 
 impl SettledSignals {
     fn moved_anything(&self) -> bool {
-        self.anchored > 0
-            || self.reparented > 0
-            || self.criteria > 0
-            || self.rework_criteria > 0
-            || self.failed > 0
+        self.criteria > 0 || self.rework_criteria > 0 || self.failed > 0
     }
 
     fn line(&self) -> String {
         format!(
-            "settled filings: anchored={} reparented={} criteria={} rework_criteria={} \
-             failed={} remaining={}",
-            self.anchored,
-            self.reparented,
-            self.criteria,
-            self.rework_criteria,
-            self.failed,
-            self.remaining
+            "settled filings: criteria={} rework_criteria={} failed={} remaining={}",
+            self.criteria, self.rework_criteria, self.failed, self.remaining
         )
     }
 }
 
-/// Put the signal projects written before the anchor existed back into the shape
-/// a filing now writes.
-///
-/// A filing only fixes the group it touches, and a condition that has stopped
-/// firing is never touched again -- so the rows written before the anchor
-/// existed would keep their extra roots for the life of the graph.
-///
-/// A project holding one root is in shape whichever row that root is: the single
-/// filing it holds, or the anchor. Only a second root is a refusal, so only a
-/// project with a second root is rewritten; a group that is already whole costs
-/// no write.
-///
-/// Called until it stops finding anything to fill rather than on every tick
-/// forever. Every row written after this is in shape by construction, and this
-/// round already reads the whole graph every minute: reading it again would be
-/// a cost paid forever for a defect that can no longer recur. The stop is the
-/// settle's own `remaining` count, because how many ticks the back-fill takes
-/// depends on how many rows the graph holds.
+/// Give every signal row written before the criterion existed the one it would
+/// be filed with today, and leave the rest alone.
 async fn settle_signal_parents(
     orch: &Arc<dyn OrchestratorControl>,
     tasks: &[Task],
 ) -> SettledSignals {
     let mut settled = SettledSignals::default();
-    let mut projects: HashMap<&str, Vec<&Task>> = HashMap::new();
-    for task in tasks {
-        if let Some(project) = task
-            .event_id
-            .as_deref()
-            .filter(|project| project.starts_with(SIGNAL_PROJECT_PREFIX))
-        {
-            projects.entry(project).or_default().push(task);
-        }
-    }
-    for (project, rows) in projects {
-        let anchor_id = signal_project_root_id(project);
-        let anchored = rows.iter().any(|row| row.id == anchor_id);
-        let strays: Vec<&Task> = rows
-            .iter()
-            .copied()
-            .filter(|row| row.parent_task_id.is_none() && row.id != anchor_id)
-            .collect();
-        // One root and no anchor is a project of exactly one filing, which is in
-        // shape: writing an anchor there would add a row to every quiet signal
-        // in the graph and change nothing about the tree.
-        if strays.is_empty() || (!anchored && strays.len() < 2) {
-            continue;
-        }
-        if !anchored {
-            // Back-filling an anchor takes the project's face from the rows
-            // already there: this pass writes the anchor for a group filed
-            // before the anchor existed, and those rows are where the face is.
-            let face = rows.iter().find_map(|row| row.face_id.as_deref());
-            match orch.add_task(signal_project_root(project, face)).await {
-                Ok(()) => settled.anchored += 1,
-                Err(e) => {
-                    settled.failed += 1;
-                    warn!(
-                        project,
-                        error = %e,
-                        "signal watcher: a signal project's anchor could not be written, so the \
-                         group keeps the roots it was written with"
-                    );
-                    continue;
-                }
-            }
-        }
-        for row in strays {
-            let mut hung = row.clone();
-            hung.parent_task_id = Some(anchor_id.clone());
-            match orch.replace_task(hung).await {
-                Ok(()) => settled.reparented += 1,
-                Err(e) => {
-                    settled.failed += 1;
-                    warn!(
-                        project,
-                        task = %row.id,
-                        error = %e,
-                        "signal watcher: a signal row could not be hung under its project's \
-                         anchor, so the group still holds it as a root"
-                    );
-                }
-            }
-        }
-    }
     fill_signal_criteria(orch, tasks, &mut settled).await;
     settled
 }
@@ -1710,15 +1550,7 @@ async fn submit_intent(
             task.event_id = project.clone();
             task.face_id = face.clone();
             task.add_how_it_ends(acceptance);
-            // And the row hangs under the project's anchor rather than being a
-            // root of its own -- a group whose every round is a root is a group
-            // replanning refuses. See `signal_project_root`.
-            let mut filing = Vec::with_capacity(2);
-            if let Some(project) = &project {
-                task.parent_task_id = Some(signal_project_root_id(project));
-                filing.push(signal_project_root(project, face.as_deref()));
-            }
-            filing.push(task);
+            let filing = vec![task];
             match cog_core::submit_triaged_tasks(
                 writer,
                 orch.as_ref(),
@@ -2837,14 +2669,13 @@ mod tests {
 
     /// A row in the state a caller asks for; these tests differ only in these
     /// two fields, and both are what the decision turns on.
-    fn intent_row(status: TaskStatus, is_executable: bool) -> Task {
+    fn intent_row(status: TaskStatus) -> Task {
         let mut task = Task::new(
             "intent",
             TaskType::Custom("self_signal".into()),
             serde_json::json!({}),
         );
         task.status = status;
-        task.is_executable = is_executable;
         task
     }
 
@@ -2852,7 +2683,7 @@ mod tests {
     fn intent_action_maps_task_state_to_the_right_move() {
         assert_eq!(intent_action(None, true), IntentAction::Submit);
         assert_eq!(
-            intent_action(Some(&intent_row(TaskStatus::Failed, true)), true),
+            intent_action(Some(&intent_row(TaskStatus::Failed)), true),
             IntentAction::Redrive
         );
         for live in [
@@ -2861,30 +2692,11 @@ mod tests {
             TaskStatus::Running,
         ] {
             assert_eq!(
-                intent_action(Some(&intent_row(live, true)), true),
+                intent_action(Some(&intent_row(live)), true),
                 IntentAction::None,
                 "{live:?} 不该再提交或重驱动"
             );
         }
-    }
-
-    /// A failed row that cannot run is cleared rather than re-driven.
-    ///
-    /// The orphan reconciler terminates exactly these rows -- non-executable,
-    /// childless, Pending -- and the failure it leaves behind is that same
-    /// non-executable row. `retry_task` moves a row back to Pending and changes
-    /// nothing else, so re-driving one puts the reconciler's next pass in front
-    /// of the same placeholder: a reap, an alert and a retry every stall window,
-    /// with no runnable row ever created. The shape is one-way
-    /// (`missing_enrichment` refuses to make a placeholder executable again), so
-    /// clearing the row is the only move that can produce work.
-    #[test]
-    fn a_failed_row_that_cannot_run_is_cleared_rather_than_redriven() {
-        assert_eq!(
-            intent_action(Some(&intent_row(TaskStatus::Failed, false)), true),
-            IntentAction::Resubmit,
-            "不可执行的行被重驱动以后还是不可执行，一次活也开不出来"
-        );
     }
 
     /// A round the pool gate holds off files the signal and drives nothing, so
@@ -2901,13 +2713,11 @@ mod tests {
             TaskStatus::Cancelled,
             TaskStatus::Pending,
         ] {
-            for is_executable in [true, false] {
-                assert_eq!(
-                    intent_action(Some(&intent_row(existing, is_executable)), false),
-                    IntentAction::None,
-                    "{existing:?}（executable={is_executable}）在池关门时不该被驱动"
-                );
-            }
+            assert_eq!(
+                intent_action(Some(&intent_row(existing)), false),
+                IntentAction::None,
+                "{existing:?} 在池关门时不该被驱动"
+            );
         }
     }
 
@@ -2919,11 +2729,11 @@ mod tests {
     #[test]
     fn a_finished_task_is_resubmitted_rather_than_redriven() {
         assert_eq!(
-            intent_action(Some(&intent_row(TaskStatus::Completed, true)), true),
+            intent_action(Some(&intent_row(TaskStatus::Completed)), true),
             IntentAction::Resubmit
         );
         assert_eq!(
-            intent_action(Some(&intent_row(TaskStatus::Cancelled, true)), true),
+            intent_action(Some(&intent_row(TaskStatus::Cancelled)), true),
             IntentAction::Resubmit
         );
     }
@@ -3187,17 +2997,13 @@ mod tests {
             .into_iter()
             .map(|t| t.id)
             .collect();
-        // 记下这一格的行的确写下了；锚点也在这批里，那不是第二个「记录」——
-        // 它不执行、不带信号，只是这一组的挂点。
         assert!(
             filed.contains(&alert_task_id("k")),
             "held-off rounds are the ones that have to file: the row is the only record"
         );
         assert!(
-            filed
-                .iter()
-                .all(|id| id == &alert_task_id("k") || id.starts_with(SIGNAL_PROJECT_ROOT_PREFIX)),
-            "这一轮只该写出这一格的记录行与项目锚点：{filed:?}"
+            filed.iter().all(|id| id == &alert_task_id("k")),
+            "这一轮只该写出这一格的记录行：{filed:?}"
         );
         assert!(
             dirty,
@@ -3397,13 +3203,9 @@ mod tests {
         assert!(!is_alert_work("self-signal-taste-abc"));
     }
 
-    /// 同一个条件响两轮：两行挂在**同一个**根下面，那个根是锚点，不是其中任何一行。
-    ///
-    /// 没有这一格，两个写法都照样绿：每轮各起一个根（这正是现网的形状，9 个项目
-    /// 2 个以上根、共 64 行），或者把第二行挂到第一行下面（第一行在重投时会被删，
-    /// 删掉它同一组下所有行的父指针就悬空了）。
+    /// 同一个条件响两轮：两行都是真实任务，属于同一个项目，没有占位锚点。
     #[tokio::test]
-    async fn two_filings_for_one_signal_hang_under_one_project_root() {
+    async fn two_filings_for_one_signal_are_two_real_tasks_in_one_project() {
         let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![]));
         let detail = serde_json::json!({"kind": "persisted_alert", "rule": "pool_down"});
         let project = signal_project_key(&detail).expect("这份 detail 指名了项目");
@@ -3430,28 +3232,11 @@ mod tests {
             .iter()
             .filter(|t| t.event_id.as_deref() == Some(project.as_str()))
             .collect();
-        assert_eq!(in_project.len(), 3, "两轮信号 + 一个锚点");
-
-        let roots: Vec<&&Task> = in_project
+        assert_eq!(in_project.len(), 2, "两轮信号各是一条真实任务，没有锚点");
+        assert!(in_project.iter().all(|t| t.parent_task_id.is_none()));
+        assert!(in_project
             .iter()
-            .filter(|t| t.parent_task_id.is_none())
-            .collect();
-        assert_eq!(roots.len(), 1, "这一组必须恰好一个根：{roots:?}");
-        let anchor = roots[0];
-        assert!(
-            matches!(&anchor.task_type, TaskType::Custom(kind) if kind == SIGNAL_PROJECT_ROOT_KIND),
-            "那个根得是锚点，不是某一轮的行：{:?}",
-            anchor.task_type
-        );
-        assert!(!anchor.is_executable, "锚点不是活，队列不许起它");
-        for row in in_project.iter().filter(|t| t.id != anchor.id) {
-            assert_eq!(
-                row.parent_task_id.as_deref(),
-                Some(anchor.id.as_str()),
-                "{} 没挂到锚点下面",
-                row.id
-            );
-        }
+            .all(|t| matches!(&t.task_type, TaskType::Custom(kind) if kind == SIGNAL_TASK_TYPE)));
     }
 
     /// 告警自己说了该谁动，它派生出来的活就得带着那句话。
@@ -3484,17 +3269,7 @@ mod tests {
         .await;
         assert!(matches!(outcome, IntentOutcome::Registered), "{outcome:?}");
 
-        let project = signal_project_key(&detail).expect("这份 detail 指名了项目");
         let filed = orch.get_all_tasks().await;
-        let anchor = filed
-            .iter()
-            .find(|t| t.id == signal_project_root_id(&project))
-            .expect("锚点必须写出来");
-        assert_eq!(
-            anchor.face_id.as_deref(),
-            Some("可观测与告警"),
-            "锚点是目标的身份行，面丢在这里整组都是无主的"
-        );
         let row = filed
             .iter()
             .find(|t| t.id == "self-signal-alert-face")
@@ -3539,68 +3314,6 @@ mod tests {
         }
     }
 
-    /// 早先写下的、两个根的一组，一次结算后回到一个根——这是那 9 个项目的修法。
-    ///
-    /// 同时钉住射程：别的项目（这里是 UUID 项目）一行都不动，而不是「凡是
-    /// 两行的组都去挂一个锚点」。
-    #[tokio::test]
-    async fn a_group_written_with_two_roots_is_settled_onto_one_anchor() {
-        let project = "signal:persisted_alert/pool_down";
-        let stray = |id: &str, project: &str| {
-            let mut task = Task::new(
-                id.to_string(),
-                TaskType::Custom("self_signal".into()),
-                serde_json::json!({"kind": "persisted_alert"}),
-            );
-            task.event_id = Some(project.to_string());
-            task
-        };
-        let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![
-            stray("self-signal-a", project),
-            stray("self-signal-b", project),
-            // 单一文件的安静项目：一个根，已经在形状里。
-            stray("self-signal-quiet", "signal:queue_backlog"),
-            // 不是信号项目：不在射程内。
-            stray("change-ledger-x", "3f0c1d2e-0000-4000-8000-000000000000"),
-        ]));
-
-        let tasks = orch.get_all_tasks().await;
-        let settled = settle_signal_parents(&orch, &tasks).await;
-        assert_eq!(settled.anchored, 1, "{settled:?}");
-        assert_eq!(settled.reparented, 2, "{settled:?}");
-        assert_eq!(settled.failed, 0, "{settled:?}");
-
-        let after = orch.get_all_tasks().await;
-        let anchor_id = signal_project_root_id(project);
-        let mine: Vec<&Task> = after
-            .iter()
-            .filter(|t| t.event_id.as_deref() == Some(project))
-            .collect();
-        assert_eq!(mine.len(), 3, "两行 + 一个锚点");
-        assert_eq!(
-            mine.iter().filter(|t| t.parent_task_id.is_none()).count(),
-            1,
-            "结算之后这一组还是不止一个根"
-        );
-        for row in mine.iter().filter(|t| t.id != anchor_id) {
-            assert_eq!(row.parent_task_id.as_deref(), Some(anchor_id.as_str()));
-        }
-        assert!(
-            after
-                .iter()
-                .find(|t| t.id == "self-signal-quiet")
-                .is_some_and(|t| t.parent_task_id.is_none()),
-            "单一文件的安静项目被动了：结算只该修有两个根以上的组"
-        );
-        assert!(
-            after
-                .iter()
-                .find(|t| t.event_id.as_deref() == Some("3f0c1d2e-0000-4000-8000-000000000000"))
-                .is_some_and(|t| t.parent_task_id.is_none()),
-            "非信号项目被动了"
-        );
-    }
-
     /// 早先写下的信号行没有验收标准：一次结算按它**自己存下的那次读数**补上。
     ///
     /// 这一格挡的是「改成提交时才写」留下的存量：提交只修它自己那一行，而一个已经
@@ -3630,8 +3343,6 @@ mod tests {
                 Some(project),
                 serde_json::json!({"goal": "g", "signal": detail}),
             ),
-            // 锚点：不是活，也不带读数。
-            signal_project_root(project, None),
             // 没有留下读数的一行：没有东西可说，就不说。
             row(
                 "self-signal-bare",
@@ -3677,13 +3388,6 @@ mod tests {
                 untouched
             );
         }
-        assert!(
-            after
-                .iter()
-                .find(|t| t.id == signal_project_root_id(project))
-                .is_some_and(|t| !t.states_how_it_ends()),
-            "锚点不是活，不该有验收标准"
-        );
     }
 
     /// 早先那种「一次提交铸一个 uuid」的行，也在这趟回填的射程里。
@@ -3833,7 +3537,6 @@ mod tests {
     async fn a_round_that_cannot_read_the_graph_judges_nothing_and_says_so() {
         let orch = Arc::new(FilingOrchestrator::holding(vec![intent_row(
             TaskStatus::Failed,
-            true,
         )]));
         orch.forget_the_graph();
         let orch: Arc<dyn OrchestratorControl> = orch;
@@ -4103,24 +3806,6 @@ mod tests {
             !written.contains("不再"),
             "下一期照样会建行，所以「不再成立」对自审是恒真的：{written}"
         );
-    }
-
-    /// 一组一个根、没有锚点：不写任何东西。这一格守的是成本——结算若给每个安静
-    /// 信号都补一个锚点，图上会凭空多出上千条不执行的空行。
-    #[tokio::test]
-    async fn a_project_that_already_has_one_root_is_left_alone() {
-        let mut only = Task::new(
-            "self-signal-quiet".to_string(),
-            TaskType::Custom("self_signal".into()),
-            serde_json::json!({"kind": "queue_backlog"}),
-        );
-        only.event_id = Some("signal:queue_backlog".to_string());
-        let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![only]));
-
-        let tasks = orch.get_all_tasks().await;
-        let settled = settle_signal_parents(&orch, &tasks).await;
-        assert!(!settled.moved_anything(), "{settled:?}");
-        assert_eq!(orch.get_all_tasks().await.len(), 1, "多写了一行");
     }
 
     /// 每一种信号都写下「做完」是什么意思，而且写的是**它自己那一次读数**。

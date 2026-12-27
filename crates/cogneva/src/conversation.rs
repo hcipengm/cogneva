@@ -3979,12 +3979,21 @@ fn dispatch_handler(
             // 调用方已经知道拆法时直接交 items：跳过分解，按每条建一件活。
             // 三格与定义都随任务走，判据审读得到；id 缺了就按序号生成——回执里给的是
             // 真正入图的那几个 id。
-            let items = args
+            let mut items = args
                 .get("items")
                 .and_then(|value| value.as_array())
                 .cloned()
                 .unwrap_or_default();
-            if !items.is_empty() {
+            if items.is_empty() {
+                // 自由文本也是一件真实任务：没有可执行行时不存在占位行可补。
+                items.push(serde_json::json!({
+                    "id": event_id,
+                    "terminal": goal,
+                    "now": "",
+                    "gap": "",
+                }));
+            }
+            {
                 let definition = args
                     .get("definition")
                     .and_then(|value| value.as_str())
@@ -4084,16 +4093,23 @@ fn dispatch_handler(
                         .and_then(|value| value.as_str())
                         .map(str::to_string)
                         .unwrap_or(event_id);
+                    let task_ids = accepted
+                        .get("task_ids")
+                        .and_then(|value| value.as_array())
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(|value| value.as_str().map(str::to_string))
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|rows| !rows.is_empty())
+                        .unwrap_or(ids);
                     return Ok(serde_json::json!({
                         "event_id": event_id,
-                        "task_ids": ids,
+                        "task_ids": task_ids,
                         "status": "submitted",
                         "note": "已按给定的拆法经任务门直接建任务，没有走分解。要查进展用 list_tasks；event_id 与 task_ids 照抄"
                     }));
                 }
-                let submitter = orchestrator.clone();
-                let goal_for_submit = goal.clone();
-                let goal_for_warn = event_id.clone();
                 let triage_task_id = ids.first().cloned().unwrap_or_else(|| event_id.clone());
                 let triage_id = ensure_owner_triage(
                     &owner_triage,
@@ -4103,59 +4119,22 @@ fn dispatch_handler(
                     &triage_task_id,
                 )
                 .await;
-                tokio::spawn(async move {
-                    if let Err(e) = cog_core::submit_triaged_tasks_prepared(
-                        submitter.as_ref(),
-                        &goal_for_submit,
-                        tasks,
-                        triage_id.as_deref(),
-                        None,
-                    )
-                    .await
-                    {
-                        tracing::warn!(goal = %goal_for_warn, error = %e, "这批 items 没能交给编排器");
-                    }
-                });
+                let queued = cog_core::submit_triaged_tasks_prepared(
+                    orchestrator.as_ref(),
+                    &goal,
+                    tasks,
+                    triage_id.as_deref(),
+                    None,
+                )
+                .await?;
+                let task_ids = if queued.is_empty() { ids } else { queued };
                 return Ok(serde_json::json!({
                     "event_id": event_id,
-                    "task_ids": ids,
+                    "task_ids": task_ids,
                     "status": "submitted",
                     "note": "已按给定的拆法直接建任务，没有走分解。要查进展用 list_tasks；event_id 与 task_ids 照抄"
                 }));
             }
-            let row = cog_core::Task::goal_row(event_id.clone(), &goal);
-            // 分解是异步的（规划要几十秒），所以这一条不在工具调用里等：把目标号交
-            // 回去，分解在后台跑，进展由台账回答。判退也是 Ok——成败读目标行本身。
-            let id_for_submit = event_id.clone();
-            let submitter = orchestrator.clone();
-            let goal_for_submit = goal.clone();
-            let triage_id = ensure_owner_triage(
-                &owner_triage,
-                events.as_ref(),
-                arrival.as_deref(),
-                &actor,
-                &id_for_submit,
-            )
-            .await;
-            tokio::spawn(async move {
-                if let Err(e) = cog_core::submit_triaged_tasks_prepared(
-                    submitter.as_ref(),
-                    &goal_for_submit,
-                    vec![row],
-                    triage_id.as_deref(),
-                    arrival.as_deref(),
-                )
-                .await
-                {
-                    tracing::warn!(goal = %id_for_submit, error = %e, "目标没能交给编排器");
-                }
-            });
-            Ok(serde_json::json!({
-                "event_id": event_id,
-                "status": "submitted",
-                "note": "已交给编排器分解。要查进展用 list_tasks，event_id 就用这个值；\
-                         这个 id 是唯一权威，回复里引用时照抄它"
-            }))
         }
     })
 }
@@ -4438,7 +4417,7 @@ mod tests {
                 Ok(cog_core::HttpResponse {
                     status: 201,
                     headers: Default::default(),
-                    body: br#"{"task_ids":["FROM-DOOR"]}"#.to_vec(),
+                    body: br#"{"task_ids":["door-1","door-2"]}"#.to_vec(),
                 })
             }
         }
@@ -4608,7 +4587,6 @@ mod tests {
                 event_id: Some("goal-1".into()),
                 parent_task_id: None,
                 sink_task_id: None,
-                is_executable: true,
                 face_id: None,
                 venue: None,
                 owner_unit: None,

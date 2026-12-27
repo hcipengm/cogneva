@@ -516,16 +516,7 @@ impl CollaborationExecutor {
     }
 
     async fn run_the_task(&self, task: &Task) -> SFResult<TaskResult> {
-        // is_executable == false means this is an original overall task
-        // (placeholder injected by ActionPlanner) that needs decomposition.
-        // is_executable == true means this is an atomic/executable task that
-        // should be executed directly via Squad, where the Planner produces an
-        // execution plan for the Generator.
-        if !task.is_executable {
-            self.execute_decomposition(task).await
-        } else {
-            self.execute_atomic_via_squad(task).await
-        }
+        self.execute_atomic_via_squad(task).await
     }
 
     /// 放掉一个任务名下的 agent。

@@ -18,7 +18,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use cog_core::{AuditEntry, AuditRow, ProjectAuditLog};
+use cog_core::{AuditEntry, AuditRow, ProjectAuditLog, ProjectRecord};
 use tracing::warn;
 
 /// 装好的那个写者。`None` 是「这个进程没接上审计存储」，与「接上了但一条没写」不同。
@@ -37,6 +37,12 @@ pub fn install(sink: Arc<dyn ProjectAuditLog>) {
 /// 这台进程的写者，没接上时 `None`。
 pub fn sink() -> Option<Arc<dyn ProjectAuditLog>> {
     sink_slot().read().ok().and_then(|s| s.clone())
+}
+
+fn memory_entries() -> &'static std::sync::Mutex<Vec<(chrono::DateTime<chrono::Utc>, AuditEntry)>> {
+    static ENTRIES: OnceLock<std::sync::Mutex<Vec<(chrono::DateTime<chrono::Utc>, AuditEntry)>>> =
+        OnceLock::new();
+    ENTRIES.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
 /// 只给测试用：装上/摘下写者，让同一进程里的用例互不污染。
@@ -92,6 +98,11 @@ pub async fn record(entry: AuditEntry) {
     let c = counters();
     c.writes.fetch_add(1, Ordering::Relaxed);
     let action = entry.action.clone();
+    if entry.action == "project.created" && entry.resource_type == "project" {
+        if let Ok(mut entries) = memory_entries().lock() {
+            entries.push((chrono::Utc::now(), entry.clone()));
+        }
+    }
     match sink() {
         Some(sink) => {
             if let Err(e) = sink.record(entry).await {
@@ -103,6 +114,49 @@ pub async fn record(entry: AuditEntry) {
             c.unwired.fetch_add(1, Ordering::Relaxed);
         }
     }
+}
+
+/// 已登记的项目元数据。读不到要区分「没接审计存储」与「存储报错」。
+pub async fn projects() -> Result<Option<Vec<ProjectRecord>>, String> {
+    let mut out: Vec<ProjectRecord> = Vec::new();
+    {
+        let entries = memory_entries()
+            .lock()
+            .map_err(|_| "project metadata lock poisoned".to_string())?;
+        for (at, entry) in entries.iter() {
+            if entry.action != "project.created" || entry.resource_type != "project" {
+                continue;
+            }
+            let name = entry
+                .after
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&entry.project_id)
+                .to_string();
+            let workspace_id = entry
+                .after
+                .get("workspace_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default")
+                .to_string();
+            out.push(ProjectRecord {
+                id: entry.project_id.clone(),
+                name,
+                workspace_id,
+                created_at: Some(*at),
+            });
+        }
+    }
+    if let Some(sink) = sink() {
+        let stored = sink.projects().await.map_err(|e| e.to_string())?;
+        for record in stored {
+            if !out.iter().any(|known| known.id == record.id) {
+                out.push(record);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(Some(out))
 }
 
 /// 一个项目的改动时间线，最近的在前。
