@@ -59,19 +59,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     protobuf-compiler \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/local/cargo /usr/local/rustup /build/target
 
 # Install the Rust toolchain via rustup (ubuntu 基底不自带 Rust)。
 # Cargo.lock contains crates requiring 1.91+, 按 RUST_TOOLCHAIN 钉版本。
 # 注意 TUNA 不托管 rustup-init.sh 脚本（404），CN 模式直接拉
 # $RUSTUP_UPDATE_ROOT/dist/<arch>-unknown-linux-gnu/rustup-init 二进制。
-RUN if [ -n "$RUSTUP_DIST_SERVER" ]; then \
+RUN if [ ! -x /usr/local/cargo/bin/rustup ]; then \
+    if [ -n "$RUSTUP_DIST_SERVER" ]; then \
     export RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT; \
     arch=$(uname -m); \
     curl --proto '=https' --tlsv1.2 -fsSL "$RUSTUP_UPDATE_ROOT/dist/$arch-unknown-linux-gnu/rustup-init" -o /tmp/rustup-init && \
     chmod +x /tmp/rustup-init && /tmp/rustup-init -y --default-toolchain none; \
     else \
     curl --proto '=https' --tlsv1.2 -sSf "$RUSTUP_INIT_URL" | sh -s -- -y --default-toolchain none; \
+    fi; \
     fi && \
     /usr/local/cargo/bin/rustup toolchain install "$RUST_TOOLCHAIN" && \
     /usr/local/cargo/bin/rustup default "$RUST_TOOLCHAIN"
@@ -80,7 +83,7 @@ RUN if [ -n "$RUSTUP_DIST_SERVER" ]; then \
 # crate 文件回源 static.crates.io（其 config.json 的 dl 字段），国内必挂；
 # 必须用 rsproxy（字节 CDN）或 USTC 这类索引+文件都自托管的镜像。
 # multiplexing=false 强制 HTTP/1.1，规避 HTTP/2 被中间设备干扰（PROTOCOL_ERROR 重置）
-RUN if [ -n "$CARGO_REGISTRY_SPARSE" ]; then \
+RUN if [ -n "$CARGO_REGISTRY_SPARSE" ] && [ ! -s /usr/local/cargo/config.toml ]; then \
     mkdir -p /usr/local/cargo && \
     printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\n\n[net]\nretry = 10\n' "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml; \
     fi
@@ -332,7 +335,7 @@ ENV RUSTUP_DIST_SERVER=${RUSTUP_DIST_SERVER:-https://static.rust-lang.org} \
 # builder 阶段写的 /usr/local/cargo/config.toml 不跨阶段，这里必须重写一份，
 # 否则沙盒内 cargo 直连 crates.io，家庭网络上索引拉取慢到构建超时。
 ARG CARGO_REGISTRY_SPARSE
-RUN if [ -n "$CARGO_REGISTRY_SPARSE" ]; then \
+RUN if [ -n "$CARGO_REGISTRY_SPARSE" ] && [ ! -s /usr/local/cargo/config.toml ]; then \
     mkdir -p /usr/local/cargo && \
     printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\n\n[net]\nretry = 10\n' "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml; \
     fi

@@ -328,6 +328,16 @@ export BUILDAH_ISOLATION=chroot
 root=/var/lib/containers/storage
 runroot=/var/lib/containers/runroot
 mkdir -p "$root" "$runroot" /work
+# Persistent cargo toolchain/dependency artifacts live on the node's buildah
+# hostPath so a source rebuild reuses the compiled dependencies across
+# revisions instead of cold-compiling the whole workspace.
+site_cache=/var/lib/containers/site-build-cache
+SITE_CARGO_TARGET="$site_cache/target"
+SITE_CARGO_HOME="$site_cache/cargo-home"
+SITE_RUSTUP_HOME="$site_cache/rustup"
+SITE_SOURCE_DIR="$site_cache/source"
+mkdir -p "$SITE_CARGO_TARGET" "$SITE_CARGO_HOME" "$SITE_RUSTUP_HOME" "$SITE_SOURCE_DIR"
+export SITE_CARGO_TARGET SITE_CARGO_HOME SITE_RUSTUP_HOME SITE_SOURCE_DIR
 # 镜像只带 CNI 插件、不带 netavark；节点 buildah store 里已有镜像时 buildah 会自动
 # 选 netavark 并在 STEP 1 失败。探测到 CNI 插件目录时显式把 buildah 固定在 CNI
 # 后端；镜像以后换成自带 netavark 或其他布局时退回 buildah 自己的选择。
@@ -498,14 +508,14 @@ fi
 # and ask it for the build args; this job keeps no mirror table of its own.
 configure_mirrors_from_bootstrap() {
     mirror_args=""
-    if [ ! -r /work/worktree/bootstrap.sh ]; then
+    if [ ! -r "$SITE_SOURCE_DIR/bootstrap.sh" ]; then
         echo "site-image-supply: checked-out tree has no bootstrap.sh; no mirrors configured" >&2
         export SITE_BUILD_MIRROR_ARGS=""
         return 0
     fi
     mirror_args="$(
         set -eu
-        COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . /work/worktree/bootstrap.sh >/dev/null 2>&1
+        COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . "$SITE_SOURCE_DIR/bootstrap.sh" >/dev/null 2>&1
         meta_bootstrap_build_mirror_args | while IFS='=' read -r key value; do
             [ -n "$key" ] || continue
             printf ' --build-arg %s=%s' "$key" "$value"
@@ -527,14 +537,15 @@ cat > /work/site-build-cmd.sh <<'CMD'
 #!/bin/sh
 set -eu
 # shellcheck disable=SC2086
-exec buildah --root "$SITE_BUILD_ROOT" --runroot "$SITE_BUILD_RUNROOT" bud --layers --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$SITE_BUILD_REV" --build-arg "GIT_REVISION=$SITE_BUILD_REV" --build-arg "VERSION_ID=$SITE_BUILD_REV" --build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS" $SITE_BUILD_MIRROR_ARGS -t "$SITE_BUILD_PUSH_IMAGE" -f Dockerfile .
+exec buildah --root "$SITE_BUILD_ROOT" --runroot "$SITE_BUILD_RUNROOT" bud --layers --isolation chroot --network host --tls-verify=false --volume "$SITE_CARGO_TARGET:/build/target" --volume "$SITE_CARGO_HOME:/usr/local/cargo" --volume "$SITE_RUSTUP_HOME:/usr/local/rustup" --build-arg "VERSION=$SITE_BUILD_REV" --build-arg "GIT_REVISION=$SITE_BUILD_REV" --build-arg "VERSION_ID=$SITE_BUILD_REV" --build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS" $SITE_BUILD_MIRROR_ARGS -t "$SITE_BUILD_PUSH_IMAGE" -f Dockerfile .
 CMD
 chmod +x /work/site-build-cmd.sh
 mirrors_configured=0
 for remote in $SOURCE_REMOTES; do
-    rm -rf /work/worktree
-    mkdir -p /work/worktree
-    if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
+    # The checkout is reused on the node so unchanged files keep their old
+    # mtimes: cargo's fingerprints then only rebuild the crates the new
+    # revision actually touched.
+    if (cd "$SITE_SOURCE_DIR" && { [ -d .git ] || git init -q; } && { git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$remote" || git remote add origin "$remote"; } && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q -f "$REV" && git reset -q --hard "$REV" && git clean -fdq); then
         if [ "$mirrors_configured" = "0" ]; then
             configure_mirrors_from_bootstrap
             mirrors_configured=1
@@ -542,7 +553,7 @@ for remote in $SOURCE_REMOTES; do
         remote_unfit=0
         while :; do
             wrapper_status=0
-            (cd /work/worktree && sh -c "$site_budget_wrapper") || wrapper_status=$?
+            (cd "$SITE_SOURCE_DIR" && sh -c "$site_budget_wrapper") || wrapper_status=$?
             if [ "$wrapper_status" -eq 0 ]; then
                 built_rev="$(image_revision "$push_image")"
                 if [ "$built_rev" != "$REV" ]; then
@@ -977,8 +988,15 @@ mod tests {
         // in function-only mode) for the environment branch and mirror picks; it
         // keeps no mirror hostname table of its own.
         assert!(script.contains("configure_mirrors_from_bootstrap"));
-        assert!(script.contains("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . /work/worktree/bootstrap.sh"));
+        assert!(
+            script.contains("COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . \"$SITE_SOURCE_DIR/bootstrap.sh\"")
+        );
         assert!(script.contains("meta_bootstrap_build_mirror_args"));
+        assert!(script.contains("site-build-cache"));
+        assert!(script.contains("--volume \"$SITE_CARGO_TARGET:/build/target\""));
+        assert!(script.contains("--volume \"$SITE_CARGO_HOME:/usr/local/cargo\""));
+        assert!(script.contains("--volume \"$SITE_RUSTUP_HOME:/usr/local/rustup\""));
+        assert!(script.contains("git checkout -q -f"));
         assert!(script.contains("pick_cn_docker_mirror"));
         for host in [
             "rsproxy.cn",
