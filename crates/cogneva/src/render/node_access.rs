@@ -192,10 +192,6 @@ fn container(inputs: &Inputs) -> Value {
             "httpGet": {"path": HEALTH_READY_PATH, "port": "health"},
             "failureThreshold": 6, "periodSeconds": 10, "timeoutSeconds": 10
         },
-        "resources": {
-            "requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": super::AUX_MEMORY_REQUEST_SEED},
-            "limits": {"cpu": super::AUX_CPU_LIMIT_SEED, "memory": super::AUX_MEMORY_LIMIT_SEED}
-        },
         "securityContext": {
             "allowPrivilegeEscalation": false,
             "readOnlyRootFilesystem": true,

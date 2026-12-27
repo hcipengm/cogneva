@@ -49,15 +49,6 @@ const FAILED_JOBS_HISTORY: u32 = 3;
 // would only hit the same failed upload.
 const BACKOFF_LIMIT: u32 = 1;
 
-// cap: fixed — the cluster LimitRange seed convention for one container:
-// by default request 50m/64Mi and limit 500m/512Mi are the declared resources of a unit;
-// the backup job declares the same seed shape and streams the archive while
-// the object store keeps the bytes.
-const BACKUP_CPU_REQUEST: &str = "50m";
-const BACKUP_MEMORY_REQUEST: &str = "64Mi";
-const BACKUP_CPU_LIMIT: &str = "500m";
-const BACKUP_MEMORY_LIMIT: &str = "512Mi";
-
 pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
     let checksum = super::configmaps::config_checksum(inputs)?;
     let labels = object_labels(REGISTRY_BACKUP, "registry-backup");
@@ -131,17 +122,6 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
                                 "imagePullPolicy": "Always",
                                 "args": ["registry-backup"],
                                 "env": env,
-
-                                "resources": {
-                                    "requests": {
-                                        "cpu": BACKUP_CPU_REQUEST,
-                                        "memory": BACKUP_MEMORY_REQUEST,
-                                    },
-                                    "limits": {
-                                        "cpu": BACKUP_CPU_LIMIT,
-                                        "memory": BACKUP_MEMORY_LIMIT,
-                                    },
-                                },
                                 "volumeMounts": [
                                     {"name": "registry-data", "mountPath": REGISTRY_ROOT_MOUNT, "readOnly": true},
                                     {"name": "config", "mountPath": CONFIG_DIR, "readOnly": true},
@@ -165,7 +145,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{fixture_limit_range, fixture_workload_resources, Profile};
+    use crate::render::Profile;
 
     fn inputs() -> Inputs {
         Inputs {
@@ -176,11 +156,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 1,
             security_gateway_max_replicas: 1,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 

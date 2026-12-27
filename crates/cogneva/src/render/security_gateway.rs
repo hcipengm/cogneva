@@ -4,42 +4,8 @@
 //! image input and the namespace. Every container that runs cogneva code takes
 //! `inputs.image` -- the single tag the delivery gate checks.
 
-use super::{ContainerResources, Inputs, Profile, RenderError};
+use super::{Inputs, Profile, RenderError};
 use serde_json::{json, Value};
-
-/// Set every cogneva-code container (containers and initContainers) to the one
-/// image input. Third-party images are left untouched.
-/// Write the live declaration reading into the main container's resources.
-/// An absent reading is refused: a container with no resources would be given
-/// the admission default, not a frozen constant.
-pub(crate) fn set_resources(
-    doc: &mut Value,
-    workload: &str,
-    inputs: &Inputs,
-) -> Result<(), RenderError> {
-    let res: &ContainerResources = inputs.workload_resources.get(workload).ok_or_else(|| {
-        RenderError::Stateful(format!(
-            "workload resources reading missing for {workload}: the renderer writes the live declaration, not a constant"
-        ))
-    })?;
-    for (field, value) in [
-        ("requests_cpu", &res.requests_cpu),
-        ("requests_memory", &res.requests_memory),
-        ("limits_cpu", &res.limits_cpu),
-        ("limits_memory", &res.limits_memory),
-    ] {
-        if value.trim().is_empty() {
-            return Err(RenderError::Stateful(format!(
-                "workload resources reading for {workload} has an empty {field}: a declaration must be a quantity"
-            )));
-        }
-    }
-    doc["spec"]["template"]["spec"]["containers"][0]["resources"] = json!({
-        "requests": {"cpu": res.requests_cpu.trim(), "memory": res.requests_memory.trim()},
-        "limits": {"cpu": res.limits_cpu.trim(), "memory": res.limits_memory.trim()}
-    });
-    Ok(())
-}
 
 /// Write the shared config fingerprint into the Pod template's annotations.
 pub(crate) fn set_config_checksum(doc: &mut Value, inputs: &Inputs) -> Result<(), RenderError> {
@@ -56,6 +22,8 @@ pub(crate) fn set_config_checksum(doc: &mut Value, inputs: &Inputs) -> Result<()
     Ok(())
 }
 
+/// Set every cogneva-code container (containers and initContainers) to the one
+/// image input. Third-party images are left untouched.
 pub(crate) fn set_images(doc: &mut Value, image: &str) {
     let Some(spec) = doc.pointer_mut(cog_core::contract::env_supersede::POD_TEMPLATE) else {
         return;
@@ -101,7 +69,6 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
         pod.insert("dnsPolicy".into(), json!("ClusterFirst"));
     }
     set_images(&mut doc, &inputs.image);
-    set_resources(&mut doc, cog_core::topology::SECURITY_GATEWAY, inputs)?;
     set_config_checksum(&mut doc, inputs)?;
     if inputs.profile == Profile::Multi {
         if let Some(envs) = doc
@@ -118,7 +85,7 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, fixture_workload_resources, Inputs, Profile};
+    use super::super::{Inputs, Profile};
     use super::*;
 
     fn inputs() -> Inputs {
@@ -130,11 +97,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 
@@ -161,18 +125,7 @@ mod tests {
         let mut again = doc.clone();
         set_images(&mut again, "registry.example.invalid/cogneva:main-abc123");
         assert_eq!(again, doc, "setting the same image is idempotent");
-        assert_eq!(c["resources"]["limits"]["cpu"], "500m");
-        let mut changed = inputs();
-        changed
-            .workload_resources
-            .get_mut("cogneva-security-gateway")
-            .unwrap()
-            .limits_cpu = "900m".into();
-        let doc2 = render(&changed).unwrap();
-        assert_eq!(
-            doc2["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"], "900m",
-            "a changed reading moves the rendered resources"
-        );
+        assert!(c.get("resources").is_none());
     }
 
     #[test]

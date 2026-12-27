@@ -3540,6 +3540,91 @@ impl RolloutExecutor {
         .await
     }
 
+    /// 删除这一版已不再声明的准入对象（ResourceQuota / LimitRange）。
+    ///
+    /// 渲染器不再产出它们，但 `kubectl apply` 是 upsert：集群里已有的对象不会因为
+    /// 新清单没带就消失。LimitRange 还在时，准入会继续把默认 requests/limits 注入到
+    /// 不声明资源的 Pod 上，等于把刚删掉的声明又加回去；ResourceQuota 还在时，配额
+    /// 账照样会卡住构建与滚动。所以在第一处 apply 之前把它们删掉：这一轮滚动新建的
+    /// Pod 从出生起就不该再被旧对象改写。只删「本版清单没有声明的」那些，手工创建
+    /// 且本版仍声明的对象不动。
+    pub(crate) async fn prune_undeclared_admission_objects(
+        &self,
+        release_docs: &[serde_yaml::Value],
+    ) -> SFResult<()> {
+        let declared: std::collections::BTreeSet<(String, String)> = release_docs
+            .iter()
+            .filter_map(|doc| {
+                let kind = doc.get("kind").and_then(|k| k.as_str())?;
+                if kind != "ResourceQuota" && kind != "LimitRange" {
+                    return None;
+                }
+                let name = doc
+                    .get("metadata")
+                    .and_then(|m| m.get("name"))
+                    .and_then(|n| n.as_str())?
+                    .to_string();
+                Some((kind.to_string(), name))
+            })
+            .collect();
+        for kind in ["ResourceQuota", "LimitRange"] {
+            let text = match kind {
+                "ResourceQuota" => {
+                    self.run_kubectl(&["get", "resourcequotas", "-o", "json"])
+                        .await
+                }
+                _ => {
+                    self.run_kubectl(&["get", "limitranges", "-o", "json"])
+                        .await
+                }
+            };
+            let Ok(text) = text else { continue };
+            let Ok(list) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            for item in list
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(name) = item
+                    .pointer("/metadata/name")
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    continue;
+                };
+                if declared.contains(&(kind.to_string(), name.to_string())) {
+                    continue;
+                }
+                info!(
+                    kind,
+                    name,
+                    "mainline rollout: deleting an admission object this release no longer declares"
+                );
+                let outcome = match kind {
+                    "ResourceQuota" => {
+                        self.run_kubectl(&["delete", "resourcequotas", name, "--ignore-not-found"])
+                            .await
+                    }
+                    _ => {
+                        self.run_kubectl(&["delete", "limitranges", name, "--ignore-not-found"])
+                            .await
+                    }
+                };
+                if let Err(e) = outcome {
+                    warn!(
+                        error = %e,
+                        kind,
+                        name,
+                        "mainline rollout: could not delete a retired admission object; it stays in the cluster"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// 落一份支撑清单；清单要改的是 pod 模板不可变的那类对象（`Job`）时，先把旧
     /// 对象删掉，让清单声明的规格能被创建出来。
     ///
@@ -5691,6 +5776,12 @@ impl RolloutExecutor {
                 true,
                 SFError::Config(reason),
             ));
+        }
+        if let Err(e) = self.prune_undeclared_admission_objects(&release_docs).await {
+            warn!(
+                error = %e,
+                "mainline rollout: could not prune retired admission objects before applying"
+            );
         }
         // 支撑资源先于任何镜像变更就位：新二进制启动依赖的 RBAC/ConfigMap/
         // Service 若晚于滚动落地，新 Pod 会因缺依赖 crashloop 触发无谓回滚。

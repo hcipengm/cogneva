@@ -53,7 +53,6 @@ fn declared() -> Vec<(&'static str, &'static str)> {
         ("ConfigMap", cog_core::topology::DB_ROLE_BOOTSTRAP_CONFIGMAP),
         ("Secret", cog_core::topology::SECRET_INTERNAL),
         ("Secret", cog_core::topology::SECRET_OOB),
-        ("ResourceQuota", cog_core::topology::QUOTA),
     ]
 }
 
@@ -98,7 +97,6 @@ fn workloads_in(text: &str) -> Vec<(String, String)> {
         "Service",
         "ConfigMap",
         "Secret",
-        "ResourceQuota",
     ];
     let lines: Vec<&str> = text.lines().collect();
     for (i, line) in lines.iter().enumerate() {

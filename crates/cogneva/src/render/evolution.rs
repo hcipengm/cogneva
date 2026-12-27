@@ -2,7 +2,7 @@
 //! container `seed-source`. Both containers take the single image input.
 
 use super::{
-    security_gateway::{set_config_checksum, set_images, set_resources},
+    security_gateway::{set_config_checksum, set_images},
     Inputs, RenderError, PLACEMENT_LABEL,
 };
 use cog_core::topology::{EVOLUTION, LABEL_NAME, SECRET_INTERNAL};
@@ -30,7 +30,6 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     .ok_or_else(|| RenderError::Stateful("evolution shape missing for this profile".into()))?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
-    set_resources(&mut doc, EVOLUTION, inputs)?;
     set_config_checksum(&mut doc, inputs)?;
     Ok(doc)
 }
@@ -187,16 +186,6 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
                                 "image": inputs.image,
                                 "imagePullPolicy": "Always",
                                 "args": ["evolution-standby-reconcile"],
-                                "resources": {
-                                    "requests": {
-                                        "cpu": super::AUX_CPU_REQUEST_SEED,
-                                        "memory": super::AUX_MEMORY_REQUEST_SEED,
-                                    },
-                                    "limits": {
-                                        "cpu": super::AUX_CPU_LIMIT_SEED,
-                                        "memory": super::AUX_MEMORY_LIMIT_SEED,
-                                    },
-                                },
                                 "env": [
                                     {"name": "TZ", "value": super::defaults::CLUSTER_TIMEZONE},
                                     {
@@ -220,7 +209,7 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, fixture_workload_resources, Inputs, Profile};
+    use super::super::{Inputs, Profile};
     use super::*;
 
     #[test]
@@ -233,11 +222,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         };
         for profile in [Profile::Single, Profile::Standard] {
             inputs.profile = profile;
@@ -312,11 +298,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         };
         let doc = render(&inputs).unwrap();
         let pod = &doc["spec"]["template"]["spec"];
@@ -342,11 +325,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         };
         let objects = standby_objects(&inputs).unwrap();
         assert_eq!(objects.len(), 5);
@@ -382,23 +362,10 @@ mod tests {
             cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["args"][0],
             "evolution-standby-reconcile"
         );
-        let resources =
-            &cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"];
-        assert_eq!(
-            resources["limits"]["cpu"],
-            crate::render::AUX_CPU_LIMIT_SEED
-        );
-        assert_eq!(
-            resources["limits"]["memory"],
-            crate::render::AUX_MEMORY_LIMIT_SEED
-        );
-        assert_eq!(
-            resources["requests"]["cpu"],
-            crate::render::AUX_CPU_REQUEST_SEED
-        );
-        assert_eq!(
-            resources["requests"]["memory"],
-            crate::render::AUX_MEMORY_REQUEST_SEED
+        assert!(
+            cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+                .get("resources")
+                .is_none()
         );
         let single = Inputs {
             profile: Profile::Single,

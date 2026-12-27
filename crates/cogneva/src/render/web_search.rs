@@ -25,10 +25,6 @@ const SETTINGS_NAME: &str = "searxng-settings";
 const SETTINGS_PATH: &str = "/etc/searxng/settings.yml";
 const CACHE_PATH: &str = "/var/cache/searxng";
 
-const SEARXNG_RESOURCES: &str = r#"
-requests: { cpu: 10m, memory: 80Mi }
-"#;
-
 /// The engine table and server settings. The comment block is part of the
 /// convention: it names the reading behind each engine that stays or leaves.
 const SETTINGS: &str = r##"# 引擎表是按实测选的，不是按镜像默认值。三条读数（2026-11-07 在本部署的
@@ -87,12 +83,6 @@ search:
     - html
     - json
 "##;
-
-fn resources() -> Value {
-    serde_yaml::from_str::<serde_yaml::Value>(SEARXNG_RESOURCES)
-        .map(|value| serde_json::to_value(value).expect("resource convention is json"))
-        .expect("resource convention")
-}
 
 fn checksum() -> String {
     format!("{:x}", Sha256::digest(SETTINGS.as_bytes()))
@@ -162,7 +152,6 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                         "startupProbe": probe("/healthz", 5, 5, 60),
                         "livenessProbe": probe("/healthz", 20, 10, 6),
                         "readinessProbe": probe("/healthz", 10, 10, 6),
-                        "resources": resources()
                     }],
                     "volumes": [
                         {"name": "settings", "configMap": {"name": SETTINGS_NAME}},
@@ -245,8 +234,7 @@ mod tests {
         assert_eq!(container["startupProbe"]["httpGet"]["path"], "/healthz");
         assert_eq!(container["livenessProbe"]["periodSeconds"], 20);
         assert_eq!(container["readinessProbe"]["periodSeconds"], 10);
-        assert_eq!(container["resources"]["requests"]["memory"], "80Mi");
-        assert!(container["resources"].get("limits").is_none());
+        assert!(container.get("resources").is_none());
 
         let service = &docs[2];
         assert_eq!(service["metadata"]["name"], "searxng");

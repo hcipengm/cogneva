@@ -250,7 +250,6 @@ pub struct BackendSpec {
     /// were created under a named class keeps that class because the claim
     /// template is immutable on a StatefulSet.
     pub storage_class: Option<String>,
-    pub resources: Value,
     pub probes: ProbeSet,
     pub pod_management_policy: String,
     pub anti_affinity: bool,
@@ -283,7 +282,6 @@ pub struct SidecarSpec {
     pub args: Vec<String>,
     pub env: Vec<EnvVar>,
     pub ports: Vec<Port>,
-    pub resources: Value,
     pub startup_probe: Option<Probe>,
     pub liveness_probe: Option<Probe>,
     pub readiness_probe: Option<Probe>,
@@ -563,7 +561,6 @@ fn container(backend: &BackendSpec) -> Value {
         ("startupProbe", probe_value(&backend.probes.startup)),
         ("livenessProbe", probe_value(&backend.probes.liveness)),
         ("readinessProbe", probe_value(&backend.probes.readiness)),
-        ("resources", backend.resources.clone()),
         ("volumeMounts", mounts_value(backend)),
     ]);
     if !backend.env.is_empty() {
@@ -604,9 +601,6 @@ fn sidecar_container(sidecar: &SidecarSpec) -> Value {
         ("image", s(&sidecar.image)),
         ("imagePullPolicy", s(sidecar.image_pull_policy)),
     ]);
-    if !sidecar.resources.is_null() {
-        container.insert(s("resources"), sidecar.resources.clone());
-    }
     if !ports.is_empty() {
         container.insert(s("ports"), Value::Sequence(ports));
     }
@@ -884,12 +878,6 @@ mod tests {
             mount_path: "/data".into(),
             storage: "10Gi".into(),
             storage_class: None,
-            resources: value(
-                r#"
-                requests: { cpu: 100m, memory: 128Mi }
-                limits: { cpu: 500m, memory: 512Mi }
-                "#,
-            ),
             probes: ProbeSet::http("/healthz", "http"),
             pod_management_policy: "Parallel".into(),
             anti_affinity: true,
@@ -923,10 +911,6 @@ mod tests {
             node_selector: BTreeMap::new(),
             backends: vec![backend("nats", "event-bus"), backend("qdrant", "vector-db")],
         }
-    }
-
-    fn value(yaml: &str) -> Value {
-        serde_yaml::from_str(yaml).expect("fixture yaml")
     }
 
     fn json(doc: &Value) -> serde_json::Value {

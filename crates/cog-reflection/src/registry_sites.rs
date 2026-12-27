@@ -70,9 +70,6 @@ const STORAGE_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_STORAGE;
 const ROOT_DIR_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_ROOT_DIR;
 const PORT_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_PORT;
 const SITE_WALKER_PORT_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_WALKER_PORT;
-const RESOURCES_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_RESOURCES_JSON;
-const GC_RESOURCES_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_GC_RESOURCES_JSON;
-const WALKER_RESOURCES_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_WALKER_RESOURCES_JSON;
 
 const DEFAULT_SITE_LABEL: &str = "cogneva.io/site";
 const DEFAULT_NODE_PORT_RANGE: &str = "30510-30599";
@@ -155,9 +152,6 @@ pub struct CacheConfig {
     pub root_dir: String,
     pub port: u16,
     pub walker_port: u16,
-    pub resources: Value,
-    pub gc_resources: Value,
-    pub walker_resources: Value,
 }
 
 impl CacheConfig {
@@ -205,9 +199,6 @@ impl CacheConfig {
                 .unwrap_or_else(|| DEFAULT_ROOT_DIR.to_string()),
             port: env_u16(PORT_ENV, DEFAULT_PORT),
             walker_port: env_u16(SITE_WALKER_PORT_ENV, DEFAULT_WALKER_PORT),
-            resources: resources_from_env(RESOURCES_ENV, default_resources()),
-            gc_resources: resources_from_env(GC_RESOURCES_ENV, default_gc_resources()),
-            walker_resources: resources_from_env(WALKER_RESOURCES_ENV, default_walker_resources()),
         })
     }
 }
@@ -224,35 +215,6 @@ fn nonempty(value: Option<String>) -> Option<String> {
     value
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-}
-
-fn resources_from_env(key: &str, fallback: Value) -> Value {
-    std::env::var(key)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .filter(Value::is_object)
-        .unwrap_or(fallback)
-}
-
-fn default_resources() -> Value {
-    json!({
-        "requests": {"cpu": "20m", "memory": "32Mi"},
-        "limits": {"cpu": "500m", "memory": "256Mi"}
-    })
-}
-
-fn default_gc_resources() -> Value {
-    json!({
-        "requests": {"cpu": "10m", "memory": "32Mi"},
-        "limits": {"cpu": "100m", "memory": "256Mi"}
-    })
-}
-
-fn default_walker_resources() -> Value {
-    json!({
-        "requests": {"cpu": "20m", "memory": "64Mi"},
-        "limits": {"cpu": "200m", "memory": "256Mi"}
-    })
 }
 
 /// Site names are label values, not node names. Duplicates are one site.
@@ -424,7 +386,6 @@ fn deployment_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
                             {"name": "REGISTRY_STORAGE_DELETE_ENABLED", "value": "true"}
                         ],
                         "command": ["/bin/sh", "-c", gc_script(config)],
-                        "resources": config.gc_resources,
                         "volumeMounts": [{"name": "data", "mountPath": config.root_dir}]
                     }],
                     "containers": [
@@ -441,7 +402,6 @@ fn deployment_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
                             "startupProbe": probe("/v2/", "registry", 60, 5, 5),
                             "livenessProbe": probe("/v2/", "registry", 6, 20, 10),
                             "readinessProbe": probe("/v2/", "registry", 6, 10, 10),
-                            "resources": config.resources,
                             "volumeMounts": [{"name": "data", "mountPath": config.root_dir}]
                         },
                         {
@@ -459,7 +419,6 @@ fn deployment_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
                             "startupProbe": probe("/health/live", "http", 60, 5, 5),
                             "livenessProbe": probe("/health/live", "http", 6, 20, 10),
                             "readinessProbe": probe("/health/ready", "http", 6, 10, 10),
-                            "resources": config.walker_resources,
                             "volumeMounts": [{"name": "data", "mountPath": config.root_dir, "readOnly": true}]
                         }
                     ],
@@ -1001,9 +960,6 @@ mod tests {
             root_dir: "/var/lib/registry".into(),
             port: 5000,
             walker_port: 9100,
-            resources: default_resources(),
-            gc_resources: default_gc_resources(),
-            walker_resources: default_walker_resources(),
         }
     }
 

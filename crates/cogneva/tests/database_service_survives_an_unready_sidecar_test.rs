@@ -53,41 +53,6 @@ fn multi_render() -> Vec<serde_json::Value> {
         secrets_create: false,
         gateway_max_replicas: 1,
         security_gateway_max_replicas: 1,
-        limit_range: cogneva::render::LimitRangeInputs {
-            default_cpu: "1437m".into(),
-            default_memory: "2669Mi".into(),
-            request_cpu: String::new(),
-            request_memory: String::new(),
-            min_cpu: "10m".into(),
-            min_memory: "16Mi".into(),
-            pvc_default_storage: "1Gi".into(),
-            pvc_max_storage: "935Gi".into(),
-            pvc_min_storage: "1Gi".into(),
-            largest_cpu_milli: None,
-            largest_memory_bytes: None,
-            largest_source: cogneva::render::LargestLimitSource::Unmeasured,
-        },
-        workload_resources: {
-            let mut m = std::collections::BTreeMap::new();
-            for (name, rc, rm, lc, lm) in [
-                ("cogneva", "230m", "1104Mi", "4", "12Gi"),
-                ("cogneva-edge", "500m", "512Mi", "2", "3Gi"),
-                ("cogneva-evolution", "2050m", "3408Mi", "8", "16Gi"),
-                ("cogneva-security-gateway", "10m", "32Mi", "500m", "512Mi"),
-                ("cogneva-sandbox-executor", "50m", "144Mi", "4", "8Gi"),
-            ] {
-                m.insert(
-                    name.to_string(),
-                    cogneva::render::ContainerResources {
-                        requests_cpu: rc.into(),
-                        requests_memory: rm.into(),
-                        limits_cpu: lc.into(),
-                        limits_memory: lm.into(),
-                    },
-                );
-            }
-            m
-        },
         topology: Default::default(),
         config: cogneva::render::ConfigInputs {
             cogneva_json: r#"{"app":{"name":"cogneva","log_level":"info","data_dir":"/var/lib/cogneva-data","app_dir":"/opt/cogneva"},"providers":{"db":{"provider":"mysql"},"pg":{"provider":"postgres"},"media":{"provider":"local-sfu"},"storage":{"provider":"seaweedfs"}},"dag_executor":{"workspace_id":"default","consumer_group":"cogneva"},"sandbox_executor_url":"http://cogneva-sandbox-executor:9090","redis_host":"redis-0.redis.cogneva.svc.cluster.local:6379"}"#.into(),
@@ -96,7 +61,6 @@ fn multi_render() -> Vec<serde_json::Value> {
             db_role_bootstrap: r##"{"db-role-bootstrap.sh":"#!/bin/sh\n"}"##.into(),
             registry_sites: r#"{"writerSite":"server","siteLabel":"cogneva.io/site","mirrorHost":"localhost:30500","server":"http://127.0.0.1:30500"}"#.into(),
         },
-        raw: false,
     };
     cogneva::render::render(&inputs).expect("the multi profile renders")
 }

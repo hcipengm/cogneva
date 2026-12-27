@@ -43,14 +43,6 @@ collector:
       http:
         name: otlp-http
         port: 4318
-  resources:
-    requests:
-      cpu: 200m
-      memory: 512Mi
-    limits:
-      cpu: 1000m
-      memory: 2Gi
-
 query:
   enabled: true
   replicaCount: 1
@@ -66,15 +58,6 @@ query:
       - secretName: jaeger-tls
         hosts:
           - jaeger.cogneva.local
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
-
-# OTLP 接收（cog-observability JaegerLayer 推送端点）
 allInOne:
   enabled: false
 "#,
@@ -253,14 +236,6 @@ prometheus:
     retentionSize: "8GiB"   # CRD 正则要求带 B 后缀
     walCompression: true
 
-    resources:
-      requests:
-        cpu: 200m
-        memory: 768Mi
-      limits:
-        cpu: "1"
-        memory: 1536Mi
-
     storageSpec:
       volumeClaimTemplate:
         spec:
@@ -307,14 +282,6 @@ grafana:
   # 24 小时内工作集对上限的比值在 0.52–0.80 之间，正是那条告警判据的带内。它自己被杀
   # 只是丢面板，但同一条规则同时看着 clickhouse——把一半的余量留给「还没发生的突发」
   # 比省下 384Mi 的额度值。full 档的 512Mi 不动：同一份工作集在那里只占 0.59。
-  resources:
-    requests:
-      cpu: 50m
-      memory: 256Mi
-    limits:
-      cpu: 300m
-      memory: 768Mi
-
   persistence:
     enabled: true
     storageClassName: "local-path"
@@ -368,20 +335,6 @@ grafana:
 
 # ─── node-exporter / kube-state-metrics ───────────────────────────
 prometheus-node-exporter:
-  resources:
-    requests:
-      cpu: 30m
-      memory: 64Mi
-    limits:
-      # 200m → 500m：这一格 2026-10-23 实测 **0.399 的 CFS 周期被限流**，而平均用量
-      # 只有几十毫核——它的工作是每 15 秒一次把整台宿主的采集器全跑一遍，是一段短突发，
-      # 而配额是按 100ms 周期发的，突发形状而不是算力才是瓶颈。被削掉的是**读数本身**：
-      # 这台主机的 node_filesystem_* / node_pressure_* 都从这里来，限流一多，宿主读数
-      # 就慢半拍甚至缺样本，而宿主读数正是资源面与持久化面的输入。抬到 500m 是同族
-      # （redis-info-exporter、claim-store、registry）同一条处置：按一个周期内的突发定，
-      # 不按均值定。它不在 cogneva 命名空间，不受该命名空间的 limits.cpu 配额约束。
-      cpu: 500m
-      memory: 128Mi
   prometheus:
     monitor:
       # 节点身份必须由这一面带出来。2026-10-22 实测：node-exporter 的
@@ -420,37 +373,11 @@ kube-state-metrics:
   # 不放开 `*`：那会把每个 Pod 的全部标签展开成基数。
   extraArgs:
     - --metric-labels-allowlist=pods=[app.kubernetes.io/component,cogneva.io/readings-delivery]
-  resources:
-    requests:
-      cpu: 30m
-      memory: 64Mi
-    limits:
-      cpu: 200m
-      memory: 128Mi
-
-# ─── prometheusOperator ──────────────────────────────────────────
 prometheusOperator:
   enabled: true
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 300m
-      memory: 384Mi
-
   admissionWebhooks:
     patch:
       enabled: true
-      resources:
-        requests:
-          cpu: 50m
-          memory: 64Mi
-        limits:
-          cpu: 100m
-          memory: 128Mi
-
-# ─── k3s 组件服务发现 ────────────────────────────────────────────
 coreDns:
   enabled: false
 kubeEtcd:
@@ -646,15 +573,6 @@ prometheus:
     walCompression: true
 
     # 资源限制
-    resources:
-      requests:
-        cpu: 500m
-        memory: 2Gi
-      limits:
-        cpu: 2000m
-        memory: 4Gi
-
-    # 持久化
     storageSpec:
       volumeClaimTemplate:
         spec:
@@ -797,14 +715,6 @@ alertmanager:
     replicas: 2
     retention: 120h
 
-    resources:
-      requests:
-        cpu: 100m
-        memory: 256Mi
-      limits:
-        cpu: 500m
-        memory: 512Mi
-
     storage:
       volumeClaimTemplate:
         spec:
@@ -843,14 +753,6 @@ alertmanager:
 grafana:
   enabled: true
   replicas: 1
-
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
 
   persistence:
     enabled: true
@@ -937,32 +839,8 @@ grafana:
 # `prometheus-node-exporter:` 段（两处目前数值相同，所以改了也看不出来）。
 nodeExporter:
   enabled: true
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 200m
-      memory: 256Mi
-
-# ─── kube-state-metrics ──────────────────────────────────────────
-# 同上：`resources` 在这个键下不生效，子 chart 只读下面的
-# `kube-state-metrics.resources`（同一次实测：哨兵值渲染不出来）。
 kubeStateMetrics:
   enabled: true
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 200m
-      memory: 256Mi
-
-# KSM 自身的指标（list/watch 错误、分片数）在 8081 的 `metrics` 端口，资源指标在 8080。
-# chart 默认只抓 8080，导致 kube-state-metrics 组里 KubeStateMetricsListErrors /
-# WatchErrors / ShardingMismatch / ShardsMissing 四条规则引用的序列现网不存在。
-# 打开 selfMonitor：Service 暴露 metrics 端口、ServiceMonitor 加同名端点，与 8080
-# 共用 job 标签，规则无需改写。
 kube-state-metrics:
   selfMonitor:
     enabled: true
@@ -973,16 +851,6 @@ kube-state-metrics:
 
 # ─── prometheus-node-exporter ────────────────────────────────────
 prometheus-node-exporter:
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      # 200m → 500m：理由与缩配档同一份（那一档写着实测 0.399 的 CFS 周期被限流、
-      # 而瓶颈是每 15 秒一次的采集突发而不是平均算力）。两档同一个数，免得换了档
-      # 才在监控栈上重新遇见同一个限流。
-      cpu: 500m
-      memory: 256Mi
   prometheus:
     monitor:
       # 节点身份必须由这一面带出来。2026-10-22 实测：node-exporter 的
@@ -1003,26 +871,9 @@ prometheus-node-exporter:
 # ─── prometheusOperator ──────────────────────────────────────────
 prometheusOperator:
   enabled: true
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
-
   admissionWebhooks:
     patch:
       enabled: true
-      resources:
-        requests:
-          cpu: 50m
-          memory: 64Mi
-        limits:
-          cpu: 100m
-          memory: 128Mi
-
-# ─── defaultRules ────────────────────────────────────────────────
 defaultRules:
   create: true
   disabled:

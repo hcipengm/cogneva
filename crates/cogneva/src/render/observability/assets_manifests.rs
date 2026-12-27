@@ -14,37 +14,6 @@ metadata:
   labels:
     name: monitoring
     app.kubernetes.io/part-of: cog-observability
----
-# ResourceQuota — 防止可观测性组件耗尽集群资源
-apiVersion: v1
-kind: ResourceQuota
-metadata:
-  name: monitoring-quota
-  namespace: monitoring
-spec:
-  hard:
-    requests.cpu: "10"
-    requests.memory: 20Gi
-    limits.cpu: "20"
-    limits.memory: 40Gi
-    persistentvolumeclaims: "20"
-    services: "20"
----
-# LimitRange — 默认资源限制，防止 Pod 无限制申请资源
-apiVersion: v1
-kind: LimitRange
-metadata:
-  name: monitoring-limits
-  namespace: monitoring
-spec:
-  limits:
-    - default:
-        cpu: 500m
-        memory: 512Mi
-      defaultRequest:
-        cpu: 100m
-        memory: 128Mi
-      type: Container
 "#,
     },
     ObservabilityFile {
@@ -400,13 +369,6 @@ spec:
           # 七天峰值 0.93，也就是稳态又贴回上限的一成以内。上限仍按本卷自己的读数定，
           # 不按节点余量定——节点现在空闲不代表摄入高峰时不抢，这条旁路被 OOMKilled 一次
           # 就没人在看日志了。
-          resources:
-            requests:
-              cpu: 100m
-              memory: 1536Mi
-            limits:
-              cpu: 1000m
-              memory: 3Gi
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -576,13 +538,6 @@ spec:
           # 之下（实测工作集/上限比值排不进全体容器的前十四）。这里原本写着"单节点可支配
           # 内存本就紧"——那是 4C/7.5G 旧机的读数，换成 24C/62GiB 之后节点请求量只有
           # 7.6GiB，那句话已经被证伪；上限 2Gi 继续兜住查询突发。
-          resources:
-            requests:
-              cpu: 100m
-              memory: 256Mi
-            limits:
-              cpu: 1000m
-              memory: 2Gi
       volumes:
         - name: config
           configMap:
@@ -2769,13 +2724,6 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 5
-          resources:
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              cpu: 200m
-              memory: 128Mi
           volumeMounts:
             - name: config
               mountPath: /etc/blackbox_exporter
@@ -3453,13 +3401,6 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 10
             failureThreshold: 3
-          resources:
-            requests:
-              cpu: 20m
-              memory: 64Mi
-            limits:
-              cpu: 400m
-              memory: 512Mi
           securityContext:
             # 宿主上的 /var/log/pods 归 root，非 root 读不到；只读挂载把能做的事
             # 限在「读日志文件」。

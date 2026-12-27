@@ -390,10 +390,6 @@ fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
                         // adopted; a render that declares the chart's smaller
                         // defaults would take the primary's headroom away on the
                         // next apply.
-                        "resources": {
-                            "requests": {"cpu": "2080m", "memory": "960Mi"},
-                            "limits": {"cpu": "2980m", "memory": "1600Mi"},
-                        },
                         "volumeMounts": [
                             {"name": "data", "mountPath": "/home/postgres"},
                             {"name": "config", "mountPath": "/etc/patroni"},
@@ -439,10 +435,6 @@ fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
                             "periodSeconds": WAL_SIDECAR_PROBE_PERIOD_SECONDS,
                             "timeoutSeconds": WAL_SIDECAR_PROBE_RESPONSE_SECONDS,
                             "failureThreshold": WAL_SIDECAR_PROBE_FAILURES,
-                        },
-                        "resources": {
-                            "requests": {"cpu": "10m", "memory": "32Mi"},
-                            "limits": {"cpu": "200m", "memory": "128Mi"},
                         },
                         "volumeMounts": [
                             {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
@@ -499,11 +491,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 1,
             security_gateway_max_replicas: 2,
-            limit_range: crate::render::fixture_limit_range(),
-            workload_resources: crate::render::fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 

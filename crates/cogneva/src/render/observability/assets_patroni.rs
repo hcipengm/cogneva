@@ -182,9 +182,6 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 10
             failureThreshold: 6
-          resources:
-            requests: {cpu: 100m, memory: 256Mi}
-            limits: {cpu: 1, memory: 1Gi}
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql}
             - {name: config, mountPath: /etc/patroni}

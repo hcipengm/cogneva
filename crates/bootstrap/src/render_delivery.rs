@@ -2,8 +2,7 @@
 //!
 //! Bootstrap no longer embeds helm-rendered trees. It reads the live node
 //! readings, builds `DeliveryReadings` from the fixed embedded content assets
-//! and renders the profile in two passes (raw declarations, then governed with
-//! the capacity-law admission layer) into `deploy/rendered/<profile>/`.
+//! and renders the profile into `deploy/rendered/<profile>/`.
 
 use anyhow::{bail, Context, Result};
 use cogneva::render::configmaps::ConfigInputs;
@@ -237,24 +236,15 @@ pub(crate) async fn prepare_profile_dir(
         ready_servers,
         total_nodes: cap.total_nodes,
         cluster_disk_capacity_bytes: cap.disk_sum_bytes,
-        cluster_disk_max_bytes: cap.disk_max_bytes,
-        cluster_allocatable_cpu_milli: cap.allocatable_cpu_milli,
-        cluster_allocatable_memory_bytes: cap.allocatable_memory_bytes,
         backup_rpo_seconds: env_u64(cog_core::env::BACKUP_RPO_SECONDS, 0)?,
         config: config_inputs(profile)?,
-        workload_resources: None,
-        largest_limit: None,
         gateway_max_replicas: 1,
         security_gateway_max_replicas: 1,
     };
-    let raw_inputs = readings
-        .raw_inputs()
-        .map_err(|e| anyhow::anyhow!("raw render inputs: {e}"))?;
-    let raw_docs = render::render(&raw_inputs).map_err(|e| anyhow::anyhow!("raw render: {e}"))?;
-    let governed = readings
-        .governed_inputs(&raw_docs)
-        .map_err(|e| anyhow::anyhow!("governed render inputs: {e}"))?;
-    let docs = render::render(&governed).map_err(|e| anyhow::anyhow!("governed render: {e}"))?;
+    let inputs = readings
+        .inputs()
+        .map_err(|e| anyhow::anyhow!("render inputs: {e}"))?;
+    let docs = render::render(&inputs).map_err(|e| anyhow::anyhow!("render: {e}"))?;
     let dir = crate::repo_root()
         .join(crate::RENDERED_DEPLOY_SUBDIR)
         .join(profile.dir_name());

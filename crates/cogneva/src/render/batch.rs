@@ -65,7 +65,6 @@ pub fn backup_schedule(topology: &super::TopologyReadings) -> String {
 const DRILL_SCHEDULE: &str = "47 3 * * *";
 const CRON_TIMEZONE: &str = "Etc/UTC";
 const BUILD_WORKSPACE: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
-const BUILD_MEMORY_REQUEST: &str = "16Mi";
 
 // cap: fixed — the CronJob schedule deadline: a missed slot starts within half an hour of it.
 // wall: 等=错过周期的 Job 允许起步的宽限 / 等不到=这一拍不启动，留待下一个周期 / 续跑=下一个周期重新排
@@ -175,10 +174,6 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         value_env(crate::pg_wal_archive::PG_BASEBACKUP_USER_ENV, "replicator"),
         secret_env_from("patroni-credentials", "PGPASSWORD", "replication-password"),
     ]);
-    let resources = json!({
-        "requests": {"cpu": "100m", "memory": "128Mi"},
-        "limits": {"cpu": "1", "memory": "1Gi"},
-    });
     let mut env = vec![
         value_env("TZ", CLUSTER_TIMEZONE),
         value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
@@ -227,7 +222,6 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                 "imagePullPolicy": "IfNotPresent",
                                 "command": ["sh", "-c", capture],
                                 "env": pg_env,
-                                "resources": resources,
                                 "volumeMounts": [
                                     {"name": "pg-basebackup", "mountPath": shared_dir},
                                 ],
@@ -238,7 +232,6 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                 "imagePullPolicy": "Always",
                                 "args": ["pg-basebackup-ship"],
                                 "env": env,
-                                "resources": resources,
                                 "volumeMounts": [
                                     {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
                                     {"name": "pg-basebackup", "mountPath": shared_dir, "readOnly": true},
@@ -281,10 +274,6 @@ fn tighten_init(command: &str, mounts: &[(&str, &str)]) -> Value {
         // Without an explicit declaration the LimitRange default (an equal
         // share of the whole cluster's CPU) becomes this tiny chmod's limit
         // and ResourceQuota charges every CronJob pod that much.
-        "resources": {
-            "requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": super::AUX_MEMORY_REQUEST_SEED},
-            "limits": {"cpu": super::AUX_CPU_LIMIT_SEED, "memory": super::AUX_MEMORY_LIMIT_SEED},
-        },
         "volumeMounts": mounts.iter().map(|(n, p)| json!({"name": n, "mountPath": p})).collect::<Vec<_>>(),
     })
 }
@@ -620,7 +609,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                 "args": ["backup"],
                                 "livenessProbe": progress_probe(),
                                 "env": backup_env,
-                                "resources": null,
                                 "volumeMounts": backup_mounts,
                             }],
                             "volumes": backup_volumes,
@@ -794,13 +782,7 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
                         "imagePullPolicy": "IfNotPresent",
                         "command": ["sleep", "infinity"],
                         "securityContext": {"privileged": true},
-                        "resources": {
-                            "requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": BUILD_MEMORY_REQUEST},
-                            // A sleep-infinity holder: an omitted limit would
-                            // inherit the LimitRange equal share per node and
-                            // charge every node's quota for an idle container.
-                            "limits": {"cpu": super::AUX_CPU_LIMIT_SEED, "memory": super::AUX_MEMORY_LIMIT_SEED},
-                        },
+
                         "volumeMounts": [
                             {"name": "containers-storage", "mountPath": PODMAN_ROOT},
                             {"name": "containerd-socket", "mountPath": containerd},
@@ -873,10 +855,7 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                 "imagePullPolicy": "Always",
                                 "args": ["backup-worker-copy"],
                                 "env": env,
-                                "resources": {
-                                    "requests": {"cpu": "50m", "memory": "64Mi"},
-                                    "limits": {"cpu": "500m", "memory": "512Mi"},
-                                },
+
                                 "volumeMounts": [
                                     {"name": "worker-offsite", "mountPath": "/worker-offsite"},
                                     {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
@@ -953,10 +932,7 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                 "imagePullPolicy": "Always",
                                 "args": ["object-replicator"],
                                 "env": env,
-                                "resources": {
-                                    "requests": {"cpu": "50m", "memory": "128Mi"},
-                                    "limits": {"cpu": "500m", "memory": "512Mi"},
-                                },
+
                                 "volumeMounts": [
                                     {"name": "worker-objects", "mountPath": crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR},
                                     {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
@@ -1169,10 +1145,9 @@ mod tests {
                     key["valueFrom"]["secretKeyRef"]["optional"], true,
                     "{name}/{profile:?} must treat the package key as optional"
                 );
-                assert_eq!(
-                    pod["initContainers"][0]["resources"]["limits"]["cpu"],
-                    crate::render::AUX_CPU_LIMIT_SEED,
-                    "{name}/{profile:?} init container must not inherit the LimitRange default"
+                assert!(
+                    pod["initContainers"][0].get("resources").is_none(),
+                    "{name}/{profile:?} init container starts with no resource declaration"
                 );
             }
         }
@@ -1383,15 +1358,6 @@ mod tests {
         assert_eq!(carried.image, i.image);
         assert_eq!(carried.namespace, i.namespace);
         assert_eq!(carried.secrets_create, i.secrets_create);
-        assert_eq!(carried.raw, i.raw);
-        assert_eq!(
-            carried.limit_range.default_memory,
-            i.limit_range.default_memory
-        );
-        assert_eq!(
-            carried.limit_range.largest_source,
-            i.limit_range.largest_source
-        );
         assert_eq!(carried.topology.backup_rpo_seconds, 900);
         assert!(
             carried.config.cogneva_json.is_empty(),
@@ -1429,10 +1395,8 @@ mod tests {
             kube["spec"]["template"]["spec"]["volumes"][1]["hostPath"]["path"],
             "/run/containerd"
         );
-        assert_eq!(
-            k3s["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"],
-            crate::render::AUX_CPU_LIMIT_SEED,
-            "the idle builder holder must not inherit the cluster-wide LimitRange CPU share"
-        );
+        assert!(k3s["spec"]["template"]["spec"]["containers"][0]
+            .get("resources")
+            .is_none());
     }
 }

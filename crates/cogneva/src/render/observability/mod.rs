@@ -7,7 +7,6 @@
 //!
 //! 生成入口：`cogneva render-manifests --observability --out <目录>`。
 
-mod assets_governance;
 mod assets_helm;
 mod assets_images;
 mod assets_manifests;
@@ -33,7 +32,6 @@ fn all_files() -> impl Iterator<Item = &'static ObservabilityFile> {
     assets_root::FILES
         .iter()
         .chain(assets_runtime_pods::FILES.iter())
-        .chain(assets_governance::FILES.iter())
         .chain(assets_helm::FILES.iter())
         .chain(assets_manifests::FILES.iter())
         .chain(assets_monitoring::FILES.iter())

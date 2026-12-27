@@ -110,7 +110,7 @@ if [ -z "${COGNEVA_SELFHOSTED_CELLS:-}" ] \
         rev_tree=""
     fi
 fi
-sh_cells="${COGNEVA_SELFHOSTED_CELLS:-${cell_root}/deploy/scripts/tests/no-measured-environment-identities.test.sh ${cell_root}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh}"
+sh_cells="${COGNEVA_SELFHOSTED_CELLS:-${cell_root}/deploy/scripts/tests/no-measured-environment-identities.test.sh}"
 sh_red=""
 sh_unjudged=""
 for cell in ${sh_cells}; do

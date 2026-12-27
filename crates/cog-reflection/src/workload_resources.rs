@@ -550,6 +550,7 @@ pub struct QuotaHeadroom {
 /// Missing `used` leaves that resource unmeasured rather than zero: a quota the
 /// controller has not counted yet is not evidence that the namespace has the
 /// whole ceiling free.
+#[cfg(test)]
 fn quota_headroom_from_usage(
     quotas: &std::collections::BTreeMap<String, crate::governance_drift::QuotaUsage>,
 ) -> Option<QuotaHeadroom> {
@@ -2970,29 +2971,6 @@ pub async fn round(
     let workloads = parse_workloads(&workload_list);
     let known: std::collections::BTreeSet<String> =
         workloads.iter().map(|w| w.name.clone()).collect();
-    // 默认层先读一次，末尾写回默认层时复用同一份对象，不读第二次。
-    let limit_range_raw = kubectl(&[
-        "get",
-        "limitrange",
-        LIMIT_RANGE_NAME,
-        "-n",
-        ns,
-        "-o",
-        "json",
-    ])
-    .await;
-    // 配额余量是写回上限之前的准入约束：量不到时不编一个余量，也不拿 0
-    // 当余量把上限压回去；读得到时，任何抬高都不得越过它能接纳的数。
-    let quota_headroom = match kubectl(&["get", "resourcequota", "-o", "json"]).await {
-        Ok(raw) => crate::governance_drift::live_quota_usage(&raw)
-            .ok()
-            .and_then(|quotas| quota_headroom_from_usage(&quotas)),
-        Err(e) => {
-            warn!(error = %e, "workload resources: resource quotas were unreadable this round");
-            None
-        }
-    };
-
     // HPA 读取失败不截断资源回路：没有 HPA 读数时，带 `replica-policy: hpa`
     // 的工作负载保持现值并发布 seed，绝不会退回到直接写 Deployment 的旧路。
     let hpas = match kubectl(&["get", "hpa", "-n", ns, "-o", "json"]).await {
@@ -3043,7 +3021,6 @@ pub async fn round(
 
     // 把这一拍的用量按 Pod 归属喂进窗口。
     let mut fed = 0usize;
-    let mut active_pods_by_workload: HashMap<String, u64> = HashMap::new();
     let mut hpa_cpu_totals: HashMap<String, u64> = HashMap::new();
     for pod in pods
         .get("items")
@@ -3059,14 +3036,6 @@ pub async fn round(
         };
         if !known.contains(&workload) {
             continue;
-        }
-        if pod.pointer("/metadata/deletionTimestamp").is_none()
-            && matches!(
-                pod.pointer("/status/phase").and_then(Value::as_str),
-                Some("Pending" | "Running")
-            )
-        {
-            *active_pods_by_workload.entry(workload.clone()).or_default() += 1;
         }
         // A pod that reached Ready carries the only measurement of how long a
         // start takes. The duration is attributed to every container of that
@@ -3090,7 +3059,7 @@ pub async fn round(
                 let managed = spec
                     .containers
                     .iter()
-                    .any(|candidate| candidate.name == container && candidate.declared.is_some());
+                    .any(|candidate| candidate.name == container);
                 if !managed {
                     continue;
                 }
@@ -3169,17 +3138,7 @@ pub async fn round(
     }
     let mut evaluated = 0usize;
     let mut patched = 0usize;
-    // 这一拍给每个声明了资源的容器算出的请求。默认层问的是同一份测量的
-    // 另一个问题（见 `default_shape`），所以在下面那段循环里顺手收起来，
-    // 不另读一次集群。
-    let mut namespace_cpu_requests: Vec<u64> = Vec::new();
-    let mut namespace_memory_requests: Vec<u64> = Vec::new();
     for workload in &workloads {
-        let active_pods = active_pods_by_workload
-            .get(&workload.name)
-            .copied()
-            .unwrap_or(0);
-        let desired_pods = workload.replicas.unwrap_or(active_pods.max(1)).max(1);
         // Replicas follow the live node count for the workloads that ask for
         // it: a replica on each failure domain is what makes the deployment
         // survive one node going away, and the number of failure domains is
@@ -3374,9 +3333,7 @@ pub async fn round(
         // `answer_oom` 记账；patch 被拒时它留在窗口里，下一拍重试。
         let mut oom_answers: Vec<(String, String)> = Vec::new();
         for container in &workload.containers {
-            let Some(declared) = container.declared else {
-                continue;
-            };
+            let declared = container.declared.unwrap_or_default();
             let key = workload.key(container);
             evaluated += 1;
             readings.note_evaluated(&workload.name, &container.name);
@@ -3406,28 +3363,6 @@ pub async fn round(
                             .memory_limit_bytes
                             .max(limit_after_oom(kill.limit_bytes));
                     }
-                    if let Some(headroom) = quota_headroom {
-                        if let Some(limit) = headroom.cpu_millicores {
-                            targets.cpu_limit_millicores = cap_limit_to_quota(
-                                targets.cpu_limit_millicores,
-                                declared.cpu_limit_millicores.unwrap_or(0),
-                                limit,
-                                active_pods,
-                                desired_pods,
-                                CPU_QUANTUM_MILLICORES,
-                            );
-                        }
-                        if let Some(limit) = headroom.memory_bytes {
-                            targets.memory_limit_bytes = cap_limit_to_quota(
-                                targets.memory_limit_bytes,
-                                declared.memory_limit_bytes.unwrap_or(0),
-                                limit,
-                                active_pods,
-                                desired_pods,
-                                MEMORY_QUANTUM_BYTES,
-                            );
-                        }
-                    }
                     // 目标要连续两轮相同才写：一轮的越界是采样抖动，不是声明变更。
                     let confirmed = window.last_target(&key).is_some_and(|last| {
                         last == (
@@ -3439,8 +3374,6 @@ pub async fn round(
                     });
                     window.note_target(&key, &targets);
                     resolved.insert(container.name.clone(), targets);
-                    namespace_cpu_requests.push(targets.cpu_request_millicores);
-                    namespace_memory_requests.push(targets.memory_request_bytes);
                     readings.observe(
                         &workload.name,
                         &container.name,
@@ -3584,65 +3517,6 @@ pub async fn round(
                 );
             }
         }
-    }
-
-    // 命名空间默认层：一个不声明资源的容器按什么算。它与上面那一圈是同一
-    // 条律的第二个调用点——输入还是这一拍算出的容器请求，只是把「每个容器
-    // 的目标」收成「这里典型的一个」。写回对象是必须的一步：准入读的是对象
-    // 上的默认值，不是这条回路的读数面；不写回，量到的形状就只停在读数上。
-    match limit_range_raw {
-        Ok(raw) => match serde_json::from_str::<Value>(&raw).ok() {
-            Some(object) => match parse_limit_range(&object) {
-                Some(reading) => {
-                    readings.note_defaults_evaluated(LIMIT_RANGE_NAME);
-                    match default_shape(&namespace_cpu_requests, &namespace_memory_requests) {
-                        Some(shape) => {
-                            let shape = default_layer_shape(shape, &reading);
-                            readings.observe_defaults(LIMIT_RANGE_NAME, shape, SOURCE_DERIVED);
-                            if let Some(body) = limit_range_patch_body(&object, &shape) {
-                                let body = body.to_string();
-                                match kubectl(&[
-                                    "patch",
-                                    "limitrange",
-                                    LIMIT_RANGE_NAME,
-                                    "-n",
-                                    ns,
-                                    "--type",
-                                    "merge",
-                                    "-p",
-                                    &body,
-                                ])
-                                .await
-                                {
-                                    Ok(_) => patched += 1,
-                                    Err(e) => warn!(
-                                        error = %e,
-                                        "resource defaults: the LimitRange patch was refused; the object keeps the defaults it had"
-                                    ),
-                                }
-                            }
-                        }
-                        // 还没有一个容器被量够：把对象自己声明的默认值发出去，
-                        // 标成 seed。一个空读数与「这一层没在跟测量走」是两件事。
-                        None => readings.observe_defaults(
-                            LIMIT_RANGE_NAME,
-                            reading.current,
-                            SOURCE_SEED,
-                        ),
-                    }
-                }
-                None => warn!(
-                    "resource defaults: the LimitRange holds no Container entry; there is no object to write a default onto"
-                ),
-            },
-            None => warn!(
-                "resource defaults: the LimitRange answer was not JSON; nothing was written"
-            ),
-        },
-        Err(e) => debug!(
-            error = %e,
-            "resource defaults: no LimitRange in this namespace; the default layer is not part of this deployment"
-        ),
     }
 
     // 报告的是「这一拍的用量没读到」；队与副本那几条律已经照样发出去了，

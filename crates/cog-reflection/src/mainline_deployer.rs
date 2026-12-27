@@ -9930,39 +9930,6 @@ impl MainlineDeployer {
             &settings.site_label,
             &settings.writer_site,
         );
-        let limit_ranges = self
-            .kubectl(&["get", "limitrange", "-n", &settings.namespace, "-o", "json"])
-            .await
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .unwrap_or(serde_json::Value::Null);
-        let quotas = self
-            .kubectl(&[
-                "get",
-                "resourcequota",
-                "-n",
-                &settings.namespace,
-                "-o",
-                "json",
-            ])
-            .await
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .unwrap_or(serde_json::Value::Null);
-        let builder_resources = builder_site_reading.as_ref().and_then(|builder| {
-            crate::site_image_supply::site_build_resources(builder, &limit_ranges, &quotas)
-        });
-        if let Some(resources) = builder_resources {
-            info!(
-                builder_site = builder_site_reading
-                    .as_ref()
-                    .map(|builder| builder.site.as_str())
-                    .unwrap_or(""),
-                cpu_millicores = resources.cpu_millicores,
-                memory_bytes = resources.memory_bytes,
-                "site image supply: derived source-build resource bound from live node and namespace readings"
-            );
-        }
         for site in sites {
             if site == settings.writer_site {
                 info!(site = %site, rev = %rev12(rev), "site image supply: writer site uses the local build");
@@ -10117,7 +10084,6 @@ impl MainlineDeployer {
                         builder_image: &site_builder,
                         source_remotes: &remotes,
                         local_registry: &self.cfg.local_registry,
-                        resources: builder_resources,
                     };
                     let manifest = crate::site_image_supply::site_build_job(&spec, settings.port);
                     std::fs::create_dir_all(&self.cfg.state_dir).map_err(|e| {
@@ -32337,54 +32303,6 @@ exit 0
                 "{rel}/{first}: the gate read nothing out of a real shipped manifest"
             );
         }
-    }
-
-    /// 治理对象在发布集里，也**随包到达集群**。上限是这套清单从自己的工作负载
-    /// 声明里投影出来的（见 deploy/scripts/project-resource-governance.py），
-    /// 与版本同生共死：把它挡在包外，等于要求每次工作负载变大时有人手工抬一次
-    /// 天花板，而没人抬的那一刻，每一次滚动都在准入被拒，读起来却是"这一版永远
-    /// 滚不上去"。缩小的方向由 apiserver 自己兜：低于当前用量的上限会被拒绝更新。
-    #[test]
-    fn build_rollout_bundle_carries_resource_governance_to_the_cluster() {
-        let mut files = BTreeMap::new();
-        files.insert(
-            "deployment.yaml".to_string(),
-            deployment_yaml("cogneva", "cogneva"),
-        );
-        files.insert(
-            "evolution-deployment.yaml".to_string(),
-            deployment_yaml("cogneva-evolution", "cogneva"),
-        );
-        files.insert(
-            "resource-quota.yaml".to_string(),
-            "kind: ResourceQuota\nmetadata:\n  name: cogneva-quota\nspec:\n  hard:\n    pods: \"40\"\n---\nkind: LimitRange\nmetadata:\n  name: cogneva-limits\nspec:\n  limits: []\n"
-                .to_string(),
-        );
-        files.insert(
-            "configmap.yaml".to_string(),
-            "kind: ConfigMap\nmetadata:\n  name: c\ndata:\n  k: v\n".to_string(),
-        );
-        let kustomization = "resources:\n  - resource-quota.yaml\n  - configmap.yaml\n  - deployment.yaml\n  - evolution-deployment.yaml\n";
-        let bundle = build_rollout_bundle(
-            &set_from_kustomization(files, kustomization),
-            &bundle_targets(),
-            "img",
-        )
-        .unwrap();
-        assert!(bundle.support_yaml.contains("kind: ConfigMap"));
-        // 上限随版本到达集群：它是这套清单自己声明的，不是运维手里的一份授权。
-        // 不给这条路，工作负载一变就得有人手工抬天花板，而那个人不在时每一次
-        // 滚动都在准入被拒——现场读起来却是"这一版永远滚不上去"。
-        assert!(
-            bundle.support_yaml.contains("kind: ResourceQuota"),
-            "quota must travel with the rollout: {}",
-            bundle.support_yaml
-        );
-        assert!(
-            bundle.support_yaml.contains("kind: LimitRange"),
-            "limits must travel with the rollout: {}",
-            bundle.support_yaml
-        );
     }
 
     /// 卷声明就在发布集里（自建集群走 `kubectl apply -k deploy/k3s` 建卷，该文件

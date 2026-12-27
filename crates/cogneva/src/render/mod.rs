@@ -48,18 +48,6 @@ pub(crate) fn labels_with_managed_by(_name: &str, component: &str) -> Value {
     configmaps::helm_labels(component)
 }
 
-/// The declared CPU request seed shared by the auxiliary/helper workloads
-/// whose resources the admission default and the workload-resources loop own.
-// cap: fixed — the chart's declared seed request, not a tuned dial; the loop raises it from measurements.
-pub(crate) const AUX_CPU_REQUEST_SEED: &str = "10m";
-// cap: fixed — the matching CPU limit seed for the same tiny helper shape; declared so the
-// namespace LimitRange's dynamic default does not charge a multi-core limit per helper Pod.
-pub(crate) const AUX_CPU_LIMIT_SEED: &str = "100m";
-// cap: fixed — memory half of the same helper request seed.
-pub(crate) const AUX_MEMORY_REQUEST_SEED: &str = "16Mi";
-// cap: fixed — memory half of the same helper limit seed.
-pub(crate) const AUX_MEMORY_LIMIT_SEED: &str = "128Mi";
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -72,14 +60,12 @@ pub mod defaults;
 pub mod evolution;
 pub mod export;
 pub mod ingress;
-pub mod limitrange;
 pub mod meilisearch;
 pub mod network_policies;
 pub mod node_access;
 pub mod patroni;
 pub mod profile_shapes;
 pub mod pvcs;
-pub mod quota;
 pub mod rbac;
 pub mod redis;
 pub mod registry_backup;
@@ -244,11 +230,6 @@ impl Profile {
             Profile::Standard => "k8s-standard",
         }
     }
-
-    /// Whether this profile installs the admission layer (LimitRange/ResourceQuota).
-    pub fn resources_governed(self) -> bool {
-        !matches!(self, Profile::Standard)
-    }
 }
 
 /// A value the renderer refuses to turn into an object.
@@ -282,64 +263,6 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-/// Where the largest-limit reading came from: a published reading, a live
-/// cluster read, or "not measured" (no numeric annotation is written then).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum LargestLimitSource {
-    Published,
-    Live,
-    #[default]
-    Unmeasured,
-}
-
-impl LargestLimitSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Published => "published",
-            Self::Live => "live",
-            Self::Unmeasured => "unmeasured",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text.trim() {
-            "published" => Some(Self::Published),
-            "live" => Some(Self::Live),
-            "unmeasured" | "" => Some(Self::Unmeasured),
-            _ => None,
-        }
-    }
-}
-
-/// The LimitRange inputs: the equal-share default layer (a capacity-law
-/// reading), the min layer (a convention value the operator states), and the
-/// largest-limit reading the ceiling must admit.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct LimitRangeInputs {
-    pub default_cpu: String,
-    pub default_memory: String,
-    pub request_cpu: String,
-    pub request_memory: String,
-    pub min_cpu: String,
-    pub min_memory: String,
-    pub pvc_default_storage: String,
-    pub pvc_max_storage: String,
-    pub pvc_min_storage: String,
-    pub largest_cpu_milli: Option<u64>,
-    pub largest_memory_bytes: Option<u64>,
-    pub largest_source: LargestLimitSource,
-}
-
-/// One workload's live declaration reading: the requests/limits the renderer
-/// writes into its container (same source as the LimitRange reading).
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct ContainerResources {
-    pub requests_cpu: String,
-    pub requests_memory: String,
-    pub limits_cpu: String,
-    pub limits_memory: String,
-}
-
 /// Topology and disk readings the delivery takes from the cluster (not from the
 /// rendered set): total nodes for per-node DaemonSets, and the cluster's
 /// allocatable disk for the storage quota.
@@ -370,19 +293,10 @@ pub struct Inputs {
     pub gateway_max_replicas: u32,
     /// The security gateway's ceiling, from the same capacity reading.
     pub security_gateway_max_replicas: u32,
-    /// The admission layer this delivery emits (A45: the renderer owns it).
-    pub limit_range: LimitRangeInputs,
-    /// Per-workload live declaration readings; the renderer writes these into
-    /// the containers (no frozen resources in the embedded shapes).
-    pub workload_resources: std::collections::BTreeMap<String, ContainerResources>,
     /// Cluster readings: node count and allocatable disk.
     pub topology: TopologyReadings,
     /// Content assets supplied by the delivery caller (ConfigMaps).
     pub config: ConfigInputs,
-    /// Raw mode: skip the admission layer (LimitRange and its derived quota) so
-    /// the projection pass can read workload declarations before the readings
-    /// that the final pass needs are known.
-    pub raw: bool,
 }
 
 /// Stateful members: one per ready server up to the HA target. A single-node
@@ -401,25 +315,6 @@ pub fn stateful_replicas(inputs: &Inputs) -> Result<usize, RenderError> {
 /// The member host name a StatefulSet gives pod `i` of `set` under `service`.
 fn member_host(set: &str, service: &str, namespace: &str, i: usize) -> String {
     format!("{set}-{i}.{service}.{namespace}.{CLUSTER_DOMAIN}")
-}
-
-const NATS_RESOURCES: &str = r#"
-requests: { cpu: 10m, memory: 16Mi }
-limits: { cpu: 500m, memory: 1Gi }
-"#;
-
-const QDRANT_RESOURCES: &str = r#"
-requests: { cpu: 10m, memory: 128Mi }
-limits: { cpu: "2", memory: 4Gi }
-"#;
-
-const POSTGRES_RESOURCES: &str = r#"
-requests: { cpu: 500m, memory: 512Mi }
-limits: { cpu: 2000m, memory: 2Gi }
-"#;
-
-fn resources(yaml: &str) -> serde_yaml::Value {
-    serde_yaml::from_str(yaml).expect("fixed resource convention")
 }
 
 fn env(name: &str, value: &str) -> stateful::EnvVar {
@@ -496,7 +391,6 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         mount_path: "/data".into(),
         storage: STATEFUL_VOLUME.into(),
         storage_class: Some(support::LOCAL_RETAIN_CLASS.into()),
-        resources: resources(NATS_RESOURCES),
         probes: stateful::ProbeSet::stateful_http("/healthz", "monitor"),
         pod_management_policy: "Parallel".into(),
         anti_affinity: true,
@@ -571,7 +465,6 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         mount_path: "/qdrant/storage".into(),
         storage: STATEFUL_VOLUME.into(),
         storage_class: Some(patroni::STORAGE_CLASS.into()),
-        resources: resources(QDRANT_RESOURCES),
         probes: stateful::ProbeSet::stateful_http("/", "http"),
         pod_management_policy: "Parallel".into(),
         anti_affinity: true,
@@ -630,7 +523,6 @@ fn postgres_backend() -> stateful::BackendSpec {
         mount_path: "/var/lib/postgresql/data".into(),
         storage: POSTGRES_STORAGE.into(),
         storage_class: None,
-        resources: resources(POSTGRES_RESOURCES),
         probes: stateful::ProbeSet::stateful_exec(vec![
             "pg_isready".into(),
             "-U".into(),
@@ -665,7 +557,6 @@ fn postgres_backend() -> stateful::BackendSpec {
                 name: "pg-metrics".into(),
                 port: POSTGRES_EXPORTER_PORT,
             }],
-            resources: serde_yaml::Value::Null,
             startup_probe: None,
             liveness_probe: Some(stateful::ProbeSet::http_with(
                 METRICS_PATH,
@@ -722,114 +613,48 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
     }
 }
 
-/// 把活集群里每工作负载/容器的资源声明写回渲染产物。
+/// Strip every container-level resource declaration from the rendered set.
 ///
-/// 资源回路是这些声明在运行时的写者；渲染器如果继续写自己的静态种子，每次
-/// 交付 apply 都会把回路按实测抬高/收回的值改回种子，随后回路再改一次——
-/// 中间至少一次无谓的 Pod 滚动（StatefulSet 上就是数据库主从切换），而备份、
-/// 长任务会被这次滚动打断。只覆盖 `workload/container` 键：前端角色仍然由
-/// 各自的 set_resources 按 `workload` 键写入，键不存在时保留渲染器声明。
-/// `workload/container//startupProbe` 同样带上活阈值；`/dev/shm` 的
-/// `sizeLimit` 跟同容器的活内存上限走——回路写回这几个字段时都会改 Pod
-/// 模板，apply 再改回静态种子就会在同一版里来回滚两次。
-fn preserve_live_container_resources(
-    docs: &mut [Value],
-    live: &std::collections::BTreeMap<String, ContainerResources>,
-) {
-    for doc in docs.iter_mut() {
-        let kind = doc.get("kind").and_then(Value::as_str).unwrap_or_default();
-        let pod_pointer = match kind {
-            "CronJob" => cog_core::contract::env_supersede::CRONJOB_POD_TEMPLATE,
-            "Deployment" | "StatefulSet" | "DaemonSet" => {
-                cog_core::contract::env_supersede::POD_TEMPLATE
-            }
-            _ => continue,
-        };
-        let Some(workload) = doc
-            .pointer("/metadata/name")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        let Some(pod) = doc.pointer_mut(pod_pointer) else {
-            continue;
-        };
-        let mut shm_limits: Vec<(String, String)> = Vec::new();
-        for field in ["containers", "initContainers"] {
+/// Workloads start with no requests/limits; the measured resource loop owns
+/// those declarations at runtime. The renderer emits none, so a delivery can
+/// never roll a live measurement back to a frozen seed.
+fn strip_container_resource_declarations(docs: &mut [Value]) {
+    fn strip_containers(pod: &mut Value) {
+        for field in ["containers", "initContainers", "ephemeralContainers"] {
             let Some(containers) = pod.get_mut(field).and_then(Value::as_array_mut) else {
                 continue;
             };
             for container in containers.iter_mut() {
-                let Some(container_name) = container.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let container_name = container_name.to_string();
-                if let Some(res) = live.get(&format!("{workload}/{container_name}")) {
-                    if ![
-                        &res.requests_cpu,
-                        &res.requests_memory,
-                        &res.limits_cpu,
-                        &res.limits_memory,
-                    ]
-                    .iter()
-                    .any(|value| value.trim().is_empty())
-                    {
-                        container["resources"] = json!({
-                            "requests": {
-                                "cpu": res.requests_cpu.trim(),
-                                "memory": res.requests_memory.trim(),
-                            },
-                            "limits": {
-                                "cpu": res.limits_cpu.trim(),
-                                "memory": res.limits_memory.trim(),
-                            },
-                        });
-                    }
-                }
-                if let Some(probe) = live.get(&format!("{workload}/{container_name}//startupProbe"))
-                {
-                    if let Ok(threshold) = probe.requests_cpu.trim().parse::<u64>() {
-                        if let Some(startup) = container.get_mut("startupProbe") {
-                            startup["failureThreshold"] = json!(threshold);
-                        }
-                    }
-                }
-                if let Some(memory) = container
-                    .pointer("/resources/limits/memory")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    for mount in container
-                        .get("volumeMounts")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        if mount.get("mountPath").and_then(Value::as_str) == Some("/dev/shm") {
-                            if let Some(volume) = mount.get("name").and_then(Value::as_str) {
-                                shm_limits.push((volume.to_string(), memory.to_string()));
-                            }
-                        }
-                    }
+                if let Some(obj) = container.as_object_mut() {
+                    obj.remove("resources");
                 }
             }
         }
-        if let Some(volumes) = pod.get_mut("volumes").and_then(Value::as_array_mut) {
-            for volume in volumes {
-                let Some(name) = volume.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let memory_only =
-                    volume.pointer("/emptyDir/medium").and_then(Value::as_str) == Some("Memory");
-                if !memory_only || volume.pointer("/emptyDir/sizeLimit").is_none() {
-                    continue;
-                }
-                if let Some((_, memory)) = shm_limits.iter().find(|(volume, _)| volume == name) {
-                    volume["emptyDir"]["sizeLimit"] = json!(memory);
+    }
+    for doc in docs.iter_mut() {
+        let kind = doc.get("kind").and_then(Value::as_str).unwrap_or_default();
+        match kind {
+            "CronJob" => {
+                if let Some(pod) = doc.pointer_mut("/spec/jobTemplate/spec/template/spec") {
+                    strip_containers(pod);
                 }
             }
+            "Deployment"
+            | "StatefulSet"
+            | "DaemonSet"
+            | "Job"
+            | "ReplicaSet"
+            | "ReplicationController" => {
+                if let Some(pod) = doc.pointer_mut("/spec/template/spec") {
+                    strip_containers(pod);
+                }
+            }
+            "Pod" => {
+                if let Some(pod) = doc.pointer_mut("/spec") {
+                    strip_containers(pod);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -885,18 +710,9 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));
     out.extend(pvcs::render(inputs));
-    preserve_live_container_resources(&mut out, &inputs.workload_resources);
-    // The standard profile does not turn resourceGovernance on: no admission layer.
-    if !inputs.raw && inputs.profile != Profile::Standard {
-        out.push(limitrange::render(inputs, &out)?);
-    }
     out.extend(configmaps::render(inputs)?);
     out.extend(sandbox::render(inputs)?);
-    if !inputs.raw {
-        if let Some(quota) = quota::render(inputs, &out) {
-            out.push(quota);
-        }
-    }
+    strip_container_resource_declarations(&mut out);
     Ok(out)
 }
 
@@ -1014,18 +830,6 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
             "timeoutSeconds": answer,
         })
     };
-    let registry_resources = json!({
-        "requests": {"cpu": "20m", "memory": "32Mi"},
-        "limits": {"cpu": "200m", "memory": "256Mi"},
-    });
-    let gc_resources = if inputs.profile == Profile::Multi {
-        json!({
-            "requests": {"cpu": "10m", "memory": "32Mi"},
-            "limits": {"cpu": "100m", "memory": "256Mi"},
-        })
-    } else {
-        registry_resources.clone()
-    };
     let pvc = json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
@@ -1059,7 +863,6 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                         "image": WRITER_REGISTRY_IMAGE,
                         "imagePullPolicy": "IfNotPresent",
                         "command": ["/bin/sh", "-c", gc_script],
-                        "resources": gc_resources,
                         "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
                     }],
                     "containers": [
@@ -1075,7 +878,6 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                             "startupProbe": probe("/v2/", "registry", REGISTRY_STARTUP_ATTEMPTS, REGISTRY_STARTUP_PERIOD_SECS, REGISTRY_STARTUP_ANSWER_SECS),
                             "livenessProbe": probe("/v2/", "registry", REGISTRY_LIVENESS_MISSES, REGISTRY_LIVENESS_PERIOD_SECS, REGISTRY_LIVENESS_ANSWER_SECS),
                             "readinessProbe": probe("/v2/", "registry", REGISTRY_READINESS_MISSES, REGISTRY_READINESS_PERIOD_SECS, REGISTRY_READINESS_ANSWER_SECS),
-                            "resources": registry_resources,
                             "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
                         },
                         {
@@ -1127,31 +929,6 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     vec![pvc, deployment, service]
 }
 
-/// The two input fixtures the per-workload test modules share, defined once: a
-/// copy in each module is a body the duplicate detector reads as two authors.
-#[cfg(test)]
-pub(crate) fn fixture_workload_resources() -> std::collections::BTreeMap<String, ContainerResources>
-{
-    let mut m = std::collections::BTreeMap::new();
-    let mut add = |name: &str, rc: &str, rm: &str, lc: &str, lm: &str| {
-        m.insert(
-            name.to_string(),
-            ContainerResources {
-                requests_cpu: rc.into(),
-                requests_memory: rm.into(),
-                limits_cpu: lc.into(),
-                limits_memory: lm.into(),
-            },
-        );
-    };
-    add("cogneva", "230m", "1104Mi", "4", "12Gi");
-    add("cogneva-edge", "500m", "512Mi", "2", "3Gi");
-    add("cogneva-evolution", "2050m", "3408Mi", "8", "16Gi");
-    add("cogneva-security-gateway", "10m", "32Mi", "500m", "512Mi");
-    add("cogneva-sandbox-executor", "50m", "144Mi", "4", "8Gi");
-    m
-}
-
 /// A minimal content fixture for the ConfigMap inputs. The real bodies are
 /// content assets; tests only need forms that carry the fields the renderer
 /// reads and the namespace-bearing tokens it rewrites.
@@ -1165,11 +942,8 @@ pub(crate) fn fixture_inputs_delivery(profile: Profile) -> Inputs {
         secrets_create: false,
         gateway_max_replicas: 1,
         security_gateway_max_replicas: 1,
-        limit_range: fixture_limit_range(),
-        workload_resources: fixture_workload_resources(),
         topology: Default::default(),
         config: fixture_config(),
-        raw: false,
     }
 }
 
@@ -1183,11 +957,8 @@ pub(crate) fn fixture_inputs_other(profile: Profile) -> Inputs {
         secrets_create: false,
         gateway_max_replicas: 2,
         security_gateway_max_replicas: 2,
-        limit_range: fixture_limit_range(),
-        workload_resources: fixture_workload_resources(),
         topology: Default::default(),
         config: fixture_config(),
-        raw: false,
     }
 }
 
@@ -1211,26 +982,8 @@ pub(crate) fn fixture_config() -> configmaps::ConfigInputs {
 }
 
 #[cfg(test)]
-pub(crate) fn fixture_limit_range() -> LimitRangeInputs {
-    LimitRangeInputs {
-        default_cpu: "1437m".into(),
-        default_memory: "2669Mi".into(),
-        request_cpu: String::new(),
-        request_memory: String::new(),
-        min_cpu: "10m".into(),
-        min_memory: "16Mi".into(),
-        pvc_default_storage: "1Gi".into(),
-        pvc_max_storage: "935Gi".into(),
-        pvc_min_storage: "1Gi".into(),
-        largest_cpu_milli: None,
-        largest_memory_bytes: None,
-        largest_source: LargestLimitSource::Unmeasured,
-    }
-}
-
-#[cfg(test)]
 pub(crate) mod test_fixtures {
-    use super::{fixture_limit_range, fixture_workload_resources, Inputs, Profile};
+    use super::{Inputs, Profile};
 
     pub(crate) fn a() -> Inputs {
         Inputs {
@@ -1241,11 +994,8 @@ pub(crate) mod test_fixtures {
             secrets_create: false,
             gateway_max_replicas: 1,
             security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 
@@ -1258,11 +1008,8 @@ pub(crate) mod test_fixtures {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 }
@@ -1281,112 +1028,42 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
-            limit_range: crate::render::fixture_limit_range(),
-            workload_resources: crate::render::fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 
     #[test]
-    fn live_container_declarations_survive_the_render_for_non_front_workloads() {
-        let mut inp = test_fixtures::a();
-        inp.workload_resources.insert(
-            "patroni/patroni".into(),
-            ContainerResources {
-                requests_cpu: "3900m".into(),
-                requests_memory: "1700Mi".into(),
-                limits_cpu: "4700m".into(),
-                limits_memory: "3600Mi".into(),
-            },
-        );
-        inp.workload_resources.insert(
-            "cogneva-backup/backup".into(),
-            ContainerResources {
-                requests_cpu: "160m".into(),
-                requests_memory: "220Mi".into(),
-                limits_cpu: "1".into(),
-                limits_memory: "2Gi".into(),
-            },
-        );
-        inp.workload_resources.insert(
-            "crawl4ai/crawl4ai".into(),
-            ContainerResources {
-                requests_cpu: "10m".into(),
-                requests_memory: "256Mi".into(),
-                limits_cpu: "50m".into(),
-                limits_memory: "608Mi".into(),
-            },
-        );
-        inp.workload_resources.insert(
-            "cogneva/cogneva//startupProbe".into(),
-            ContainerResources {
-                requests_cpu: "7437".into(),
-                requests_memory: "7437".into(),
-                limits_cpu: "7437".into(),
-                limits_memory: "7437".into(),
-            },
-        );
-        let docs = render(&inp).unwrap();
-        let patroni = docs
-            .iter()
-            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "patroni")
-            .expect("patroni StatefulSet");
-        assert_eq!(
-            patroni["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"],
-            "4700m",
-            "renderer must keep the live declaration the adaptive loop wrote"
-        );
-        assert_eq!(
-            patroni["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"]["memory"],
-            "1700Mi"
-        );
-        let backup = docs
-            .iter()
-            .find(|d| d["kind"] == "CronJob" && d["metadata"]["name"] == "cogneva-backup")
-            .expect("backup CronJob");
-        assert_eq!(
-            backup["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"]
-                ["limits"]["memory"],
-            "2Gi"
-        );
-        let crawl = docs
-            .iter()
-            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == "crawl4ai")
-            .expect("crawl4ai Deployment");
-        assert_eq!(
-            crawl["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
-            "608Mi"
-        );
-        assert_eq!(
-            crawl["spec"]["template"]["spec"]["volumes"][0]["emptyDir"]["sizeLimit"], "608Mi",
-            "/dev/shm follows the container's live memory limit"
-        );
-        let cogneva = docs
-            .iter()
-            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == "cogneva")
-            .expect("cogneva Deployment");
-        assert_eq!(
-            cogneva["spec"]["template"]["spec"]["containers"][0]["startupProbe"]
-                ["failureThreshold"],
-            7437,
-            "startup probe threshold is owned by the adaptive loop"
-        );
-    }
-
-    #[test]
-    fn raw_render_skips_the_admission_layer_and_its_quota() {
-        let full = render(&inputs(Profile::Multi, 2)).expect("full render");
-        assert!(full.iter().any(|d| d["kind"] == "LimitRange"));
-        assert!(full.iter().any(|d| d["kind"] == "ResourceQuota"));
-        let mut raw = inputs(Profile::Multi, 2);
-        raw.raw = true;
-        raw.limit_range = LimitRangeInputs::default();
-        let docs = render(&raw).expect("raw render");
+    fn rendered_workloads_carry_no_resource_declarations_and_no_admission_layer() {
+        let docs = render(&inputs(Profile::Multi, 2)).expect("render");
         assert!(!docs.iter().any(|d| d["kind"] == "LimitRange"));
         assert!(!docs.iter().any(|d| d["kind"] == "ResourceQuota"));
-        assert!(docs.iter().any(|d| d["kind"] == "Deployment"));
+        for doc in &docs {
+            let pod = match doc["kind"].as_str().unwrap_or_default() {
+                "CronJob" => doc.pointer("/spec/jobTemplate/spec/template/spec"),
+                "Deployment" | "StatefulSet" | "DaemonSet" | "Job" => {
+                    doc.pointer("/spec/template/spec")
+                }
+                "Pod" => doc.pointer("/spec"),
+                _ => None,
+            };
+            let Some(pod) = pod else { continue };
+            for field in ["containers", "initContainers", "ephemeralContainers"] {
+                for container in pod
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    assert!(
+                        container.get("resources").is_none(),
+                        "{} {} container still declares resources",
+                        doc["kind"],
+                        doc["metadata"]["name"]
+                    );
+                }
+            }
+        }
     }
 
     fn replicas_of(docs: &[Value], name: &str) -> usize {

@@ -199,33 +199,6 @@ fn config_checksum(inputs: &Inputs) -> Result<String, RenderError> {
     super::configmaps::config_checksum(inputs)
 }
 
-fn resources(inputs: &Inputs) -> Result<Value, RenderError> {
-    let res = inputs
-        .workload_resources
-        .get(SANDBOX_EXECUTOR)
-        .ok_or_else(|| {
-            RenderError::Config(format!(
-                "workload resources reading missing for {SANDBOX_EXECUTOR}: the renderer writes the live declaration, not a constant"
-            ))
-        })?;
-    for (field, value) in [
-        ("requests_cpu", &res.requests_cpu),
-        ("requests_memory", &res.requests_memory),
-        ("limits_cpu", &res.limits_cpu),
-        ("limits_memory", &res.limits_memory),
-    ] {
-        if value.trim().is_empty() {
-            return Err(RenderError::Config(format!(
-                "workload resources reading for {SANDBOX_EXECUTOR} has an empty {field}"
-            )));
-        }
-    }
-    Ok(json!({
-        "requests": {"cpu": res.requests_cpu.trim(), "memory": res.requests_memory.trim()},
-        "limits": {"cpu": res.limits_cpu.trim(), "memory": res.limits_memory.trim()},
-    }))
-}
-
 fn selector_labels() -> Value {
     let mut m = Map::new();
     m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
@@ -319,7 +292,6 @@ fn stateful_set(inputs: &Inputs, checksum: String) -> Result<Value, RenderError>
             SANDBOX_READINESS_PERIOD_SECS,
             SANDBOX_READINESS_ANSWER_SECS,
         ),
-        "resources": resources(inputs)?,
         "volumeMounts": volumes,
     });
     let claim_labels = helm_labels(COMPONENT_SANDBOX_EXECUTOR);
@@ -432,13 +404,8 @@ mod tests {
     use crate::render::Profile;
 
     #[test]
-    fn the_executor_takes_the_single_image_input_and_live_resources() {
-        let mut changed = inputs(Profile::Single);
-        changed
-            .workload_resources
-            .get_mut("cogneva-sandbox-executor")
-            .unwrap()
-            .limits_memory = "16Gi".into();
+    fn the_executor_takes_the_single_image_input_without_declaring_resources() {
+        let changed = inputs(Profile::Single);
         let docs = render(&changed).unwrap();
         let sts = &docs[0];
         assert_eq!(sts["kind"], "StatefulSet");
@@ -446,10 +413,7 @@ mod tests {
         let pod = &sts["spec"]["template"]["spec"];
         assert_eq!(pod["initContainers"][0]["image"], changed.image);
         assert_eq!(pod["containers"][0]["image"], changed.image);
-        assert_eq!(
-            pod["containers"][0]["resources"]["limits"]["memory"],
-            "16Gi"
-        );
+        assert!(pod["containers"][0].get("resources").is_none());
         let script = pod["initContainers"][0]["command"][2].as_str().unwrap();
         assert!(script.contains("http.connectTimeout=15"), "{script}");
         assert!(script.contains("http.lowSpeedLimit=1000"), "{script}");
@@ -476,16 +440,6 @@ mod tests {
         assert_eq!(svc["spec"]["ports"][0]["name"], "http");
         assert_eq!(svc["spec"]["ports"][0]["port"], SANDBOX_PORT);
         assert_eq!(svc["spec"]["ports"][0]["targetPort"], "executor");
-    }
-
-    #[test]
-    fn a_missing_resource_reading_is_refused_not_defaulted() {
-        let mut missing = inputs(Profile::Single);
-        missing
-            .workload_resources
-            .remove("cogneva-sandbox-executor");
-        let err = render(&missing).unwrap_err().to_string();
-        assert!(err.contains("cogneva-sandbox-executor"), "{err}");
     }
 
     #[test]

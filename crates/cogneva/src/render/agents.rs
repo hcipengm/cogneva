@@ -152,10 +152,6 @@ fn claim_store_container(inputs: &Inputs) -> Value {
         "startupProbe": http_probe("/health/live", 120),
         "livenessProbe": http_probe_at("/health/live", 6, 20, 10),
         "readinessProbe": http_probe_at("/health/ready", 6, 10, 10),
-        "resources": {
-            "requests": {"cpu": "10m", "memory": "32Mi"},
-            "limits": {"cpu": "1", "memory": "2Gi"}
-        },
         "securityContext": {
             "allowPrivilegeEscalation": false,
             "readOnlyRootFilesystem": true,
@@ -229,10 +225,6 @@ fn host_ledger_container(inputs: &Inputs) -> Value {
         "startupProbe": http_probe("/health/live", 60),
         "livenessProbe": http_probe_at("/health/live", 6, 20, 10),
         "readinessProbe": http_probe_at("/health/ready", 6, 10, 10),
-        "resources": {
-            "requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": super::AUX_MEMORY_REQUEST_SEED},
-            "limits": {"cpu": super::AUX_CPU_LIMIT_SEED, "memory": super::AUX_MEMORY_LIMIT_SEED}
-        },
         "securityContext": {
             "allowPrivilegeEscalation": false,
             "readOnlyRootFilesystem": true,
@@ -292,10 +284,6 @@ fn process_census_container(inputs: &Inputs) -> Value {
             env(crate::process_census::ROOT_ENV, PROCESS_CENSUS_MOUNT),
             field_env(NODE_NAME, "spec.nodeName")
         ],
-        "resources": {
-            "requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": super::AUX_MEMORY_REQUEST_SEED},
-            "limits": {"cpu": super::AUX_CPU_LIMIT_SEED, "memory": super::AUX_MEMORY_LIMIT_SEED}
-        },
         "securityContext": {
             "allowPrivilegeEscalation": false,
             "readOnlyRootFilesystem": true,
@@ -369,11 +357,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 3,
             security_gateway_max_replicas: 2,
-            limit_range: crate::render::fixture_limit_range(),
-            workload_resources: crate::render::fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 
@@ -465,23 +450,7 @@ mod tests {
             census["spec"]["template"]["metadata"]["labels"]["cogneva.io/readings-delivery"],
             "push"
         );
-        let resources = &pod["containers"][0]["resources"];
-        assert_eq!(
-            resources["limits"]["cpu"],
-            crate::render::AUX_CPU_LIMIT_SEED
-        );
-        assert_eq!(
-            resources["limits"]["memory"],
-            crate::render::AUX_MEMORY_LIMIT_SEED
-        );
-        assert_eq!(
-            resources["requests"]["cpu"],
-            crate::render::AUX_CPU_REQUEST_SEED
-        );
-        assert_eq!(
-            resources["requests"]["memory"],
-            crate::render::AUX_MEMORY_REQUEST_SEED
-        );
+        assert!(pod["containers"][0].get("resources").is_none());
     }
 
     #[test]

@@ -136,10 +136,6 @@ pub struct SiteBuildJobSpec<'a> {
     /// The declared node-local registry endpoint (`localhost:<NodePort>`), used
     /// only to find an image already present in the node's containerd.
     pub local_registry: &'a str,
-    /// Container bounds derived from the chosen builder node's allocatable
-    /// resources and the namespace's admission constraints. `None` leaves the
-    /// pod to the namespace defaults.
-    pub resources: Option<SiteBuildResources>,
 }
 
 /// A ready non-writer node's measured allocatable capacity. The source build
@@ -149,13 +145,6 @@ pub struct BuilderSite {
     pub site: String,
     pub memory_bytes: u64,
     pub cpu_millicores: u64,
-}
-
-/// The CPU and memory bound one site build container may use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SiteBuildResources {
-    pub cpu_millicores: u64,
-    pub memory_bytes: u64,
 }
 
 /// Pick the Job's builder image from the tags the target site's own registry
@@ -295,104 +284,6 @@ pub fn builder_site_for(nodes: &Value, site_label: &str, writer_site: &str) -> O
         }
     }
     best
-}
-
-/// The container bound for a site source build: the smallest of the chosen
-/// builder node's allocatable capacity, the namespace `LimitRange` container
-/// maxima, and whatever the namespace `ResourceQuota` still leaves unused.
-/// Every term is a live reading; no size is invented here.
-pub fn site_build_resources(
-    builder: &BuilderSite,
-    limit_ranges: &Value,
-    quotas: &Value,
-) -> Option<SiteBuildResources> {
-    let mut cpu = builder.cpu_millicores;
-    let mut memory = builder.memory_bytes;
-    if cpu == 0 || memory == 0 {
-        return None;
-    }
-    for item in limit_ranges
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        for limit in item
-            .pointer("/spec/limits")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            match limit.get("type").and_then(Value::as_str) {
-                Some("Container") | Some("Pod") => {}
-                _ => continue,
-            }
-            if let Some(max) = limit
-                .pointer("/max/cpu")
-                .and_then(Value::as_str)
-                .and_then(crate::workload_resources::parse_cpu_millicores)
-            {
-                cpu = cpu.min(max);
-            }
-            if let Some(max) = limit
-                .pointer("/max/memory")
-                .and_then(Value::as_str)
-                .and_then(crate::workload_resources::parse_memory_bytes)
-            {
-                memory = memory.min(max);
-            }
-        }
-    }
-    for quota in quotas
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        for (keys, is_cpu) in [(["limits.cpu"], true), (["limits.memory"], false)] {
-            for key in keys {
-                let Some(hard) = quota
-                    .pointer("/status/hard")
-                    .and_then(|hard| hard.get(key))
-                    .and_then(Value::as_str)
-                else {
-                    continue;
-                };
-                let used = quota
-                    .pointer("/status/used")
-                    .and_then(|used| used.get(key))
-                    .and_then(Value::as_str)
-                    .unwrap_or("0");
-                let remaining = if is_cpu {
-                    let hard = crate::workload_resources::parse_cpu_millicores(hard);
-                    let used = crate::workload_resources::parse_cpu_millicores(used);
-                    match (hard, used) {
-                        (Some(hard), Some(used)) => hard.saturating_sub(used),
-                        _ => continue,
-                    }
-                } else {
-                    let hard = crate::workload_resources::parse_memory_bytes(hard);
-                    let used = crate::workload_resources::parse_memory_bytes(used);
-                    match (hard, used) {
-                        (Some(hard), Some(used)) => hard.saturating_sub(used),
-                        _ => continue,
-                    }
-                };
-                if is_cpu {
-                    cpu = cpu.min(remaining);
-                } else {
-                    memory = memory.min(remaining);
-                }
-            }
-        }
-    }
-    if cpu == 0 || memory == 0 {
-        return None;
-    }
-    Some(SiteBuildResources {
-        cpu_millicores: cpu,
-        memory_bytes: memory,
-    })
 }
 
 /// Site-image Jobs for revisions other than `rev`. The deployer removes these
@@ -741,7 +632,7 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
     let script = build_script();
     let mut node_selector = serde_json::Map::new();
     node_selector.insert(spec.site_label.to_string(), json!(spec.builder_site));
-    let mut container = json!({
+    let container = json!({
         "name": "site-build",
         "image": spec.builder_image,
         "imagePullPolicy": "IfNotPresent",
@@ -765,16 +656,6 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
             {"name": "host-run", "mountPath": "/host-run", "readOnly": false}
         ]
     });
-    if let Some(resources) = spec.resources {
-        let cpu = crate::workload_resources::cpu_quantity(resources.cpu_millicores);
-        let memory = crate::workload_resources::memory_quantity(resources.memory_bytes);
-        // Limits carry the measured node/quota bound; leaving requests to the
-        // namespace's LimitRange defaultRequest keeps a transient ready/taint
-        // change on the builder node from turning into an unschedulable pod.
-        container["resources"] = json!({
-            "limits": {"cpu": cpu, "memory": memory}
-        });
-    }
     json!({
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -1027,62 +908,6 @@ mod tests {
     }
 
     #[test]
-    fn build_resources_follow_the_live_node_limit_range_and_quota_readings() {
-        let builder = BuilderSite {
-            site: "site-a".to_string(),
-            memory_bytes: 64 * 1024 * 1024 * 1024,
-            cpu_millicores: 24_000,
-        };
-        let empty = json!({});
-        assert_eq!(
-            site_build_resources(&builder, &empty, &empty),
-            Some(SiteBuildResources {
-                cpu_millicores: 24_000,
-                memory_bytes: 64 * 1024 * 1024 * 1024,
-            })
-        );
-        let limit_ranges = json!({"items": [{"spec": {"limits": [{
-            "type": "Container",
-            "max": {"cpu": "8", "memory": "16Gi"}
-        }]}}]});
-        let quotas = json!({"items": [{"status": {
-            "hard": {
-                "limits.cpu": "92",
-                "requests.cpu": "73",
-                "limits.memory": "154Gi",
-                "requests.memory": "131Gi"
-            },
-            "used": {
-                "limits.cpu": "83750m",
-                "requests.cpu": "13750m",
-                "limits.memory": "114848Mi",
-                "requests.memory": "17232Mi"
-            }
-        }}]});
-        let bounded = site_build_resources(&builder, &limit_ranges, &quotas).expect("bounded");
-        assert_eq!(bounded.cpu_millicores, 8000);
-        assert_eq!(bounded.memory_bytes, 16 * 1024 * 1024 * 1024);
-
-        let tighter_quota = json!({"items": [{"status": {
-            "hard": {"limits.cpu": "10", "limits.memory": "12Gi"},
-            "used": {"limits.cpu": "8", "limits.memory": "10Gi"}
-        }}]});
-        let tighter = site_build_resources(&builder, &limit_ranges, &tighter_quota).expect("tight");
-        assert_eq!(tighter.cpu_millicores, 2000);
-        assert_eq!(tighter.memory_bytes, 2 * 1024 * 1024 * 1024);
-
-        let smaller_node = BuilderSite {
-            site: "site-b".to_string(),
-            memory_bytes: 3 * 1024 * 1024 * 1024,
-            cpu_millicores: 3000,
-        };
-        let from_node =
-            site_build_resources(&smaller_node, &limit_ranges, &quotas).expect("node bound");
-        assert_eq!(from_node.cpu_millicores, 3000);
-        assert_eq!(from_node.memory_bytes, 3 * 1024 * 1024 * 1024);
-    }
-
-    #[test]
     fn a_build_job_can_run_on_another_site_and_still_name_its_target() {
         let spec = SiteBuildJobSpec {
             namespace: "cogneva",
@@ -1093,7 +918,6 @@ mod tests {
             builder_image: "localhost:30500/cogneva:main-old",
             source_remotes: DEFAULT_SOURCE_REMOTES,
             local_registry: "localhost:30500",
-            resources: None,
         };
         let job = site_build_job(&spec, 5000);
         assert_eq!(
@@ -1123,28 +947,16 @@ mod tests {
             builder_image: "localhost:30500/cogneva:main-old",
             source_remotes: DEFAULT_SOURCE_REMOTES,
             local_registry: "localhost:30500",
-            resources: Some(SiteBuildResources {
-                cpu_millicores: 8000,
-                memory_bytes: 16 * 1024 * 1024 * 1024,
-            }),
         };
         let job = site_build_job(&spec, 5000);
         assert_eq!(
             job.pointer("/spec/template/spec/nodeSelector/cogneva.io~1site"),
             Some(&json!("worker"))
         );
-        assert_eq!(
-            job.pointer("/spec/template/spec/containers/0/resources/limits/cpu"),
-            Some(&json!("8"))
-        );
-        assert_eq!(
-            job.pointer("/spec/template/spec/containers/0/resources/limits/memory"),
-            Some(&json!("16Gi"))
-        );
         assert!(
-            job.pointer("/spec/template/spec/containers/0/resources/requests")
+            job.pointer("/spec/template/spec/containers/0/resources")
                 .is_none(),
-            "requests stay with the namespace default so a transient node miss does not block the job"
+            "the build job declares no resource bound; the node is the ceiling"
         );
         let script = job
             .pointer("/spec/template/spec/containers/0/command/2")

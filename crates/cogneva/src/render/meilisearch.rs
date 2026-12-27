@@ -75,12 +75,6 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                         "startupProbe": stateful::probe_value(&probes.startup),
                         "livenessProbe": stateful::probe_value(&probes.liveness),
                         "readinessProbe": stateful::probe_value(&probes.readiness),
-                        "resources": {
-                            "requests": {
-                                "cpu": super::AUX_CPU_REQUEST_SEED,
-                                "memory": super::AUX_MEMORY_REQUEST_SEED,
-                            },
-                        },
                         "volumeMounts": [{"name": "data", "mountPath": "/meili_data"}],
                     }],
                     "volumes": [{"name": "data", "persistentVolumeClaim": {

@@ -2887,18 +2887,6 @@ pub fn shape(
                         "value": "9100",
                       },
                       {
-                        "name": cog_core::env::ENV_REGISTRY_SITE_RESOURCES_JSON,
-                        "value": "{\"limits\":{\"cpu\":\"200m\",\"memory\":\"256Mi\"},\"requests\":{\"cpu\":\"20m\",\"memory\":\"32Mi\"}}",
-                      },
-                      {
-                        "name": cog_core::env::ENV_REGISTRY_SITE_GC_RESOURCES_JSON,
-                        "value": "{\"limits\":{\"cpu\":\"100m\",\"memory\":\"256Mi\"},\"requests\":{\"cpu\":\"10m\",\"memory\":\"32Mi\"}}",
-                      },
-                      {
-                        "name": cog_core::env::ENV_REGISTRY_SITE_WALKER_RESOURCES_JSON,
-                        "value": "null",
-                      },
-                      {
                         "name": cog_core::env::ENV_JWT_SECRET,
                         "valueFrom": {
                           "secretKeyRef": {

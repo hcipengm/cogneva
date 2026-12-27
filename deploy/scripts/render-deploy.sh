@@ -4,13 +4,11 @@
 # reads: config/cogneva.json subject
 # writes: deploy/rendered/*/* generated
 # writes: deploy/observability/* generated
-# writes: deploy/observability/governance/* generated
 # 固定输入由渲染器代码与根 prompts/default.yaml、prompts/system_prompts.yaml、config/cogneva.json 内嵌提供；
-# 渲染产物落 deploy/rendered/、deploy/observability/ 与治理投影 deploy/observability/governance/。
+# 渲染产物落 deploy/rendered/、deploy/observability/。
 # 预渲染部署 profile：渲染器（`cogneva render-manifests`）是唯一渲染实现，本脚本
 # 把它的输出落成 standalone YAML（deploy/rendered/<profile>/），供元启动
-# "读目录 -> kubectl apply" 消费。两遍渲染：raw 一遍（治理层关闭）喂给治理投影，
-# 投影产出 LimitRange/配额读数后，再带完整 env 渲染最终清单。
+# "读目录 -> kubectl apply" 消费。
 #
 # 用法：
 #   bash deploy/scripts/render-deploy.sh           # 渲染全部 profile，写回 deploy/rendered/
@@ -37,21 +35,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # 渲染输入由渲染器自身内嵌；不再有 deploy/assets 目录。
 RENDERED_DIR="$REPO_ROOT/deploy/rendered"
 
-# 额度是投影出来的产物，按 profile 各一份：同一份清单在不同拓扑下声明的卷与副本
-# 并不相同，投影也就不是同一个数。
-generated_values() { echo "$GOVERNANCE_DIR/values.resource-governance.$1.yaml"; }
-seed_governance() {
-  local dir="$1" p
-  mkdir -p "$dir"
-  for p in "${PROFILES[@]}"; do
-    "$RENDERER_BIN" render-manifests --governance-values "$p" \
-      > "$dir/values.resource-governance.$p.yaml"
-  done
-}
-
 # 入参集合在这里构造，宿主机上量「交付时会是哪一份清单」的那几格读数也走同一份
-# 渲染入口。本脚本把渲染器的输出落到文件里；raw 是先渲染一遍好让额度投影有输入
-# 的那一遍（COGNEVA_RENDER_RAW=1）。
+# 渲染入口。本脚本把渲染器的输出落到文件里。
 # 有状态副本数的实测输入：**就绪的** server 站节点数。唯一实现在
 # `ready-servers.sh`（引导器的 helm 投递读同一个脚本）；这里的生产路径只读集群，
 # `COGNEVA_RENDER_OFFLINE=1` 才转成读夹具 `COGNEVA_READY_SERVERS`，那是没有集群的
@@ -113,27 +98,25 @@ with open(os.path.join(out_dir, "db-role-bootstrap.json"), "w") as fh:
     json.dump(bootstrap, fh, separators=(",", ":"))
 PY
 }
-workload_resources_file() { echo "$AUX_DIR/workload-resources-$1.json"; }
-render_env_file() { echo "$AUX_DIR/render-env-$1.env"; }
-
-ensure_workload_resources_json() {
-  local profile="$1" out
-  out="$(workload_resources_file "$profile")"
-  [ -s "$out" ] && return 0
-  python3 "$SCRIPT_DIR/project-resource-governance.py" \
-    --workload-resources-json \
-    --workload-resources-from "$(generated_values "$profile")" \
-    > "$out"
+node_count() {
+  if [ -n "${COGNEVA_NODES:-}" ]; then
+    printf '%s\n' "$COGNEVA_NODES"
+    return 0
+  fi
+  local kubectl_cmd="${COGNEVA_KUBECTL:-kubectl}"
+  if [ "${COGNEVA_RENDER_OFFLINE:-0}" != 1 ] && command -v "${kubectl_cmd%% *}" >/dev/null 2>&1; then
+    local n
+    if n="$(${kubectl_cmd} get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
+      [ "${n:-0}" -ge 1 ] 2>/dev/null && { printf '%s\n' "$n"; return 0; }
+    fi
+  fi
+  printf '%s\n' "${COGNEVA_TOTAL_NODES:-0}"
 }
 
 renderer_render() {
-  local profile="$1" out="$2" mode="${3:-governed}"
-  local raw=0
-  [ "$mode" = raw ] && raw=1
+  local profile="$1" out="$2"
   local renderer_profile="${profile##*-}"
   local bin="$RENDERER_BIN"
-  # 现场读集群；读不到（0）时不注入，让调用方的测试/离线夹具（COGNEVA_READY_SERVERS）
-  # 或渲染器的"没有读数"（多站拒绝）去决定。读到就注入实测值。
   local ready="${COGNEVA_READY_SERVERS:-}"
   if [ -z "$ready" ]; then
     ready="$(bash "$SCRIPT_DIR/ready-servers.sh")"
@@ -160,74 +143,26 @@ renderer_render() {
   fi
   local db_bootstrap=""
   db_bootstrap="$(cat "$AUX_DIR/db-role-bootstrap.json")"
-  ensure_workload_resources_json "$profile"
-  local workload_json
-  workload_json="$(cat "$(workload_resources_file "$profile")")"
-
+  local nodes
+  nodes="$(node_count)"
   (
-    unset COGNEVA_DEFAULT_CPU COGNEVA_DEFAULT_MEMORY \
-          COGNEVA_DEFAULT_REQUEST_CPU COGNEVA_DEFAULT_REQUEST_MEMORY \
-          COGNEVA_MIN_CPU COGNEVA_MIN_MEMORY \
-          COGNEVA_PVC_DEFAULT_STORAGE COGNEVA_PVC_MAX_STORAGE COGNEVA_PVC_MIN_STORAGE \
-          COGNEVA_LARGEST_LIMIT_SOURCE COGNEVA_LARGEST_LIMIT_CPU_MILLI \
-          COGNEVA_LARGEST_LIMIT_MEMORY_BYTES \
-          COGNEVA_TOTAL_NODES COGNEVA_CLUSTER_DISK_CAPACITY_BYTES \
-          COGNEVA_RENDER_RAW COGNEVA_PROFILE COGNEVA_READY_SERVERS COGNEVA_IMAGE \
+    unset COGNEVA_TOTAL_NODES COGNEVA_CLUSTER_DISK_CAPACITY_BYTES \
+          COGNEVA_PROFILE COGNEVA_READY_SERVERS COGNEVA_IMAGE \
           COGNEVA_CONFIG_JSON COGNEVA_CONFIG_JSON_FILE \
           COGNEVA_PROMPTS_JSON COGNEVA_PROMPTS_JSON_FILE \
           COGNEVA_EVOLUTION_CONFIG_JSON COGNEVA_EVOLUTION_CONFIG_JSON_FILE \
           COGNEVA_DB_ROLE_BOOTSTRAP_JSON COGNEVA_REGISTRY_SITES_JSON
-    if [ "$raw" = 0 ]; then
-      set -a
-      # shellcheck disable=SC1090
-      . "$(render_env_file "$profile")"
-      set +a
-    fi
     export COGNEVA_PROFILE="$renderer_profile"
     export COGNEVA_IMAGE="$image"
     [ -z "$ready" ] || export COGNEVA_READY_SERVERS="$ready"
-    export COGNEVA_WORKLOAD_RESOURCES_JSON="$workload_json"
+    export COGNEVA_TOTAL_NODES="$nodes"
     export COGNEVA_CONFIG_JSON_FILE="$AUX_DIR/cogneva.json"
     export COGNEVA_PROMPTS_JSON_FILE="$AUX_DIR/prompts.json"
     export COGNEVA_EVOLUTION_CONFIG_JSON_FILE="$evolution_config"
     [ -z "$db_bootstrap" ] || export COGNEVA_DB_ROLE_BOOTSTRAP_JSON="$db_bootstrap"
     [ -z "$registry_sites" ] || export COGNEVA_REGISTRY_SITES_JSON="$registry_sites"
-    if [ "$raw" = 1 ]; then
-      export COGNEVA_RENDER_RAW=1
-    else
-      unset COGNEVA_RENDER_RAW
-    fi
     "$bin" render-manifests > "$out"
   )
-}
-
-# 从一次渲染里投影出额度并写回。读的只有工作负载自己的声明、渲染器的固定策略，
-# 以及拓扑（节点数）：写回的那一路从 live cluster 读，`--out`
-# 那一路按生成文件首部记下的拓扑重算（不需要集群）。
-project_governance() {
-  local profile="$1" raw="$2" values_out="$3" quota_out="$4"
-  shift 4
-  local quota_args=() admission_args=()
-  [ -n "$quota_out" ] && quota_args=(--write-quota "$quota_out")
-  # raw 渲染把治理层关掉了，输入里没有 LimitRange；由投影把这次渲染将要
-  # 发出的准入默认（容量律导出的四格）补给未声明维度的容器。
-  if [ "$("$RENDERER_BIN" render-manifests --governance-enabled "$profile")" = 1 ]; then
-    admission_args=(--admission-defaults)
-  fi
-  python3 "$SCRIPT_DIR/project-resource-governance.py" \
-    --rendered "$raw" \
-    --write-values "$values_out" \
-    ${admission_args[@]+"${admission_args[@]}"} \
-    ${quota_args[@]+"${quota_args[@]}"} \
-    "$@"
-  # 渲染器读的准入层输入（默认值/上下限/最大活声明/拓扑）从同一次投影读出，
-  # 两次解析的输入逐项相同：节点、容量、最大声明都按同一组参数解析。
-  python3 "$SCRIPT_DIR/project-resource-governance.py" \
-    --rendered "$raw" \
-    --write-values "$values_out" \
-    ${admission_args[@]+"${admission_args[@]}"} \
-    "$@" \
-    --render-env > "$(render_env_file "$profile")"
 }
 
 render_profile() {
@@ -340,11 +275,6 @@ for doc in docs:
 os.remove(src)
 print(f"{profile}: {len(written)} resources rendered")
 PY
-  # 渲染产物自身必须自洽：治理额度/上下限与卷声明、容器声明之间的矛盾在
-  # 安装面才炸，且炸出来的是"声明越界"而不是"版本不好"，但足以让落地通道
-  # 停下。这里就挡住，并把头寸打出来（数值该是多少是 values 的事，本步只
-  # 管彼此不矛盾）。
-  bash "$SCRIPT_DIR/check-governance-consistency.sh" "$out_dir"
 }
 
 mode="write"
@@ -367,50 +297,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$mode" = out ]; then
-  # 产物一个字节都不落进仓：治理投影写进 chart 的临时副本，渲染也从那份副本读。
   mkdir -p "$out_dir"
   out_dir="$(cd "$out_dir" && pwd)"
-  stage="$(mktemp -d)"
-  CLEANUP_DIRS+=("$stage")
-  mkdir -p "$stage/governance"
-  seed_governance "$stage/governance"
-  GOVERNANCE_DIR="$stage/governance"
   prepare_aux_assets
-  for p in "${PROFILES[@]}"; do
-    # raw 一遍：治理层关闭，给投影当输入（工作负载声明一分不少）。
-    renderer_render "$p" "$stage/raw-$p.yaml" raw
-    # 节点数优先读活集群：这一路是部署器在集群里渲染自己那套清单时走的，
-    # 拓扑就是它脚下的集群。读不到（离线 CI、没有 kubectl）才落到副本里那份
-    # 已提交的投影首部——那份是离线复算的标定，不是这台集群的拓扑。用错来源
-    # 的后果是额度：4 节点集群按 1 节点铺 DaemonSet 的额度去切，滚动时新 Pod
-    # 会被准入拒掉，理由写成别的维度的越界。
-    # 容量来源：显式环境（实测量到的值）优先；没给时才按生成文件首部那份
-    # 上一次的读数重算。拓扑与容量是两次读，节点列表读到了、allocatable 被
-    # API 抖动打断时，首部那份是这台集群量到过的数，不是猜一个规格。
-    capacity_args=()
-    if [ -z "${COGNEVA_CAPACITY_CPU_MILLI:-}" ] && [ -z "${COGNEVA_CAPACITY_MEMORY_BYTES:-}" ]; then
-      capacity_args=(--capacity-from "$(generated_values "$p")")
-    fi
-    # 活声明上限（LimitRange max 的派生输入）：连得上集群时那条路自己现读；
-    # 这一路（--out，离线复算）按产物首部记下的读数重算，与节点数同一处置。
-    largest_args=()
-    if [ -z "${COGNEVA_LARGEST_LIMIT_CPU_MILLI:-}" ] && [ -z "${COGNEVA_LARGEST_LIMIT_MEMORY_BYTES:-}" ]; then
-      largest_args=(--largest-limit-from "$(generated_values "$p")")
-    fi
-    nodes_args=(--nodes-from "$(generated_values "$p")" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
-    kubectl_cmd="${COGNEVA_KUBECTL:-kubectl}"
-    if [ "${COGNEVA_RENDER_OFFLINE:-0}" != 1 ] && [ "$kubectl_cmd" != false ] && [ -n "$kubectl_cmd" ] && \
-       command -v "${kubectl_cmd%% *}" >/dev/null 2>&1; then
-      read -r -a kb <<<"$kubectl_cmd"
-      if live_nodes="$("${kb[@]}" get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
-        if [ -n "$live_nodes" ] && [ "$live_nodes" -ge 1 ] 2>/dev/null; then
-          nodes_args=(--nodes "$live_nodes" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
-        fi
-      fi
-    fi
-    project_governance "$p" "$stage/raw-$p.yaml" "$(generated_values "$p")" "" \
-      "${nodes_args[@]}"
-  done
   for p in "${PROFILES[@]}"; do
     render_profile "$p" "$out_dir/$p"
   done
@@ -418,22 +307,8 @@ if [ "$mode" = out ]; then
   exit 0
 fi
 
-# 写回：一次渲染当投影的输入，再渲染正式产物。这一路从当前连着的集群读节点数，
-# 写回的是投影产物（`values.resource-governance.*.yaml` 与 k3s 的配额基线）；
-# 读者要的是渲染产物本身，那条入口是上面的 `--out`。
-tmp="$(mktemp -d)"
-CLEANUP_DIRS+=("$tmp")
-stage_governance="$tmp/governance"
-mkdir -p "$stage_governance"
-seed_governance "$stage_governance"
-GOVERNANCE_DIR="$stage_governance"
+# 写回：把渲染产物落到仓库的 deploy/rendered/<profile>/。
 prepare_aux_assets
-# 投影要一次渲染当输入，而渲染又要读投影产物。先渲染一遍（额度那时是上一版
-# 或空，而额度不影响任何工作负载的声明），算出这一版，再渲染正式产物。
-for p in "${PROFILES[@]}"; do
-  renderer_render "$p" "$tmp/raw-$p.yaml" raw
-  project_governance "$p" "$tmp/raw-$p.yaml" "$(generated_values "$p")" ""
-done
 for p in "${PROFILES[@]}"; do
   render_profile "$p" "$RENDERED_DIR/$p"
 done

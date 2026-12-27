@@ -23,8 +23,6 @@ const CRAWL4AI_PORT: u16 = 11235;
 // floor, not a per-environment choice.
 const CRAWL4AI_SHM: &str = "1Gi";
 
-const CRAWL4AI_MEMORY_REQUEST: &str = "160Mi";
-
 /// Render the web-fetch backend. The egress NetworkPolicy that limits its
 /// public outbound reach lives with the network-policy port, not here.
 pub fn render(inputs: &Inputs) -> Vec<Value> {
@@ -64,12 +62,6 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                         "startupProbe": stateful::probe_value(&probes.startup),
                         "livenessProbe": stateful::probe_value(&probes.liveness),
                         "readinessProbe": stateful::probe_value(&probes.readiness),
-                        "resources": {
-                            "requests": {
-                                "cpu": super::AUX_CPU_REQUEST_SEED,
-                                "memory": CRAWL4AI_MEMORY_REQUEST,
-                            },
-                        },
                     }],
                     "volumes": [{
                         "name": "shm",

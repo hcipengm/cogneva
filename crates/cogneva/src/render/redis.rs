@@ -18,10 +18,6 @@ const REDIS_PORT: u16 = 6379;
 const SENTINEL_PORT: u16 = 26379;
 // cap: fixed — one Sentinel per server site node; quorum 2 of 3 tolerates one.
 const SENTINEL_REPLICAS: usize = 3;
-const SENTINEL_RESOURCES: &str = r#"
-requests: { cpu: 20m, memory: 32Mi }
-limits: { cpu: 200m, memory: 128Mi }
-"#;
 const REDIS_STORAGE: &str = "5Gi";
 const REDIS_PASSWORD_KEY: &str = "redis-password";
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
@@ -30,23 +26,6 @@ const AOF_REPORT_PATH: &str = "/report";
 // cap: fixed — the exporter sidecar port beside the store.
 const AOF_METRICS_PORT: u16 = 9100;
 const AOF_EXPORTER_IMAGE: &str = "quay.io/prometheus/node-exporter:v1.12.1-distroless";
-
-const REDIS_RESOURCES: &str = r#"
-requests: { cpu: 100m, memory: 128Mi }
-limits: { cpu: 500m, memory: 2Gi }
-"#;
-const AOF_REPAIR_RESOURCES: &str = r#"
-requests: { cpu: 10m, memory: 32Mi }
-limits: { cpu: 200m, memory: 256Mi }
-"#;
-const AOF_EXPORTER_RESOURCES: &str = r#"
-requests: { cpu: 10m, memory: 16Mi }
-limits: { cpu: 100m, memory: 64Mi }
-"#;
-const INFO_EXPORTER_RESOURCES: &str = r#"
-requests: { cpu: 10m, memory: 16Mi }
-limits: { cpu: 500m, memory: 64Mi }
-"#;
 
 /// The one-shot AOF repair. The probe before the subcommand is deliberate: an
 /// image predating `repair-aof` must stand aside with a warning instead of
@@ -126,10 +105,6 @@ while true; do
 done
 "#;
 
-fn resources(yaml: &str) -> serde_yaml::Value {
-    serde_yaml::from_str(yaml).expect("fixed resource convention")
-}
-
 fn secret_env(name: &str, secret: &str, key: &str) -> stateful::EnvVar {
     stateful::EnvVar {
         name: name.into(),
@@ -198,7 +173,6 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         mount_path: "/data".into(),
         storage: REDIS_STORAGE.into(),
         storage_class: None,
-        resources: resources(REDIS_RESOURCES),
         probes,
         pod_management_policy: String::new(),
         anti_affinity: false,
@@ -211,7 +185,6 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
             args: Vec::new(),
             env: Vec::new(),
             ports: Vec::new(),
-            resources: resources(AOF_REPAIR_RESOURCES),
             startup_probe: None,
             liveness_probe: None,
             readiness_probe: None,
@@ -233,7 +206,6 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
                     REDIS_PASSWORD_KEY,
                 )],
                 ports: Vec::new(),
-                resources: resources(INFO_EXPORTER_RESOURCES),
                 startup_probe: None,
                 liveness_probe: None,
                 readiness_probe: None,
@@ -254,7 +226,6 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
                     name: "aof-metrics".into(),
                     port: AOF_METRICS_PORT,
                 }],
-                resources: resources(AOF_EXPORTER_RESOURCES),
                 startup_probe: None,
                 liveness_probe: None,
                 readiness_probe: None,
@@ -331,7 +302,6 @@ pub fn replica_backend(inputs: &Inputs) -> stateful::BackendSpec {
         mount_path: "/data".into(),
         storage: REDIS_STORAGE.into(),
         storage_class: None,
-        resources: resources(REDIS_RESOURCES),
         probes,
         pod_management_policy: String::new(),
         anti_affinity: false,
@@ -430,7 +400,6 @@ exec redis-server /data/sentinel.conf --sentinel
                 "name": SECRET_NAME, "key": REDIS_PASSWORD_KEY,
             }}}],
             "ports": [{"name": "sentinel", "containerPort": SENTINEL_PORT}],
-            "resources": resources(SENTINEL_RESOURCES),
             "volumeMounts": [{"name": "data", "mountPath": "/data"}],
         }],
         "affinity": {"podAntiAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [{

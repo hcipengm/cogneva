@@ -5,7 +5,7 @@
 //! the multi-site profile. Every cogneva-code container takes `inputs.image`.
 
 use super::{
-    security_gateway::{set_config_checksum, set_images, set_resources},
+    security_gateway::{set_config_checksum, set_images},
     Inputs, Profile, RenderError,
 };
 use serde_json::{json, Value};
@@ -50,7 +50,6 @@ fn shape(workload: &'static str, inputs: &Inputs) -> Result<Value, RenderError> 
             })?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
-    set_resources(&mut doc, workload, inputs)?;
     set_config_checksum(&mut doc, inputs)?;
     let replicas = super::stateful_replicas(inputs)?;
     set_stream_replicas(&mut doc, replicas)?;
@@ -67,7 +66,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, fixture_workload_resources, Inputs, Profile};
+    use super::super::{Inputs, Profile};
     use super::*;
 
     fn inputs(profile: Profile) -> Inputs {
@@ -79,11 +78,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 
@@ -103,20 +99,11 @@ mod tests {
         let single = render(&inputs(Profile::Single)).unwrap();
         assert_eq!(single.len(), 1);
         assert_eq!(single[0]["metadata"]["name"], "cogneva");
-        assert_eq!(
-            single[0]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
-            "12Gi"
-        );
-        let mut changed = inputs(Profile::Single);
-        changed
-            .workload_resources
-            .get_mut("cogneva")
-            .unwrap()
-            .limits_memory = "10Gi".into();
-        let doc = render(&changed).unwrap();
-        assert_eq!(
-            doc[0]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
-            "10Gi"
+        assert!(
+            single[0]["spec"]["template"]["spec"]["containers"][0]
+                .get("resources")
+                .is_none(),
+            "containers start with no resource declaration"
         );
     }
 

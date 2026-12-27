@@ -75,9 +75,6 @@ spec:
           image: m.daocloud.io/registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.13.0
           ports:
             - {name: http, containerPort: 8080}
-          resources:
-            requests: {cpu: 50m, memory: 128Mi}
-            limits: {cpu: 500m, memory: 512Mi}
 ---
 apiVersion: v1
 kind: Service
@@ -155,9 +152,6 @@ spec:
             httpGet: {path: /ready, port: http}
             timeoutSeconds: 10
             failureThreshold: 6
-          resources:
-            requests: {cpu: 100m, memory: 256Mi}
-            limits: {cpu: 1, memory: 1Gi}
           volumeMounts:
             - {name: config, mountPath: /etc/loki}
             - {name: data, mountPath: /loki}
@@ -219,9 +213,6 @@ spec:
             - name: metrics
               containerPort: 9100
               hostPort: 9100
-          resources:
-            requests: {cpu: "10m", memory: "32Mi"}
-            limits: {cpu: "200m", memory: "128Mi"}
           securityContext:
             readOnlyRootFilesystem: true
             runAsNonRoot: true
@@ -401,9 +392,6 @@ data:
             annotations:
               summary: "cogneva pod not ready for 10m"
               description: "{{ $labels.pod }} 在 cogneva 已10m未 Ready；读数 kube_pod_status_ready=0，界 fixed=0（Ready 的定义）"
-          # reading: kube_resourcequota used/hard. bound: 0.9 is
-          # kube-prometheus's KubeQuotaAlmostFull threshold (named source), the
-          # same ratio the quota projection keeps storage headroom above.
           # reading: kube_pod_container_status_restarts_total. bound: more than
           # one restart in 15m is a crash loop, not a rollout (a rollout makes
           # new pods, whose counter starts at zero); the kubelet's own backoff
@@ -483,16 +471,6 @@ data:
             annotations:
               summary: "cogneva PVC {{ $labels.persistentvolumeclaim }} pending"
               description: "读数 kube_persistentvolumeclaim_status_phase=Pending 持续 10m，界 fixed=Bound"
-          - alert: CognevaQuotaAlmostFull
-            expr: |
-              kube_resourcequota{namespace="cogneva",type="used"}
-              / on(resource, namespace) kube_resourcequota{namespace="cogneva",type="hard"}
-              > 0.9
-            for: 10m
-            labels: {severity: warning, cogneva_io_managed: "true"}
-            annotations:
-              summary: "cogneva quota {{ $labels.resource }} above 90%"
-              description: "读数 used/hard={{ $value }}，界 fixed=0.9（kube-prometheus KubeQuotaAlmostFull 的阈值）"
           # reading: cogneva_backup_run_readings{readout="latest_finish_age_seconds"}.
           # bound: 26h = the daily schedule (24h) + the controller's missed-schedule
           # window (30m) + a run's own deadline (1h) + half an hour for the package to
@@ -813,9 +791,6 @@ spec:
             timeoutSeconds: 10
             failureThreshold: 6
             httpGet: {path: /-/ready, port: http}
-          resources:
-            requests: {cpu: 200m, memory: 512Mi}
-            limits: {cpu: 2, memory: 4Gi}
           volumeMounts:
             - {name: config, mountPath: /etc/prometheus}
             - {name: data, mountPath: /prometheus}

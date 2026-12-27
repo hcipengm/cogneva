@@ -56,7 +56,6 @@ const READINESS_TIMEOUT_SECONDS: u64 = 10;
 // cap: fixed — the readiness probe's failure budget.
 const READINESS_FAILURE_THRESHOLD: u64 = 6;
 
-const SEAWEEDFS_MEMORY_REQUEST: &str = "112Mi";
 const CLAIM: &str = "seaweedfs-pvc";
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const S3_ACCESS_KEY_KEY: &str = "s3-access-key";
@@ -151,12 +150,6 @@ fn deployment(inputs: &Inputs) -> Value {
                 {"name": "master", "containerPort": MASTER_PORT, "protocol": "TCP"},
                 {"name": "filer", "containerPort": FILER_PORT, "protocol": "TCP"},
             ],
-            "resources": {
-                "requests": {
-                    "cpu": super::AUX_CPU_REQUEST_SEED,
-                    "memory": SEAWEEDFS_MEMORY_REQUEST,
-                },
-            },
             "startupProbe": {
                 "httpGet": {"path": "/cluster/status", "port": "master"},
                 "periodSeconds": STARTUP_PERIOD_SECONDS,

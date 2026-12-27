@@ -127,7 +127,7 @@ fn evolution_rules(profile: Profile) -> Value {
     rules
         .push(json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}));
     if profile != Profile::Standard {
-        rules.push(json!({"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}));
+        rules.push(json!({"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["get", "list", "watch", "create", "patch", "update", "delete"]}));
     }
     rules.push(
         json!({"apiGroups": ["apps"], "resources": ["replicasets"], "verbs": ["get", "list"]}),
@@ -184,11 +184,8 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
-            limit_range: crate::render::fixture_limit_range(),
-            workload_resources: crate::render::fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
-            raw: false,
         }
     }
 

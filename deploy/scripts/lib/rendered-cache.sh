@@ -22,8 +22,6 @@ rendered_digest() {
     local root="$1"
     local inputs=(
         deploy/scripts/render-deploy.sh
-        deploy/scripts/project-resource-governance.py
-        deploy/scripts/check-governance-consistency.sh
     )
     local f
     for f in "${inputs[@]}"; do
@@ -165,12 +163,12 @@ ensure_rendered() {
             fi
             mkdir -p "$root/deploy/observability"
             rm -rf "$root/deploy/observability/helm" "$root/deploy/observability/manifests" \
-                "$root/deploy/observability/ops" "$root/deploy/observability/governance" \
+                "$root/deploy/observability/ops" \
                 "$root/deploy/observability/tests" \
                 "$root/deploy/observability/traefik-metrics-helmchartconfig.yaml"
             cp -a "$obs_tmp"/. "$root/deploy/observability"/
             rm -rf "$obs_tmp"
-            ( cd "$root/deploy/observability" && find helm manifests tests governance ops -type f -printf '%p\n' 2>/dev/null; printf '%s\n' traefik-metrics-helmchartconfig.yaml ) \
+            ( cd "$root/deploy/observability" && find helm manifests tests ops -type f -printf '%p\n' 2>/dev/null; printf '%s\n' traefik-metrics-helmchartconfig.yaml ) \
                 | LC_ALL=C sort >"$root/deploy/observability/.manifest"
             printf '%s\n' "$digest" >"$root/deploy/observability/.stamp"
             echo "observability-tree: 已从渲染器现场生成 $root/deploy/observability（$digest）" >&2
