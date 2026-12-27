@@ -204,6 +204,20 @@ pub enum PlanScope<'a> {
     Declared(&'a PlannerOutput),
 }
 
+/// 这一轮已经钉住的工作集：条目与任务事实一起交给完成判，不再让管线从
+/// 计划或任务输入反推批次。
+#[derive(Clone, Copy)]
+struct FixedBatch<'a> {
+    items: &'a [cog_core::contract::task_cells::TaskCells],
+    tasks: &'a [cog_core::Task],
+}
+
+#[derive(Clone, Copy)]
+struct CompletionBoundary<'a> {
+    items: &'a [cog_core::contract::task_cells::TaskCells],
+    batch_tasks: Option<&'a [cog_core::Task]>,
+}
+
 impl PgePipeline {
     pub fn new(config: PgePipelineConfig) -> Self {
         Self {
@@ -520,10 +534,23 @@ impl PgePipeline {
     ) -> EvaluationResult {
         let registry =
             cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
-        Self::judge_completion_with(&registry, evaluator, goal, plan, task, generation, context)
-            .await
+        Self::judge_completion_with(
+            &registry,
+            evaluator,
+            goal,
+            plan,
+            task,
+            generation,
+            context,
+            CompletionBoundary {
+                items: &plan.items,
+                batch_tasks: None,
+            },
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn judge_completion_with(
         registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
         evaluator: &EvaluatorActor,
@@ -532,12 +559,22 @@ impl PgePipeline {
         task: &cog_core::Task,
         generation: &GeneratorOutput,
         context: &serde_json::Value,
+        boundary: CompletionBoundary<'_>,
     ) -> EvaluationResult {
-        let mut surfaces = task.observable_surfaces();
+        let fixed_batch = boundary.batch_tasks.is_some();
+        let mut surfaces = match boundary.batch_tasks {
+            Some(batch_tasks) => batch_tasks
+                .iter()
+                .flat_map(cog_core::Task::observable_surfaces)
+                .collect(),
+            None => task.observable_surfaces(),
+        };
         for sub_task in &plan.sub_tasks {
-            surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
-                &sub_task.input,
-            ));
+            if !fixed_batch || boundary.items.iter().any(|item| item.id == sub_task.id) {
+                surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
+                    &sub_task.input,
+                ));
+            }
         }
         if let Some(reason) = registry.unmeasured_reason(&surfaces) {
             return EvaluationResult {
@@ -672,7 +709,15 @@ impl PgePipeline {
                         task,
                         &baseline_changed_paths,
                     );
-                if same_identity && baseline_untouched && !plan.judged_items().is_empty() {
+                let single_task_batch = boundary
+                    .batch_tasks
+                    .map(|tasks| tasks.len() == 1)
+                    .unwrap_or(true);
+                if same_identity
+                    && baseline_untouched
+                    && single_task_batch
+                    && !boundary.items.is_empty()
+                {
                     if let Ok(reused) = serde_json::from_value::<
                         crate::squad::pge::types::EvaluationResult,
                     >(cached.clone())
@@ -699,7 +744,7 @@ impl PgePipeline {
         let mut evaluation = evaluator
             .completion_evaluation_with_deliverable_and_design_docs(
                 goal,
-                &plan.items,
+                boundary.items,
                 plan.definition.as_deref(),
                 &task.design_docs,
                 Some(&deliverable),
@@ -723,6 +768,7 @@ impl PgePipeline {
             task,
             context,
             PlanScope::Planned(planner),
+            None,
             generator,
             evaluator,
         )
@@ -747,6 +793,35 @@ impl PgePipeline {
             task,
             context,
             PlanScope::Declared(declared_plan),
+            None,
+            generator,
+            evaluator,
+        )
+        .await
+    }
+
+    /// Run the pipeline against the batch already pinned from task facts. The
+    /// generator and every completion check see these cells and task surfaces;
+    /// a later planner or a narrower plan cannot replace them.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_declared_batch(
+        &self,
+        task: &cog_core::Task,
+        context: serde_json::Value,
+        declared_plan: &PlannerOutput,
+        batch_items: &[cog_core::contract::task_cells::TaskCells],
+        batch_tasks: &[cog_core::Task],
+        generator: &GeneratorActor,
+        evaluator: &EvaluatorActor,
+    ) -> PgePipelineResult {
+        self.execute(
+            task,
+            context,
+            PlanScope::Declared(declared_plan),
+            Some(FixedBatch {
+                items: batch_items,
+                tasks: batch_tasks,
+            }),
             generator,
             evaluator,
         )
@@ -764,6 +839,7 @@ impl PgePipeline {
         task: &cog_core::Task,
         _context: serde_json::Value,
         scope: PlanScope<'_>,
+        fixed_batch: Option<FixedBatch<'_>>,
         generator: &GeneratorActor,
         evaluator: &EvaluatorActor,
     ) -> PgePipelineResult {
@@ -787,7 +863,7 @@ impl PgePipeline {
 
             // Stage 1: Planner — or, on a declared scope, the plan the request
             // already states.
-            let plan = match resumed.as_ref().and_then(|r| r.plan.clone()) {
+            let mut plan = match resumed.as_ref().and_then(|r| r.plan.clone()) {
                 Some(plan) => plan,
                 None => match scope {
                     PlanScope::Planned(planner) => {
@@ -805,6 +881,12 @@ impl PgePipeline {
                     PlanScope::Declared(declared) => (*declared).clone(),
                 },
             };
+
+            // 批次已在开工时钉死。计划可以提出做法与定义，但不能改写这一轮
+            // 要判的待办；这里把同一批 cells 放回计划，后续每一通调用都只见它。
+            if let Some(batch) = fixed_batch {
+                plan.items = batch.items.to_vec();
+            }
 
             // 计划侧的确定性环境失败：planner 的 prompt 没到上游，重试必然同样
             // 失败。在这里收口，既不白花一次生成，也不把一个空计划当成正常计划
@@ -935,6 +1017,10 @@ impl PgePipeline {
                     task,
                     &generation,
                     &_context,
+                    CompletionBoundary {
+                        items: fixed_batch.map(|b| b.items).unwrap_or(&plan.items),
+                        batch_tasks: fixed_batch.map(|b| b.tasks),
+                    },
                 )
                 .await
             };
@@ -1050,6 +1136,10 @@ impl PgePipeline {
                         task,
                         &generation,
                         &_context,
+                        CompletionBoundary {
+                            items: fixed_batch.map(|b| b.items).unwrap_or(&plan.items),
+                            batch_tasks: fixed_batch.map(|b| b.tasks),
+                        },
                     )
                     .await
                 };

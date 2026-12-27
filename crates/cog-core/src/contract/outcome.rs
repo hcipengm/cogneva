@@ -60,13 +60,19 @@ pub const AGENT_UNAVAILABLE_PREFIX: &str = "agent_unavailable";
 /// each one charged.
 pub const LLM_POOL_PAUSED_PREFIX: &str = "llm_pool_paused";
 
+/// Prefix carried by a round that never began because another execution still
+/// owns the single open round. It is an environment refusal, not a verdict on
+/// the work: the next dispatch can proceed once that round closes.
+pub const ROUND_BUSY_PREFIX: &str = "round_busy";
+
 /// Why a failure happened, typed end to end.
 ///
 /// [`UpstreamFailure`] covers one of the ways the environment denies a round —
 /// "the upstream refused this call" — and every variant of it is read off an
-/// HTTP status. Two more ways deny a round without ever producing a status: the
-/// pool is paused, so no member is handed out, and the process is asked to stop
-/// at a turn boundary. Both are "this was not the work's fault", and neither is
+/// HTTP status. Three more ways deny a round without ever producing a status: the
+/// pool is paused, so no member is handed out, the process is asked to stop at
+/// a turn boundary, or another execution still holds the single open round.
+/// All are "this was not the work's fault", and none is
 /// an upstream refusal, so they live here rather than in `UpstreamFailure`,
 /// whose `from_status` is its only producer.
 ///
@@ -85,6 +91,9 @@ pub enum FailureCause {
     /// The process was asked to stop: the run ended at its turn boundary and the
     /// next dispatch continues from there.
     ProcessStopping,
+    /// Another execution still owns the single open round: this run did not
+    /// begin and must wait for that round to close.
+    RoundBusy,
 }
 
 impl FailureCause {
@@ -94,7 +103,7 @@ impl FailureCause {
     pub fn is_terminal(self) -> bool {
         match self {
             Self::Upstream(cause) => cause.is_terminal(),
-            Self::PoolPaused | Self::ProcessStopping => false,
+            Self::PoolPaused | Self::ProcessStopping | Self::RoundBusy => false,
         }
     }
 
@@ -104,7 +113,7 @@ impl FailureCause {
     pub fn is_environment_failure(self) -> bool {
         match self {
             Self::Upstream(cause) => cause.is_environment_failure(),
-            Self::PoolPaused | Self::ProcessStopping => true,
+            Self::PoolPaused | Self::ProcessStopping | Self::RoundBusy => true,
         }
     }
 
@@ -116,6 +125,7 @@ impl FailureCause {
             Self::Upstream(cause) => cause.name(),
             Self::PoolPaused => "pool_paused",
             Self::ProcessStopping => "process_stopping",
+            Self::RoundBusy => "round_busy",
         }
     }
 
@@ -123,7 +133,7 @@ impl FailureCause {
         if let Some(cause) = UpstreamFailure::from_name(name) {
             return Some(Self::Upstream(cause));
         }
-        [Self::PoolPaused, Self::ProcessStopping]
+        [Self::PoolPaused, Self::ProcessStopping, Self::RoundBusy]
             .into_iter()
             .find(|cause| cause.name() == name)
     }
@@ -131,7 +141,7 @@ impl FailureCause {
     /// Every cause, in the order their names render. The two lists — this one
     /// and [`Self::name`] — are two views of one closed set; the test below
     /// pairs them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Upstream(UpstreamFailure::RateLimited),
         Self::Upstream(UpstreamFailure::QuotaExhausted),
         Self::Upstream(UpstreamFailure::Auth),
@@ -140,6 +150,7 @@ impl FailureCause {
         Self::Upstream(UpstreamFailure::Transport),
         Self::PoolPaused,
         Self::ProcessStopping,
+        Self::RoundBusy,
     ];
 
     /// The prefix this cause renders its reason under.
@@ -153,6 +164,7 @@ impl FailureCause {
             Self::Upstream(_) => UPSTREAM_UNAVAILABLE_PREFIX,
             Self::PoolPaused => LLM_POOL_PAUSED_PREFIX,
             Self::ProcessStopping => PROCESS_SHUTTING_DOWN_PREFIX,
+            Self::RoundBusy => ROUND_BUSY_PREFIX,
         }
     }
 
@@ -692,7 +704,7 @@ mod tests {
                 "{cause} 的前缀必须恰好是渲染里冒号前那一段"
             );
         }
-        // 两种没有上游参与的原因，前缀就是它们被认出来的那两句。
+        // 三种没有上游参与的原因，前缀就是它们被认出来的那三句。
         assert_eq!(
             FailureCause::PoolPaused.prefix(),
             LLM_POOL_PAUSED_PREFIX,
@@ -703,12 +715,21 @@ mod tests {
             PROCESS_SHUTTING_DOWN_PREFIX,
             "进程被要求停下在文本面被认作这一句"
         );
+        assert_eq!(
+            FailureCause::RoundBusy.prefix(),
+            ROUND_BUSY_PREFIX,
+            "另一执行占着唯一开放轮在文本面被认作这一句"
+        );
     }
 
-    /// 池停供与进程停下不是终态：环境自己会结束，重跑一次就能接着做。
+    /// 池停供、进程停下与繁忙轮次不是终态：环境自己会结束，重跑一次就能接着做。
     #[test]
     fn an_environment_pause_is_never_terminal() {
-        for cause in [FailureCause::PoolPaused, FailureCause::ProcessStopping] {
+        for cause in [
+            FailureCause::PoolPaused,
+            FailureCause::ProcessStopping,
+            FailureCause::RoundBusy,
+        ] {
             assert!(!cause.is_terminal(), "{cause} 会自己结束");
             assert!(cause.is_environment_failure(), "{cause} 不是这份活的错");
         }

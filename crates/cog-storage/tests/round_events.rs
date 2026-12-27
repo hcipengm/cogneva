@@ -19,7 +19,8 @@ mod common;
 use chrono::Utc;
 use sqlx::PgPool;
 
-use cog_core::{RoundEvents, RoundOpened};
+use cog_core::contract::outcome::FailureCause;
+use cog_core::{RoundEvents, RoundOpened, SFError};
 use cog_storage::RoundEventStore;
 
 /// 这一份用例自己的 schema，跑完丢掉。
@@ -138,8 +139,28 @@ async fn only_one_round_is_open_at_a_time() {
     store.open(&round("r1", &["S1"])).await.expect("open r1");
     let refused = store.open(&round("r2", &["S2", "S3"])).await;
     assert!(
-        refused.is_err(),
+        matches!(
+            &refused,
+            Err(SFError::Environment {
+                cause: FailureCause::RoundBusy,
+                ..
+            })
+        ),
         "r1 is still open, so r2 must not be accepted: {refused:?}"
+    );
+    let wrong_close = store.close("r2", "probe").await;
+    assert!(
+        matches!(&wrong_close, Err(SFError::Validation(_))),
+        "closing r2 must not close the open r1: {wrong_close:?}"
+    );
+    assert_eq!(
+        store
+            .current()
+            .await
+            .expect("read")
+            .expect("r1 is still open")
+            .round,
+        "r1"
     );
     // Replaying the same open is idempotent, not a second open.
     store.open(&round("r1", &["S1"])).await.expect("replay r1");
@@ -152,5 +173,46 @@ async fn only_one_round_is_open_at_a_time() {
     let current = store.current().await.expect("read").expect("r2 is open");
     assert_eq!(current.round, "r2", "关掉 r1 之后当前那一轮该是 r2");
     assert_eq!(current.batch, vec!["S2".to_string(), "S3".to_string()]);
+    scratch.done().await;
+}
+
+/// 并发开工也只有一个能拿到这一轮：事务锁把「读到没有」与「写入一条」
+/// 围成一个判断，另一个拿到明确的 RoundBusy。
+#[tokio::test]
+#[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
+async fn concurrent_opens_leave_one_open_round_and_one_busy() {
+    let scratch = Scratch::new("race").await;
+    let store = scratch.store().await;
+
+    let first_round = round("r1", &["S1"]);
+    let second_round = round("r2", &["S2"]);
+    let (first, second) = tokio::join!(store.open(&first_round), store.open(&second_round));
+    let outcomes = [first, second];
+    let opened = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+    let busy = outcomes
+        .iter()
+        .filter(|outcome| {
+            matches!(
+                outcome,
+                Err(SFError::Environment {
+                    cause: FailureCause::RoundBusy,
+                    ..
+                })
+            )
+        })
+        .count();
+    assert_eq!(opened, 1, "两个并发 open 只该开出一个：{outcomes:?}");
+    assert_eq!(
+        busy, 1,
+        "另一个并发 open 必须明确报 RoundBusy：{outcomes:?}"
+    );
+
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cogneva_event WHERE kind = 'round_opened'")
+            .fetch_one(&scratch.pool)
+            .await
+            .expect("count the opens");
+    assert_eq!(rows, 1, "并发开出了两条 round_opened");
+    assert!(store.current().await.expect("read").is_some());
     scratch.done().await;
 }

@@ -9,6 +9,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use cog_core::contract::task_cells::TaskCells;
+use cog_core::{RoundOpened, SFError, SFResult, StateBackend, Task};
+
 /// 编译账本在哪。垫片写它、`compiled` 与「下一步」都读它——名字只写一次。
 const COMPILE_LEDGER_ENV: &str = "COGNEVA_COMPILE_LEDGER";
 
@@ -71,6 +74,38 @@ pub struct LedgerView {
     pub held: HashMap<String, String>,
     /// 每条的触点（差距格尾部的 `｜ touches: …`）。
     pub touches: HashMap<String, Vec<String>>,
+    /// 这一份任务图里的原始任务行，按 id 索引。定批返回的是同一批任务的
+    /// 固定快照，后续 planner / generator / evaluator 与逐条写回都读这一份。
+    tasks_by_id: HashMap<String, Task>,
+}
+
+/// 一轮开出来后固定的工作集：id、任务事实与轮次身份是一份快照，后续不再从
+/// 别的账本或一份新计划反推。
+#[derive(Debug, Clone)]
+pub(crate) struct PinnedBatch {
+    pub workspace: String,
+    pub round: String,
+    pub actor: String,
+    pub items: Vec<TaskCells>,
+    pub tasks: Vec<Task>,
+}
+
+impl PinnedBatch {
+    /// 交给 planner / generator / evaluator 的同一份批次读数。任务事实只取
+    /// 控制器需要的字段，五格由 `items` 单独给出，避免模型读两份不同的格子。
+    pub(crate) fn prompt_context(&self) -> serde_json::Value {
+        serde_json::json!({
+            "round": self.round,
+            "workspace": self.workspace,
+            "items": self.items,
+            "tasks": self.tasks.iter().map(|task| serde_json::json!({
+                "id": task.id,
+                "task_type": task.task_type,
+                "input": task.input,
+                "design_docs": task.design_docs,
+            })).collect::<Vec<_>>(),
+        })
+    }
 }
 
 impl LedgerView {
@@ -85,6 +120,10 @@ impl LedgerView {
             refused: HashMap::new(),
             held: HashMap::new(),
             touches: HashMap::new(),
+            tasks_by_id: tasks
+                .iter()
+                .map(|task| (task.id.clone(), task.clone()))
+                .collect(),
         };
         for task in tasks {
             if task.input.get("wait_reason").and_then(|v| v.as_str())
@@ -171,18 +210,26 @@ fn missing_backend_message(workspace: &str) -> String {
 
 /// 读任务图里的五格。读不到与 0 条分开：没有工作区声明、没有库连接都是 `Err`；
 /// 库连上了而一条带五格的任务也没有是 `Ok` 的空视图。
-pub async fn load_view(backend: Option<&dyn cog_core::StateBackend>) -> Result<LedgerView, String> {
+pub async fn load_view(backend: Option<&dyn StateBackend>) -> Result<LedgerView, String> {
     let Some(workspace) = declared_task_graph() else {
         return Err(
             "台账读不到：本机声明没说它住在任务图的哪个工作区（COGNEVA_TODO_TASK_GRAPH）"
                 .to_string(),
         );
     };
+    load_view_for_workspace(backend, &workspace).await
+}
+
+/// 带内执行已经知道任务事实住在哪个工作区，不再从本机声明猜。
+pub(crate) async fn load_view_for_workspace(
+    backend: Option<&dyn StateBackend>,
+    workspace: &str,
+) -> Result<LedgerView, String> {
     let Some(backend) = backend else {
-        return Err(missing_backend_message(&workspace));
+        return Err(missing_backend_message(workspace));
     };
     let tasks = backend
-        .dag_get_all_tasks(&workspace)
+        .dag_get_all_tasks(workspace)
         .await
         .map_err(|e| format!("任务图读不到（工作区 {workspace}）：{e}"))?;
     Ok(LedgerView::from_tasks(
@@ -727,7 +774,7 @@ pub async fn pin_round(
 pub async fn pin_round_selected(
     asked: Option<&[String]>,
     events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
-    backend: Option<&dyn cog_core::StateBackend>,
+    backend: Option<&dyn StateBackend>,
 ) -> Result<Vec<String>, String> {
     let view = load_view(backend).await?;
     let (batch, _gaps) = batch_and_gaps(&view.items, asked)?;
@@ -862,8 +909,12 @@ pub async fn open(
 /// 重钉一次，做过的活全部变回没做。
 /// 事件流那本书上的一轮：批次、代码坐标、发起方。`ledger_rev` 是空串——平台自己的
 /// 变更账在库里，没有版本坐标；空串说的是这件事，不是「没有台账」。
-fn event_round(batch: &[String], code_rev: &str) -> cog_core::RoundOpened {
-    cog_core::RoundOpened {
+fn event_round(batch: &[String], code_rev: &str) -> RoundOpened {
+    event_round_for(batch, code_rev, &actor())
+}
+
+fn event_round_for(batch: &[String], code_rev: &str, actor: &str) -> RoundOpened {
+    RoundOpened {
         round: format!(
             "round-{}",
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
@@ -871,9 +922,62 @@ fn event_round(batch: &[String], code_rev: &str) -> cog_core::RoundOpened {
         ledger_rev: String::new(),
         code_rev: code_rev.to_string(),
         batch: batch.to_vec(),
-        actor: actor(),
+        actor: actor.to_string(),
         at: chrono::Utc::now(),
     }
+}
+
+/// 带内定批与开轮：只读任务事实，先把这一批选出来并钉进事件流，再把同一份
+/// 固定快照交回执行链。没有合格任务时返回 `Ok(None)`，不拿“没有轮”冒充全量。
+pub(crate) async fn open_round_for_workspace(
+    workspace: &str,
+    asked: Option<&[String]>,
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
+    backend: Option<&dyn StateBackend>,
+    actor: &str,
+) -> SFResult<Option<PinnedBatch>> {
+    let Some(backend) = backend else {
+        return Err(SFError::Config(missing_backend_message(workspace)));
+    };
+    let tasks = backend.dag_get_all_tasks(workspace).await?;
+    let view = LedgerView::from_tasks(format!("任务图 {workspace}"), &tasks);
+    let selected = cog_core::contract::task_cells::select_batch(&view.items, asked)
+        .map_err(SFError::Validation)?;
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    let Some(events) = events else {
+        return Err(SFError::Config(
+            "这一轮只写在事件流上：没有事件流连接".into(),
+        ));
+    };
+    let items: Vec<TaskCells> = selected.into_iter().cloned().collect();
+    let batch: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+    let mut selected_tasks = Vec::with_capacity(items.len());
+    for item in &items {
+        let task = view.tasks_by_id.get(&item.id).cloned().ok_or_else(|| {
+            SFError::Validation(format!(
+                "定批选出了任务 {}，但任务图快照里读不到这一条",
+                item.id
+            ))
+        })?;
+        selected_tasks.push(task);
+    }
+    let (code_rev, _) = git(
+        &std::env::current_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default(),
+        &["rev-parse", "HEAD"],
+    );
+    let round = event_round_for(&batch, &code_rev, actor);
+    events.open(&round).await?;
+    Ok(Some(PinnedBatch {
+        workspace: workspace.to_string(),
+        round: round.round,
+        actor: actor.to_string(),
+        items,
+        tasks: selected_tasks,
+    }))
 }
 
 /// `cogneva ledger close`：把这一轮合上。轮次只认事件流，不在本地留第二份记录。

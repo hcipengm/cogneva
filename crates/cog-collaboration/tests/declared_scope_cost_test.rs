@@ -368,6 +368,45 @@ impl AgentManager for StubAgentManager {
 
 struct StubLlm;
 
+#[derive(Default)]
+struct TestRoundEvents {
+    current: Mutex<Option<cog_core::RoundOpened>>,
+}
+
+#[async_trait]
+impl cog_core::RoundEvents for TestRoundEvents {
+    fn writer(&self) -> &str {
+        "declared-scope-cost-test"
+    }
+
+    async fn open(&self, round: &cog_core::RoundOpened) -> cog_core::SFResult<()> {
+        let mut current = self.current.lock().unwrap();
+        if let Some(open) = current.as_ref() {
+            if open.round != round.round {
+                return Err(cog_core::SFError::Environment {
+                    cause: cog_core::contract::outcome::FailureCause::RoundBusy,
+                    reason: format!("round {} is still open", open.round),
+                });
+            }
+            return Ok(());
+        }
+        *current = Some(round.clone());
+        Ok(())
+    }
+
+    async fn current(&self) -> cog_core::SFResult<Option<cog_core::RoundOpened>> {
+        Ok(self.current.lock().unwrap().clone())
+    }
+
+    async fn close(&self, round: &str, _actor: &str) -> cog_core::SFResult<()> {
+        let mut current = self.current.lock().unwrap();
+        if current.as_ref().is_some_and(|open| open.round == round) {
+            *current = None;
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl LlmClient for StubLlm {
     async fn chat_stream(
@@ -409,12 +448,14 @@ impl LlmClient for StubLlm {
 /// A task of the kind the change pipeline consumes, so a run is judged by the
 /// change-artifact gate rather than by a rubric it never reaches.
 fn self_evolution_task(goal: &str) -> Task {
-    Task::new(
+    pending_task(
+        goal,
         format!("task-{}", uuid::Uuid::new_v4()),
         TaskType::Custom("self_evolution".into()),
         serde_json::json!({
             "goal": goal,
             "evolution_mode": "generate_change",
+            "touches": ["docs/quickstart.md"],
             "observable_surfaces": [{
                 "kind": "change",
                 "selector": "docs/quickstart.md",
@@ -427,11 +468,23 @@ fn self_evolution_task(goal: &str) -> Task {
 /// A task with no change artifact to validate, which leaves the evaluator as
 /// the LLM judge it is everywhere else.
 fn plain_task(goal: &str) -> Task {
-    Task::new(
+    pending_task(
+        goal,
         format!("task-{}", uuid::Uuid::new_v4()),
         TaskType::Custom("test".into()),
-        serde_json::json!({ "goal": goal }),
+        serde_json::json!({
+            "goal": goal,
+            "touches": ["docs/quickstart.md"],
+        }),
     )
+}
+
+fn pending_task(goal: &str, id: String, task_type: TaskType, input: serde_json::Value) -> Task {
+    let mut task = Task::new(id, task_type, input);
+    task.terminal = format!("the requested change is in place: {goal}");
+    task.now = "the workspace still has the old wording".into();
+    task.gap = format!("apply the requested change: {goal}");
+    task
 }
 
 fn squad_config(goal: &str, task: &Task, pge_mode: PgeMode) -> SquadConfig {
@@ -485,13 +538,20 @@ async fn run_declared_recording_with_self_review(
     let mode = PgeMode::Pipeline;
     let log = Arc::new(CallLog::default());
     let seats: Arc<Mutex<Vec<Seat>>> = Arc::new(Mutex::new(Vec::new()));
+    let backend = Arc::new(cog_test_support::MemoryStateBackend::new());
+    cog_core::StateBackend::dag_set_task(backend.as_ref(), "default", &task.id, &task)
+        .await
+        .expect("the test task can be recorded as task fact");
     let mut executor = SquadExecutor::new()
         .with_llm_provider(Arc::new(StubLlm))
         .with_agent_manager(Arc::new(StubAgentManager {
             log: Arc::clone(&log),
             checkout,
             seats: Arc::clone(&seats),
-        }));
+        }))
+        .with_state_backend(backend)
+        .with_round_events(Arc::new(TestRoundEvents::default()))
+        .with_workspace_id("default");
     if let Some(config) = self_review {
         executor = executor.with_self_review(config);
     }

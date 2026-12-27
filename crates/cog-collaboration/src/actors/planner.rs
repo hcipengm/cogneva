@@ -102,7 +102,7 @@ fn built_in_plan_contract() -> serde_json::Value {
         }],
         "definition": "string: what counts as this kind of work and what counts as done for it — one paragraph the judge reads; do not restate the steps",
         "items": [{
-            "id": "string: the id of the sub-task this item belongs to",
+            "id": "string: when context.fixed_batch is present, the exact id of an item in that batch, in the same order; otherwise the id of the sub-task this item belongs to",
             "terminal": "string: the world after this line is done — a precise finished state, not an activity, not a checklist and not the goal restated",
             "now": "string: what the tree shows at this moment, read from the tree, in the same language as terminal",
             "gap": "string: terminal minus now, written as exactly what is missing; empty only when terminal already holds"
@@ -577,6 +577,10 @@ impl PlannerActor {
                 ..Default::default()
             },
         );
+
+        if let Some(batch) = task.input.get("fixed_batch") {
+            ctx["fixed_batch"] = batch.clone();
+        }
 
         // 还没派生的意图随这一次请求一起进去：它们是意图这一侧的输入，而「哪几条只是
         // 回答、哪几条是活」正由这一次调用一并判。读不到就说出来——把读失败读成「没有

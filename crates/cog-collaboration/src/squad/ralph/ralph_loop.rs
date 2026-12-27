@@ -25,6 +25,27 @@ fn refused_criteria(findings: &[CriterionVerdict]) -> Vec<&CriterionVerdict> {
         .collect()
 }
 
+/// 固定批次里所有任务引用的设计文档，按身份去重并稳定排序。判据审与完成判
+/// 读同一份文档集合，不因某条任务没写引用就少给另一条。
+fn batch_design_docs(tasks: &[Task], request: &serde_json::Value) -> Vec<cog_core::DesignDocRef> {
+    let mut docs: Vec<cog_core::DesignDocRef> = tasks
+        .iter()
+        .flat_map(|task| task.design_docs.iter().cloned())
+        .chain(
+            request
+                .get("design_docs")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<Vec<cog_core::DesignDocRef>>(value).ok())
+                .unwrap_or_default(),
+        )
+        .collect();
+    docs.sort_by(|a, b| {
+        (&a.doc_path, &a.source_rev, &a.sha256).cmp(&(&b.doc_path, &b.source_rev, &b.sha256))
+    });
+    docs.dedup();
+    docs
+}
+
 /// 分解被同一句判词连续拒了两次时的终止原因。
 ///
 /// 与「停滞」分开命名，因为它们的知识不同：停滞说的是这一窗都没买到进展，
@@ -388,16 +409,14 @@ impl RalphLoop {
         self
     }
 
-    /// 这条循环把开着的一轮合上：批次已到终态或停在带根因的问属主，都不该
-    /// 让下一轮撞上一条永远开着的事件流轮次。
-    async fn close_round_if_open(&self) {
+    /// 合上这条执行自己开启的那一轮。没开过轮的路径不碰别人的轮；关闭失败
+    /// 只留日志，不能把已经得到的判词改写成另一件事。
+    async fn close_round(&self, round: &str) {
         let Some(events) = self.round_events.as_ref() else {
             return;
         };
-        if let Ok(Some(round)) = events.current().await {
-            if let Err(e) = events.close(&round.round, "ralph").await {
-                tracing::warn!(round = %round.round, error = %e, "这一轮没在事件流里合上");
-            }
+        if let Err(e) = events.close(round, &self.actor_name()).await {
+            tracing::warn!(round = %round, error = %e, "这一轮没在事件流里合上");
         }
     }
 
@@ -775,7 +794,6 @@ impl RalphLoop {
             // 一份钱已经花了、已经走到一半），下一轮不再开。`record_round` 挪到
             // 闸后面，否则"没有开始的轮"会被记成跑过一轮，读数是假的。
             if let Some((cause, reason)) = self.paused_reason() {
-                self.close_round_if_open().await;
                 return RalphVerdict::Paused {
                     cause,
                     reason,
@@ -871,7 +889,6 @@ impl RalphLoop {
 
             if passed {
                 let total_iterations = self.history.len() as u32;
-                self.close_round_if_open().await;
                 return RalphVerdict::Passed {
                     result: snapshot,
                     iterations: total_iterations,
@@ -884,7 +901,6 @@ impl RalphLoop {
                 // 进展，才带着这个根因去问属主（条目仍开着，可续跑）。
                 match self.change_one_thing() {
                     Some(cause) => {
-                        self.close_round_if_open().await;
                         return self.question_verdict(cause);
                     }
                     None => {
@@ -924,7 +940,6 @@ impl RalphLoop {
 
         // 循环没有上界，走到这里只可能是轮次计数溢出这种不可能的形态。
         // 即使如此，结局也只是「带着根因问属主」，不是「预算用完」。
-        self.close_round_if_open().await;
         self.unrecoverable_verdict("the ralph loop ended without the terminal being reached".into())
     }
 
@@ -978,15 +993,118 @@ impl RalphLoop {
     async fn run_pipeline_scoped(
         &mut self,
         goal: &str,
-        mut context: serde_json::Value,
+        context: serde_json::Value,
         pipeline: &PgePipeline,
         scope: PlanScope<'_>,
         generator: &GeneratorActor,
         evaluator: &EvaluatorActor,
     ) -> RalphVerdict {
-        // 开轮挪到计划之后：定批属于 planner，计划写出来才知道这一批是哪几条。
-        // 「不开轮就直接落地」的短路仍然堵着——开轮发生在动树之前。
         self.load_history().await;
+
+        // 停供时连轮都不开：没有开始的工作不该占着唯一开放轮。
+        if let Some((cause, reason)) = self.paused_reason() {
+            return RalphVerdict::Paused {
+                cause,
+                reason,
+                iterations: 0,
+                history: self.history.clone(),
+            };
+        }
+
+        // 定批只读任务事实，并在任何模型调用之前原子开轮。拿不到固定批次就
+        // 不进入 planner / generator / evaluator：没有“先跑再看做了哪几条”。
+        let pinned = match crate::actors::ledger::open_round_for_workspace(
+            &self.workspace_id,
+            None,
+            self.round_events.as_ref(),
+            self.state_backend.as_deref(),
+            &self.actor_name(),
+        )
+        .await
+        {
+            Ok(Some(pinned)) => pinned,
+            Ok(None) => {
+                return RalphVerdict::Passed {
+                    result: serde_json::json!({
+                        "round": null,
+                        "batch": [],
+                        "reason": "there are no eligible tasks in this workspace",
+                    }),
+                    iterations: 0,
+                    history: self.history.clone(),
+                };
+            }
+            Err(cog_core::SFError::Environment {
+                cause: cog_core::contract::outcome::FailureCause::RoundBusy,
+                reason,
+            }) => {
+                return RalphVerdict::Paused {
+                    cause: cog_core::contract::outcome::FailureCause::RoundBusy,
+                    reason,
+                    iterations: 0,
+                    history: self.history.clone(),
+                };
+            }
+            Err(error) => {
+                return self.unrecoverable_verdict(format!(
+                    "this run could not pin a batch before any model call: {error}"
+                ));
+            }
+        };
+
+        let verdict = self
+            .run_pipeline_in_round(
+                goal, context, pipeline, scope, &pinned, generator, evaluator,
+            )
+            .await;
+        self.close_round(&pinned.round).await;
+        verdict
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_pipeline_in_round(
+        &mut self,
+        goal: &str,
+        mut context: serde_json::Value,
+        pipeline: &PgePipeline,
+        scope: PlanScope<'_>,
+        pinned: &crate::actors::ledger::PinnedBatch,
+        generator: &GeneratorActor,
+        evaluator: &EvaluatorActor,
+    ) -> RalphVerdict {
+        let mut pinned = pinned.clone();
+
+        // 判据修订在开工时一次读进来；planner 与后续每一轮判定都对着同一份
+        // 固定 cells，而不是让判词追着一个每轮都可能移动的目标。
+        if let Some(revisions) = self.terminal_revisions.as_ref() {
+            let ids: Vec<String> = pinned.items.iter().map(|item| item.id.clone()).collect();
+            match revisions.latest_for(&ids).await {
+                Ok(found) if !found.is_empty() => {
+                    let changed = cog_core::contract::terminal_revision::apply_revisions(
+                        &mut pinned.items,
+                        &found,
+                    );
+                    if changed > 0 {
+                        let terminals: std::collections::HashMap<String, String> = pinned
+                            .items
+                            .iter()
+                            .map(|item| (item.id.clone(), item.terminal.clone()))
+                            .collect();
+                        for task in &mut pinned.tasks {
+                            if let Some(terminal) = terminals.get(&task.id) {
+                                task.terminal = terminal.clone();
+                            }
+                        }
+                        tracing::info!(changed, "判据按修订换了；这一批对着新的那段话");
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "判据的修订没有读到；这一批仍对着上一段话说"
+                ),
+            }
+        }
 
         // 请求就是目标加上它被提出时的上下文，整个外层循环只有这一份。本轮
         // 自己的字段（轮次号、上一轮的反馈、重置策略）写在 `context` 里，随
@@ -995,26 +1113,15 @@ impl RalphLoop {
         // 一个请求的两轮在请求内部就不一样了，上游缓存连那截从不变的部分也
         // 存不住。请求与尝试分开，两半才各自成立。
         let request = context.clone();
-        let planned_design_docs: Vec<cog_core::DesignDocRef> = request
-            .get("design_docs")
-            .cloned()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default();
+        let planned_design_docs = batch_design_docs(&pinned.tasks, &request);
 
         // **计划只做一次**：循环里的两拍是「生成」与「判定」。每轮重跑 planner
         // 会让终态每轮被重写，判词追着一个移动的目标——那样永远收敛不了，而且
         // 每重写一次就重买一次 planner 的 token。要改终态，只能发一条
         // `terminal_revised` 带理由，判据被换过这件事读得见。
-        // 判据审要用 planner 这一侧发起，而 `scope` 下面会被换掉，所以先留下引用。
-        let planner_for_review = match scope {
-            PlanScope::Planned(planner) => Some(planner),
-            PlanScope::Declared(_) => None,
-        };
-        // 三格退回重写那一步还要用它；上面那次 match 会把它移走。
-        let planner_for_cells = planner_for_review;
         // 审终态是 evaluator 的角色：它与写终态的 planner、与判完成的自己都不是同一次
-        // 调用，所以那两问由这个角色发起，程序在定批之后、开生成之前调它一次。
-        let planned_once: Option<PlannerOutput> = match scope {
+        // 调用，所以那两问由这个角色发起；程序在定批之后、开生成之前调它一次。
+        let planner_output: Option<PlannerOutput> = match scope {
             PlanScope::Planned(planner) => {
                 let plan_task = Task::new(
                     self.iteration_task_id("plan", 0),
@@ -1022,6 +1129,7 @@ impl RalphLoop {
                     {
                         let mut seed = request.clone();
                         seed["goal"] = serde_json::json!(goal);
+                        seed["fixed_batch"] = pinned.prompt_context();
                         seed
                     },
                 );
@@ -1036,7 +1144,7 @@ impl RalphLoop {
         // 计划这一侧自己没答出来（预算花光、上游不可达）：它没有对「要做什么」作出
         // 任何判断，所以后面那些「计划没写三格」的判词都不成立——缺的不是属主那份
         // 输入，是这次调用本身。与 `run_plan` 同一个闸，两条路径同一个口径。
-        if let Some(plan) = &planned_once {
+        if let Some(plan) = &planner_output {
             if let Some(reason) = plan.terminal_env_failure_reason() {
                 tracing::warn!(
                     "Ralph pipeline: the planner's own call failed; stopping before generation"
@@ -1044,191 +1152,62 @@ impl RalphLoop {
                 return self.unrecoverable_verdict(reason);
             }
         }
-        // **审终态在定批之前**（属主 2026-11-23）：终态写歪了，差距就是按歪的算出来的，
-        // 批次也跟着错。所以先把每条终态交给另一次调用判「立不立得住」，再谈批。
-        //
-        // 审不过的处理是**把那条挡在批外**，不是整批退回：一条描述写坏不该让其余
-        // 各条一起停下。被挡的那几条带着判词留在这里、条目开着——它们的差距从此写着
-        // 「终态不成立：哪一问」。只有一条都审不过时，才带着判词去问属主。
-        let planned_once = match (planner_for_review, planned_once) {
-            (Some(planner), Some(plan)) => {
-                let surface_registry = pipeline.surface_adapters().clone();
-                let mut surfaces =
-                    cog_core::contract::observable_surface::surfaces_from_input(&request);
-                for sub_task in &plan.sub_tasks {
-                    surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
-                        &sub_task.input,
-                    ));
-                }
-                let mut findings = evaluator
-                    .review_criteria_with_surfaces(
-                        goal,
-                        &plan.items,
-                        plan.definition.as_deref(),
-                        &surfaces,
-                        &surface_registry,
-                        &planned_design_docs,
-                    )
-                    .await;
-                let refusals = refused_criteria(&findings);
-                if !refusals.is_empty() {
-                    // 退回 planner 改一次：把不成立的那几条作为反馈问一次。
-                    let feedback = refusals
-                        .iter()
-                        .map(|f| format!("{}: {}", f.id, f.reason))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let mut revised = planner
-                        .plan_judged_downstream(
-                            &Task::new(
-                                self.iteration_task_id("plan-revised", 1),
-                                TaskType::Custom("ralph_plan_goal".into()),
-                                serde_json::json!({ "goal": goal, "ralph_feedback": &feedback }),
-                            ),
-                            1,
-                            Some(feedback.as_str()),
-                            None,
-                            None,
-                            None,
-                        )
-                        .await;
-                    let mut revised_surfaces =
-                        cog_core::contract::observable_surface::surfaces_from_input(&request);
-                    for sub_task in &revised.sub_tasks {
-                        revised_surfaces.extend(
-                            cog_core::contract::observable_surface::surfaces_from_input(
-                                &sub_task.input,
-                            ),
-                        );
-                    }
-                    findings = evaluator
-                        .review_criteria_with_surfaces(
-                            goal,
-                            &revised.items,
-                            revised.definition.as_deref(),
-                            &revised_surfaces,
-                            &surface_registry,
-                            &planned_design_docs,
-                        )
-                        .await;
-                    self.sync_criterion_review_refusals(&findings).await;
-                    let refused: Vec<String> = refused_criteria(&findings)
-                        .iter()
-                        .map(|f| format!("{}: {}", f.id, f.reason))
-                        .collect();
-                    if !refused.is_empty() {
-                        if refused.len() >= findings.len() {
-                            // 一条都立不住：缺的是属主那份输入，带判词去问，条目开着。
-                            return self.question_verdict(format!(
-                                "no terminal description holds up after one revision: {}",
-                                refused.join("; ")
-                            ));
-                        }
-                        // 挡在批外：从计划里摘掉，并留一条读数说明这一批为什么少了几条。
-                        let kept: std::collections::HashSet<String> = findings
-                            .iter()
-                            .filter(|f| f.ok || f.unjudged())
-                            .map(|f| f.id.clone())
-                            .collect();
-                        revised.items.retain(|i| kept.contains(i.id.as_str()));
-                        tracing::warn!(
-                            refused = %refused.join("; "),
-                            kept = kept.len(),
-                            "these terminals did not hold up and stay out of this batch; \
-                             the rest go on"
-                        );
-                    }
-                    Some(revised)
-                } else {
-                    self.sync_criterion_review_refusals(&findings).await;
-                    Some(plan)
-                }
+        let mut plan_owned = match scope {
+            PlanScope::Declared(plan) => plan.clone(),
+            PlanScope::Planned(_) => {
+                planner_output.expect("a planned scope always ran the planner before reaching here")
             }
-            (_, planned) => planned,
         };
-        // 三格是必须的：没有终态就没有可对的描述，完成判无从谈起。计划没写三格
-        // 不是「换一种判法」，是计划不合格——退回 planner 重写一次；仍写不出就带
-        // 原因问属主，绝不把这一批送进生成。
-        let planned_once = match planned_once {
-            Some(plan) if plan.items.is_empty() => {
-                let demand =
-                    "每一条待办都必须写 terminal / now / gap：没有这三格，完成判没有可对的描述";
-                let Some(planner) = planner_for_cells else {
-                    return self.question_verdict(demand.to_string());
-                };
-                let repaired = planner
-                    .plan_judged_downstream(
-                        &Task::new(
-                            self.iteration_task_id("plan-cells", 2),
-                            TaskType::Custom("ralph_plan_goal".into()),
-                            serde_json::json!({ "goal": goal, "ralph_feedback": demand }),
-                        ),
-                        2,
-                        Some(demand),
-                        None,
-                        None,
-                        None,
-                    )
-                    .await;
-                if repaired.items.is_empty() {
-                    return self.question_verdict(
-                        "两次计划都没有写出一条待办的终态/现在/差距：缺的是只有属主能给的输入"
-                            .to_string(),
-                    );
-                }
-                Some(repaired)
-            }
-            other => other,
-        };
-        // 计划只做一次（`plan_owned`），但「那一段话」可以被一条带理由的修订换掉：
-        // 每一轮开始前读一次，这一轮就对着新的那段说。没有修订读面的进程，判据
-        // 定下之后不再变——与从前一样。
-        let mut plan_owned = planned_once;
-        let planned_by_actor: Option<&PlannerActor> = match &scope {
-            PlanScope::Planned(planner) => Some(*planner),
-            PlanScope::Declared(_) => None,
-        };
+        plan_owned.items = pinned.items.clone();
 
-        // 定批属于 planner：计划写出来之后才钉轮。计划里的标记若都是台账上的条目，
-        // 这一轮就钉这一批；不是（或没有计划）就钉「全部未完成」——钉不成全量也不
-        // 静默：先记一条具名日志，再说这一跑没有轮可查。
-        let planned_batch: Option<Vec<String>> = plan_owned.as_ref().and_then(|plan| {
-            (!plan.items.is_empty())
-                .then(|| plan.items.iter().map(|item| item.id.clone()).collect())
-        });
-        match crate::actors::ledger::pin_round_selected(
-            planned_batch.as_deref(),
-            self.round_events.as_ref(),
-            self.state_backend.as_deref(),
-        )
-        .await
-        {
-            Ok(batch) if batch.is_empty() => {
-                tracing::info!("这一跑没有未完成的待办可开轮");
+        // 判据审对着固定批次，而不是对着 planner 可能缩小的那一段；planner
+        // 为批内条目补充的可观察面也一并校验，批外子任务不能扩大这一面。
+        let mut surfaces: Vec<_> = pinned
+            .tasks
+            .iter()
+            .flat_map(Task::observable_surfaces)
+            .collect();
+        for sub_task in &plan_owned.sub_tasks {
+            if pinned.items.iter().any(|item| item.id == sub_task.id) {
+                surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
+                    &sub_task.input,
+                ));
             }
-            Ok(batch) => {
-                tracing::info!(rows = batch.len(), "这一轮开在台账那本书上");
-            }
-            Err(e) if planned_batch.is_some() => {
-                tracing::warn!(
-                    error = %e,
-                    "计划里的批钉不进书里；这一轮按台账上全部未完成来钉"
-                );
-                match crate::actors::ledger::pin_round(
-                    self.round_events.as_ref(),
-                    self.state_backend.as_deref(),
-                )
-                .await
-                {
-                    Ok(batch) => {
-                        tracing::info!(rows = batch.len(), "这一轮开在台账那本书上（全量）")
-                    }
-                    Err(e) => tracing::warn!(error = %e, "这一跑没开成轮"),
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "这一跑没开成轮：台账那本书不可用，这一跑没有轮可查");
-            }
+        }
+        let findings = evaluator
+            .review_criteria_with_surfaces(
+                goal,
+                &pinned.items,
+                plan_owned.definition.as_deref(),
+                &surfaces,
+                pipeline.surface_adapters(),
+                &planned_design_docs,
+            )
+            .await;
+        self.sync_criterion_review_refusals(&findings).await;
+        let refusals = refused_criteria(&findings);
+        if !refusals.is_empty() {
+            let refused = refusals
+                .iter()
+                .map(|finding| format!("{}: {}", finding.id, finding.reason))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return self.unrecoverable_verdict(format!(
+                "criterion review refused {} of {} pinned batch items; the batch is not shrunk and no generation ran: {refused}",
+                refusals.len(),
+                pinned.items.len(),
+            ));
+        }
+        let unjudged = findings
+            .iter()
+            .filter(|finding| finding.unjudged())
+            .map(|finding| format!("{}: {}", finding.id, finding.reason))
+            .collect::<Vec<_>>();
+        if !unjudged.is_empty() {
+            return self.unrecoverable_verdict(format!(
+                "criterion review could not judge the pinned batch; no generation ran: {}",
+                unjudged.join("; ")
+            ));
         }
 
         // 连续多少轮没买到进展；买到一次进展时它被记成一条样本然后清零。
@@ -1267,96 +1246,57 @@ impl RalphLoop {
 
             let mut input = request.clone();
             input["goal"] = serde_json::json!(goal);
-            if let (Some(backend), Some(task_id)) =
-                (self.state_backend.as_ref(), self.task_id.as_ref())
-            {
-                if let Ok(Some(stored)) = backend.dag_get_task(&self.workspace_id, task_id).await {
-                    let mut cached = stored
-                        .result
-                        .as_ref()
-                        .and_then(|result| result.get("completion_review"))
-                        .cloned();
-                    if cached.is_none() {
+            input["fixed_batch"] = pinned.prompt_context();
+            // 结论缓存按任务身份绑定；多任务批没有一条单一任务结论可复用。
+            if pinned.tasks.len() == 1 {
+                let batch_task = &pinned.tasks[0];
+                let mut cached = batch_task
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.get("completion_review"))
+                    .cloned();
+                if cached.is_none() {
+                    if let Some(backend) = self.state_backend.as_ref() {
                         match backend
-                            .latest_completion_review(&self.workspace_id, task_id)
+                            .latest_completion_review(&self.workspace_id, &batch_task.id)
                             .await
                         {
                             Ok(found) => cached = found,
                             Err(e) => {
                                 tracing::warn!(
-                                    task_id,
+                                    task_id = %batch_task.id,
                                     error = %e,
                                     "could not read the completion review fact; this round re-asks the evaluator"
                                 );
                             }
                         }
                     }
-                    if let Some(review) = cached {
-                        input["cached_completion_review"] = review;
-                        input["_completion_task_id"] = serde_json::json!(task_id);
-                        input["_completion_terminal"] = serde_json::json!(&stored.terminal);
-                        input["_completion_terminal_sha"] =
-                            serde_json::json!(terminal_sha256(&stored.terminal));
-                    }
+                }
+                if let Some(review) = cached {
+                    input["cached_completion_review"] = review;
+                    input["_completion_task_id"] = serde_json::json!(&batch_task.id);
+                    input["_completion_terminal"] = serde_json::json!(&batch_task.terminal);
+                    input["_completion_terminal_sha"] =
+                        serde_json::json!(terminal_sha256(&batch_task.terminal));
                 }
             }
-            let task = Task::new(
+            let mut task = Task::new(
                 self.iteration_task_id("pipeline", iteration),
                 TaskType::Custom("ralph_pipeline_goal".into()),
                 input,
             );
-            // 每一轮开始前读一次修订：判据在那一次计划时定下，换它只能靠一条带理由的
-            // 修订，而那一轮之后必须对着新的那段话判。
-            if let (Some(revisions), Some(plan)) =
-                (self.terminal_revisions.as_ref(), plan_owned.as_mut())
-            {
-                let ids: Vec<String> = plan.items.iter().map(|item| item.id.clone()).collect();
-                match revisions.latest_for(&ids).await {
-                    Ok(found) if !found.is_empty() => {
-                        let changed = cog_core::contract::terminal_revision::apply_revisions(
-                            &mut plan.items,
-                            &found,
-                        );
-                        if changed > 0 {
-                            tracing::info!(changed, "判据按修订换了；这一轮对着新的那段话");
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!(
-                        error = %e,
-                        "判据的修订没有读到；这一轮仍对着上一段话说"
-                    ),
-                }
-            }
-            let round_scope = match &plan_owned {
-                Some(plan) => PlanScope::Declared(plan),
-                None => match planned_by_actor {
-                    Some(planner) => PlanScope::Planned(planner),
-                    // 没有计划可改时，这一跑对着调用方给的那份成稿说（`scope` 原样）。
-                    None => match &scope {
-                        PlanScope::Declared(plan) => PlanScope::Declared(plan),
-                        PlanScope::Planned(planner) => PlanScope::Planned(planner),
-                    },
-                },
-            };
-            let pge_result = match round_scope {
-                PlanScope::Planned(planner) => {
-                    pipeline
-                        .execute_task(&task, context.clone(), planner, generator, evaluator)
-                        .await
-                }
-                PlanScope::Declared(declared) => {
-                    pipeline
-                        .execute_declared_scope(
-                            &task,
-                            context.clone(),
-                            declared,
-                            generator,
-                            evaluator,
-                        )
-                        .await
-                }
-            };
+            task.design_docs = planned_design_docs.clone();
+            let pge_result = pipeline
+                .execute_declared_batch(
+                    &task,
+                    context.clone(),
+                    &plan_owned,
+                    &pinned.items,
+                    &pinned.tasks,
+                    generator,
+                    evaluator,
+                )
+                .await;
             // 离开循环只看一件事：终态到了没有。管线的第三段已经是完成判（对着
             // 每条终态读这一轮的树），所以 `final_evaluation` 就是那一问的答案，
             // 这里不再另买一次调用。
@@ -1371,7 +1311,8 @@ impl RalphLoop {
             }
             let feedback = pge_result.final_evaluation.feedback.clone();
             if completion_review_is_a_work_verdict(&pge_result) {
-                self.record_completion_review_with(
+                self.record_completion_review_for_batch(
+                    &pinned,
                     &pge_result,
                     passed,
                     pipeline.surface_adapters(),
@@ -1450,7 +1391,6 @@ impl RalphLoop {
                 if sleep_through_pace(reason).await {
                     continue;
                 }
-                self.close_round_if_open().await;
                 return self.unrecoverable_verdict(reason.clone());
             }
 
@@ -1545,6 +1485,7 @@ impl RalphLoop {
         .await;
     }
 
+    #[cfg(test)]
     async fn record_completion_review_with(
         &self,
         result: &PgePipelineResult,
@@ -1552,8 +1493,10 @@ impl RalphLoop {
         registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
         context: &serde_json::Value,
     ) {
-        let (Some(task_id), Some(backend)) = (self.task_id.as_deref(), self.state_backend.as_ref())
-        else {
+        let Some(task_id) = self.task_id.as_deref() else {
+            return;
+        };
+        let Some(backend) = self.state_backend.as_ref() else {
             return;
         };
         let task = match backend.dag_get_task(&self.workspace_id, task_id).await {
@@ -1567,82 +1510,30 @@ impl RalphLoop {
                 return;
             }
         };
-        if task.terminal.trim().is_empty() {
-            tracing::debug!(
-                task_id,
-                "completion review: task carries no terminal cell; skipping write"
-            );
+        let batch = crate::actors::ledger::PinnedBatch {
+            workspace: self.workspace_id.clone(),
+            round: String::new(),
+            actor: self.actor_name(),
+            items: Vec::new(),
+            tasks: vec![task],
+        };
+        self.record_completion_review_for_batch(&batch, result, passed, registry, context)
+            .await;
+    }
+
+    /// 收口按固定批次逐条写：每条任务只拿属于自己的判词、终态哈希与可观察面
+    /// 指纹。多任务批里一条通过、另一条失败时，两行各自落自己的真实结果。
+    async fn record_completion_review_for_batch(
+        &self,
+        batch: &crate::actors::ledger::PinnedBatch,
+        result: &PgePipelineResult,
+        passed: bool,
+        registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+        context: &serde_json::Value,
+    ) {
+        let Some(backend) = self.state_backend.as_ref() else {
             return;
-        }
-        let mut verdict = serde_json::to_value(&result.final_evaluation)
-            .unwrap_or_else(|_| serde_json::json!({}));
-        let feedback_for_verdict = result.final_evaluation.feedback.trim().to_string();
-        if let Some(object) = verdict.as_object_mut() {
-            object.insert("ok".into(), serde_json::Value::Bool(passed));
-            object.insert(
-                "reason".into(),
-                serde_json::Value::String(feedback_for_verdict.clone()),
-            );
-            object.insert(
-                "task_id".into(),
-                serde_json::Value::String(task_id.to_string()),
-            );
-            object.insert(
-                "terminal_sha256".into(),
-                serde_json::Value::String(terminal_sha256(&task.terminal)),
-            );
-            // Per-item evidence: keep the judge's own verdict for each item
-            // (`details` is that list). A deterministic gate that failed before
-            // the judge has no per-item verdicts and falls back to the global
-            // outcome for every judged item.
-            let from_judge: Vec<serde_json::Value> = result
-                .final_evaluation
-                .details
-                .as_ref()
-                .and_then(|details| details.as_array())
-                .map(|verdicts| {
-                    verdicts
-                        .iter()
-                        .filter_map(|verdict| {
-                            let id = verdict.get("id")?.as_str()?;
-                            let ok = verdict.get("ok")?.as_bool()?;
-                            let reason = verdict
-                                .get("reason")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(feedback_for_verdict.as_str());
-                            Some(serde_json::json!({
-                                "id": id,
-                                "ok": ok,
-                                "reason": reason,
-                            }))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let items: Vec<serde_json::Value> = if from_judge.is_empty() {
-                result
-                    .final_plan
-                    .judged_items()
-                    .iter()
-                    .map(|item| {
-                        serde_json::json!({
-                            "id": item.id,
-                            "ok": passed,
-                            "reason": feedback_for_verdict,
-                        })
-                    })
-                    .collect()
-            } else {
-                from_judge
-            };
-            object.insert("items".into(), serde_json::Value::Array(items));
-        }
-        let mut surfaces = task.observable_surfaces();
-        for sub_task in &result.final_plan.sub_tasks {
-            surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
-                &sub_task.input,
-            ));
-        }
+        };
         let artifacts: Vec<(String, String, String)> = result
             .final_generation
             .artifacts
@@ -1655,88 +1546,186 @@ impl RalphLoop {
                 )
             })
             .collect();
-        let world = cog_core::contract::observable_surface::SurfaceWorld {
-            artifacts: &artifacts,
-            before: context.get("surface_before"),
-            after: context.get("surface_after"),
-            root: None,
-            task_input: &task.input,
-        };
-        let fingerprint = if surfaces.is_empty() {
-            None
-        } else {
-            match cog_core::contract::observable_surface::observation_fingerprint(
-                &surfaces, &world, registry,
-            ) {
-                Ok(fingerprint) => fingerprint,
-                Err(reason) => {
-                    tracing::warn!(task_id, reason = %reason, "declared observable surface is unmeasured; no change fingerprint is claimed");
-                    None
-                }
-            }
-        };
-        if let (Some(fingerprint), Some(object)) = (fingerprint, verdict.as_object_mut()) {
-            object.insert(
-                "change_fingerprint".into(),
-                serde_json::Value::String(fingerprint),
-            );
-        }
         let feedback = result.final_evaluation.feedback.trim();
-        let (now, gap) = if passed {
-            let now = if task.terminal.trim().is_empty() {
-                task.now.clone()
-            } else {
-                task.terminal.clone()
-            };
-            (now, String::new())
-        } else {
-            let gap = if feedback.is_empty() {
-                "completion review did not establish that the terminal holds".to_string()
-            } else {
-                feedback.to_string()
-            };
-            (edited_world_now(result, &task.now), gap)
-        };
-        if let Err(e) = backend
-            .record_edit_completion(
-                &self.workspace_id,
-                task_id,
-                &now,
-                &gap,
-                passed,
-                &verdict,
-                &self.actor_name(),
-            )
-            .await
-        {
-            tracing::warn!(task_id, error = %e, "completion review write failed");
-            return;
-        }
-        if let Ok(Some(mut fresh)) = backend.dag_get_task(&self.workspace_id, task_id).await {
-            let had_marker = fresh
-                .input
-                .as_object()
-                .is_some_and(|object| object.contains_key("baseline_changed_paths"));
-            if had_marker {
-                if let Some(object) = fresh.input.as_object_mut() {
-                    object.remove("baseline_changed_paths");
+        let details = result
+            .final_evaluation
+            .details
+            .as_ref()
+            .and_then(serde_json::Value::as_array);
+        let single_task_batch = batch.tasks.len() == 1;
+
+        for task in &batch.tasks {
+            if task.terminal.trim().is_empty() {
+                tracing::debug!(
+                    task_id = %task.id,
+                    "completion review: task carries no terminal cell; skipping write"
+                );
+                continue;
+            }
+            let matched = details.and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(&task.id))
+            });
+            let (ok, reason, own_item) = if let Some(detail) = matched {
+                let ok = detail
+                    .get("ok")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let raw_reason = detail
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let reason = if raw_reason.is_empty() {
+                    if ok {
+                        feedback.to_string()
+                    } else {
+                        "completion review did not establish that the terminal holds".to_string()
+                    }
+                } else {
+                    raw_reason.to_string()
+                };
+                let mut own = if detail.is_object() {
+                    detail.clone()
+                } else {
+                    serde_json::json!({})
+                };
+                if let Some(object) = own.as_object_mut() {
+                    object.insert("id".into(), serde_json::json!(&task.id));
+                    object.insert("ok".into(), serde_json::json!(ok));
+                    object.insert("reason".into(), serde_json::json!(&reason));
                 }
-                if let Err(e) = backend
-                    .dag_set_task(&self.workspace_id, task_id, &fresh)
-                    .await
-                {
-                    tracing::warn!(
-                        task_id,
-                        error = %e,
-                        "completion review: could not clear the baseline move marker"
-                    );
+                (ok, reason, own)
+            } else if single_task_batch && result.final_evaluation.details.is_none() {
+                let ok = passed;
+                let reason = if !feedback.is_empty() {
+                    feedback.to_string()
+                } else if ok {
+                    "completion review established the terminal".to_string()
+                } else {
+                    "completion review did not establish that the terminal holds".to_string()
+                };
+                (
+                    ok,
+                    reason.clone(),
+                    serde_json::json!({"id": &task.id, "ok": ok, "reason": reason}),
+                )
+            } else {
+                let reason = if feedback.is_empty() {
+                    "completion review returned no verdict for this task".to_string()
+                } else {
+                    format!("completion review returned no verdict for this task: {feedback}")
+                };
+                (
+                    false,
+                    reason.clone(),
+                    serde_json::json!({"id": &task.id, "ok": false, "reason": reason}),
+                )
+            };
+
+            let mut verdict = serde_json::to_value(&result.final_evaluation)
+                .unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(object) = verdict.as_object_mut() {
+                object.insert(
+                    "verdict".into(),
+                    serde_json::json!(if ok { "pass" } else { "fail" }),
+                );
+                object.insert("ok".into(), serde_json::json!(ok));
+                object.insert("reason".into(), serde_json::json!(&reason));
+                object.insert("task_id".into(), serde_json::json!(&task.id));
+                object.insert(
+                    "terminal_sha256".into(),
+                    serde_json::json!(terminal_sha256(&task.terminal)),
+                );
+                object.insert("items".into(), serde_json::json!([own_item]));
+            }
+
+            let mut surfaces = task.observable_surfaces();
+            for sub_task in &result.final_plan.sub_tasks {
+                if single_task_batch || sub_task.id == task.id {
+                    surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
+                        &sub_task.input,
+                    ));
                 }
             }
-        }
-        if let Some(ledger) = self.change_ledger.as_ref() {
-            let measurement = task_change_measurement(task_id, &gap, passed);
-            if let Err(e) = ledger.apply_measurement(&measurement).await {
-                tracing::warn!(task_id, error = %e, "task change ledger projection failed");
+            let world = cog_core::contract::observable_surface::SurfaceWorld {
+                artifacts: &artifacts,
+                before: context.get("surface_before"),
+                after: context.get("surface_after"),
+                root: None,
+                task_input: &task.input,
+            };
+            let fingerprint = if surfaces.is_empty() {
+                None
+            } else {
+                match cog_core::contract::observable_surface::observation_fingerprint(
+                    &surfaces, &world, registry,
+                ) {
+                    Ok(fingerprint) => fingerprint,
+                    Err(reason) => {
+                        tracing::warn!(task_id = %task.id, reason = %reason, "declared observable surface is unmeasured; no change fingerprint is claimed");
+                        None
+                    }
+                }
+            };
+            if let (Some(fingerprint), Some(object)) = (fingerprint, verdict.as_object_mut()) {
+                object.insert(
+                    "change_fingerprint".into(),
+                    serde_json::Value::String(fingerprint),
+                );
+            }
+
+            let (now, gap) = if ok {
+                (task.terminal.clone(), String::new())
+            } else {
+                let gap = if reason.is_empty() {
+                    "completion review did not establish that the terminal holds".to_string()
+                } else {
+                    reason.clone()
+                };
+                (edited_world_now(result, &task.now), gap)
+            };
+            if let Err(e) = backend
+                .record_edit_completion(
+                    &batch.workspace,
+                    &task.id,
+                    &now,
+                    &gap,
+                    ok,
+                    &verdict,
+                    &batch.actor,
+                )
+                .await
+            {
+                tracing::warn!(task_id = %task.id, error = %e, "completion review write failed");
+                continue;
+            }
+            if let Ok(Some(mut fresh)) = backend.dag_get_task(&batch.workspace, &task.id).await {
+                let had_marker = fresh
+                    .input
+                    .as_object()
+                    .is_some_and(|object| object.contains_key("baseline_changed_paths"));
+                if had_marker {
+                    if let Some(object) = fresh.input.as_object_mut() {
+                        object.remove("baseline_changed_paths");
+                    }
+                    if let Err(e) = backend
+                        .dag_set_task(&batch.workspace, &task.id, &fresh)
+                        .await
+                    {
+                        tracing::warn!(
+                            task_id = %task.id,
+                            error = %e,
+                            "completion review: could not clear the baseline move marker"
+                        );
+                    }
+                }
+            }
+            if let Some(ledger) = self.change_ledger.as_ref() {
+                let measurement = task_change_measurement(&task.id, &gap, ok);
+                if let Err(e) = ledger.apply_measurement(&measurement).await {
+                    tracing::warn!(task_id = %task.id, error = %e, "task change ledger projection failed");
+                }
             }
         }
     }
@@ -2215,11 +2204,26 @@ mod tests {
     /// Test-only mock implementing the object-level [`cog_core::Agent`] trait.
     struct MockAgent {
         response: serde_json::Value,
+        seen: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl MockAgent {
+        fn new(response: serde_json::Value) -> Self {
+            Self {
+                response,
+                seen: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn seen(&self) -> Vec<serde_json::Value> {
+            self.seen.lock().unwrap().clone()
+        }
     }
 
     #[async_trait::async_trait]
     impl cog_core::Agent for MockAgent {
         async fn prompt(&self, input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
+            self.seen.lock().unwrap().push(input.clone());
             // 夹具脚本里写着「这一侧自己失败了」（预算对象、确定性成因）时原样交回：
             // 合成只该模拟「判了」，不该把一次失败的调用改写成一句判词——那样预算
             // 花光的用例会在替身上就被答成通过，真实现里的终止守卫永远看不到它。
@@ -2391,58 +2395,52 @@ mod tests {
     }
 
     fn pass_planner() -> MockAgent {
-        MockAgent {
-            response: serde_json::json!({
-                "summary": "test analysis",
-                // 判据的第一条就是「这类活是什么、怎样算做完」：没有 definition 的
-                // 计划在 `check_plan` 里是一条缺陷（PLAN_NO_DEFINITION），而计划循环
-                // 在停滞读数还没量到时没有别的出口——2026-11-28 实测这样的夹具会把
-                // 测试进程转到 53.9G 匿名页被内核杀掉。通过用的夹具必须交齐判据要的。
-                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
-                "plan": {"specification": "test spec", "design": "test design"},
-                "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
-                               "acceptance": ["the output states the exact version number"]}],
-                // 完成判读的是这种活自己写的待办（终态/现在/差距），不是子任务的
-                // 验收：管线与圆桌的判词走 `completion_evaluation`，没有一条待办时
-                // 它答的是「计划没有写出一条待办」，一轮就判失败。
-                "items": [{"id": "t1", "terminal": "the answer states the exact version number",
-                           "now": "no answer yet", "gap": "the version number is not stated"}],
-            }),
-        }
+        MockAgent::new(serde_json::json!({
+            "summary": "test analysis",
+            // 判据的第一条就是「这类活是什么、怎样算做完」：没有 definition 的
+            // 计划在 `check_plan` 里是一条缺陷（PLAN_NO_DEFINITION），而计划循环
+            // 在停滞读数还没量到时没有别的出口——2026-11-28 实测这样的夹具会把
+            // 测试进程转到 53.9G 匿名页被内核杀掉。通过用的夹具必须交齐判据要的。
+            "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
+            "plan": {"specification": "test spec", "design": "test design"},
+            "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
+                           "acceptance": ["the output states the exact version number"]}],
+            // 完成判读的是这种活自己写的待办（终态/现在/差距），不是子任务的
+            // 验收：管线与圆桌的判词走 `completion_evaluation`，没有一条待办时
+            // 它答的是「计划没有写出一条待办」，一轮就判失败。
+            "items": [{"id": "t1", "terminal": "the answer states the exact version number",
+                       "now": "no answer yet", "gap": "the version number is not stated"}],
+        }))
     }
 
     fn pass_generator() -> MockAgent {
-        MockAgent {
-            response: serde_json::json!({
-                "content": {"code": "fn main() {}", "tests": "", "documentation": ""},
-                "artifacts": [],
-            }),
-        }
+        MockAgent::new(serde_json::json!({
+            "content": {"code": "fn main() {}", "tests": "", "documentation": ""},
+            "artifacts": [],
+        }))
     }
 
     fn pass_evaluator() -> MockAgent {
         // 计划里写了验收，判词就必须逐条落下来：只给一个「通过」而不给任何一条
         // 判据的答复会被 `enforce_criteria_evidence` 降级成失败——那是它在守
         // 「声明的门有没有真的被看一眼」，不是夹具的噪音。
-        MockAgent {
-            response: serde_json::json!({
-                "verdict": "pass",
+        MockAgent::new(serde_json::json!({
+            "verdict": "pass",
+            "score": 92,
+            "feedback": "good",
+            "criteria": [{
+                "name": "the output states the exact version number",
                 "score": 92,
-                "feedback": "good",
-                "criteria": [{
-                    "name": "the output states the exact version number",
-                    "score": 92,
-                    "comment": "the answer names the version",
-                }],
-                // 完成判按 id 逐条收判词（`review_completed` 读的是 `verdicts`）：
-                // 只给 criteria 时每条待办都读作「判者没答」，一分不落地判失败。
-                "verdicts": [{
-                    "id": "t1",
-                    "ok": true,
-                    "reason": "the answer names the exact version number",
-                }],
-            }),
-        }
+                "comment": "the answer names the version",
+            }],
+            // 完成判按 id 逐条收判词（`review_completed` 读的是 `verdicts`）：
+            // 只给 criteria 时每条待办都读作「判者没答」，一分不落地判失败。
+            "verdicts": [{
+                "id": "t1",
+                "ok": true,
+                "reason": "the answer names the exact version number",
+            }],
+        }))
     }
 
     /// 只认得"上游池停供"这一格的闸，把两个方向都记下来。
@@ -2528,9 +2526,12 @@ mod tests {
 
     #[tokio::test]
     async fn ralph_pipeline_passes_on_first_attempt() {
+        let backend = runnable_backend();
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
             ..Default::default()
-        });
+        })
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
+        ralph.state_backend = Some(backend);
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
             stall_threshold: 2,
@@ -2556,6 +2557,336 @@ mod tests {
             }
             other => panic!("Expected Passed, got {:?}", other),
         }
+    }
+
+    /// 没有任务事实或事件流时，必须在任何模型调用之前停下。
+    #[tokio::test]
+    async fn a_run_without_task_facts_or_round_stream_makes_no_model_calls() {
+        let planner_agent = Arc::new(pass_planner());
+        let generator_agent = Arc::new(pass_generator());
+        let evaluator_agent = Arc::new(pass_evaluator());
+        let pipeline = PgePipeline::new(PgePipelineConfig::default());
+        let mut ralph = RalphLoop::new();
+        let verdict = ralph
+            .run_pipeline(
+                "goal",
+                serde_json::json!({}),
+                &pipeline,
+                &PlannerActor::new(planner_agent.clone()),
+                &GeneratorActor::new(generator_agent.clone()),
+                &EvaluatorActor::new(evaluator_agent.clone()),
+            )
+            .await;
+
+        match verdict {
+            RalphVerdict::Unrecoverable {
+                reason, history, ..
+            } => {
+                assert!(
+                    reason.contains("could not pin a batch before any model call"),
+                    "{reason}"
+                );
+                assert!(history.is_empty());
+            }
+            other => panic!("expected Unrecoverable, got {other:?}"),
+        }
+        assert!(planner_agent.seen().is_empty());
+        assert!(generator_agent.seen().is_empty());
+        assert!(evaluator_agent.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_empty_batch_makes_no_model_calls_and_opens_no_round() {
+        let backend = Arc::new(BoardMockBackend::new());
+        let rounds = Arc::new(RecordingRoundEvents::new());
+        let planner_agent = Arc::new(pass_planner());
+        let generator_agent = Arc::new(pass_generator());
+        let evaluator_agent = Arc::new(pass_evaluator());
+        let pipeline = PgePipeline::new(PgePipelineConfig::default());
+        let mut ralph = RalphLoop::new().with_round_events(rounds.clone());
+        ralph.state_backend = Some(backend);
+        let verdict = ralph
+            .run_pipeline(
+                "goal",
+                serde_json::json!({}),
+                &pipeline,
+                &PlannerActor::new(planner_agent.clone()),
+                &GeneratorActor::new(generator_agent.clone()),
+                &EvaluatorActor::new(evaluator_agent.clone()),
+            )
+            .await;
+
+        match verdict {
+            RalphVerdict::Passed {
+                iterations, result, ..
+            } => {
+                assert_eq!(iterations, 0);
+                assert_eq!(result["batch"], serde_json::json!([]));
+            }
+            other => panic!("expected Passed, got {other:?}"),
+        }
+        assert!(rounds.opened().is_empty());
+        assert!(planner_agent.seen().is_empty());
+        assert!(generator_agent.seen().is_empty());
+        assert!(evaluator_agent.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_pinned_batch_is_the_same_batch_for_planner_generator_and_evaluator() {
+        let backend = Arc::new(BoardMockBackend::new());
+        let mut first = runnable_task("t1");
+        first.design_docs = vec![
+            cog_core::DesignDocRef {
+                doc_path: "docs/b.md".into(),
+                source_rev: "rev-1".into(),
+                sha256: "b".repeat(64),
+            },
+            cog_core::DesignDocRef {
+                doc_path: "docs/shared.md".into(),
+                source_rev: "rev-1".into(),
+                sha256: "s".repeat(64),
+            },
+        ];
+        backend.put_task(first);
+        let mut second = runnable_task("t2");
+        second.terminal = "the second terminal holds".into();
+        second.now = "the second now".into();
+        second.gap = "the second gap".into();
+        second.design_docs = vec![
+            cog_core::DesignDocRef {
+                doc_path: "docs/a.md".into(),
+                source_rev: "rev-1".into(),
+                sha256: "a".repeat(64),
+            },
+            cog_core::DesignDocRef {
+                doc_path: "docs/shared.md".into(),
+                source_rev: "rev-1".into(),
+                sha256: "s".repeat(64),
+            },
+        ];
+        backend.put_task(second);
+
+        let rounds = Arc::new(RecordingRoundEvents::new());
+        let planner_agent = Arc::new(ScriptedPlanner::new(vec![serde_json::json!({
+            "summary": "plan",
+            "definition": "the batch is one unit of work",
+            "plan": {"specification": "s", "design": "d"},
+            "sub_tasks": [],
+            "items": [
+                {"id": "t2", "terminal": "the second terminal holds", "now": "the second now", "gap": "the second gap"},
+                {"id": "t1", "terminal": "the answer states the exact version number", "now": "no answer yet", "gap": "the version number is not stated"}
+            ]
+        })]));
+        let generator_agent = Arc::new(pass_generator());
+        let evaluator_agent = Arc::new(MockAgent::new(serde_json::json!({
+            "verdict": "pass",
+            "score": 100,
+            "feedback": "both held",
+            "criteria": [],
+            "verdicts": [
+                {"id": "t1", "ok": true, "reason": "t1 held"},
+                {"id": "t2", "ok": true, "reason": "t2 held"}
+            ]
+        })));
+        let pipeline = PgePipeline::new(PgePipelineConfig {
+            local_repair_max: 0,
+            stall_threshold: 2,
+        });
+        let mut ralph = RalphLoop::new().with_round_events(rounds.clone());
+        ralph.state_backend = Some(backend);
+        let verdict = ralph
+            .run_pipeline(
+                "goal",
+                serde_json::json!({}),
+                &pipeline,
+                &PlannerActor::new(planner_agent.clone()),
+                &GeneratorActor::new(generator_agent.clone()),
+                &EvaluatorActor::new(evaluator_agent.clone()),
+            )
+            .await;
+        assert!(matches!(
+            verdict,
+            RalphVerdict::Passed { iterations: 1, .. }
+        ));
+
+        let ids = |items: Option<&serde_json::Value>| -> Vec<String> {
+            items
+                .and_then(serde_json::Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| row.get("id").and_then(serde_json::Value::as_str))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let batch_ids = |input: &serde_json::Value| {
+            ids(input
+                .get("context")
+                .and_then(|context| context.get("fixed_batch"))
+                .and_then(|batch| batch.get("items")))
+        };
+        let plan_item_ids = |input: &serde_json::Value| {
+            ids(input
+                .get("context")
+                .and_then(|context| context.get("plan"))
+                .and_then(|plan| plan.get("items")))
+        };
+        let doc_paths = |docs: Option<&serde_json::Value>| -> Vec<String> {
+            docs.and_then(serde_json::Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| row.get("doc_path").and_then(serde_json::Value::as_str))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let expected_docs = vec![
+            "docs/a.md".to_string(),
+            "docs/b.md".to_string(),
+            "docs/shared.md".to_string(),
+        ];
+        let planner_input = &planner_agent.seen()[0];
+        assert_eq!(
+            batch_ids(planner_input),
+            vec!["t1", "t2"],
+            "planner must receive the pinned order"
+        );
+        let generator_input = &generator_agent.seen()[0];
+        assert_eq!(
+            batch_ids(generator_input),
+            vec!["t1", "t2"],
+            "generator must receive the pinned order"
+        );
+        assert_eq!(
+            plan_item_ids(generator_input),
+            vec!["t1", "t2"],
+            "planner cannot replace the pinned cells before generation"
+        );
+        assert_eq!(
+            doc_paths(
+                generator_input
+                    .get("task")
+                    .and_then(|task| task.get("design_docs"))
+            ),
+            expected_docs,
+            "generator must receive the deduplicated design docs of the whole pinned batch"
+        );
+        let evaluator_calls = evaluator_agent.seen();
+        assert_eq!(
+            evaluator_calls.len(),
+            2,
+            "criterion review then completion review"
+        );
+        for call in evaluator_calls {
+            assert_eq!(ids(call.get("items")), vec!["t1", "t2"]);
+            assert_eq!(
+                doc_paths(call.get("design_docs")),
+                expected_docs,
+                "both evaluator roles must read the same batch design docs"
+            );
+        }
+        let opened = rounds.opened();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].batch, vec!["t1", "t2"]);
+        assert_eq!(rounds.closed(), vec![opened[0].round.clone()]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_criterion_does_not_shrink_the_batch_or_reach_the_generator() {
+        let backend = Arc::new(BoardMockBackend::new());
+        backend.put_task(runnable_task("t1"));
+        let mut second = runnable_task("t2");
+        second.terminal = "bad terminal".into();
+        backend.put_task(second);
+        let rounds = Arc::new(RecordingRoundEvents::new());
+        let generator_agent = Arc::new(pass_generator());
+        let evaluator_agent = Arc::new(MockAgent::new(serde_json::json!({
+            "verdicts": [
+                {"id": "t1", "ok": true, "reason": "t1 holds"},
+                {"id": "t2", "ok": false, "reason": "terminal names an activity"}
+            ]
+        })));
+        let pipeline = PgePipeline::new(PgePipelineConfig::default());
+        let mut ralph = RalphLoop::new().with_round_events(rounds.clone());
+        ralph.state_backend = Some(backend.clone());
+        let verdict = ralph
+            .run_pipeline(
+                "goal",
+                serde_json::json!({}),
+                &pipeline,
+                &PlannerActor::new(Arc::new(pass_planner())),
+                &GeneratorActor::new(generator_agent.clone()),
+                &EvaluatorActor::new(evaluator_agent),
+            )
+            .await;
+        match verdict {
+            RalphVerdict::Unrecoverable { reason, .. } => {
+                assert!(reason.contains("no generation ran"), "{reason}");
+                assert!(reason.contains("t2"), "{reason}");
+            }
+            other => panic!("expected Unrecoverable, got {other:?}"),
+        }
+        assert!(generator_agent.seen().is_empty());
+        assert!(backend.task("t2").unwrap().is_blocked_out_of_batch());
+        assert_eq!(rounds.closed().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_busy_round_pauses_without_stealing_or_closing_it() {
+        let backend = runnable_backend();
+        let rounds = Arc::new(RecordingRoundEvents::new());
+        cog_core::RoundEvents::open(
+            rounds.as_ref(),
+            &cog_core::RoundOpened {
+                round: "foreign-round".into(),
+                ledger_rev: String::new(),
+                code_rev: String::new(),
+                batch: vec!["other-task".into()],
+                actor: "other".into(),
+                at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+        let planner_agent = Arc::new(pass_planner());
+        let generator_agent = Arc::new(pass_generator());
+        let evaluator_agent = Arc::new(pass_evaluator());
+        let pipeline = PgePipeline::new(PgePipelineConfig::default());
+        let mut ralph = RalphLoop::new().with_round_events(rounds.clone());
+        ralph.state_backend = Some(backend);
+        let verdict = ralph
+            .run_pipeline(
+                "goal",
+                serde_json::json!({}),
+                &pipeline,
+                &PlannerActor::new(planner_agent.clone()),
+                &GeneratorActor::new(generator_agent.clone()),
+                &EvaluatorActor::new(evaluator_agent.clone()),
+            )
+            .await;
+        match verdict {
+            RalphVerdict::Paused {
+                cause, iterations, ..
+            } => {
+                assert_eq!(cause, cog_core::contract::outcome::FailureCause::RoundBusy);
+                assert_eq!(iterations, 0);
+            }
+            other => panic!("expected Paused, got {other:?}"),
+        }
+        assert_eq!(
+            cog_core::RoundEvents::current(rounds.as_ref())
+                .await
+                .unwrap()
+                .unwrap()
+                .round,
+            "foreign-round"
+        );
+        assert!(rounds.closed().is_empty());
+        assert!(planner_agent.seen().is_empty());
+        assert!(generator_agent.seen().is_empty());
+        assert!(evaluator_agent.seen().is_empty());
     }
 
     /// 分解拿到任务列表就是通过：这条路径上没有生成器也没有评估器，判据是结构性的。
@@ -2886,9 +3217,9 @@ mod tests {
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: 1,
         });
-        let planner = PlannerActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({"summary": "n/a", "plan": {}, "sub_tasks": []}),
-        }));
+        let planner = PlannerActor::new(Arc::new(MockAgent::new(
+            serde_json::json!({"summary": "n/a", "plan": {}, "sub_tasks": []}),
+        )));
 
         let verdict = ralph
             .run_plan("decompose the goal", serde_json::json!({}), &planner)
@@ -3074,11 +3405,9 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_that_is_not_a_finished_state_is_refused() {
         use cog_core::contract::task_cells::{LedgerState, TaskCells};
-        let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({
-                "verdicts": [{"id": "N1", "ok": false, "reason": "describes an activity, not a finished state"}]
-            }),
-        }));
+        let evaluator = EvaluatorActor::new(Arc::new(MockAgent::new(serde_json::json!({
+            "verdicts": [{"id": "N1", "ok": false, "reason": "describes an activity, not a finished state"}]
+        }))));
         let items = vec![TaskCells {
             id: "N1".into(),
             terminal: "继续改进这个模块".into(),
@@ -3103,9 +3432,9 @@ mod tests {
     #[tokio::test]
     async fn a_review_that_answers_nothing_is_not_a_pass() {
         use cog_core::contract::task_cells::{LedgerState, TaskCells};
-        let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({ "verdicts": [] }),
-        }));
+        let evaluator = EvaluatorActor::new(Arc::new(MockAgent::new(
+            serde_json::json!({ "verdicts": [] }),
+        )));
         let items = vec![TaskCells {
             id: "N2".into(),
             terminal: "三本账都只从事件流重建，删掉表能重建".into(),
@@ -3122,11 +3451,9 @@ mod tests {
     #[tokio::test]
     async fn a_completion_review_that_did_not_read_done_is_not_done() {
         use cog_core::contract::task_cells::{LedgerState, TaskCells};
-        let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({
-                "verdicts": [{"id": "N3", "ok": false, "reason": "read crates/a/src/lib.rs; the branch is not there"}]
-            }),
-        }));
+        let evaluator = EvaluatorActor::new(Arc::new(MockAgent::new(serde_json::json!({
+            "verdicts": [{"id": "N3", "ok": false, "reason": "read crates/a/src/lib.rs; the branch is not there"}]
+        }))));
         let items = vec![TaskCells {
             id: "N3".into(),
             terminal: "那个分支在 crates/a/src/lib.rs 里，且两处调用都走它".into(),
@@ -3146,54 +3473,74 @@ mod tests {
     /// 没有可判的条目时是 `None`，不是「全部到了」。
     #[tokio::test]
     async fn an_empty_plan_has_no_completion_verdict_to_read_as_done() {
-        let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({ "verdicts": [] }),
-        }));
+        let evaluator = EvaluatorActor::new(Arc::new(MockAgent::new(
+            serde_json::json!({ "verdicts": [] }),
+        )));
         assert!(evaluator
             .review_completed("随便", &[], None)
             .await
             .is_none());
     }
 
-    /// 计划在循环**外面**做一次，循环里只剩生成与判定。
-    ///
-    /// 判的是结构而不是行为：`run_pipeline_scoped` 里 planner 的那次调用必须
-    /// 出现在无上界循环之前，循环拿到的是 `PlanScope::Declared`（一份固定的
-    /// 计划）。每轮重跑 planner 会把终态每轮重写一次，判词就追着一个移动的
-    /// 目标——那种不收敛在任何读数上都看不出来。
+    /// 批次在模型调用前从任务事实钉住，planner 只做一次，循环里每一轮都拿
+    /// 同一批固定 cells 进生成与完成判。
     #[test]
     fn the_plan_is_made_once_before_the_loop() {
         let source = include_str!("ralph_loop.rs");
-        let pipeline = source
+        let scoped = source
             .split("async fn run_pipeline_scoped")
             .nth(1)
-            .expect("the pipeline loop is in this file");
-        let planned_at = pipeline
-            .find("let planned_once")
-            .expect("计划那一次调用不见了");
-        let loop_at = pipeline
+            .expect("run_pipeline_scoped is in this file");
+        let opened_at = scoped
+            .find("open_round_for_workspace")
+            .expect("批次开轮不见了");
+        let in_round_at = scoped
+            .find("run_pipeline_in_round(")
+            .expect("固定批次的执行段不见了");
+        assert!(
+            opened_at < in_round_at,
+            "必须先读任务事实定批并开轮，再进入任何模型调用"
+        );
+
+        let in_round = source
+            .split("async fn run_pipeline_in_round")
+            .nth(1)
+            .expect("run_pipeline_in_round is in this file");
+        let planned_at = in_round
+            .find("plan_judged_downstream")
+            .expect("planner 的那一次调用不见了");
+        let loop_at = in_round
             .find("for iteration in 1.. {")
             .expect("无上界的循环不见了");
         assert!(
             planned_at < loop_at,
             "planner 又回到循环里了：终态会每轮被重写一次"
         );
-        let before_loop = &pipeline[planned_at..loop_at];
+        let before_loop = &in_round[planned_at..loop_at];
         assert!(
-            before_loop.contains("review_criteria"),
+            before_loop.contains("review_criteria_with_surfaces"),
             "判据审要在循环之前跑：终态写得对不对先问一次，再开始生成"
         );
         assert!(
-            before_loop.contains("revised.items.retain"),
-            "审不过的那几条要从批里摘掉，而不是整批退回：一条描述写坏不该让其余各条一起停"
+            before_loop.contains("plan_owned.items = pinned.items.clone()"),
+            "planner 不能靠改写 plan.items 把批次缩成子集"
         );
         assert!(
-            before_loop.contains("pin_round_selected"),
-            "开轮要等计划出来：定批属于 planner，钉在计划之前就只钉得到全量"
+            !in_round.contains("revised.items.retain"),
+            "审不过时不能静默缩批"
+        );
+        let loop_body = &in_round[loop_at..];
+        assert!(
+            loop_body.contains("pinned.prompt_context()"),
+            "固定批次必须注入每一轮的会话上下文"
         );
         assert!(
-            pipeline[planned_at..].contains("PlanScope::Declared(plan)"),
-            "循环里拿到的该是一份固定的计划（Declared），不是每轮现问的 planner"
+            loop_body.contains("execute_declared_batch("),
+            "每轮生成与完成判都必须走固定批次入口"
+        );
+        assert!(
+            !loop_body.contains("plan_judged_downstream"),
+            "循环里不能再重跑 planner"
         );
     }
 
@@ -4160,8 +4507,8 @@ mod tests {
         /// When set, every append fails, so a test can hold the loop to its
         /// promise that a dead cold archive never fails the run.
         reject_appends: bool,
-        /// The one task row this backend serves for completion-review tests.
-        task: std::sync::Mutex<Option<cog_core::Task>>,
+        /// The task rows this backend serves for batch and completion tests.
+        tasks: std::sync::Mutex<std::collections::HashMap<String, cog_core::Task>>,
         /// Completion writes observed through the single-writer door.
         completions: std::sync::Mutex<Vec<CompletionWrite>>,
     }
@@ -4172,9 +4519,17 @@ mod tests {
                 fields: std::sync::Mutex::new(std::collections::HashMap::new()),
                 events: std::sync::Mutex::new(std::collections::HashMap::new()),
                 reject_appends: false,
-                task: std::sync::Mutex::new(None),
+                tasks: std::sync::Mutex::new(std::collections::HashMap::new()),
                 completions: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn put_task(&self, task: cog_core::Task) {
+            self.tasks.lock().unwrap().insert(task.id.clone(), task);
+        }
+
+        fn task(&self, id: &str) -> Option<cog_core::Task> {
+            self.tasks.lock().unwrap().get(id).cloned()
         }
 
         fn rejecting_appends() -> Self {
@@ -4291,19 +4646,31 @@ mod tests {
         async fn dag_get_task(
             &self,
             _workspace_id: &str,
-            _task_id: &str,
+            task_id: &str,
         ) -> cog_core::SFResult<Option<cog_core::Task>> {
-            Ok(self.task.lock().unwrap().clone())
+            Ok(self.tasks.lock().unwrap().get(task_id).cloned())
         }
 
         async fn dag_set_task(
             &self,
             _workspace_id: &str,
-            _task_id: &str,
+            task_id: &str,
             task: &cog_core::Task,
         ) -> cog_core::SFResult<()> {
-            self.task.lock().unwrap().replace(task.clone());
+            self.tasks
+                .lock()
+                .unwrap()
+                .insert(task_id.to_string(), task.clone());
             Ok(())
+        }
+
+        async fn dag_get_all_tasks(
+            &self,
+            _workspace_id: &str,
+        ) -> cog_core::SFResult<Vec<cog_core::Task>> {
+            let mut tasks: Vec<_> = self.tasks.lock().unwrap().values().cloned().collect();
+            tasks.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(tasks)
         }
 
         async fn record_edit_completion(
@@ -4346,6 +4713,96 @@ mod tests {
                 .remove(&(task_id.to_string(), field.to_string()));
             Ok(())
         }
+    }
+
+    /// Round facts in memory: one open round at a time, the same invariant the
+    /// Postgres store enforces in a transaction.
+    #[derive(Default)]
+    struct RecordingRoundEvents {
+        current: std::sync::Mutex<Option<cog_core::RoundOpened>>,
+        opened: std::sync::Mutex<Vec<cog_core::RoundOpened>>,
+        closed: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl RecordingRoundEvents {
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn opened(&self) -> Vec<cog_core::RoundOpened> {
+            self.opened.lock().unwrap().clone()
+        }
+
+        fn closed(&self) -> Vec<String> {
+            self.closed.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::RoundEvents for RecordingRoundEvents {
+        fn writer(&self) -> &str {
+            "test-rounds"
+        }
+
+        async fn open(&self, round: &cog_core::RoundOpened) -> cog_core::SFResult<()> {
+            let mut current = self.current.lock().unwrap();
+            if let Some(open) = current.as_ref() {
+                if open.round != round.round {
+                    return Err(cog_core::SFError::Environment {
+                        cause: cog_core::contract::outcome::FailureCause::RoundBusy,
+                        reason: format!(
+                            "round {} is still open; close it before opening {}",
+                            open.round, round.round
+                        ),
+                    });
+                }
+                return Ok(());
+            }
+            *current = Some(round.clone());
+            self.opened.lock().unwrap().push(round.clone());
+            Ok(())
+        }
+
+        async fn current(&self) -> cog_core::SFResult<Option<cog_core::RoundOpened>> {
+            Ok(self.current.lock().unwrap().clone())
+        }
+
+        async fn close(&self, round: &str, _actor: &str) -> cog_core::SFResult<()> {
+            let mut current = self.current.lock().unwrap();
+            match current.as_ref() {
+                Some(open) if open.round != round => Err(cog_core::SFError::Validation(format!(
+                    "cannot close round {round}: round {} is the one still open",
+                    open.round
+                ))),
+                Some(_) => {
+                    *current = None;
+                    self.closed.lock().unwrap().push(round.to_string());
+                    Ok(())
+                }
+                None => Ok(()),
+            }
+        }
+    }
+
+    fn runnable_task(id: &str) -> cog_core::Task {
+        let mut task = cog_core::Task::new(
+            id,
+            cog_core::TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({
+                "goal": "finish the work",
+                "touches": ["crates/x/src/lib.rs"]
+            }),
+        );
+        task.terminal = "the answer states the exact version number".into();
+        task.now = "no answer yet".into();
+        task.gap = "the version number is not stated".into();
+        task
+    }
+
+    fn runnable_backend() -> Arc<BoardMockBackend> {
+        let backend = Arc::new(BoardMockBackend::new());
+        backend.put_task(runnable_task("t1"));
+        backend
     }
 
     #[test]
@@ -4404,7 +4861,7 @@ mod tests {
             TaskType::Custom("ralph_pipeline_goal".into()),
             serde_json::json!({"goal": "finish the work"}),
         );
-        backend.task.lock().unwrap().replace(task);
+        backend.put_task(task);
         let loop_ = RalphLoop::new()
             .with_workspace_id("ws")
             .with_history_store("root".into(), backend.clone());
@@ -4423,8 +4880,7 @@ mod tests {
             .sync_criterion_review_refusals(&[refused(false)])
             .await;
         {
-            let locked = backend.task.lock().unwrap();
-            let task = locked.as_ref().unwrap();
+            let task = backend.task("item-1").unwrap();
             assert_eq!(
                 task.input["criterion_review_refused"]["reason"],
                 "the terminal names an activity, not a finished state"
@@ -4434,8 +4890,7 @@ mod tests {
 
         loop_.sync_criterion_review_refusals(&[refused(true)]).await;
         {
-            let locked = backend.task.lock().unwrap();
-            let task = locked.as_ref().unwrap();
+            let task = backend.task("item-1").unwrap();
             assert!(
                 !task.is_blocked_out_of_batch(),
                 "a later passing review must release the task from the batch block"
@@ -4452,8 +4907,7 @@ mod tests {
             design_docs_read: Vec::new(),
         };
         loop_.sync_criterion_review_refusals(&[unjudged]).await;
-        let locked = backend.task.lock().unwrap();
-        let task = locked.as_ref().unwrap();
+        let task = backend.task("item-1").unwrap();
         assert!(
             !task.is_blocked_out_of_batch(),
             "a review that could not reach a model must not park the task out of every batch"
@@ -4497,7 +4951,7 @@ mod tests {
             TaskType::Custom("ralph_pipeline_goal".into()),
             serde_json::json!({"goal": "answer a question"}),
         );
-        backend.task.lock().unwrap().replace(task);
+        backend.put_task(task);
         let loop_ = RalphLoop::new()
             .with_task("plain-task")
             .with_history_store("plain-task".into(), backend.clone());
@@ -4540,7 +4994,7 @@ mod tests {
         task.terminal = "the world holds the change".into();
         task.now = "the world does not hold it yet".into();
         task.gap = "the change is missing".into();
-        backend.task.lock().unwrap().replace(task);
+        backend.put_task(task);
         let loop_ = RalphLoop::new()
             .with_task("task-completion")
             .with_history_store("task-completion".into(), backend.clone());
@@ -4590,6 +5044,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_multi_task_batch_writes_each_task_its_own_verdict() {
+        let backend = Arc::new(BoardMockBackend::new());
+        let first = runnable_task("t1");
+        let mut second = runnable_task("t2");
+        second.terminal = "the second terminal holds".into();
+        let batch = crate::actors::ledger::PinnedBatch {
+            workspace: "ws".into(),
+            round: "round-1".into(),
+            actor: "ralph:test".into(),
+            items: Vec::new(),
+            tasks: vec![first.clone(), second.clone()],
+        };
+        let result = PgePipelineResult {
+            attempts: 1,
+            passed: false,
+            final_plan: PlannerOutput {
+                summary: "plan".into(),
+                plan: serde_json::json!({}),
+                sub_tasks: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                targets: Vec::new(),
+                items: Vec::new(),
+                definition: None,
+                design_doc_draft: None,
+            },
+            final_generation: crate::squad::pge::types::GeneratorOutput {
+                content: serde_json::json!("partial"),
+                artifacts: Vec::new(),
+            },
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: "t2 is still missing".into(),
+                score: Some(50),
+                criteria: Vec::new(),
+                details: Some(serde_json::json!([
+                    {"id": "t1", "ok": true, "reason": "t1 held"},
+                    {"id": "t2", "ok": false, "reason": "t2 is still missing"}
+                ])),
+            },
+            history: Vec::new(),
+            terminal_reason: None,
+        };
+        let mut loop_ = RalphLoop::new().with_workspace_id("ws");
+        loop_.state_backend = Some(backend.clone());
+        loop_
+            .record_completion_review_for_batch(
+                &batch,
+                &result,
+                false,
+                &cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
+                &serde_json::json!({}),
+            )
+            .await;
+
+        let writes = backend.completions.lock().unwrap();
+        assert_eq!(writes.len(), 2);
+        let one = writes.iter().find(|row| row.0 == "t1").unwrap();
+        let two = writes.iter().find(|row| row.0 == "t2").unwrap();
+        assert!(one.3, "t1's own verdict is a pass");
+        assert_eq!(one.2, "");
+        assert_eq!(one.4["items"].as_array().unwrap().len(), 1);
+        assert_eq!(one.4["items"][0]["id"], "t1");
+        assert!(!two.3, "t2's own verdict is a fail");
+        assert_eq!(two.2, "t2 is still missing");
+        assert_eq!(two.4["items"].as_array().unwrap().len(), 1);
+        assert_eq!(two.4["items"][0]["id"], "t2");
+        assert_eq!(two.4["terminal_sha256"], terminal_sha256(&second.terminal));
+        assert_eq!(batch.actor, "ralph:test");
+    }
+
+    #[tokio::test]
     async fn completion_review_uses_the_pipeline_surface_registry() {
         use cog_core::contract::observable_surface::{
             ObservableSurface, SurfaceAdapter, SurfaceAdapterRegistry, SurfaceObservation,
@@ -4629,7 +5154,7 @@ mod tests {
             }),
         );
         task.terminal = "the object holds key".into();
-        backend.task.lock().unwrap().replace(task);
+        backend.put_task(task);
         let loop_ = RalphLoop::new()
             .with_task("task-custom-surface")
             .with_history_store("task-custom-surface".into(), backend.clone());
@@ -4691,7 +5216,7 @@ mod tests {
         task.terminal = "the world holds the change".into();
         task.now = "the world does not hold it yet".into();
         task.gap = "the change is missing".into();
-        backend.task.lock().unwrap().replace(task);
+        backend.put_task(task);
         let loop_ = RalphLoop::new()
             .with_task("task-failed-review")
             .with_history_store("task-failed-review".into(), backend.clone());
@@ -4739,14 +5264,14 @@ mod tests {
     }
 
     fn fail_evaluator() -> MockAgent {
-        MockAgent {
-            response: serde_json::json!({"verdict": "fail", "score": 10, "feedback": "still bad", "criteria": []}),
-        }
+        MockAgent::new(
+            serde_json::json!({"verdict": "fail", "score": 10, "feedback": "still bad", "criteria": []}),
+        )
     }
 
     #[tokio::test]
     async fn ralph_history_persists_across_loop_instances() {
-        let backend = Arc::new(BoardMockBackend::new());
+        let backend = runnable_backend();
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
             stall_threshold: 2,
@@ -4764,7 +5289,8 @@ mod tests {
         let mut first = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: 2,
         })
-        .with_history_store("task-1".into(), backend.clone());
+        .with_history_store("task-1".into(), backend.clone())
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
         let verdict = first
             .run_pipeline(
                 "goal",
@@ -4787,7 +5313,8 @@ mod tests {
         let mut second = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: 2,
         })
-        .with_history_store("task-1".into(), backend.clone());
+        .with_history_store("task-1".into(), backend.clone())
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
         let verdict = second
             .run_pipeline(
                 "goal",
@@ -4937,7 +5464,7 @@ mod tests {
     /// 尾窗——重启只消费这些——但根因分析要的正是被删掉的那些轮次。
     #[tokio::test]
     async fn every_iteration_is_archived_even_when_the_board_keeps_only_the_tail() {
-        let backend = Arc::new(BoardMockBackend::new());
+        let backend = runnable_backend();
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
             stall_threshold: 2,
@@ -4954,7 +5481,8 @@ mod tests {
         .with_llm_provider(Arc::new(MockSemanticLlm::new(
             r#"{"failure_type":"Contradiction","root_cause":"plan vs output","recommended_strategy":"Modified","suggested_modifications":"align"}"#,
         )))
-        .with_history_store("task-archive".into(), backend.clone());
+        .with_history_store("task-archive".into(), backend.clone())
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
 
         let verdict = ralph
             .run_pipeline(
@@ -5011,6 +5539,7 @@ mod tests {
     #[tokio::test]
     async fn an_archive_that_cannot_be_written_does_not_fail_the_loop() {
         let backend = Arc::new(BoardMockBackend::rejecting_appends());
+        backend.put_task(runnable_task("t1"));
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
             stall_threshold: 2,
@@ -5021,7 +5550,8 @@ mod tests {
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: 2,
         })
-        .with_history_store("task-archive-down".into(), backend.clone());
+        .with_history_store("task-archive-down".into(), backend.clone())
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
 
         let verdict = ralph
             .run_pipeline(
@@ -5061,7 +5591,7 @@ mod tests {
     /// 这条钉的是剩下那一半：本轮自己的编号从 1 起算，历史只决定留多少上下文。
     #[tokio::test]
     async fn ralph_history_is_context_not_a_lifetime_quota() {
-        let backend = Arc::new(BoardMockBackend::new());
+        let backend = runnable_backend();
         // 旧账法下攒满的目标：历史饱和在 50 条。
         let saturated: Vec<RalphIteration> = (1..=50)
             .map(|i| failed_iteration(i, ResetStrategy::Modified, &format!("attempt {}", i)))
@@ -5083,7 +5613,8 @@ mod tests {
             // 用默认值会让窗口默认值一改就红，那是锁实现细节而不是锁行为。
             stagnation_window: 3,
         })
-        .with_history_store("task-quota".into(), backend.clone());
+        .with_history_store("task-quota".into(), backend.clone())
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
         let verdict = ralph
             .run_pipeline(
                 "goal",
@@ -5125,21 +5656,22 @@ mod tests {
     /// 换回去，reason 就会变成 "Ralph Loop stagnated: ..."。
     #[tokio::test]
     async fn a_terminal_environment_failure_outranks_stagnation() {
+        let backend = runnable_backend();
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
             stall_threshold: 0,
         });
         let planner = PlannerActor::new(Arc::new(pass_planner()));
-        let generator = GeneratorActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({
-                "content": "environment_error: HTTP 503 upstream unavailable",
-                "artifacts": [],
-            }),
-        }));
+        let generator = GeneratorActor::new(Arc::new(MockAgent::new(serde_json::json!({
+            "content": "environment_error: HTTP 503 upstream unavailable",
+            "artifacts": [],
+        }))));
 
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: 1,
-        });
+        })
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
+        ralph.state_backend = Some(backend);
         let verdict = ralph
             .run_pipeline(
                 "goal",
@@ -5173,25 +5705,26 @@ mod tests {
     /// "generator produced no artifacts"，而日志里一次生成器调用都没有。
     #[tokio::test]
     async fn a_planner_that_spent_its_budget_is_not_reported_as_a_generator_defect() {
+        let backend = runnable_backend();
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
             stall_threshold: 0,
         });
-        let planner = PlannerActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({
-                "status": cog_core::contract::outcome::MAX_ITERATIONS_STATUS,
-                "iterations": 10,
-                "pending_tool_calls": 1,
-            }),
-        }));
+        let planner = PlannerActor::new(Arc::new(MockAgent::new(serde_json::json!({
+            "status": cog_core::contract::outcome::MAX_ITERATIONS_STATUS,
+            "iterations": 10,
+            "pending_tool_calls": 1,
+        }))));
         // 若生成器真被调用会回一个可辨认的内容，用它证明这一轮没走到生成。
-        let generator = GeneratorActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({"content": "SHOULD_NOT_RUN", "artifacts": []}),
-        }));
+        let generator = GeneratorActor::new(Arc::new(MockAgent::new(
+            serde_json::json!({"content": "SHOULD_NOT_RUN", "artifacts": []}),
+        )));
 
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: 1,
-        });
+        })
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
+        ralph.state_backend = Some(backend);
         let verdict = ralph
             .run_pipeline(
                 "goal",
@@ -5232,11 +5765,14 @@ mod tests {
 
     #[tokio::test]
     async fn ralph_without_history_store_runs_in_memory_only() {
+        let backend = runnable_backend();
         // 窗口显式给值，理由同 `ralph_history_persists_across_loop_instances`：
         // 默认值在新进程里是 0（不判停滞），而这里的评估器永远失败——没有出口。
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: 2,
-        });
+        })
+        .with_round_events(Arc::new(RecordingRoundEvents::new()));
+        ralph.state_backend = Some(backend);
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
             stall_threshold: 2,

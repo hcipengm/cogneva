@@ -126,6 +126,10 @@ impl GeneratorActor {
             },
         );
 
+        if let Some(batch) = task.input.get("fixed_batch") {
+            ctx["fixed_batch"] = batch.clone();
+        }
+
         // The stable half: the answer contract. What it carries is the plug — the
         // field the answer goes in, where the content comes from, which surfaces
         // may be touched — not a rule book: the gate judges the rules and prints

@@ -19,6 +19,21 @@ use crate::{
 /// 过认领，被下一次运行原样读到。
 pub const INPUT_TEAM: &str = "team";
 
+/// 任务事实所在的工作区：任务行自己写明的优先，其次进程配置，最后才是默认
+/// 工作区。三条执行路径共用这一处解析，避免一条带了真实工作区、另一条退回
+/// `default` 而读到另一张任务图。
+fn workspace_for(task: &Task) -> String {
+    task.workspace_id
+        .clone()
+        .or_else(|| {
+            std::env::var(cog_core::env::WORKSPACE_ID)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| "default".to_string())
+}
+
 /// 一个拓扑名是不是一次原子运行真能选的模式。
 ///
 /// 认不出或选不了时把「为什么」一并说清：写错名字的负责人要在**接活那一刻**
@@ -658,10 +673,7 @@ impl CollaborationExecutor {
         // 于是日志与学习数据里出现一条从没发生过的试验。
         info!(task_id=%task.id, "Decomposition run: planner only, no PGE topology");
 
-        let mut squad_executor = SquadExecutor::new();
-        if let Some(workspace) = task.workspace_id.clone() {
-            squad_executor = squad_executor.with_workspace_id(workspace);
-        }
+        let mut squad_executor = SquadExecutor::new().with_workspace_id(workspace_for(task));
         if let Some(ref llm) = self.llm_provider {
             squad_executor = squad_executor.with_llm_provider(llm.clone());
         }
@@ -835,10 +847,7 @@ impl CollaborationExecutor {
             "single PGE execution graph (atomic execution)"
         );
 
-        let mut squad_executor = SquadExecutor::new();
-        if let Some(workspace) = task.workspace_id.clone() {
-            squad_executor = squad_executor.with_workspace_id(workspace);
-        }
+        let mut squad_executor = SquadExecutor::new().with_workspace_id(workspace_for(task));
         if let Some(ref llm) = self.llm_provider {
             squad_executor = squad_executor.with_llm_provider(llm.clone());
         }
@@ -883,16 +892,7 @@ impl CollaborationExecutor {
             self.doc_sync_service.as_ref(),
             self.state_backend.as_ref(),
         ) {
-            let workspace = task
-                .workspace_id
-                .clone()
-                .or_else(|| {
-                    std::env::var(cog_core::env::WORKSPACE_ID)
-                        .ok()
-                        .map(|value| value.trim().to_string())
-                        .filter(|value| !value.is_empty())
-                })
-                .unwrap_or_else(|| "default".to_string());
+            let workspace = workspace_for(task);
             squad_executor = squad_executor.with_design_doc_draft_handler(Arc::new(
                 crate::design_doc_draft::AtomicDesignDocDraftHandler::for_task(
                     objects.clone(),

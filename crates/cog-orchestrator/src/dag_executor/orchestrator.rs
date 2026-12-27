@@ -3503,8 +3503,10 @@ impl DagExecutor {
         payer: Option<FailureCause>,
     ) -> bool {
         match payer {
-            Some(FailureCause::PoolPaused | FailureCause::ProcessStopping) => {
-                // 这两种原因本身就是"这一轮没有开始"，文本里不需要再声明一次；
+            Some(
+                FailureCause::PoolPaused | FailureCause::ProcessStopping | FailureCause::RoundBusy,
+            ) => {
+                // 这三种原因本身就是"这一轮没有开始"，文本里不需要再声明一次；
                 // 但"重跑也改不了"的判词（退化循环、护栏拒绝）仍然让任务自己付账。
                 Self::is_retryable_failure(error, cause)
             }
