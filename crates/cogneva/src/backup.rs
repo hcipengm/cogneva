@@ -3560,17 +3560,6 @@ fn check_segment_skew(manifest: &BackupManifest) -> Result<(), String> {
     Ok(())
 }
 
-/// 这份包**没有**带走的东西。清单外的一律不许「默认可丢」。
-///
-/// 每一条都要能回答「换机后少了什么、为什么能接受」。加了新的外部依赖而这里
-/// 没有对应的行，换机后那个面就是静默消失的——所以这里是一张按依赖来源写的
-/// 闭集，不是一份事后的说明。
-///
-/// `bundle_present` 是包里到底有没有那份进化 bare 仓的 git bundle：带了就不该
-/// 再把它列成损失，没带才是。这一格由出包时实测决定，不由这张表自己声称。
-///
-/// 凭证不在闭集里：内部密钥与带外凭证由各自的归属方在恢复时重新生成或签发，
-/// 包内从不出现它们，所以这里没有 `credentials` 这一行。
 /// 不可重建的权威面在 `lossy_surfaces` 里出现即表示这一段没有进包。
 /// 它们是 A23 的拒绝面；`postgres_wal` / `postgres_basebackup` 属于恢复点
 /// 机制而不是状态本身，缺了降低 RPO 但不让逻辑导出失真，由收尾提示跟进。
@@ -3580,79 +3569,6 @@ pub const AUTHORITATIVE_LOSSY_SURFACES: &[&str] = &[
     "etcd-snapshot",
     "rendered-manifests",
     "evolution-bare-repo",
-];
-
-/// 一个可重建面的重建路径与验证方式。`lossy_surfaces` 里所有
-/// `SelfRebuilding` 的名字都必须能在这张表里找到，否则「可重建」只是
-/// 一句没人能执行的声明。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RebuildableSurface {
-    pub name: &'static str,
-    pub rebuild_path: &'static str,
-    pub verification: &'static str,
-}
-
-pub const REBUILDABLE_SURFACES: &[RebuildableSurface] = &[
-    RebuildableSurface {
-        name: "nats",
-        rebuild_path: "restart NATS; consumers reconnect and replay state from PG/object layer",
-        verification: "NATS stream ready and consumers connected",
-    },
-    RebuildableSurface {
-        name: "redis",
-        rebuild_path: "restart Redis/Sentinel; leases, caches and counters are re-derived",
-        verification: "Sentinel quorum and clients connected",
-    },
-    RebuildableSurface {
-        name: "meilisearch",
-        rebuild_path: "rebuild wiki text index from canonical object store on startup",
-        verification: "Meilisearch healthy and index pages mirror canonical wiki objects",
-    },
-    RebuildableSurface {
-        name: "cluster-registry",
-        rebuild_path: "re-pull or rebuild images by digest/rev from public source",
-        verification: "workload images pull and deployments reach ready",
-    },
-    RebuildableSurface {
-        name: "git-mirror",
-        rebuild_path: "mirror-git-remote timer refetches the public remote",
-        verification: "bare mirror reachable and refs match remote",
-    },
-    RebuildableSurface {
-        name: "raw-logs",
-        rebuild_path: "re-extract from upstream; authoritative extraction is already in PG",
-        verification: "re-extraction succeeds on demand",
-    },
-    RebuildableSurface {
-        name: "warehouse",
-        rebuild_path: "derive JSONL export from PG and policy stores",
-        verification: "export rebuilds from authoritative sources",
-    },
-    RebuildableSurface {
-        name: "landing",
-        rebuild_path: "rebuild landing workspace from git commits and service state",
-        verification: "landing records reconstruct from git/service state",
-    },
-    RebuildableSurface {
-        name: "git-workdir",
-        rebuild_path: "re-clone shared working copy from remote",
-        verification: "working copy clones cleanly",
-    },
-    RebuildableSurface {
-        name: "pending-changes",
-        rebuild_path: "regenerate undelivered changes from task/source state",
-        verification: "regeneration completes on demand",
-    },
-    RebuildableSurface {
-        name: "eval",
-        rebuild_path: "deploy/scripts/fetch-benchmark-data.sh refetches public datasets",
-        verification: "evaluation Job reads the dataset",
-    },
-    RebuildableSurface {
-        name: "context-spill",
-        rebuild_path: "original text remains in the PG task row and is written back on next spill",
-        verification: "task row exposes the original text",
-    },
 ];
 
 /// 严格无损恢复的门：返回缺失的不可重建面。空表才允许无覆盖恢复。
@@ -3741,31 +3657,46 @@ pub fn lossless_restore_refusal(manifest: &BackupManifest, allow_lossy: bool) ->
     ))
 }
 
-/// 把 manifest 里的 SelfRebuilding 面映射为真实重建步骤；任何没有重建路径
-/// 的 SelfRebuilding 声明直接报错，避免恢复看起来成功而没有人负责重建。
+/// 把 manifest 里的 SelfRebuilding 面映射为真实重建步骤；基础派生面用固定
+/// 路径，数据根下的 Discardable 子目录沿用 `DATA_ROOT_SUBDIRS` 的理由；任何
+/// 没有重建路径的 SelfRebuilding 声明直接报错。
 pub fn self_rebuilding_surface_plan(manifest: &BackupManifest) -> Result<Vec<String>, String> {
     let mut plan = Vec::new();
     for surface in &manifest.lossy_surfaces {
         if surface.recovery != SurfaceRecovery::SelfRebuilding {
             continue;
         }
-        let Some(spec) = REBUILDABLE_SURFACES
-            .iter()
-            .find(|spec| spec.name == surface.name.as_str())
-        else {
-            return Err(format!(
-                "surface {:?} is marked SelfRebuilding but has no rebuild path/verification",
-                surface.name
-            ));
+        let line = match surface.name.as_str() {
+            "nats" => "nats: rebuild via consumers reconnect/replay from PG/object layer; verify NATS ready".to_string(),
+            "redis" => "redis: rebuild via restart and re-derive leases/caches; verify Sentinel quorum and clients".to_string(),
+            "meilisearch" => "meilisearch: rebuild via WikiManager::reconcile_text_index from canonical objects; verify index mirrors object store".to_string(),
+            "cluster-registry" => "cluster-registry: rebuild via re-pull/rebuild images by digest/rev; verify workload rollout ready".to_string(),
+            other => match subdir_policy(other) {
+                Some(row) if row.class == SubdirClass::Discardable => {
+                    format!("{other}: rebuild via {}; verify on demand", row.why)
+                }
+                _ => {
+                    return Err(format!(
+                        "surface {other:?} is marked SelfRebuilding but has no rebuild path/verification"
+                    ));
+                }
+            },
         };
-        plan.push(format!(
-            "{}: rebuild via {}; verify {}",
-            spec.name, spec.rebuild_path, spec.verification
-        ));
+        plan.push(line);
     }
     Ok(plan)
 }
-
+/// 这份包**没有**带走的东西。清单外的一律不许「默认可丢」。
+///
+/// 每一条都要能回答「换机后少了什么、为什么能接受」。加了新的外部依赖而这里
+/// 没有对应的行，换机后那个面就是静默消失的——所以这里是一张按依赖来源写的
+/// 闭集，不是一份事后的说明。
+///
+/// `bundle_present` 是包里到底有没有那份进化 bare 仓的 git bundle：带了就不该
+/// 再把它列成损失，没带才是。这一格由出包时实测决定，不由这张表自己声称。
+///
+/// 凭证不在闭集里：内部密钥与带外凭证由各自的归属方在恢复时重新生成或签发，
+/// 包内从不出现它们，所以这里没有 `credentials` 这一行。
 fn lossy_surfaces(
     bundle_present: bool,
     objects_absent: bool,
@@ -12116,7 +12047,6 @@ mod tests {
 
     fn materialize_complete_package(manifest: &mut BackupManifest, dir: &Path) {
         write_package_like(manifest, dir);
-        let body = "a,b\n1,2\n3,4\n".as_bytes();
         std::fs::create_dir_all(dir.join("git")).unwrap();
         std::fs::write(dir.join("git/evolution.bundle"), b"0123456789ab").unwrap();
         std::fs::create_dir_all(dir.join("etcd")).unwrap();
@@ -12139,14 +12069,13 @@ mod tests {
         });
         std::fs::create_dir_all(dir.join("artifacts/app/workspace")).unwrap();
         std::fs::write(dir.join("artifacts/app/workspace/w.txt"), b"work").unwrap();
-        let _ = body;
         std::fs::write(dir.join("manifest.json"), manifest_for(manifest)).unwrap();
     }
 
     /// A23: 缺任何不可重建权威面都拒绝无损恢复；只有显式 allow_lossy 才继续。
     #[test]
     fn a_package_missing_an_authoritative_surface_is_refused() {
-        let mut manifest = complete_lossless_manifest();
+        let manifest = complete_lossless_manifest();
         assert!(
             authoritative_surface_gaps(&manifest).is_empty(),
             "{:?}",
@@ -12205,7 +12134,6 @@ mod tests {
             .iter()
             .any(|g| g == "seaweedfs"));
         assert!(lossless_restore_refusal(&broken, false).is_some());
-        manifest.lossy_surfaces.clear();
     }
 
     /// A24: object namespace incl. wiki docs is copied into the package and
@@ -12294,13 +12222,14 @@ mod tests {
                 "missing rebuild plan for {expected}: {plan:?}"
             );
         }
-        // Every discardable subdir declared in DATA_ROOT_SUBDIRS has a path too.
+        // Every discardable subdir declared in DATA_ROOT_SUBDIRS also has a plan line.
         for row in DATA_ROOT_SUBDIRS
             .iter()
             .filter(|row| row.class == SubdirClass::Discardable)
         {
             assert!(
-                REBUILDABLE_SURFACES.iter().any(|s| s.name == row.name),
+                plan.iter()
+                    .any(|line| line.starts_with(&format!("{}:", row.name))),
                 "{} is discardable but has no rebuild path",
                 row.name
             );
