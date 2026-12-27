@@ -2005,20 +2005,6 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                     Some(readings) => deployer.with_retention(readings),
                     None => deployer,
                 };
-                let deployer = match self.governance_drift.clone() {
-                    Some(drift) => deployer.with_governance_drift(drift),
-                    // init publishes it under this same guard, so reaching here
-                    // means the two conditions have drifted apart: the deployer
-                    // runs and its reading nobody can see. Say so rather than
-                    // failing the rollout over a metrics handle.
-                    None => {
-                        warn!(
-                            "mainline deployer running with no governance drift handle; the \
-                             ceiling comparison will reach no scrape"
-                        );
-                        deployer
-                    }
-                };
                 // The version contract's readings are recorded apart from the
                 // other judgements: they answer "which name is running, and how
                 // far that name sits past a release", which is not the question

@@ -1183,13 +1183,6 @@ pub fn plan_change_job(
         // Never` 进 Failed，Job 随之结束——派发方等待的那个结束因此有界。
         "livenessProbe": cog_core::progress::liveness_probe(),
         "volumeMounts": volume_mounts,
-        // 必须显式声明：命名空间的 LimitRange 会把未声明的容器按 defaultCpu
-        // （500m）补齐，而那对一次 release 构建是实测过的坏值——限流削掉的正是
-        // 判定要用的那段时间。声明出来也就意味着这一份要占配额。
-        "resources": {
-            "requests": { "cpu": config.job_cpu_request, "memory": config.job_memory_request },
-            "limits": { "cpu": config.job_cpu_limit, "memory": config.job_memory_limit },
-        },
     });
     // 工作目录照抄父进程那一份：请求里的路径可能相对（默认配置里 change_dir 就是
     // 相对路径），而相对路径按各自的 cwd 解析就成了两个路径。

@@ -107,10 +107,6 @@ const ENV_KUBECTL: &str = "COGNEVA_EVAL_KUBECTL";
 const ENV_NAMESPACE: &str = "COGNEVA_EVAL_TOOLATHLON_NAMESPACE";
 const ENV_PACK_IMAGE: &str = "COGNEVA_EVAL_TOOLATHLON_IMAGE";
 const ENV_PG_IMAGE: &str = "COGNEVA_EVAL_TOOLATHLON_PG_IMAGE";
-/// pack 容器的 limits 覆盖位。两个必须一起给：它们是一对，单独改一个只会在额度
-/// 或内存的另一侧撞墙（额度按 limits 求和，内存不够则是 OOM）。
-const ENV_PACK_CPU_LIMIT: &str = "COGNEVA_EVAL_TOOLATHLON_CPU_LIMIT";
-const ENV_PACK_MEMORY_LIMIT: &str = "COGNEVA_EVAL_TOOLATHLON_MEMORY_LIMIT";
 /// 运行时的开关：设成 `off` 就是这一次不接。
 const ENV_RUNTIME: &str = "COGNEVA_EVAL_TOOLATHLON_RUNTIME";
 
@@ -119,23 +115,6 @@ const ENV_RUNTIME: &str = "COGNEVA_EVAL_TOOLATHLON_RUNTIME";
 // keep: 删掉后库没起来也继续跑，把每一格都判成错；由「超过就报库没起来」兜住
 // wall: 等=评测库起来 / 等不到=这一次评测报「库没起来」并结束，不继续跑下去把每一格都判成错——那些格子会说谎，说模型答错了 / 续跑=能，重来是一次新的评测
 const PG_READY_DEADLINE_SECS: u64 = 300;
-
-/// pack 容器（跑题的那一个）的 limits。**这两个数是被额度逼出来的，不是拍的**：
-/// 命名空间的 `ResourceQuota` 按 limits 求和，而平台的常驻服务已经占掉其中七成半
-/// （实测 18100m / 23 CPU、41.6 / 46 GiB），剩不到 5 CPU / 4.4 GiB。
-/// 超过它就是 API server 直接 403，一题都跑不起来——比「跑得慢」更糟，所以这里取余量，
-/// 不取「这道题最多能用多少」：pack 2 CPU ＋ sidecar 1 CPU ＝ 3 CPU，剩下的额度还容得下
-/// 第二台 Pod 同时跑，而按 4 CPU 写就只容得下一台。两个值成对给：单独抬一个只会换一种
-/// 方式撞墙。
-/// 内存 3 GiB 有真跑支撑：3 GiB 的 Pod 里一道真题的 `preprocess/main.py` 6 秒、
-/// `evaluation/main.py` 2 秒跑完。CPU 没有同等的读数——那次跑的是 3 CPU 的 Pod，
-/// 2 CPU 是按「跑得动同一类脚本」外推的上界，不是量出来的下界。
-const DEFAULT_PACK_CPU_LIMIT: &str = "2";
-const DEFAULT_PACK_MEMORY_LIMIT: &str = "3Gi";
-/// postgres sidecar 的 limits。它只装一道题要用的那点数据，1 CPU / 1 GiB 与探针同一档——
-/// 探针那台在 1 CPU 下把一道真题的库初始化跑完了。
-const DEFAULT_PG_CPU_LIMIT: &str = "1";
-const DEFAULT_PG_MEMORY_LIMIT: &str = "1Gi";
 
 /// 一次 `kubectl` 调用的结局。
 #[derive(Debug, Clone)]
@@ -287,92 +266,6 @@ impl PodRuntime {
         Ok(port)
     }
 
-    /// 这只配额此刻的 `(used, hard)`，两维都只取 limits。
-    ///
-    /// `Ok(None)` ＝ 命名空间里没有这只配额（治理关掉了，或者这不是那套安装）：
-    /// 那时没有额度要抬，Pod 建不建得上由准入自己回答，这里不去替它编一个额度。
-    /// 但那是 apiserver 明确答 `NotFound` 才成立的读法：一次 403、一次连不上、一条
-    /// 被信号打断的命令都没读成，把没读成写成「没有这只配额」，这台机器就会在不知道
-    /// 额度的情况下继续往下走。
-    async fn quota(&self) -> anyhow::Result<Option<(Quota, Quota)>> {
-        let out = self
-            .exec(&[
-                "get".into(),
-                "resourcequota".into(),
-                QUOTA_NAME.into(),
-                "-o".into(),
-                "json".into(),
-            ])
-            .await?;
-        if out.code != Some(0) {
-            if quota_is_absent(&out) {
-                return Ok(None);
-            }
-            anyhow::bail!(
-                "读不到 {QUOTA_NAME} 这只配额（kubectl 退出码 {:?}）：{}。\
-                 没读成不等于「没有这只配额」——后者是治理关掉的说法",
-                out.code,
-                out.stderr.trim()
-            );
-        }
-        let doc: serde_json::Value = serde_json::from_str(&out.stdout)
-            .map_err(|e| anyhow::anyhow!("resourcequota {QUOTA_NAME}: {e}"))?;
-        // 两维都要求是一个读得出来的量：缺了记 0，抬额度那一步就会从一个「用量是 0」
-        // 的假读数出发。
-        let side = |pointer: &str| -> anyhow::Result<Quota> {
-            // `doc[pointer]` 只按**整串**键名查，`"/status/used"` 于是永远查不到，
-            // 两维每次都读成 0——上面那两个 `unwrap_or(0)` 恰好把这件事盖住了。
-            let map = doc.pointer(pointer).ok_or_else(|| {
-                anyhow::anyhow!("resourcequota {QUOTA_NAME} has no {pointer}: {doc}")
-            })?;
-            let dimension = |field: &str, parse: fn(&str) -> Option<u64>| -> anyhow::Result<u64> {
-                let text = map[field].as_str().ok_or_else(|| {
-                    anyhow::anyhow!("resourcequota {QUOTA_NAME} has no {pointer}.{field}: {doc}")
-                })?;
-                parse(text).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "resourcequota {QUOTA_NAME} {pointer}.{field} is not a quantity: {text:?}"
-                    )
-                })
-            };
-            Ok(Quota {
-                cpu: dimension("limits.cpu", cpu_millis)?,
-                memory: dimension("limits.memory", mem_bytes)?,
-            })
-        };
-        Ok(Some((side("/status/used")?, side("/spec/hard")?)))
-    }
-
-    /// 把配额的 limits 两维抬到给的那组数（只抬、不降：降是下一次交付的事，
-    /// 那一次带着投影出来的额度一起落地）。
-    async fn raise_quota(&self, to: Quota) -> anyhow::Result<()> {
-        let body = serde_json::json!({
-            "spec": { "hard": {
-                "limits.cpu": cpu_text(to.cpu),
-                "limits.memory": mem_text(to.memory),
-            }}
-        });
-        let out = self
-            .exec(&[
-                "patch".into(),
-                "resourcequota".into(),
-                QUOTA_NAME.into(),
-                "--type=merge".into(),
-                "-p".into(),
-                body.to_string(),
-            ])
-            .await?;
-        if out.code != Some(0) {
-            anyhow::bail!(
-                "cannot raise {QUOTA_NAME} to {} / {}: {}",
-                cpu_text(to.cpu),
-                mem_text(to.memory),
-                tail(&out.stderr, 400)
-            );
-        }
-        Ok(())
-    }
-
     /// 一条**长命**的 `kubectl exec -i` 的程序与参数，交给 stdio 传输去起。
     ///
     /// 与 [`Self::exec`] 的差别只在寿命，不在命令：那条等一条命令跑完再把输出取回来，
@@ -505,47 +398,11 @@ fn container_groundtruth_dir(case: &EvalCase) -> String {
     format!("{}/groundtruth_workspace", container_task_dir(case))
 }
 
-/// 一台 Pod 的资源上限。四个值都从构造时的那次探测/覆盖读进来，不在这里写第二遍。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PodLimits {
-    pack_cpu: String,
-    pack_memory: String,
-    pg_cpu: String,
-    pg_memory: String,
-}
-
-impl Default for PodLimits {
-    fn default() -> Self {
-        Self {
-            pack_cpu: DEFAULT_PACK_CPU_LIMIT.to_string(),
-            pack_memory: DEFAULT_PACK_MEMORY_LIMIT.to_string(),
-            pg_cpu: DEFAULT_PG_CPU_LIMIT.to_string(),
-            pg_memory: DEFAULT_PG_MEMORY_LIMIT.to_string(),
-        }
-    }
-}
-
-fn validate_pod_limits(limits: &PodLimits) -> anyhow::Result<()> {
-    for (what, cpu, memory) in [
-        ("pack", &limits.pack_cpu, &limits.pack_memory),
-        ("postgres", &limits.pg_cpu, &limits.pg_memory),
-    ] {
-        let cpu_ok = cpu_millis(cpu).is_some_and(|millis| millis > 0);
-        let memory_ok = mem_bytes(memory).is_some_and(|bytes| bytes > 0);
-        if !cpu_ok || !memory_ok {
-            anyhow::bail!(
-                "toolathlon {what} pod limits must be positive quantities: cpu={cpu:?} memory={memory:?}"
-            );
-        }
-    }
-    Ok(())
-}
-
 /// 一份 Pod 清单。纯函数、吃两个镜像名、一个 Pod 名和一组资源上限，所以它的形状能被单测直接钉住。
 ///
 /// 写 JSON 不写 YAML：`kubectl` 两条都收，而 JSON 是 serde_json 直接吐出来的，
 /// 少引一个 YAML 依赖、也少一处手写缩进会错的地方。
-fn manifest(pod: &str, pack_image: &str, pg_image: &str, limits: &PodLimits) -> serde_json::Value {
+fn manifest(pod: &str, pack_image: &str, pg_image: &str) -> serde_json::Value {
     let labels = serde_json::json!({
         // 一个新 component：现网那 5 条 NetworkPolicy 全部按这个键收窄，所以这台 Pod
         // **一条都不被选中**——同命名空间内的默认放行就是它要的网。这不是绕过策略，
@@ -571,11 +428,7 @@ fn manifest(pod: &str, pack_image: &str, pg_image: &str, limits: &PodLimits) -> 
                 // 复制官方那份 init 脚本，让 postgres 自己的入口脚本去加载它——
                 // compose 里挂的就是同一个目录、同一个文件。
                 "command": ["/bin/sh", "-c", format!("cp {INIT_SQL_IN_IMAGE} {INIT_VOLUME_DIR}/init.sql.gz")],
-                "volumeMounts": [{ "name": "initdb", "mountPath": INIT_VOLUME_DIR }],
-                "resources": {
-                    "requests": { "cpu": "50m", "memory": "64Mi" },
-                    "limits": { "cpu": "500m", "memory": "256Mi" }
-                }
+                "volumeMounts": [{ "name": "initdb", "mountPath": INIT_VOLUME_DIR }]
             }],
             "containers": [
                 {
@@ -588,11 +441,7 @@ fn manifest(pod: &str, pack_image: &str, pg_image: &str, limits: &PodLimits) -> 
                         { "name": "PGDATA", "value": "/var/lib/postgresql/data/pgdata" }
                     ],
                     "ports": [{ "containerPort": 5432 }],
-                    "volumeMounts": [{ "name": "initdb", "mountPath": PG_INITDB_DIR }],
-                    "resources": {
-                        "requests": { "cpu": "200m", "memory": "256Mi" },
-                        "limits": { "cpu": limits.pg_cpu, "memory": limits.pg_memory }
-                    }
+                    "volumeMounts": [{ "name": "initdb", "mountPath": PG_INITDB_DIR }]
                 },
                 {
                     "name": "app",
@@ -610,140 +459,11 @@ fn manifest(pod: &str, pack_image: &str, pg_image: &str, limits: &PodLimits) -> 
                         { "name": "PGDATABASE", "value": PG_DATABASE },
                         { "name": "LOCAL_SERVERS_PATH", "value": CONTAINER_LOCAL_SERVERS },
                         { "name": "PYTHON_BIN", "value": CONTAINER_PYTHON }
-                    ],
-                    "resources": {
-                        "requests": { "cpu": "200m", "memory": "512Mi" },
-                        "limits": { "cpu": limits.pack_cpu, "memory": limits.pack_memory }
-                    }
+                    ]
                 }
             ]
         }
     })
-}
-
-/// 命名空间那只额度：评测台的 Pod 与渲染集里的工作负载记在同一只上。
-const QUOTA_NAME: &str = cog_core::topology::QUOTA;
-
-/// 一道题在额度上占多少。CPU 按千分之一核、内存按字节，都是整数——额度这一维
-/// 只需要比大小，浮点只会在这里制造一次"看起来相等"的误判。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Quota {
-    cpu: u64,
-    memory: u64,
-}
-
-fn scaled_quantity(value: f64, factor: f64) -> Option<u64> {
-    if !value.is_finite() || value < 0.0 {
-        return None;
-    }
-    let scaled = (value * factor).round();
-    if !scaled.is_finite() || scaled >= u64::MAX as f64 {
-        return None;
-    }
-    Some(scaled as u64)
-}
-
-fn cpu_millis(text: &str) -> Option<u64> {
-    let text = text.trim();
-    if let Some(milli) = text.strip_suffix('m') {
-        return milli.parse().ok();
-    }
-    // 不带后缀就是整数核。带小数（`0.5`）也收：kubectl 打印的 used 两种都有。
-    let cores: f64 = text.parse().ok()?;
-    scaled_quantity(cores, 1000.0)
-}
-
-fn cpu_text(millis: u64) -> String {
-    format!("{millis}m")
-}
-
-/// `get resourcequota` 没拿到 0 时：这一格是「没这只配额」，还是「没问出来」。
-///
-/// 只有 apiserver 明确答 `NotFound`（带退出码 1）才是前者。403（没有读配额的权限）、
-/// 连不上、被信号打断（没有退出码）都是后者——把它们读成「没有这只配额」，这台机器
-/// 就会在不知道额度的情况下继续往下走。
-fn quota_is_absent(out: &RunOutcome) -> bool {
-    out.code == Some(1) && (out.stderr.contains("NotFound") || out.stderr.contains("not found"))
-}
-
-fn mem_bytes(text: &str) -> Option<u64> {
-    let text = text.trim();
-    for (suffix, factor) in [
-        ("Ki", 1u64 << 10),
-        ("Mi", 1u64 << 20),
-        ("Gi", 1u64 << 30),
-        ("Ti", 1u64 << 40),
-        ("Pi", 1u64 << 50),
-        ("Ei", 1u64 << 60),
-        ("k", 1_000),
-        ("M", 1_000_000),
-        ("G", 1_000_000_000),
-        ("T", 1_000_000_000_000),
-        ("P", 1_000_000_000_000_000),
-        ("E", 1_000_000_000_000_000_000),
-    ] {
-        if let Some(number) = text.strip_suffix(suffix) {
-            let value: f64 = number.parse().ok()?;
-            return scaled_quantity(value, factor as f64);
-        }
-    }
-    text.parse::<u64>().ok().or_else(|| {
-        let value = text.parse::<f64>().ok()?;
-        scaled_quantity(value, 1.0)
-    })
-}
-
-fn mem_text(bytes: u64) -> String {
-    bytes.to_string()
-}
-
-/// 一台 Pod 的 `spec` 在额度上占多少：业务容器求和，再与 init 取大者——与
-/// kubelet 记账一致（init 容器跑完就没了，同时存在的只有业务容器）。
-///
-/// 只算 limits：这只配额按 limits 记账。数量从**这台 Pod 自己的清单**里读，所以
-/// 它跟着清单走——调用方把 `--pack-cpu` 调大，这里跟着变大，不需要谁再改一个数。
-fn pod_demand(doc: &serde_json::Value) -> anyhow::Result<Quota> {
-    fn tally(items: Option<&Vec<serde_json::Value>>) -> anyhow::Result<Quota> {
-        let mut total = Quota::default();
-        for item in items.into_iter().flatten() {
-            let limits = &item["resources"]["limits"];
-            let quantity = |field: &str, parse: fn(&str) -> Option<u64>| -> anyhow::Result<u64> {
-                match limits.get(field) {
-                    None | Some(serde_json::Value::Null) => Ok(0),
-                    Some(serde_json::Value::String(text)) => parse(text).ok_or_else(|| {
-                        anyhow::anyhow!("pod limit {field}={text:?} is not a valid quantity")
-                    }),
-                    Some(other) => Err(anyhow::anyhow!(
-                        "pod limit {field} is not a quantity string: {other}"
-                    )),
-                }
-            };
-            total.cpu = total.cpu.saturating_add(quantity("cpu", cpu_millis)?);
-            total.memory = total.memory.saturating_add(quantity("memory", mem_bytes)?);
-        }
-        Ok(total)
-    }
-
-    let containers = tally(doc["spec"]["containers"].as_array())?;
-    let init = tally(doc["spec"]["initContainers"].as_array())?;
-    Ok(Quota {
-        cpu: containers.cpu.max(init.cpu),
-        memory: containers.memory.max(init.memory),
-    })
-}
-
-/// 要让这台 Pod 进得去，`hard` 至少要抬到多少；现在的额度已经装得下就返回
-/// `None`——`None` 是"什么都没动"，不是"抬到 0"。
-///
-/// 判据是 `used + 这台 Pod ≤ hard`，每一项都从集群上读：used 是此刻**已经在
-/// 额度里的人**，want 是这台 Pod 自己的清单。写下来的预算做不到这一点——它既
-/// 不知道此刻谁在跑，也不知道调用方把容器的 limits 调成了多少。
-fn widen_needed(used: Quota, hard: Quota, want: Quota) -> Option<Quota> {
-    let target = Quota {
-        cpu: hard.cpu.max(used.cpu.saturating_add(want.cpu)),
-        memory: hard.memory.max(used.memory.saturating_add(want.memory)),
-    };
-    (target != hard).then_some(target)
 }
 
 /// 判分脚本 stdout 里那两种行 → 逐条检查。
@@ -789,7 +509,6 @@ pub struct PodToolathlonBackend {
     runtime: Arc<PodRuntime>,
     pack_image: String,
     pg_image: String,
-    limits: PodLimits,
 }
 
 impl PodToolathlonBackend {
@@ -819,19 +538,10 @@ impl PodToolathlonBackend {
                 runtime.registry_node_port().await?
             ),
         };
-        let defaults = PodLimits::default();
-        let limits = PodLimits {
-            pack_cpu: image_or(ENV_PACK_CPU_LIMIT, &defaults.pack_cpu),
-            pack_memory: image_or(ENV_PACK_MEMORY_LIMIT, &defaults.pack_memory),
-            pg_cpu: defaults.pg_cpu,
-            pg_memory: defaults.pg_memory,
-        };
-        validate_pod_limits(&limits)?;
         Ok(Some(Self {
             runtime: Arc::new(runtime),
             pack_image,
             pg_image: image_or(ENV_PG_IMAGE, DEFAULT_PG_IMAGE),
-            limits,
         }))
     }
 
@@ -841,31 +551,15 @@ impl PodToolathlonBackend {
         let pod = Arc::new(ToolathlonPod {
             runtime: self.runtime.clone(),
             name: name.clone(),
-            raised: std::sync::Mutex::new(None),
         });
         // 同名先清掉：上一次跑留下的半成品会让这一次的 apply 直接失败。
         pod.remove().await;
 
         let path = manifest_path(&name);
         let result: anyhow::Result<Arc<ToolathlonPod>> = async {
-            let doc = manifest(&name, &self.pack_image, &self.pg_image, &self.limits);
+            let doc = manifest(&name, &self.pack_image, &self.pg_image);
             std::fs::write(&path, doc.to_string())
                 .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
-            // 这台 Pod 不在渲染集里，额度没替它留位置：按它自己的清单把额度抬到装得
-            // 下，跑完由 `remove()` 放回去。抬不动就当作这一格失败——让 apply 去撞
-            // 准入也能撞出同样的结局，但那时候报的是配额里一个数量，读不出是这一步。
-            if let Some((used, hard)) = self.runtime.quota().await? {
-                if let Some(target) = widen_needed(used, hard, pod_demand(&doc)?) {
-                    self.runtime.raise_quota(target).await.map_err(|e| {
-                        anyhow::anyhow!(
-                            "{} does not fit the namespace ceiling and it cannot be widened \
-                             for this pod: {e}",
-                            name
-                        )
-                    })?;
-                    *pod.raised.lock().expect("quota guard") = Some(hard);
-                }
-            }
             let out = self
                 .runtime
                 .exec(&["apply".into(), "-f".into(), path.display().to_string()])
@@ -1031,10 +725,6 @@ impl ToolathlonBackend for PodToolathlonBackend {
 pub(crate) struct ToolathlonPod {
     runtime: Arc<PodRuntime>,
     name: String,
-    /// 这台 Pod 为了让额度装下自己而抬上去之前的那组数。`Some` ＝ 额度是这台
-    /// Pod 抬的，它被删掉时要放回去；`None` ＝ 额度没动过（本来就装得下，或者
-    /// 命名空间里没有那只配额）。
-    raised: std::sync::Mutex<Option<Quota>>,
 }
 
 impl ToolathlonPod {
@@ -1124,7 +814,6 @@ impl ToolathlonPod {
         Self {
             runtime: Arc::new(PodRuntime::for_test(prefix, namespace)),
             name: name.to_string(),
-            raised: std::sync::Mutex::new(None),
         }
     }
 
@@ -1152,21 +841,6 @@ impl ToolathlonPod {
             ),
             Err(error) => {
                 tracing::warn!(pod = %self.name, error = %error, "cannot delete eval pod")
-            }
-        }
-        // 额度放回这台 Pod 来之前那一组。它只是为了这一台 Pod 才抬上去的：不
-        // 放回去，一次评测就把命名空间的额度永久放宽，而声明（渲染集投影出来的
-        // 那一份）与集群实际执行的差额会一直留着——那正是治理漂移读数要抓的
-        // 东西，不该由一次评测制造出来。放不回去不是这一格的失败（Pod 已经删了，
-        // 下一次交付会把额度落回投影值），但它是"额度此刻高于声明"的一个来源，
-        // 所以要留一条日志。
-        let before = self.raised.lock().expect("quota guard").take();
-        if let Some(before) = before {
-            if let Err(e) = self.runtime.raise_quota(before).await {
-                tracing::warn!(
-                    pod = %self.name,
-                    "cannot put the namespace ceiling back after the eval pod: {e:#}"
-                );
             }
         }
     }
@@ -1403,300 +1077,6 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    /// 一条 `kubectl` 的回话：只看退出码与 stderr。
-    fn kubectl_said(code: Option<i32>, stderr: &str) -> RunOutcome {
-        RunOutcome {
-            stdout: String::new(),
-            stderr: stderr.into(),
-            code,
-        }
-    }
-
-    /// 没这只配额与没问出来是两件事：前者是治理关掉的说法，后者说明这一格没有读数。
-    #[test]
-    fn a_missing_quota_is_told_apart_from_a_lookup_that_failed() {
-        assert!(quota_is_absent(&kubectl_said(
-            Some(1),
-            "Error from server (NotFound): resourcequotas \"x\" not found"
-        )));
-        assert!(!quota_is_absent(&kubectl_said(
-            Some(1),
-            "Error from server (Forbidden): resourcequotas \"x\" is forbidden"
-        )));
-        assert!(!quota_is_absent(&kubectl_said(
-            Some(1),
-            "Unable to connect to the server: dial tcp 10.0.0.1:6443: i/o timeout"
-        )));
-        // 被信号打断：没有退出码，它连「apiserver 说了什么」都算不上。
-        assert!(!quota_is_absent(&kubectl_said(None, "not found")));
-    }
-
-    /// 一只只答一句话的 `kubectl`：脚本由用例给，`-n <namespace>` 落成 `$0`。
-    fn kubectl_script(script: &str) -> PodRuntime {
-        PodRuntime::for_test(vec!["/bin/sh".into(), "-c".into(), script.into()], "ns")
-    }
-
-    /// 403 不是「没有这只配额」：旧代码把它读成 `Ok(None)`，于是这台机器以为没有
-    /// 额度要抬，Pod 建不上时也没人知道额度从来没读到过。
-    #[tokio::test]
-    async fn a_forbidden_quota_lookup_is_an_error_not_an_absent_quota() {
-        let runner = kubectl_script(
-            "echo 'Error from server (Forbidden): resourcequotas \"x\" is forbidden: User cannot get' >&2; exit 1",
-        );
-        let error = runner.quota().await.expect_err("403 不是「没有这只配额」");
-        assert!(format!("{error:#}").contains("Forbidden"), "{error:#}");
-    }
-
-    /// 反例：apiserver 明确答 NotFound 时，`Ok(None)` 是诚实的读法。
-    #[tokio::test]
-    async fn a_namespace_without_the_quota_is_not_a_failure() {
-        let runner = kubectl_script(
-            "echo 'Error from server (NotFound): resourcequotas \"x\" not found' >&2; exit 1",
-        );
-        assert!(runner.quota().await.expect("没这只配额不是错").is_none());
-    }
-
-    /// 两维缺一格就是没读成，不许记 0——抬额度那一步会从一个「用量是 0」的假读数
-    /// 出发。
-    #[tokio::test]
-    async fn a_quota_answer_without_both_dimensions_is_not_read_as_zero() {
-        let runner = kubectl_script(
-            r#"printf '%s' '{"status":{"used":{"limits.cpu":"2"}},"spec":{"hard":{"limits.cpu":"4","limits.memory":"8Gi"}}}'"#,
-        );
-        let error = runner.quota().await.expect_err("缺一维不是「用量为 0」");
-        assert!(format!("{error:#}").contains("limits.memory"), "{error:#}");
-    }
-
-    /// 反例：两维都在的配额照常读出来。
-    #[tokio::test]
-    async fn a_quota_answer_is_read_from_its_limits() {
-        let runner = kubectl_script(
-            r#"printf '%s' '{"status":{"used":{"limits.cpu":"2","limits.memory":"4Gi"}},"spec":{"hard":{"limits.cpu":"4","limits.memory":"8Gi"}}}'"#,
-        );
-        let (used, hard) = runner.quota().await.unwrap().expect("有一份读数");
-        assert_eq!(used.cpu, 2000);
-        assert_eq!(used.memory, 4 * (1u64 << 30));
-        assert_eq!(hard.cpu, 4000);
-        assert_eq!(hard.memory, 8 * (1u64 << 30));
-    }
-
-    #[test]
-    fn the_manifest_gives_the_sidecar_its_init_script_by_the_official_mechanism() {
-        let m = manifest(
-            "ta-x-0",
-            "localhost:30500/pack:latest",
-            "postgres:15",
-            &PodLimits::default(),
-        );
-        let containers = m["spec"]["containers"].as_array().unwrap();
-        assert_eq!(containers.len(), 2);
-        // 库那一台：镜像、库名/用户/口令、以及与 compose 同一个挂载点。
-        let pg = containers
-            .iter()
-            .find(|c| c["name"] == "postgres")
-            .expect("a postgres container");
-        assert_eq!(pg["image"], "postgres:15");
-        let env: Vec<&str> = pg["env"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["name"].as_str().unwrap())
-            .collect();
-        assert!(env.contains(&"POSTGRES_DB"));
-        assert_eq!(
-            pg["volumeMounts"][0]["mountPath"],
-            serde_json::json!(PG_INITDB_DIR)
-        );
-        // init 脚本由 initContainer 从中转卷搬过去，不是我们自己跑导入。
-        let init = &m["spec"]["initContainers"][0];
-        assert_eq!(init["image"], "localhost:30500/pack:latest");
-        assert!(init["command"][2]
-            .as_str()
-            .unwrap()
-            .contains(INIT_SQL_IN_IMAGE));
-        assert_eq!(m["spec"]["volumes"][0]["emptyDir"], serde_json::json!({}));
-        // app 那一台：同一个镜像，PGHOST 指向共享网络命名空间里的回环。
-        let app = containers.iter().find(|c| c["name"] == "app").unwrap();
-        assert_eq!(app["image"], "localhost:30500/pack:latest");
-        let host = app["env"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find_map(|e| (e["name"] == "PGHOST").then(|| e["value"].as_str().unwrap()));
-        assert_eq!(host, Some("127.0.0.1"));
-        // 资源上限从调用方那一组流下来：额度按 limits 求和，这两个数决定这台 Pod 进不进得去。
-        assert_eq!(
-            app["resources"]["limits"]["cpu"],
-            serde_json::json!(DEFAULT_PACK_CPU_LIMIT)
-        );
-        assert_eq!(
-            app["resources"]["limits"]["memory"],
-            serde_json::json!(DEFAULT_PACK_MEMORY_LIMIT)
-        );
-        assert_eq!(
-            pg["resources"]["limits"]["memory"],
-            serde_json::json!(DEFAULT_PG_MEMORY_LIMIT)
-        );
-        // 这台 Pod 不跟 API server 说话。
-        assert_eq!(
-            m["spec"]["automountServiceAccountToken"],
-            serde_json::json!(false)
-        );
-        // 标签落在 NetworkPolicy 收窄的那个键上，且是一个新值——所以不被任何一条选中。
-        assert_eq!(
-            m["metadata"]["labels"]["app.kubernetes.io/component"],
-            "eval-toolathlon"
-        );
-    }
-
-    #[test]
-    fn the_limits_are_the_callers_not_a_literal_in_the_manifest() {
-        // 覆盖位必须真的走到清单里：额度紧的时候这两个数要能被改，改不动就白搭。
-        let limits = PodLimits {
-            pack_cpu: "7".into(),
-            pack_memory: "9Gi".into(),
-            pg_cpu: "3".into(),
-            pg_memory: "2Gi".into(),
-        };
-        let m = manifest("ta-x-0", "pack", "pg", &limits);
-        let containers = m["spec"]["containers"].as_array().unwrap();
-        let app = containers.iter().find(|c| c["name"] == "app").unwrap();
-        let pg = containers.iter().find(|c| c["name"] == "postgres").unwrap();
-        assert_eq!(app["resources"]["limits"]["cpu"], serde_json::json!("7"));
-        assert_eq!(
-            app["resources"]["limits"]["memory"],
-            serde_json::json!("9Gi")
-        );
-        assert_eq!(pg["resources"]["limits"]["cpu"], serde_json::json!("3"));
-        assert_eq!(
-            pg["resources"]["limits"]["memory"],
-            serde_json::json!("2Gi")
-        );
-    }
-
-    /// 这台 Pod 要多少额度，从**它自己的清单**算。
-    ///
-    /// 评测台的 Pod 不在渲染集里，所以命名空间的额度没有替它留位置，建它之前要
-    /// 按它占多少把额度抬上去。占多少不能是写下来的一个数：调用方能把
-    /// `--pack-cpu` 调大，容器也会变——写死的数在那一刻就错了，而错的方向正好是
-    /// 「容得下旧的那台、容不下新的那台」。这里钉的是：数与清单同源。
-    #[test]
-    fn the_demand_is_read_from_the_manifest_this_module_writes() {
-        let defaults =
-            pod_demand(&manifest("ta-x-0", "pack", "pg", &PodLimits::default())).unwrap();
-        // app 与 postgres 两台的 limits 相加；init 那台比这和小，取大者仍是它。
-        assert_eq!(
-            defaults,
-            Quota {
-                cpu: 3000,
-                memory: 4 * (1 << 30)
-            }
-        );
-
-        // 调用方把上限调大，占用量跟着走，不需要谁去改第二个地方。
-        let bigger = pod_demand(&manifest(
-            "ta-x-0",
-            "pack",
-            "pg",
-            &PodLimits {
-                pack_cpu: "7".into(),
-                pack_memory: "9Gi".into(),
-                pg_cpu: "3".into(),
-                pg_memory: "2Gi".into(),
-            },
-        ))
-        .unwrap();
-        assert_eq!(
-            bigger,
-            Quota {
-                cpu: 10_000,
-                memory: 11 * (1 << 30)
-            }
-        );
-
-        // init 那台比业务容器大时按 init 算：两者从不并存，取大者才是 kubelet 的记账。
-        let mut doc = manifest("ta-x-0", "pack", "pg", &PodLimits::default());
-        doc["spec"]["initContainers"][0]["resources"]["limits"]["cpu"] = serde_json::json!("5");
-        assert_eq!(pod_demand(&doc).unwrap().cpu, 5000);
-        doc["spec"]["containers"][0]["resources"]["limits"]["cpu"] = serde_json::json!("not-a-cpu");
-        assert!(
-            pod_demand(&doc).is_err(),
-            "a malformed pod limit cannot silently become zero demand"
-        );
-    }
-
-    /// 抬多少：`used + 这台 Pod` 与 `hard` 比，只抬不降。
-    ///
-    /// 三项都是读数——used 是此刻已经在额度里的人，want 是这台 Pod 的清单，hard
-    /// 是集群正在执行的额度。没有一项来自写下来的预算，所以「集群里现在谁在跑」
-    /// 变了，抬出来的数跟着变。
-    #[test]
-    fn the_ceiling_is_widened_to_what_is_running_plus_this_pod() {
-        let want = Quota {
-            cpu: 3000,
-            memory: 4 << 30,
-        };
-
-        // 装得下：一个字节都不动——`None` 是"没动过"，不是"抬到 0"。
-        let used = Quota {
-            cpu: 20_000,
-            memory: 40 << 30,
-        };
-        let hard = Quota {
-            cpu: 30_000,
-            memory: 50 << 30,
-        };
-        assert_eq!(widen_needed(used, hard, want), None);
-
-        // 装不下：抬到 used + want，不多抬一分。
-        let hard = Quota {
-            cpu: 22_000,
-            memory: 44 << 30,
-        };
-        assert_eq!(
-            widen_needed(used, hard, want),
-            Some(Quota {
-                cpu: 23_000,
-                memory: 44 << 30
-            }),
-        );
-
-        // 只抬缺的那一维：CPU 有余、内存不够时，CPU 留在原处。
-        let hard = Quota {
-            cpu: 30_000,
-            memory: 41 << 30,
-        };
-        assert_eq!(
-            widen_needed(used, hard, want),
-            Some(Quota {
-                cpu: 30_000,
-                memory: 44 << 30
-            }),
-        );
-
-        // 已经比抬完还宽（上一次交付或上一次抬过）：不为"对齐"把它降下来。
-        let hard = Quota {
-            cpu: 60_000,
-            memory: 80 << 30,
-        };
-        assert_eq!(widen_needed(used, hard, want), None);
-    }
-
-    #[test]
-    fn pod_limits_must_be_positive_quantities() {
-        assert!(validate_pod_limits(&PodLimits::default()).is_ok());
-        assert!(validate_pod_limits(&PodLimits {
-            pack_cpu: "0".into(),
-            ..PodLimits::default()
-        })
-        .is_err());
-        assert!(validate_pod_limits(&PodLimits {
-            pack_memory: "not-a-size".into(),
-            ..PodLimits::default()
-        })
-        .is_err());
-    }
-
     #[test]
     fn case_names_must_be_plain_path_segments() {
         let mut case = EvalCase {
@@ -1715,29 +1095,6 @@ mod tests {
         case.name = "task with leading space ".into();
         assert!(validate_case_name(&case).is_err());
     }
-
-    #[test]
-    fn quantities_round_trip_through_the_two_unit_spellings() {
-        assert_eq!(cpu_millis("3"), Some(3000));
-        assert_eq!(cpu_millis("250m"), Some(250));
-        assert_eq!(cpu_millis("0.5"), Some(500));
-        assert_eq!(cpu_millis("NaN"), None);
-        assert_eq!(cpu_millis("-1"), None);
-        assert_eq!(cpu_millis("1e30"), None);
-        assert_eq!(cpu_text(23_000), "23000m");
-        assert_eq!(mem_bytes("4Gi"), Some(4 << 30));
-        assert_eq!(mem_bytes("512Mi"), Some(512 << 20));
-        assert_eq!(mem_bytes("NaNGi"), None);
-        assert_eq!(mem_bytes("-1Gi"), None);
-        assert_eq!(mem_bytes("1e30Gi"), None);
-        assert_eq!(mem_bytes("1024"), Some(1024));
-        assert_eq!(mem_bytes("1T"), Some(1_000_000_000_000));
-        assert_eq!(mem_bytes("1Pi"), Some(1 << 50));
-        assert_eq!(mem_bytes("1e9"), Some(1_000_000_000));
-        assert_eq!(mem_bytes("1.5"), Some(2));
-        assert_eq!(mem_text(4 << 30), "4294967296");
-    }
-
     #[test]
     fn checks_are_read_by_their_shape_not_by_the_word_pass() {
         let stdout = "=== Check 1 ===\n  [PASS] Travel_Plan.docx exists\n  \

@@ -904,10 +904,6 @@ const PRODUCED: &[(&str, &str)] = &[
     // can never read the cluster publishes the same nothing as one with no
     // ceiling to compare, and only one of those is worth believing.
     (
-        "cogneva_governance_drift_fields",
-        "crates/cog-reflection/src/governance_drift.rs",
-    ),
-    (
         "cogneva_governance_check_failures_total",
         "crates/cog-reflection/src/governance_drift.rs",
     ),

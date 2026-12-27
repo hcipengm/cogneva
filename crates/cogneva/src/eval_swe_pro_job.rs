@@ -224,7 +224,6 @@ fn job_placement_site(case: &EvalCase) -> Option<String> {
 }
 
 fn job_manifest(case: &EvalCase, name: &str, image: &str) -> serde_json::Value {
-    let limits = cog_core::contract::eval_case_job::default_limits();
     let mut labels = serde_json::Map::new();
     labels.insert(
         cog_core::contract::eval_case_job::APP_LABEL.to_string(),
@@ -253,11 +252,6 @@ fn job_manifest(case: &EvalCase, name: &str, image: &str) -> serde_json::Value {
                 {"name": cog_core::contract::eval_case_job::EVAL_INPUT_DIR_ENV, "value": INPUT_DIR},
                 {"name": cog_core::contract::eval_case_job::EVAL_OUTPUT_DIR_ENV, "value": OUTPUT_DIR},
             ],
-            "resources": {"limits": {
-                "cpu": format!("{}m", limits.max_cpu_millicores),
-                "memory": format!("{}Mi", limits.max_memory_mb),
-                "ephemeral-storage": format!("{}Mi", limits.max_disk_mb),
-            }},
             "volumeMounts": [{"name": "workspace", "mountPath": WORKSPACE_DIR}],
         }],
         "volumes": [{"name": "workspace", "emptyDir": {}}],
@@ -973,14 +967,7 @@ mod tests {
             container["volumeMounts"][0]["mountPath"],
             cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH
         );
-        assert_eq!(
-            container["resources"]["limits"]["ephemeral-storage"],
-            format!(
-                "{}Mi",
-                cog_core::contract::eval_case_job::default_limits().max_disk_mb
-            )
-        );
-        assert!(container["resources"]["limits"]["cpu"].is_string());
+        assert!(container.get("resources").is_none());
         assert_eq!(pod["volumes"][0]["emptyDir"], serde_json::json!({}));
         let mut placed = case();
         placed.metadata.insert("data_site".into(), "server".into());

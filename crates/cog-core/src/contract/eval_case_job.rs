@@ -221,12 +221,6 @@ pub fn untrusted_job(
     if task_id.trim().is_empty() {
         return Err(CaseError::EmptyTaskId);
     }
-    let limits = default_limits();
-    let container_limits = serde_json::json!({
-        "cpu": format!("{}m", limits.max_cpu_millicores),
-        "memory": format!("{}Mi", limits.max_memory_mb),
-        "ephemeral-storage": format!("{}Mi", limits.max_disk_mb),
-    });
     let node_selector = spec
         .placement_site
         .as_deref()
@@ -248,7 +242,6 @@ pub fn untrusted_job(
                 "-c",
                 format!("mkdir -p {} {}", INPUT_DIR_PATH, OUTPUT_DIR_PATH),
             ],
-            "resources": { "limits": container_limits.clone() },
             "volumeMounts": [{
                 "name": "workspace",
                 "mountPath": WORKSPACE_MOUNT_PATH,
@@ -267,7 +260,6 @@ pub fn untrusted_job(
                 { "name": EVAL_INPUT_DIR_ENV, "value": INPUT_DIR_PATH },
                 { "name": EVAL_OUTPUT_DIR_ENV, "value": OUTPUT_DIR_PATH },
             ],
-            "resources": { "limits": container_limits },
             "volumeMounts": [{
                 "name": "workspace",
                 "mountPath": WORKSPACE_MOUNT_PATH,
@@ -455,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn every_job_container_carries_the_contract_resource_limits() {
+    fn every_job_container_declares_no_resources() {
         let case = queued_case("swe-pro", "case-1");
         let spec = JobSpec {
             namespace: "cogneva".into(),
@@ -470,11 +462,7 @@ mod tests {
         ));
         let job = untrusted_job(&case, &spec, "task-1").unwrap();
         let spec = &job["spec"]["template"]["spec"];
-        let app_limits = &spec["containers"][0]["resources"]["limits"];
-        assert!(!app_limits.as_object().expect("limits").is_empty());
-        assert_eq!(
-            &spec["initContainers"][0]["resources"]["limits"], app_limits,
-            "every container in a quota-limited namespace must declare limits"
-        );
+        assert!(spec["containers"][0].get("resources").is_none());
+        assert!(spec["initContainers"][0].get("resources").is_none());
     }
 }

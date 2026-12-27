@@ -967,47 +967,6 @@ fn parse_kib(value: &str) -> Option<u64> {
     value.strip_suffix("Ki")?.parse().ok()
 }
 
-/// Select the governance objects out of the rendered manifests and return them
-/// as one multi-document YAML ready for `kubectl apply -f -`.
-///
-/// Resource ceilings are the operator's: the rollout loop skips these kinds on
-/// purpose, because replaying a committed default every revision would
-/// overwrite a number someone tuned. The install face applies the whole
-/// directory once, so between two installs a ceiling raised in the tree has no
-/// carrier at all — the cluster keeps admitting against the old number, and a
-/// reading that asks "does it fit" answers yes on either copy.
-///
-/// Input order is preserved (rendered files sort by name, so the same tree
-/// produces the same sequence), and an empty result is a value the caller must
-/// refuse rather than an apply of nothing: a profile with governance disabled
-/// renders no such object, and "there was nothing to apply" must not print the
-/// same success as "it was applied".
-pub fn governance_documents(files: &[(String, String)]) -> Result<String, String> {
-    let mut out = String::new();
-    for (name, text) in files {
-        for chunk in split_yaml_documents(text) {
-            if chunk.trim().is_empty() {
-                continue;
-            }
-            let value: serde_yaml::Value =
-                serde_yaml::from_str(chunk).map_err(|e| format!("{name}: 解析 YAML 失败：{e}"))?;
-            match value.get("kind").and_then(|k| k.as_str()) {
-                Some("ResourceQuota") | Some("LimitRange") => {
-                    let doc = serde_yaml::to_string(&value)
-                        .map_err(|e| format!("{name}: 重新序列化失败：{e}"))?;
-                    out.push_str(&doc);
-                    if !doc.ends_with('\n') {
-                        out.push('\n');
-                    }
-                    out.push_str("---\n");
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// 一份常驻工作负载要的调度额度：一个副本的 request × 副本数。
 ///
 /// 装机器要用它回答一个问题：这份渲染产物的 request 合计，这台机器装不装得下。
@@ -1760,40 +1719,6 @@ mod tests {
     /// ConfigMap 都不属于这张面。顺序按输入给（调用方先按文件名排序），所以同一
     /// 棵树每次产出同一份字节，重复 apply 不产生无谓的 last-applied 变化。
     #[test]
-    fn governance_documents_take_only_the_operator_owned_kinds() {
-        let files = vec![
-            (
-                "01-resourcequota.yaml".to_string(),
-                "# generated\napiVersion: v1\nkind: ResourceQuota\nmetadata:\n  name: cogneva-quota\n  annotations:\n    cogneva.io/runtime-pods-limits-cpu: \"3\"\nspec:\n  hard:\n    limits.memory: 52Gi\n".to_string(),
-            ),
-            (
-                "02-limitrange.yaml".to_string(),
-                "---\napiVersion: v1\nkind: LimitRange\nmetadata:\n  name: cogneva-limits\nspec:\n  limits:\n    - type: Container\n      default:\n        memory: 512Mi\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: not-governance\n".to_string(),
-            ),
-            (
-                "41-deployment.yaml".to_string(),
-                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: cogneva\n".to_string(),
-            ),
-        ];
-        let out = governance_documents(&files).unwrap();
-        let kinds: Vec<String> = out
-            .split("\n---")
-            .filter_map(|d| {
-                let v: serde_yaml::Value = serde_yaml::from_str(d).ok()?;
-                v.get("kind").and_then(|k| k.as_str()).map(str::to_string)
-            })
-            .collect();
-        assert_eq!(kinds, vec!["ResourceQuota", "LimitRange"]);
-        // 引号里的 "3" 过了序列化仍是字符串，不会变成 3：注解的值是字符串面。
-        assert!(out.contains("runtime-pods-limits-cpu"));
-        assert!(!out.contains("not-governance"));
-        assert!(!out.contains("Deployment"));
-    }
-
-    /// 装不装得下这条判据的现场读数（本机 2026-11-19 实测）：网关 6Gi × 1、
-    /// 演进 2Gi × 1，而节点实测只给得出 5.5Gi。照着清单算出来的合计必须与手算一致，
-    /// 否则判据会在一个数上安静地偏。
-    #[test]
     fn workload_requests_read_the_rendered_deployments() {
         let files = vec![
             (
@@ -1862,15 +1787,6 @@ mod tests {
 
     /// 没有治理对象时返回空串，不返回一份看似成功的空 apply——调用方靠这个值
     /// 报错（profile 关掉了 governance 与「apply 过」不是同一件事）。
-    #[test]
-    fn governance_documents_are_empty_when_the_profile_declares_none() {
-        let files = vec![(
-            "10-configmap.yaml".to_string(),
-            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n".to_string(),
-        )];
-        assert_eq!(governance_documents(&files).unwrap(), "");
-    }
-
     #[test]
     fn helm_values_reflect_enabled_backends() {
         let plan = ManagementPlan::for_environment("edge", &hw(1, 1), Distro::K3s, "cogneva");
