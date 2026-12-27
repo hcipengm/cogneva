@@ -85,6 +85,10 @@ pub const LLM_OWNER_HEADER: &str = "x-cogneva-owner";
 /// unattributed call would gather under it and read as one very expensive
 /// conversation.
 pub const LLM_SESSION_HEADER: &str = "x-cogneva-session";
+/// 角色阶段身份（例如 PGE 的 `task:1:0:generated`）。调用边界盖章，不进提示词。
+pub const LLM_STAGE_HEADER: &str = "x-cogneva-stage";
+/// 任务输入里携带阶段身份的保留键：运行入口读出后从提示里删掉，只盖在调用上。
+pub const INPUT_CALL_STAGE: &str = "_cogneva_stage";
 
 /// 这一轮提示在装配时丢掉了多少条更早的消息。只被记录，不被判定；它让「模型
 /// 看到的是哪几段」在段清单之外还答得出「少了几段」。
@@ -308,6 +312,13 @@ impl std::fmt::Debug for ChatOptions {
 impl ChatOptions {
     /// Tag every outbound HTTP request of this call with the calling component
     /// identity (e.g. "self_review", "agent:generator") for token attribution.
+    /// 给这次调用盖上角色阶段身份（不进提示词）。
+    pub fn with_stage(mut self, stage: &str) -> Self {
+        self.headers
+            .insert(LLM_STAGE_HEADER.to_string(), stage.to_string());
+        self
+    }
+
     pub fn with_actor(mut self, actor: &str) -> Self {
         self.headers
             .insert(LLM_ACTOR_HEADER.to_string(), actor.to_string());
@@ -1039,6 +1050,21 @@ pub trait LlmClient: Send + Sync {
     /// invents a manifest from a different shape.
     fn prompt_manifest_for(&self, _messages: &[Message], _options: &ChatOptions) -> Option<String> {
         None
+    }
+
+    /// 最近一次落进事件流的调用身份（按 actor + task）。用于把阶段产物指向它的
+    /// 唯一正本；没有事件流或这次调用没落盘时返回 `None`。
+    fn last_call_id(&self, _actor: &str, _task_id: Option<&str>) -> Option<String> {
+        None
+    }
+
+    /// 进程重启后从事件流按 actor + task 取回最近一次调用（含正文）。
+    async fn latest_call(
+        &self,
+        _actor: &str,
+        _task_id: Option<&str>,
+    ) -> SFResult<Option<crate::LlmCall>> {
+        Ok(None)
     }
 }
 

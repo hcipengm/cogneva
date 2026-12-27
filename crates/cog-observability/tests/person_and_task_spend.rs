@@ -145,7 +145,7 @@ async fn attempt_row(
     .expect("write an attempt");
 }
 
-/// 一行账：谁、哪件活、多少钱。
+/// 一次花掉钱的调用：谁、哪件活、多少 token。
 async fn ledger_row(
     pool: &PgPool,
     ts: chrono::DateTime<Utc>,
@@ -153,19 +153,7 @@ async fn ledger_row(
     task: Option<&str>,
     tokens: i64,
 ) {
-    sqlx::query(
-        "INSERT INTO gateway_llm_usage
-             (id, ts, upstream, api_style, model, result, tokens_input, tokens_output, task_id, owner_id)
-         VALUES ($1, $2, 'test-upstream', 'openai', 'test-model', 'ok', $3, 0, $4, $5)",
-    )
-    .bind(uuid::Uuid::new_v4())
-    .bind(ts)
-    .bind(tokens)
-    .bind(task)
-    .bind(owner)
-    .execute(pool)
-    .await
-    .expect("write a ledger row");
+    event_row(pool, ts, owner, task, tokens).await;
 }
 
 /// 一行被拒的账：哪一种拒绝、谁、哪件活。被拒的一发不花钱。
@@ -177,20 +165,6 @@ async fn refused_row(
     owner: Option<&str>,
     task: Option<&str>,
 ) {
-    sqlx::query(
-        "INSERT INTO gateway_llm_usage
-             (id, ts, upstream, api_style, model, result, tokens_input, tokens_output, task_id, owner_id, refused_scope)
-         VALUES ($1, $2, 'test-upstream', 'openai', 'test-model', $3, 0, 0, $4, $5, $6)",
-    )
-    .bind(uuid::Uuid::new_v4())
-    .bind(ts)
-    .bind(result.as_str())
-    .bind(task)
-    .bind(owner)
-    .bind(refused_scope)
-    .execute(pool)
-    .await
-    .expect("write a refusal row");
     // 拒绝的读也切到了流上；只写行的话这一发在读数面上从没被拒过。
     call_event(pool, ts, result.as_str(), refused_scope, owner, task, 0).await;
 }
@@ -659,12 +633,6 @@ async fn a_refusal_is_counted_against_the_subject_the_ceiling_that_refused_belon
         "空 id 不是工作区，不许成一个格子"
     );
 
-    sqlx::query("DELETE FROM gateway_llm_usage WHERE ts >= $1 AND ts < $2")
-        .bind(day - chrono::Duration::days(1))
-        .bind(day + chrono::Duration::days(1))
-        .execute(&pool)
-        .await
-        .expect("leave the ledger as it was found");
     // 事实也要收：拒绝的读从流上取数，上一次跑留下的标记会把这一轮的计数抬高。
     // 按这一轮的 run 标记删，不按窗口——窗口里有别的用例正在写的行。
     sqlx::query(

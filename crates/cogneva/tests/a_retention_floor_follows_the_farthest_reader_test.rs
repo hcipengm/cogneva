@@ -18,32 +18,3 @@ fn the_floor_is_the_larger_of_volume_days_and_the_farthest_reader() {
     // 读者问得比现有地板近：不缩短。
     assert_eq!(kept_days_against_reads(90, 10 * 86_400), 90);
 }
-
-#[test]
-fn the_spend_screen_records_its_window_and_the_sweep_reads_it() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root");
-    let gateway = std::fs::read_to_string(root.join("crates/cog-gateway/src/observability.rs"))
-        .expect("observability.rs");
-    assert!(
-        gateway.contains("LLM_USAGE_READ_WINDOW_KNOB"),
-        "花销屏没有记下它问过的窗口：清扫那一侧永远不知道有人在读更远"
-    );
-    assert!(
-        gateway.contains("record_read_span("),
-        "窗口没有落到读数里：knob 定义了也没有人写"
-    );
-    let sweep =
-        std::fs::read_to_string(root.join("crates/cog-observability/src/usage_retention.rs"))
-            .expect("usage_retention.rs");
-    assert!(
-        sweep.contains("kept_days_against_reads"),
-        "清扫只看体积、不看读者能读多远"
-    );
-    assert!(
-        sweep.contains("longest_read_span"),
-        "清扫没有读「问过的最远窗口」：地板不会跟着读者抬"
-    );
-}

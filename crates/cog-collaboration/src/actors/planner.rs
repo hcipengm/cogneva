@@ -101,6 +101,7 @@ fn built_in_plan_contract() -> serde_json::Value {
             "acceptance": ["string: this sub-task's own criteria, each checkable true/false"]
         }],
         "definition": "string: what counts as this kind of work and what counts as done for it — one paragraph the judge reads; do not restate the steps",
+        "targets": ["string: repository-relative paths the change must touch (change-generation tasks only)"],
         "items": [{
             "id": "string: when context.fixed_batch is present, the exact id of an item in that batch, in the same order; otherwise the id of the sub-task this item belongs to",
             "terminal": "string: the world after this line is done — a precise finished state, not an activity, not a checklist and not the goal restated",
@@ -287,6 +288,8 @@ pub(crate) fn intent_decisions(
 #[derive(Clone)]
 pub struct PlannerActor {
     agent: Arc<dyn Agent>,
+    /// 最近一次为本阶段产出落进 `llm_call` 正本的调用身份（自审改写后指向改写那通）。
+    last_call_id: Arc<std::sync::Mutex<Option<String>>>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
     self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
@@ -300,9 +303,21 @@ pub struct PlannerActor {
 }
 
 impl PlannerActor {
+    /// 最近一次完成本阶段产出的调用身份；阶段索引只用它指向正本。
+    pub fn last_call_id(&self, _task_id: &str) -> Option<String> {
+        self.last_call_id.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn remember_call(&self, id: Option<String>) {
+        if let Ok(mut g) = self.last_call_id.lock() {
+            *g = id;
+        }
+    }
+
     pub fn new(agent: Arc<dyn Agent>) -> Self {
         Self {
             agent,
+            last_call_id: Arc::new(std::sync::Mutex::new(None)),
             knowledge: None,
             self_review: None,
             output_schema: None,
@@ -640,16 +655,10 @@ impl PlannerActor {
         if is_self_evolution {
             contract[cog_core::INPUT_EVOLUTION_MODE] =
                 serde_json::json!(cog_core::EVOLUTION_MODE_GENERATE_CHANGE);
-            contract["response_format"] = serde_json::json!("json");
-            contract["output_schema"] = serde_json::json!({
-                "summary": "string: concise plan summary",
-                "plan": "object: structured plan details (may be empty for self-evolution execution)",
-                "sub_tasks": "array: empty for self-evolution execution, otherwise TaskSpec objects",
-                "targets": "array of strings: repository-relative paths the change must touch"
-            });
-        } else if self.output_schema.is_none() && self.prompt_skill.is_none() {
-            // Built-in contract for standard goal decomposition. Lowest
-            // precedence: operator schema > prompt skill > built-in.
+        }
+        if self.output_schema.is_none() && self.prompt_skill.is_none() {
+            // 一个角色只有一份答案形状：自进化与普通任务共用同一个计划契约，
+            // 差别只是 `targets` 在变更任务里要填。优先级：算子 schema > skill > 内置。
             contract["response_format"] = serde_json::json!("json");
             contract["output_schema"] = built_in_plan_contract();
         }
@@ -739,9 +748,11 @@ impl PlannerActor {
         }
 
         let input = crate::actors::actor_input(task, contract, ctx);
+        self.remember_call(None);
 
         let mut output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(mut result) => {
+                self.remember_call(self.agent.last_call_id(&task.id));
                 self.record_intent_decisions(&mut result, task).await;
                 // 校验 schema：算子显式配置优先，否则用 skill 声明的 schema（均仅告警）。
                 let effective_schema = self.output_schema.as_ref().or_else(|| {
@@ -801,6 +812,7 @@ impl PlannerActor {
         {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
                 output = crate::squad::pge::parse_planner_output(&value, goal);
+                self.remember_call(self.agent.last_review_call_id(&task.id));
             }
         }
         output

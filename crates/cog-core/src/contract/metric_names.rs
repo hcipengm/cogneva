@@ -278,63 +278,6 @@ metric_names! {
     // 闭集里的每一条都印（没有行印 0），闭集之外出现过的也印。
     EVENT_STREAM_ROWS_PER_DAY => "cogneva_event_stream_rows_per_day",
 
-    // cog-observability — the prompt-and-response archive's retention.
-    //
-    // `gateway_llm_exchange` keeps the bodies of what the platform sent
-    // upstream and what came back, so the size of the archive is set by what
-    // people paste into a prompt rather than by how often they call. Its
-    // retention was enforced only at the gateway's startup — a bound on a row's
-    // life while the gateway is rolled more often than the retention is wide,
-    // which is an assumption about deployment habits and not something the
-    // table can state. Measured on 2026-10-27, on this deployment: 307 MB at
-    // 9,680 rows inside a thirty-day window.
-    //
-    // The age of the oldest row is the retention seen from the reader's side,
-    // and the retention the process enforces is published beside it so the rule
-    // compares two readings instead of a constant written into the rules file.
-    // The bytes are what the nightly backup pays for; they are not a bound,
-    // because PostgreSQL returns a DELETE's space only when it vacuums.
-    LLM_EXCHANGE_ROWS => "gateway_llm_exchange_rows",
-    LLM_EXCHANGE_ROWS_PER_DAY => "gateway_llm_exchange_rows_per_day",
-    LLM_EXCHANGE_OLDEST_AGE_SECONDS => "gateway_llm_exchange_oldest_age_seconds",
-    LLM_EXCHANGE_KEEP_SECONDS => "gateway_llm_exchange_keep_seconds",
-    LLM_EXCHANGE_BYTES => "gateway_llm_exchange_bytes",
-    LLM_EXCHANGE_SWEEP_FAILED => "gateway_llm_exchange_sweep_failed",
-
-    // The other half of that archive: the bodies themselves.
-    //
-    // `gateway_llm_exchange` is an index -- hash, byte counts and a reference --
-    // and the bytes it names live in the memory Raw layer, which no sweep
-    // touches. A write that fails leaves the row pointing at nothing, and the
-    // row alone cannot say so to anybody who was not already looking at it: the
-    // column is NULL for a call that had no body at all, exactly as it is for
-    // one whose body could not be stored. This counter is the difference, and
-
-    // cog-observability — the token ledger's retention, and what it may not
-    // retire.
-    //
-    // `gateway_llm_usage` is one row per upstream call; nothing ever removed a
-    // row from it, and the count follows call volume, which has no ceiling of
-    // its own.
-    // Measured on 2026-10-27 on this deployment: 312,803 rows over 32 days, 80 MB.
-    //
-    // Age alone cannot be the cutoff. The hourly fold is a *derivation* of this
-    // ledger, so a row no window covered is the only copy of that spend:
-    // deleting it would leave the fold reporting the hour as quiet forever,
-    // with nothing to recompute it from. The sweep therefore reads both halves
-    // — past the retention, and below the fold's own floor — and the pair
-    // `uncovered_rows` / `uncovered_oldest_age_seconds` is what says the second
-    // half has stopped holding: rows exist that the retention cannot touch, and
-    // they are already past the age the deployment promised. A count without
-    // the age cannot tell a fold catching up by an hour from a ledger that has
-    // been unbounded for a month.
-    LLM_USAGE_ROWS => "cogneva_llm_usage_rows",
-    LLM_USAGE_OLDEST_AGE_SECONDS => "cogneva_llm_usage_oldest_age_seconds",
-    LLM_USAGE_KEEP_SECONDS => "cogneva_llm_usage_keep_seconds",
-    LLM_USAGE_UNCOVERED_ROWS => "cogneva_llm_usage_uncovered_rows",
-    LLM_USAGE_UNCOVERED_OLDEST_AGE_SECONDS => "cogneva_llm_usage_uncovered_oldest_age_seconds",
-    LLM_USAGE_SWEEP_FAILED => "cogneva_llm_usage_sweep_failed",
-
     // cog-gateway — the quota-cells projection loop's per-pass outcome, by
     // `axis` (`person` or `task`): 0 for a pass that rewrote every cell from the
     // ledger, 1 for one that could not.

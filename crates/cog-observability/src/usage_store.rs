@@ -46,11 +46,8 @@
 //! is decided.
 
 use chrono::{DateTime, Utc};
-use cog_core::{fill_slots, RefusalKind, UsageResult};
+use cog_core::{RefusalKind, UsageResult};
 use sqlx::{PgPool, Row};
-
-/// The ledger's per-call table.
-pub const LEDGER_TABLE: &str = "gateway_llm_usage";
 
 /// One row of the closed-window usage series: window bounds, the actor ×
 /// origin × upstream × api_style key, four token counters, and the optional
@@ -100,8 +97,8 @@ pub use cog_core::LLM_ORIGIN_HEADER;
 /// live in the contract layer: the process that fills a row and the process
 /// that owns the table are different crates, and neither may name the other.
 pub use cog_core::contract::usage_ledger::{
-    LlmExchangeRecord, LlmOrigin, LlmUsageRecord, PaceEvidence, PaceUpstreamEvidence, SessionMoney,
-    SessionSpend, StoredWindow, UpstreamWindowReading,
+    LlmOrigin, LlmUsageRecord, PaceEvidence, PaceUpstreamEvidence, SessionMoney, SessionSpend,
+    StoredWindow, UpstreamWindowReading,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,24 +248,6 @@ pub fn windows_to_roll(
 
 /// The windows just below `first_folded`, oldest first, down to `floor`.
 ///
-/// PostgreSQL usage store.
-/// 台账的两个闭集，按各自声明的全部取值铺成模板槽位。
-///
-/// 取 `ALL` 而不是只铺用到的那几个词：谓词写成 `{result:ok}` 这样的槽，词本身
-/// 由这里换上。一个模板若不慎写成某个枚举里不存在的词，槽就没人填、语句原样留下
-/// `{`，数据库当场拒解析——比一条永远选不中行的谓词好查得多。
-fn ledger_slots() -> Vec<(&'static str, &'static str)> {
-    UsageResult::ALL
-        .iter()
-        .map(|outcome| ("result", outcome.as_str()))
-        .chain(
-            RefusalKind::ALL
-                .iter()
-                .map(|kind| ("refusal", kind.as_str())),
-        )
-        .collect()
-}
-
 /// This store's schema, and the one a restore replays.
 ///
 /// One text because the list has an order: the ledger's additive columns are
@@ -283,190 +262,6 @@ fn ledger_slots() -> Vec<(&'static str, &'static str)> {
 /// reads it was added to make cheap fall back to a sequential scan, and the only
 /// sign is that a reading got slow again.
 const DDL_TEMPLATE: &str = r#"
-CREATE TABLE IF NOT EXISTS gateway_llm_usage (
-    id            UUID PRIMARY KEY,
-    ts            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    upstream      TEXT NOT NULL,
-    api_style     TEXT NOT NULL,
-    model         TEXT NOT NULL,
-    result        TEXT NOT NULL,
-    tokens_input  BIGINT NOT NULL DEFAULT 0,
-    tokens_output BIGINT NOT NULL DEFAULT 0,
-    tokens_cached BIGINT NOT NULL DEFAULT 0,
-    tokens_cache_created BIGINT,
-    latency_ms    BIGINT NOT NULL DEFAULT 0
-);
--- Additive migration for the per-actor dimension; old rows stay attributable
--- as "unknown" without a table rewrite.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT 'unknown';
--- Same shape for the cache dimension. Rows written before this column existed
--- default to 0, and 0 is honest for them as long as the reader treats "cached"
--- on a row whose input is also 0 as "not metered" rather than "nothing was
--- cached" -- the two are indistinguishable after the fact, which is exactly
--- why the column is written going forward rather than reconstructed backward.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS tokens_cached BIGINT NOT NULL DEFAULT 0;
--- The written half of the same cache. Its own column for the same reason the
--- read half has one: "cached: 0" is two different findings -- a prefix that
--- changes on every call, and a request that never asked the upstream to keep
--- anything -- and only the pair tells them apart.
---
--- Nullable with no default, unlike every other counter here: this is the one
--- whose zero is a reading. An upstream on the OpenAI-compatible face never
--- reports it, and rows written before this column existed were not recorded
--- either -- writing 0 into those would turn "nobody asked" into "nothing was
--- written", which is the finding the pair exists to find. NULL is "this call
--- did not say"; 0 is "it said nothing was written".
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS tokens_cache_created BIGINT;
--- A database that already took the earlier NOT NULL form keeps its rows and
--- only loses the constraint: the values there are already NULL-free.
-ALTER TABLE gateway_llm_usage
-    ALTER COLUMN tokens_cache_created DROP NOT NULL;
--- Additive migration for the environment dimension, same shape as the actor
--- one above. Rows written before it existed default to `unknown`, which is the
--- honest reading -- they are not attributable to any one environment and must
--- not be counted into one.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'unknown';
--- Additive migration for the estimate dimension, and the one column here that
--- is nullable on purpose. "This row was not priced" (older rows, and rows
--- landed by the failure path) is not "this row was priced at zero" -- a NOT
--- NULL DEFAULT 0 would make both read as an empty prompt, and a reader
--- grouping by the gap between the two rulers has to handle the absence rather
--- than silently pair it with the truth.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS estimated_input BIGINT;
--- 这一行的钱，以及折算它用的那一版价目。账本记 token 是上游的口径，这两列是
--- 本方的口径，两者都要有：只有 token 时，「这次省了多少」得拿一个从别处抄来的
--- 单价现算，而那个单价没有出处、没有版本，过期那天没有任何读数会喊。
---
--- 两列都可空且无默认值，理由与 `estimated_input` 相同：没配价目、时刻落在价目
--- 没声明的窗口里、上游根本没报 token，这三种都是「没算」。写 0 会让它们读作
--- 免费，而免费与没算要修的地方相反。
---
--- `price_book` 与 `cost_micros` 同生同灭：有价没有版本时，价目改一次，历史行就会
--- 被新价目重新解释，而它们当时是按旧价扣的。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS cost_micros BIGINT;
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS price_book TEXT;
--- 输出里有多少是模型自己想的。输出是本平台账单上最贵的一半，而账本只记总量时，
--- 「这笔钱买的是答案还是独白」就答不出来；思考与回答同价，所以「关掉思考能省多少」
--- 只有把当下的拆分记下来才算得出。
---
--- 可空且无默认值，理由同 `tokens_cache_created`：不思考的上游根本不发这个字段，
--- 没问过的旧行也一样。NULL 是「这次没说」，0 是「说了没想」——把两者并成 0 会让
--- 每一个不思考的上游都读成一次已实现的节省。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS tokens_reasoning BIGINT;
--- The per-job dimension. Nullable because "no job identity" is a state of its
--- own: rows landed by paths that cannot name a job (an upstream failure
--- recorded before routing, the gateway's own judgement calls) must not be
--- gathered into one placeholder group that would then read as the most
--- expensive job on the ledger. Text, not UUID: the caller declares whatever
--- identity its own per-run census uses, and the reader's job is to join the
--- two, not to funnel both through a type.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS task_id TEXT;
--- 模型侧为什么停了，以及首字时延。两格都可空无默认：上游没报／非流式就是
--- 「没量到」，不是空串或 0 毫秒。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS finish_reason TEXT;
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS ttft_ms BIGINT;
--- 提示清单：这一次发出去的每段 sha256（JSON 数组）；留底过期后靠它回到当时的提示。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS prompt_manifest TEXT;
--- 装配时挤掉了多少条更早的消息；null 是没量到或没裁。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS prompt_dropped BIGINT;
-
--- The person dimension, same shape and same reason as the job one: the ceiling
--- a call was judged against is the person's daily allowance, and the row that
--- records a refusal has to name the person it refused. Nullable because "no
--- owner was declared" is a state of its own -- the spend counters cannot stand
--- in for it, since they move only on calls that ran.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS owner_id TEXT;
--- The conversation dimension, beside the job and the person ones and answering
--- the third question they cannot: which conversation this call belongs to. One
--- person runs several at once, so a session's cost cannot be read off their
--- daily total. Nullable on the same terms as `task_id` and `owner_id` -- "no
--- conversation named this call" is a state of its own, and a placeholder would
--- gather every background call into one conversation that reads as the most
--- expensive thing on the platform.
--- That is also why the rows written before this column existed are not
--- backfilled: the null is the answer this column exists to keep.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS session_id TEXT;
--- What reading the response found. Nullable with no default: the failure and
--- refusal paths land rows about attempts that never got a body, and rows
--- written before this column existed have no reading to report. A default of
--- `read` would claim a measurement nobody took, and a default of `absent`
--- would blame every upstream for a silence this table never observed.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS usage_outcome TEXT;
--- Why a refused attempt was refused. Additive and nullable for the same reason
--- as the two columns above: rows written before it existed have no kind to
--- report, and inventing one would make a past window's failures read as a
--- cause nobody ever observed.
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS refusal_kind TEXT;
--- 配速拒绝的证据列。加列而不是复用上面三格，理由见 [`PaceEvidence`]。
--- 全部可空、没有默认值：非配速行上 `NULL` 读作"不适用"，而任何
--- `coalesce(…, 0)` 的读法都会把"这一行没有这一拍的数"变成"缺口为零"，
--- 那正是这组列要分开的两件事。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_measured_upstreams SMALLINT;
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_allowance_tokens BIGINT;
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_spent_tokens BIGINT;
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_reserve_tokens BIGINT;
--- 尺子的样本量：这一拍 reserve 是从多少件任务量出来的。它与 reserve 同拍落库，
--- 否则 5 件任务量出的分位与 500 件任务量出的分位在账上是同一个形状，读的人分不开
--- 量出来的数和拍的数。可空、无默认值：非配速行没有这一拍，`0` 是「这一拍量到
--- 没有样本」，两者不是一件事。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_reserve_population BIGINT;
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_window_start_unix BIGINT;
--- 候选上游的名单：整块证据，没有一条 SQL 按里面的键筛过行，所以存 text。
--- 先 ADD（老库上是 JSONB）再 TYPE：`ADD COLUMN IF NOT EXISTS` 对已经存在的列
--- 什么也不做，只改类型那一句才是把这列搬到 text 的那一步。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_upstreams TEXT;
-ALTER TABLE gateway_llm_usage ALTER COLUMN pace_upstreams TYPE TEXT USING pace_upstreams::text;
--- 熔断拒绝让调用方等多久。加这一列而不是复用 `refusal_kind`：那一格答的是
--- "上游为什么拒"（熔断时一个上游都没试，永远是 `NULL`），这一格答的是"熔断器
--- 说下次几点再来"。两种拒绝在账上都叫 `refused_by_circuit`，能把它们分开的只有
--- 这个数的**量级**——窗口翻页黑障是几十秒到几分钟，额度烧穿是几千秒。
--- 可空且无默认值：非熔断行上 `NULL` 读作"不适用"，写 0 会读成"立刻可以重试"。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS retry_after_secs BIGINT;
--- 拒掉这一发的是哪一级上限（`user` / `ws`）。结果词
--- `refused_by_owner_budget` 对两级共用，人没满而租户满了与这个人自己满了写在
--- 同一格里；按人与按租户的两路拒绝数要各按自己这一级筛，不筛的话每一笔拒绝都
--- 同时记进人和租户两份数，两份读数都答不出「这一级的上限咬没咬到人」。
--- 可空且无默认值：别的结果行上 `NULL` 读作「不适用」，本列存在之前写下的拒绝
--- 行也是 `NULL`（没有记录），那些行不进任何一份计数——发布当天宁可少算，
--- 不把同一笔数两遍。
-ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS refused_scope TEXT;
--- A row that spent tokens has to name the task it spent them on. Storage's
--- third invariant, in the only form that does not invent a fact: the rows
--- written before the gateway started passing a task cannot be given one
--- afterwards, so the constraint is NOT VALID -- it checks every row inserted
--- from here on and leaves history as the history it is. Refusals may spend
--- nothing and name no task; the condition says exactly that.
--- 同一条约束在迁移链里也有一份（老库由它补上）。这里必须可重入：这张表的
--- `init_schema` 每个进程启动都跑一遍，而这一批里另有两条 `DO` 块（窗口主键与
--- rollup 的 origin），整批因此本来就不受 catalog 守卫保护——一条平写的
--- `ADD CONSTRAINT` 在第二个进程启动时就是 "already exists"，而那条错误发生在
--- 建表这一步，测试与部署都在这里停下。
-DO $invariant$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-         WHERE conname = 'usage_that_spent_names_its_task'
-           AND conrelid = 'gateway_llm_usage'::regclass
-    ) THEN
-        ALTER TABLE gateway_llm_usage ADD CONSTRAINT usage_that_spent_names_its_task
-            CHECK (tokens_input + tokens_output <= 0 OR task_id IS NOT NULL) NOT VALID;
-    END IF;
-END
-$invariant$;
-CREATE INDEX IF NOT EXISTS idx_gateway_llm_usage_ts ON gateway_llm_usage (ts);
--- 窗口配速那一次读按 `(upstream, result)` 与 `(upstream, refusal_kind)` 各取一
--- 小撮，而表里绝大多数行是熔断拒绝（`upstream = '-'`，与任何一家都不匹配）。没有
--- 这两个部分索引时两次取数都是全表顺序扫描：2026-10-22 实测 148k 行 / 34MB，
--- 一次读数 223ms，且随行数线性变慢。部分索引把谓词写进索引，取数只碰匹配的行。
-CREATE INDEX IF NOT EXISTS idx_gateway_llm_usage_ok_upstream
-    ON gateway_llm_usage (upstream, ts) WHERE result = '{result:ok}';
-CREATE INDEX IF NOT EXISTS idx_gateway_llm_usage_quota_wall
-    ON gateway_llm_usage (upstream, ts) WHERE refusal_kind = '{refusal:quota_cycle}';
--- 按会话取耗时一次窄查询，而带会话的行是少数（聊天与评测之外没人声明它）。部分
--- 索引把谓词写进索引，取数只碰这些行；全表扫一遍会把「这段对话花了多少」变成
--- 一次随账本总量线性变慢的读。
-CREATE INDEX IF NOT EXISTS idx_gateway_llm_usage_session
-    ON gateway_llm_usage (session_id) WHERE session_id IS NOT NULL;
 -- One row per upstream **and window length**, not one per measurement: the
 -- pacer only ever acts on the newest window it has an observation for, and a
 -- history of stale boundaries would make "which one is in force" a question the
@@ -518,107 +313,11 @@ BEGIN
     END IF;
 END
 $mig$;
--- The exchange itself: the index of the bytes we sent and the bytes that came
--- back. The usage row above answers "how much did this call cost"; it cannot
--- answer "what was asked", so a re-run, a duplicate count, a context breakdown
--- or a regression against an old prompt all had to be re-bought from the
--- upstream. Kept in its own table rather than in the ledger row because the
--- ledger is read by the pacing pass on every window boundary and must stay
--- narrow; the exchanges are read rarely and only by a person asking a question
--- about a specific call.
---
--- The bodies are not here. This row is swept at the deployment's retention and
--- sits in the table the nightly backup copies, so text kept here lasts only as
--- long as both allow; the copies live in the memory Raw layer, which no sweep
--- touches, and these two columns name them. What stays is what a reader needs
--- without fetching: the hash of each side, how many bytes each side was, and
--- how many the copy holds.
-CREATE TABLE IF NOT EXISTS gateway_llm_exchange (
-    id                  UUID PRIMARY KEY,
-    ts                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    upstream            TEXT NOT NULL,
-    api_style           TEXT NOT NULL,
-    model               TEXT NOT NULL,
-    actor               TEXT NOT NULL DEFAULT 'unknown',
-    origin              TEXT NOT NULL DEFAULT 'unknown',
-    task_id             TEXT,
-    result              TEXT NOT NULL,
-    latency_ms          BIGINT NOT NULL DEFAULT 0,
-    request_sha256      TEXT NOT NULL,
-    response_sha256     TEXT,
-    request_bytes       BIGINT NOT NULL DEFAULT 0,
-    response_seen_bytes BIGINT NOT NULL DEFAULT 0,
-    response_bytes      BIGINT,
-    -- Legacy columns kept for the rows that predate the Raw split: their bodies
-    -- are the only copy a sweep has not reached yet, and a backup exports them.
-    -- A fresh schema (a drill's scratch) must accept those columns too, or the
-    -- restore refuses the package over columns the target never had.
-    request_body        TEXT,
-    response_body       TEXT,
-    truncated           TEXT,
-    request_raw         TEXT,
-    response_raw        TEXT
-);
--- The table predates the split, and its older rows hold the only copy of their
--- bodies: `request_body`, `response_body` and `truncated` are left in place on
--- every database that already has them rather than dropped, because dropping
--- the column would destroy the copy a sweep had not reached yet. New rows leave
--- them NULL and name their copy in `request_raw`/`response_raw`.
-DO $mig$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'gateway_llm_exchange' AND column_name = 'request_raw'
-    ) THEN
-        ALTER TABLE gateway_llm_exchange ADD COLUMN request_raw TEXT;
-        ALTER TABLE gateway_llm_exchange ADD COLUMN response_raw TEXT;
-    END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'gateway_llm_exchange' AND column_name = 'response_seen_bytes'
-    ) THEN
-        ALTER TABLE gateway_llm_exchange
-            ADD COLUMN response_seen_bytes BIGINT NOT NULL DEFAULT 0;
-    END IF;
-    -- The body itself, in one of the two shapes this table allows. Inline first:
-    -- a row whose body sits nowhere is a row that says "a call happened" and
-    -- cannot say what it was, and the writer needs a place to fall back to when
-    -- no large object is available.
-    --
-    -- Every column gets its own guard. A database that already carries some of
-    -- these -- from a release that created them directly -- must keep them, and
-    -- one shared guard would skip the rest on the strength of the first match.
-    ALTER TABLE gateway_llm_exchange ADD COLUMN IF NOT EXISTS request_body TEXT;
-    ALTER TABLE gateway_llm_exchange ADD COLUMN IF NOT EXISTS response_body TEXT;
-    -- The pointer shape: a large object, the hash and length read back at seal
-    -- time. `oid` alone says "there is a body"; the seal pair is what says the
-    -- body was read back whole. They are three columns because a reader has to
-    -- tell "sealed" from "still unverified" -- a NULL hash over a non-NULL oid
-    -- is that second case, not "no body".
-    --
-    -- Only the response side gets one. The request body is whole in memory
-    -- before it is sent, so it goes straight into `request_body`; the response
-    -- arrives in chunks and is written as it arrives. Giving the request a large
-    -- object as well would buy three round trips per call and no new property.
-    ALTER TABLE gateway_llm_exchange ADD COLUMN IF NOT EXISTS response_body_oid OID;
-    ALTER TABLE gateway_llm_exchange ADD COLUMN IF NOT EXISTS response_body_sha256 TEXT;
-    ALTER TABLE gateway_llm_exchange ADD COLUMN IF NOT EXISTS response_body_bytes BIGINT;
-END
-$mig$;
-CREATE INDEX IF NOT EXISTS idx_gateway_llm_exchange_ts ON gateway_llm_exchange (ts);
--- The hash index is what turns "did we already buy this exact prompt" from a
--- full scan into a lookup; without it the question is only answerable for a
--- window small enough to sit in memory.
-CREATE INDEX IF NOT EXISTS idx_gateway_llm_exchange_req ON gateway_llm_exchange (request_sha256);
-CREATE INDEX IF NOT EXISTS idx_gateway_llm_exchange_actor ON gateway_llm_exchange (actor, ts DESC);
 "#;
 
-/// The schema with the ledger's closed sets filled in.
-///
-/// A slot nobody fills stays in the text, which the database refuses on the
-/// first start rather than accepting as an index that never matches.
+/// The schema this store owns.
 pub fn ddl() -> String {
-    fill_slots(DDL_TEMPLATE, &ledger_slots())
+    DDL_TEMPLATE.to_string()
 }
 
 #[derive(Clone)]
@@ -653,161 +352,6 @@ impl LlmUsageStore {
             .apply_schema(&ddl())
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(())
-    }
-
-    pub async fn record(&self, r: &LlmUsageRecord) -> anyhow::Result<String> {
-        let mut conn = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Self::record_on(&mut conn, r).await
-    }
-
-    /// 在**调用方的事务**里写这一行：与事件同一次提交时用它，两处要么都进、要么都不进。
-    pub async fn record_on(
-        conn: &mut sqlx::PgConnection,
-        r: &LlmUsageRecord,
-    ) -> anyhow::Result<String> {
-        // **这一行仍是「这次调用花了多少」的读面**（S39 ②）。事件流是正本，但把行换成
-        // 一份投影要两步同一笔：读者全切到流上，与停写这一侧。只停了写、没切完读者，
-        // 配速、会话花费、按任务花费会一起读成 0——2026-11-22 复核发现 16 个读者仍在
-        // 读这张表，于是把停写退回来，等读切换做完再一起停。两条路给出的数由
-        // `the_rollup_is_gone_test` 逐笔对照，谁先漂一眼就看得见。
-        let pace_upstreams = r
-            .pace
-            .as_ref()
-            .and_then(|p| serde_json::to_string(&p.upstreams).ok());
-        // 行 id 在这里生成并返回：事件的身份由它派生，与回填同一个拼法。
-        let row_id = uuid::Uuid::new_v4();
-        sqlx::query(
-            r#"
-            INSERT INTO gateway_llm_usage
-                (id, upstream, api_style, model, result, actor, origin,
-                 tokens_input, tokens_output, tokens_cached, tokens_cache_created,
-                 estimated_input, task_id, latency_ms, refusal_kind, retry_after_secs,
-                 pace_measured_upstreams, pace_allowance_tokens, pace_spent_tokens,
-                 pace_reserve_tokens, pace_reserve_population, pace_window_start_unix,
-                 pace_upstreams, usage_outcome, owner_id, refused_scope, finish_reason,
-                 ttft_ms, prompt_manifest, prompt_dropped, cost_micros, price_book,
-                 tokens_reasoning, session_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                    $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27,
-                    $28, $29, $30, $31, $32, $33, $34)
-            "#,
-        )
-        .bind(row_id)
-        .bind(&r.upstream)
-        .bind(&r.api_style)
-        .bind(&r.model)
-        .bind(&r.result)
-        .bind(&r.actor)
-        .bind(&r.origin)
-        .bind(r.tokens_input as i64)
-        .bind(r.tokens_output as i64)
-        .bind(r.tokens_cached as i64)
-        .bind(r.tokens_cache_created.map(|n| n as i64))
-        .bind(r.estimated_input.map(|v| v as i64))
-        .bind(r.task.as_deref())
-        .bind(r.latency_ms as i64)
-        .bind(r.refusal_kind.as_deref())
-        .bind(r.retry_after_secs.map(|v| v as i64))
-        .bind(r.pace.as_ref().map(|p| p.measured_upstreams as i32))
-        .bind(r.pace.as_ref().map(|p| p.allowance_tokens as i64))
-        .bind(r.pace.as_ref().map(|p| p.spent_tokens as i64))
-        .bind(r.pace.as_ref().map(|p| p.reserve_tokens as i64))
-        .bind(r.pace.as_ref().map(|p| p.reserve_population as i64))
-        .bind(r.pace.as_ref().map(|p| p.window_start_unix))
-        .bind(pace_upstreams)
-        .bind(r.usage_outcome.map(|o| o.as_str()))
-        .bind(r.owner.as_deref())
-        .bind(r.refused_scope.as_deref())
-        .bind(r.finish_reason.as_deref())
-        .bind(r.ttft_ms.map(|ms| ms as i64))
-        .bind(r.prompt_manifest.as_deref())
-        .bind(r.prompt_dropped.map(|n| n as i64))
-        .bind(r.cost_micros)
-        .bind(r.price_book.as_deref())
-        .bind(r.tokens_reasoning.map(|n| n as i64))
-        .bind(r.session.as_deref())
-        .execute(&mut *conn)
-        .await?;
-        Ok(row_id.to_string())
-    }
-
-    /// One exchange: the index row for the bytes that went upstream and the
-    /// bytes that came back.
-    ///
-    /// The two hashes are over the **raw** bytes, so a duplicate is a
-    /// duplicate of what was actually sent. The bytes themselves land in
-    /// `request_body`/`response_body` on this same row (2026-11-19): one
-    /// landing point means there is never a row whose body is somewhere this
-    /// account cannot read.
-    ///
-    /// `request_raw`/`response_raw` are kept as the **overflow** position: a
-    /// reference is written there only if a reading ever says one side has to
-    /// live elsewhere. Nothing writes them today, and no reader may treat
-    /// "no reference" as "no bytes" -- that is exactly what the inline columns
-    /// are for.
-    ///
-    /// The three `*_body_*` columns per side are the large-object pointer, the
-    /// seal-time hash and the seal-time length. They are written **together or
-    /// not at all**: the row is only inserted after the object was sealed, so
-    /// there is no row whose pointer names a body nobody finished. The crashed
-    /// capture is an object with no row -- found by scanning the object catalog,
-    /// not by looking for a row that stopped halfway.
-    ///
-    /// A side that lands in a large object leaves its inline column `None`:
-    /// one body, one place. Writing both would re-create the very shape this
-    /// record exists to remove -- two copies that can disagree.
-    pub async fn record_exchange(&self, r: &LlmExchangeRecord) -> anyhow::Result<()> {
-        sqlx::query(
-            r#"
-            INSERT INTO gateway_llm_exchange
-                (id, upstream, api_style, model, actor, origin, task_id, result,
-                 latency_ms, request_sha256, response_sha256, request_bytes,
-                 response_seen_bytes, response_bytes, request_raw, response_raw,
-                 request_body, response_body,
-                 response_body_oid, response_body_sha256, response_body_bytes)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                    $17, $18, $19::oid, $20, $21)
-            "#,
-        )
-        .bind(uuid::Uuid::new_v4())
-        .bind(&r.upstream)
-        .bind(&r.api_style)
-        .bind(&r.model)
-        .bind(&r.actor)
-        .bind(&r.origin)
-        .bind(r.task.as_deref())
-        .bind(&r.result)
-        .bind(r.latency_ms as i64)
-        .bind(&r.request_sha256)
-        .bind(r.response_sha256.as_deref())
-        .bind(r.request_bytes as i64)
-        .bind(r.response_seen_bytes as i64)
-        .bind(r.response_bytes.map(|v| v as i64))
-        .bind(r.request_raw.as_deref())
-        .bind(r.response_raw.as_deref())
-        // 没有归档副本时的正文：老行用的是同样两列，读者不必分两种形状。
-        .bind(r.request_inline.as_deref())
-        .bind(r.response_inline.as_deref())
-        .bind(r.response_body_object.as_ref().map(|b| b.oid as i64))
-        .bind(
-            r.response_body_object
-                .as_ref()
-                .and_then(|b| b.seal.as_ref())
-                .map(|s| s.sha256.as_str()),
-        )
-        .bind(
-            r.response_body_object
-                .as_ref()
-                .and_then(|b| b.seal.as_ref())
-                .map(|s| s.bytes as i64),
-        )
-        .execute(&self.pool)
-        .await?;
         Ok(())
     }
 
@@ -2663,18 +2207,6 @@ impl cog_core::LlmUsageReader for RolledUsageReader {
 /// as they are for the reporting side, which is assembled here and can see both.
 #[async_trait::async_trait]
 impl cog_core::LlmUsageLedger for LlmUsageStore {
-    async fn record(&self, record: &LlmUsageRecord) -> Result<String, String> {
-        LlmUsageStore::record(self, record)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    async fn record_exchange(&self, record: &LlmExchangeRecord) -> Result<(), String> {
-        LlmUsageStore::record_exchange(self, record)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
     async fn priced_spend_between(
         &self,
         since: DateTime<Utc>,
@@ -2948,49 +2480,5 @@ mod tests {
         // also outside the set: "eval-pod-77" was the value the evaluation job
         // declared, and it read as nothing at all.
         assert_eq!(LlmOrigin::declared(Some("eval-pod-77")), LlmOrigin::Unknown);
-    }
-
-    /// 两条部分索引的谓词必须带着枚举声明的词渲染出来。
-    ///
-    /// 一个没填的槽会让整段 DDL 在第一次启动时被数据库拒解析——那时容器已经起来
-    /// 了，失败点在"建表"，而不在这里。所以这里断言渲染后的谓词逐字带着枚举的词，
-    /// 而不是只断言"没有花括号"：后者会把任何一段合法带花括号的 schema 误报成漏填，
-    /// 也会在槽被换成别的形状时照样放绿。
-    #[test]
-    fn the_schema_names_the_two_index_predicates_from_their_enums() {
-        let schema = ddl();
-        assert!(!schema.contains("{result:"), "结果词槽没有填上");
-        assert!(!schema.contains("{refusal:"), "拒绝成因槽没有填上");
-        assert!(schema.contains(&format!("WHERE result = '{}'", UsageResult::Ok.as_str())));
-        assert!(schema.contains(&format!(
-            "WHERE refusal_kind = '{}'",
-            RefusalKind::QuotaCycle.as_str()
-        )));
-    }
-
-    /// 会话这一维加的是**列**，不是回填：可空、无默认值。
-    ///
-    /// 历史行与不声明会话的调用方都落在 `NULL` 上，那是「那一笔没记会话」；任何
-    /// `NOT NULL` / `DEFAULT` 都会把这一格改成「记过，且是某个值」。`DEFAULT ''`
-    /// 让没记过的调用与一个空名字的会话并成一格，而回填属主 id 更糟——它把「人 id
-    /// 恰好等于会话 id」这个副作用写成历史，此后按会话看花销只能按人看。所以这条
-    /// 断言钉的是列的形状，也是那一格被读成「没记」的前提。
-    #[test]
-    fn the_session_column_is_nullable_and_unfilled_rather_than_defaulted() {
-        let schema = ddl();
-        assert!(
-            schema.contains(
-                "ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS session_id TEXT;"
-            ),
-            "会话列没有落在账本上"
-        );
-        assert!(
-            !schema.contains("ADD COLUMN IF NOT EXISTS session_id TEXT NOT NULL"),
-            "会话列不该是 NOT NULL：没记会话的行必须能留空"
-        );
-        assert!(
-            !schema.contains("ADD COLUMN IF NOT EXISTS session_id TEXT DEFAULT"),
-            "会话列不该有默认值：默认值会把「没记」写成一个记过的值"
-        );
     }
 }

@@ -68,6 +68,7 @@ async fn the_money_read_splits_by_price_book_and_keeps_unpriced_calls_countable(
         session: None,
         latency_ms: 1,
         pace: None,
+        bodies: Default::default(),
     };
 
     // Three rows, two books: an old one and a new one, plus a row nobody
@@ -79,7 +80,7 @@ async fn the_money_read_splits_by_price_book_and_keeps_unpriced_calls_countable(
         record(None, None, 0),
     ] {
         let at = Utc::now();
-        let row_id = store.record(&row).await.expect("record the call");
+        let row_id = uuid::Uuid::new_v4().to_string();
         common::append_call(&pool, &row, &row_id, at).await;
     }
 
@@ -130,11 +131,13 @@ async fn the_money_read_splits_by_price_book_and_keeps_unpriced_calls_countable(
     assert!(empty.covered_since.is_none());
     assert!(empty.covered_until.is_none());
 
-    sqlx::query("DELETE FROM gateway_llm_usage WHERE upstream = $1")
-        .bind(&upstream)
-        .execute(&pool)
-        .await
-        .expect("clean up the rows this test wrote");
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes->>'upstream' = $1",
+    )
+    .bind(&upstream)
+    .execute(&pool)
+    .await
+    .expect("clean up the rows this test wrote");
 }
 
 /// 一段对话花了多少：账本按 `session_id` 这一列折叠，不另记一本账。
@@ -192,6 +195,7 @@ async fn the_session_read_folds_only_that_conversation() {
             session: session.map(str::to_string),
             latency_ms: 1,
             pace: None,
+            bodies: Default::default(),
         }
     };
 
@@ -209,7 +213,7 @@ async fn the_session_read_folds_only_that_conversation() {
         record(None, Some("CNY@2026-11-05"), Some(50_000), 40),
     ] {
         let at = Utc::now();
-        let row_id = store.record(&row).await.expect("record the call");
+        let row_id = uuid::Uuid::new_v4().to_string();
         common::append_call(&pool, &row, &row_id, at).await;
     }
 
@@ -246,9 +250,11 @@ async fn the_session_read_folds_only_that_conversation() {
         "账上没有这一段：答「没有」，不是一份零——零会被读成「这一段一分没花」"
     );
 
-    sqlx::query("DELETE FROM gateway_llm_usage WHERE upstream = $1")
-        .bind(&upstream)
-        .execute(&pool)
-        .await
-        .expect("clean up the rows this test wrote");
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes->>'upstream' = $1",
+    )
+    .bind(&upstream)
+    .execute(&pool)
+    .await
+    .expect("clean up the rows this test wrote");
 }

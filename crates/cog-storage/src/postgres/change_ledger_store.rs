@@ -2087,7 +2087,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
             Err(e) => {
                 tracing::warn!(
                     error = %e,
-                    "funnel: gateway_llm_usage could not be read; the cost columns will say not-measured"
+                    "funnel: llm_call events could not be read; the cost columns will say not-measured"
                 );
                 None
             }

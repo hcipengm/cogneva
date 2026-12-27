@@ -1,19 +1,9 @@
 {
   "type": "object",
-  "required": ["content", "artifacts"],
+  "required": ["content"],
   "properties": {
-    "content": { "description": "primary output content" },
-    "artifacts": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["name", "content", "artifact_type"],
-        "properties": {
-          "name": { "type": "string" },
-          "content": { "type": "string" },
-          "artifact_type": { "type": "string" }
-        }
-      }
+    "content": {
+      "description": "the single output: for a change task the unified diff git prints, otherwise the answer/report text"
     }
   }
 }

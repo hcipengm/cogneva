@@ -251,6 +251,40 @@ struct ColdRow {
     envelope: EnvelopeFields,
 }
 
+async fn hydrate_llm_call_row(
+    pool: &PgPool,
+    row: Option<sqlx::postgres::PgRow>,
+) -> SFResult<Option<cog_core::LlmCall>> {
+    let Some(row) = row else { return Ok(None) };
+    let call_id: String = row
+        .try_get("idempotency_key")
+        .map_err(|e| SFError::Database(format!("read call identity: {e}")))?;
+    let actor: String = row.try_get("agent_id").unwrap_or_default();
+    let text: String = row
+        .try_get("attributes")
+        .map_err(|e| SFError::Database(format!("read call payload: {e}")))?;
+    let at: DateTime<Utc> = row
+        .try_get("at")
+        .map_err(|e| SFError::Database(format!("read call time: {e}")))?;
+    let attributes: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        SFError::Database(format!(
+            "call {call_id} carries a payload that is not JSON: {e}"
+        ))
+    })?;
+    let Some(mut call) = cog_core::LlmCall::from_attributes(call_id, actor, &attributes, at) else {
+        return Ok(None);
+    };
+    if let Some(oid) = call.request_body_oid {
+        let bytes = crate::postgres::large_object::read_all(pool, oid).await?;
+        call.request_body = Some(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    if let Some(oid) = call.response_body_oid {
+        let bytes = crate::postgres::large_object::read_all(pool, oid).await?;
+        call.response_body = Some(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    Ok(Some(call))
+}
+
 #[async_trait]
 impl cog_core::EventStore for EventLogStore {
     fn writer(&self) -> &str {
@@ -282,6 +316,38 @@ impl cog_core::EventStore for EventLogStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| SFError::Database(format!("read intent triage claim: {e}")))
+    }
+
+    async fn llm_call_by_id(&self, call_id: &str) -> SFResult<Option<cog_core::LlmCall>> {
+        let row = sqlx::query(
+            "SELECT idempotency_key, agent_id, attributes, at FROM cogneva_event \
+              WHERE kind = 'llm_call' AND idempotency_key = $1 \
+              ORDER BY at DESC, event_id DESC LIMIT 1",
+        )
+        .bind(call_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read llm_call {call_id}: {e}")))?;
+        hydrate_llm_call_row(&self.pool, row).await
+    }
+
+    async fn latest_llm_call(
+        &self,
+        actor: &str,
+        task_id: Option<&str>,
+    ) -> SFResult<Option<cog_core::LlmCall>> {
+        let row = sqlx::query(
+            "SELECT idempotency_key, agent_id, attributes, at FROM cogneva_event \
+              WHERE kind = 'llm_call' AND agent_id = $1 \
+                AND (($2::text IS NULL AND task_id IS NULL) OR task_id = $2) \
+              ORDER BY at DESC, event_id DESC LIMIT 1",
+        )
+        .bind(actor)
+        .bind(task_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read latest llm_call for {actor}: {e}")))?;
+        hydrate_llm_call_row(&self.pool, row).await
     }
 
     async fn append(&self, event: cog_core::FactEvent) -> SFResult<()> {

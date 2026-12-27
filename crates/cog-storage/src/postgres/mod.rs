@@ -7,7 +7,6 @@
 pub(crate) use cog_core::fill_slots;
 
 pub mod agent_message_store;
-pub mod attempt_journal_store;
 pub mod audit_recorder;
 pub mod backup_run_store;
 pub mod body_store;
@@ -53,14 +52,12 @@ pub(crate) mod task_ledger;
 pub mod taste_intent_store;
 pub mod terminal_revisions;
 pub mod tool_call_events;
-pub mod usage_backfill;
 pub mod user_store;
 
 pub use agent_message_store::{
     AgentMessage, AgentMessageStore, NewAgentMessage, PostgresAgentMessageStore, SendOutcome,
     ROWS_KEPT_PER_PEER,
 };
-pub use attempt_journal_store::PostgresAttemptJournal;
 pub use audit_recorder::PostgresAuditRecorder;
 pub use backup_run_store::PostgresBackupRunStore;
 pub use change_ledger_store::PostgresChangeLedgerStore;

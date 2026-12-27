@@ -2885,12 +2885,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl cog_core::LlmUsageLedger for SessionLedger {
-        async fn record(&self, _: &cog_core::LlmUsageRecord) -> Result<String, String> {
-            unimplemented!("这一格只读不写")
-        }
-        async fn record_exchange(&self, _: &cog_core::LlmExchangeRecord) -> Result<(), String> {
-            unimplemented!("这一格只读不写")
-        }
         async fn upstream_window(
             &self,
             _: &str,

@@ -146,5 +146,6 @@ pub fn call_record(
         session: None,
         latency_ms: 1,
         pace: None,
+        bodies: Default::default(),
     }
 }

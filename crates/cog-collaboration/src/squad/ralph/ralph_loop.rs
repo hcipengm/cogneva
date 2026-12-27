@@ -237,31 +237,21 @@ fn completion_review_is_a_work_verdict(result: &PgePipelineResult) -> bool {
 /// falls back to the prior reading only when there is no evidence to read.
 fn edited_world_now(result: &PgePipelineResult, fallback_now: &str) -> String {
     let mut observed: Vec<String> = Vec::new();
-    for artifact in &result.final_generation.artifacts {
-        if artifact.content.trim().is_empty() {
-            continue;
-        }
-        if artifact.is_change() {
-            let canonical = cog_core::contract::observable_surface::normalized_diff_canonical(
-                &artifact.content,
-            );
-            let paths: Vec<&str> = canonical
-                .lines()
-                .filter(|line| {
-                    !line.starts_with('+') && !line.starts_with('-') && !line.trim().is_empty()
-                })
-                .collect();
-            if paths.is_empty() {
-                observed.push(format!("已产出变更 {}", artifact.name));
-            } else {
-                observed.push(format!("已改路径 {}", paths.join(", ")));
-            }
+    if let Some(diff) = result.final_generation.change_diff() {
+        let canonical = cog_core::contract::observable_surface::normalized_diff_canonical(diff);
+        let paths: Vec<&str> = canonical
+            .lines()
+            .filter(|line| {
+                !line.starts_with('+') && !line.starts_with('-') && !line.trim().is_empty()
+            })
+            .collect();
+        if paths.is_empty() {
+            observed.push("已产出变更".to_string());
         } else {
-            observed.push(format!(
-                "已产出 {} ({})",
-                artifact.name, artifact.artifact_type
-            ));
+            observed.push(format!("已改路径 {}", paths.join(", ")));
         }
+    } else if !result.final_generation.is_empty_envelope() {
+        observed.push("已产出内容".to_string());
     }
     if observed.is_empty() {
         return fallback_now.to_string();
@@ -1536,16 +1526,15 @@ impl RalphLoop {
         };
         let artifacts: Vec<(String, String, String)> = result
             .final_generation
-            .artifacts
-            .iter()
-            .map(|artifact| {
-                (
-                    artifact.name.clone(),
-                    artifact.artifact_type.clone(),
-                    artifact.content.clone(),
-                )
+            .change_diff()
+            .map(|diff| {
+                vec![(
+                    "content".to_string(),
+                    "change".to_string(),
+                    diff.to_string(),
+                )]
             })
-            .collect();
+            .unwrap_or_default();
         let feedback = result.final_evaluation.feedback.trim();
         let details = result
             .final_evaluation
@@ -5013,7 +5002,6 @@ mod tests {
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: serde_json::json!("done"),
-                artifacts: Vec::new(),
             },
             final_evaluation: EvaluationResult {
                 verdict: Verdict::Pass,
@@ -5071,7 +5059,6 @@ mod tests {
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: serde_json::json!("partial"),
-                artifacts: Vec::new(),
             },
             final_evaluation: EvaluationResult {
                 verdict: Verdict::Fail,
@@ -5173,7 +5160,6 @@ mod tests {
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: serde_json::json!("done"),
-                artifacts: Vec::new(),
             },
             final_evaluation: EvaluationResult {
                 verdict: Verdict::Pass,
@@ -5234,12 +5220,7 @@ mod tests {
                 design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
-                content: serde_json::json!("partial"),
-                artifacts: vec![crate::squad::pge::types::Artifact {
-                    name: "changes.diff".into(),
-                    artifact_type: "change".into(),
-                    content: "diff --git a/crates/x/src/lib.rs b/crates/x/src/lib.rs\n--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n".into(),
-                }],
+                content: "diff --git a/crates/x/src/lib.rs b/crates/x/src/lib.rs\n--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n".into(),
             },
             final_evaluation: EvaluationResult {
                 verdict: Verdict::Fail,

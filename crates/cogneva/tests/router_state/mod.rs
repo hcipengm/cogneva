@@ -138,12 +138,6 @@ pub struct UnaskedLedger;
 
 #[async_trait::async_trait]
 impl cog_core::LlmUsageLedger for UnaskedLedger {
-    async fn record(&self, _: &cog_core::LlmUsageRecord) -> Result<String, String> {
-        unreachable!("这一格不该被问到")
-    }
-    async fn record_exchange(&self, _: &cog_core::LlmExchangeRecord) -> Result<(), String> {
-        unreachable!("这一格不该被问到")
-    }
     async fn upstream_window(
         &self,
         _: &str,

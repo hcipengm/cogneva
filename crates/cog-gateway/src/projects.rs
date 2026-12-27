@@ -588,11 +588,11 @@ pub struct BehindRow {
 const TASK_TABLE: &str = "task_definition_read + task_transition_read";
 
 /// 实际成本的出处：逐笔 token 账。与配额、告警读的是同一张，所以三个量同一把尺子。
-const USAGE_TABLE: &str = "gateway_llm_usage";
+const USAGE_TABLE: &str = "cogneva_event (llm_call)";
 
 /// 挣值一次要读三张表，`source.table` 把三张都写出来。
 const EVM_TABLE: &str =
-    "task_definition_read + task_transition_read + task_plan + gateway_llm_usage";
+    "task_definition_read + task_transition_read + task_plan + cogneva_event (llm_call)";
 
 /// 甘特面要多读一张：计划基线。两个表名一起写进 `source`，读者才知道这一屏
 /// 是「现状 + 当初的计划」两份读数拼出来的。

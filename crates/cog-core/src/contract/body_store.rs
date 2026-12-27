@@ -42,3 +42,28 @@ pub trait BodyWriter: Send + Sync {
 pub trait BodyStore: Send + Sync {
     async fn open(&self) -> SFResult<Box<dyn BodyWriter>>;
 }
+
+/// 一段已封口正文的指针与封口读数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyRef {
+    pub oid: u32,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// 把整段字节写进正文载体并封口：写失败丢弃半段，成功给出 oid 与封口读数。
+pub async fn store_body(store: &dyn BodyStore, bytes: &[u8]) -> SFResult<BodyRef> {
+    let writer = store.open().await?;
+    if let Err(e) = writer.write(bytes).await {
+        let _ = writer.discard().await;
+        return Err(e);
+    }
+    let oid = writer.oid();
+    match writer.seal().await {
+        Ok((sha256, bytes)) => Ok(BodyRef { oid, sha256, bytes }),
+        Err(e) => {
+            let _ = writer.discard().await;
+            Err(e)
+        }
+    }
+}

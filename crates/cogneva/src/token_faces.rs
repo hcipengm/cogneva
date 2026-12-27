@@ -1,6 +1,6 @@
 //! `cogneva token-faces`：按平台面汇总 LLM token 花销（input / output / cached）。
 //!
-//! 一次调用记在 `gateway_llm_usage` 的一行上，只有 `task_id`；平台面是
+//! 一次调用记在 `cogneva_event` 的一条 `llm_call` 上，只有 `task_id`；平台面是
 //! `task_defined.face_id`。这里按任务的最新定义把两者连起来：同一任务取最大 rev
 //! 那一版的 face_id，最新一版没有 face 的任务就是没有归属，不回落读旧版。没有任务、
 //! 没有 face_id、face_id 为空串的行全部落 `unknown` 一桶——仍被计数，既不丢也不好
@@ -89,8 +89,8 @@ pub fn render(totals: &BTreeMap<String, FaceTokens>) -> String {
 
 const TASK_DEFINITIONS_QUERY: &str =
     "SELECT task_id, face_id, rev FROM task_definition_read ORDER BY task_id, rev ASC";
-const USAGE_ROWS_QUERY: &str =
-    "SELECT task_id, tokens_input, tokens_output, tokens_cached FROM gateway_llm_usage";
+const USAGE_ROWS_QUERY: &str = "SELECT task_id, input_tokens, output_tokens, cached_tokens \
+     FROM cogneva_event WHERE kind = 'llm_call'";
 
 pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::var(cog_core::env::DATABASE_URL)

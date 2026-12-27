@@ -389,12 +389,6 @@ struct FakeUsage {
 
 #[async_trait::async_trait]
 impl cog_core::LlmUsageLedger for FakeUsage {
-    async fn record(&self, _: &cog_core::LlmUsageRecord) -> Result<String, String> {
-        unimplemented!("read-only stand-in")
-    }
-    async fn record_exchange(&self, _: &cog_core::LlmExchangeRecord) -> Result<(), String> {
-        unimplemented!("read-only stand-in")
-    }
     async fn upstream_window(
         &self,
         _: &str,

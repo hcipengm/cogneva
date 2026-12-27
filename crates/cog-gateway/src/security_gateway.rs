@@ -33,9 +33,8 @@ use cog_core::contract::platform_sign::{
 };
 use cog_core::contract::transport::{Credential, Operation, Transport};
 use cog_core::usage_ledger::{
-    AnalyticsEvent, AnalyticsSink, BodyObject, BodySeal, LlmExchangeRecord, LlmOrigin,
-    LlmUsageLedger, LlmUsageRecord, MeteringOutcome as UsageOutcome, PaceEvidence,
-    PaceUpstreamEvidence,
+    AnalyticsEvent, AnalyticsSink, LlmOrigin, LlmUsageLedger, LlmUsageRecord,
+    MeteringOutcome as UsageOutcome, PaceEvidence, PaceUpstreamEvidence,
 };
 use cog_core::{
     AlertTransition, MetricsBackend, PersistentAlertSink, RefusalKind, ScrapableMetrics,
@@ -1781,9 +1780,6 @@ pub struct PoolObservability {
     pub alerts: Option<Arc<dyn PersistentAlertSink>>,
     /// 逐调用 token 计量明细（PG）。未配置数据库时 None，计量退化为指标+时序。
     pub usage: Option<Arc<dyn LlmUsageLedger>>,
-    /// 调用事实的写入口（`cogneva_event` 的 `llm_call`）。与 `usage` 并存到读切换
-    /// 为止：行是投影，事件是正本。
-    pub llm_call_events: Option<Arc<dyn cog_core::EventStore>>,
     /// 行与事件的同事务落点。接上之后 `land_usage_record` 不再分两步写。
     pub usage_landing: Option<Arc<dyn cog_core::UsageLanding>>,
     /// 这本账最近是不是写不进去。落账在请求路径上写完才返回，失败在返回值里
@@ -1820,18 +1816,10 @@ impl PoolObservability {
             analytics,
             alerts,
             usage,
-            llm_call_events: None,
             usage_landing: None,
             usage_write_health: Arc::new(crate::usage_landing::WriteHealth::default()),
             durable: durable.map(|backend| Arc::new(DurableGauges::new(backend))),
         }
-    }
-
-    /// 接上调用事实的写入口。装配层有池时用它；没有就保持 `None`，
-    /// 读切换之前这不会让任何读数变错——它只是让正本多一行。
-    pub fn with_call_events(mut self, sink: Arc<dyn cog_core::EventStore>) -> Self {
-        self.llm_call_events = Some(sink);
-        self
     }
 
     /// 接上同事务落点：行与事件要么都进，要么都不进。
@@ -2187,8 +2175,6 @@ struct WindowPaceReading {
 #[derive(Clone)]
 struct AppState {
     config: SecurityGatewayConfig,
-    /// 流式正文的落点。`None` 时正文照旧留在扫描器的内存里（今天的行为）。
-    body_store: Option<Arc<dyn cog_core::BodyStore>>,
     client: reqwest::Client,
     /// No total timeout — SSE streams from reasoning models can run for
     /// minutes; only connection establishment is bounded.
@@ -2614,6 +2600,7 @@ async fn record_llm_call(
     task: Option<&str>,
     owner: Option<&str>,
     refusal_kind: Option<RefusalKind>,
+    bodies: Option<cog_core::LlmCallBodies>,
 ) {
     let key = LlmHealthTable::key(upstream);
     // `model` travels alongside `upstream` rather than instead of it: a pool
@@ -2655,6 +2642,7 @@ async fn record_llm_call(
         task,
         owner,
         refusal_kind,
+        bodies,
     ) {
         cog_core::ignore_lost!(land_usage_record(state, record).await);
     }
@@ -2663,7 +2651,7 @@ async fn record_llm_call(
 /// 失败尝试在台账里的落点。
 ///
 /// 台账由 [`record_llm_tokens`] 落行，而它只在拿到真实用量时被调用，也就是只有
-/// 成功那次会落行——失败的尝试一条都不落，`gateway_llm_usage.result` 的取值域被
+/// 成功那次会落事实——失败的尝试一条都不落，`llm_call` 的 result 取值域被
 /// 实现锁死成 `ok`，与 [`LlmUsageRecord::result`] 声称的 `ok | error` 不符。按
 /// `result` 切分只会得到一条"全成功"的读数，而池全灭时台账是安静的：那看起来像
 /// 没有流量，不像每一次尝试都被拒。
@@ -2685,6 +2673,7 @@ fn failed_attempt_usage(
     task: Option<&str>,
     owner: Option<&str>,
     refusal_kind: Option<RefusalKind>,
+    bodies: Option<cog_core::LlmCallBodies>,
 ) -> Option<LlmUsageRecord> {
     if result == UsageResult::Ok {
         return None;
@@ -2738,6 +2727,7 @@ fn failed_attempt_usage(
         // 没读到正文，也就没有"上游报了没有"这个读数。填 `read` 会把一次没发生的
         // 测量写成已完成，填 `absent` 会替上游背一次它没做过的沉默。
         usage_outcome: None,
+        bodies: bodies.unwrap_or_default(),
     })
 }
 
@@ -2808,6 +2798,7 @@ fn pooled_refusal_usage(
         pace: None,
         // 一个上游都没发出去，没有正文可读。
         usage_outcome: None,
+        bodies: cog_core::LlmCallBodies::default(),
     }
 }
 
@@ -2864,6 +2855,7 @@ fn paced_refusal_usage(
         pace: Some(pace),
         // 发请求之前就被自己的额度判定拦下，没有正文可读。
         usage_outcome: None,
+        bodies: cog_core::LlmCallBodies::default(),
     }
 }
 
@@ -2916,6 +2908,7 @@ fn unidentified_refusal_usage(
         latency_ms: 0,
         pace: None,
         usage_outcome: None,
+        bodies: cog_core::LlmCallBodies::default(),
     }
 }
 
@@ -3287,6 +3280,7 @@ fn task_budget_refusal_usage(
         latency_ms: 0,
         pace: None,
         usage_outcome: None,
+        bodies: cog_core::LlmCallBodies::default(),
     }
 }
 
@@ -3611,6 +3605,7 @@ fn owner_budget_refusal_usage(
         latency_ms: 0,
         pace: None,
         usage_outcome: None,
+        bodies: cog_core::LlmCallBodies::default(),
     }
 }
 
@@ -3650,16 +3645,6 @@ async fn pooled_refusal(
 /// 自愈），失败连续到要放弃时经耐久告警面喊一次、恢复时关掉——见
 /// [`crate::usage_landing`]。每一次失败都在读数上留痕（`write_failed` /
 /// `no_ledger`），所以「答复已经发出而账没进库」不会只剩下一句日志。
-/// 一次代理调用的事实行。拆出来是因为它是这一族里唯一有形状的地方：哪几格来自
-/// 用量记录、哪一格是这次调用自己的身份、以及**批号**。
-///
-/// 批号今天取这条记录上的任务 id：一次运行花的每一笔调用都挂回触发它的那条任务，
-/// 「这一批花了几次调用」于是按批号查得到（读面 `a_batch_id_answers_what_the_batch_cost`）。
-/// 换「批」的定义时只改这里一处。
-fn llm_call_from(record: &cog_core::LlmUsageRecord, row_id: &str) -> cog_core::LlmCall {
-    record.as_call(row_id)
-}
-
 async fn land_usage_record(state: &AppState, record: LlmUsageRecord) -> Result<(), String> {
     // 接上同事务落点就用它：行与事件一次提交，没有中间态。
     if let Some(landing) = state.pool_obs.usage_landing.clone() {
@@ -3684,86 +3669,17 @@ async fn land_usage_record(state: &AppState, record: LlmUsageRecord) -> Result<(
             }
         }
     }
-    let Some(store) = state.pool_obs.usage.clone() else {
-        // 这一格只在部署里根本没配账本时走到（`database_url` 为空）：配了但连不上
-        // 的部署拿到的是一个会自己接上的槽，那期间的失败走下面的 write_failed。
-        // 这一种没有可等的下一次尝试——配置在启动时读，只有换一个 Pod 才会变——
-        // 所以它自己成一条原因，而不是混进「写失败」里。
-        record_counter(
-            state,
-            cog_core::metric_names::LLM_USAGE_LANDING_DROPPED_TOTAL,
-            &[("reason", crate::usage_landing::NO_LEDGER_REASON)],
-        )
-        .await;
-        return Err(format!(
-            "no usage ledger is configured ({})",
-            crate::usage_landing::NO_LEDGER_REASON
-        ));
-    };
-    let health = state.pool_obs.usage_write_health.clone();
-    let alerts = state.pool_obs.alerts.clone();
-    // **在请求路径上写完再返回**，不 spawn。
-    //
-    // 这一行是「这次调用花了多少」的唯一凭据；spawn 出去等于「答复发了，账在队列里
-    // 等写」。进程在两者之间死掉（滚动、OOM、节点回收），这笔花销就永远不进任何窗口
-    // ——而窗口正是限额、配速与告警的依据，缺一笔就是所有读数一起偏一点，偏得没有
-    // 痕迹。重试仍在这里：写不进去就把「丢了」记成读数与告警，而不是把「可能丢」
-    // 藏在成功路径里。
-    let outcome =
-        crate::usage_landing::persist_with_retry(crate::usage_landing::WRITE_ATTEMPTS, || {
-            store.record(&record)
-        })
-        .await;
-    match outcome {
-        Ok((row_id, _attempt)) => {
-            if health.note_landed() {
-                resolve_ledger_write_alert(alerts).await;
-            }
-            // 同一笔调用的事实也落进事件流：行是投影，事件是正本。写在行之后、
-            // 在答复离开之前——两处的顺序与 S38 的理由一样：宁可多一次同步写，
-            // 也不要「答复发了、事实还在队列里」。
-            if let Some(sink) = state.pool_obs.llm_call_events.clone() {
-                let call = llm_call_from(&record, &row_id);
-                if let Err(e) = sink
-                    .append(cog_core::FactEvent::new(cog_core::EventPayload::LlmCall(
-                        call.clone(),
-                    )))
-                    .await
-                {
-                    // 行在、事实不在：读流的那一半会少这一笔，重建时它也不存在。
-                    // 这件事必须在读数面上有一格，不能只有一行日志。
-                    tracing::warn!(
-                        error = %e,
-                        "这条调用的事实没写进事件流；用量行仍在，读切换之前两者并存"
-                    );
-                    record_counter(
-                        state,
-                        cog_core::metric_names::LLM_USAGE_LANDING_DROPPED_TOTAL,
-                        &[("reason", crate::usage_landing::EVENT_WRITE_FAILED_REASON)],
-                    )
-                    .await;
-                }
-            }
-            Ok(())
-        }
-        Err((error, attempts)) => {
-            tracing::error!(
-                error = %error,
-                attempts,
-                "LLM 计量明细落库失败：这一笔的花销不会进任何窗口"
-            );
-            record_counter(
-                state,
-                cog_core::metric_names::LLM_USAGE_LANDING_DROPPED_TOTAL,
-                &[("reason", crate::usage_landing::WRITE_FAILED_REASON)],
-            )
-            .await;
-            if health.note_lost() {
-                fire_ledger_write_alert(alerts, attempts, &error.to_string()).await;
-            }
-            Err(format!("usage row: {error}"))
-        }
-    }
+    // 唯一写入口是 UsageLanding（→ 正文载体 + 事件流）：没有它就没有账本。
+    record_counter(
+        state,
+        cog_core::metric_names::LLM_USAGE_LANDING_DROPPED_TOTAL,
+        &[("reason", crate::usage_landing::NO_LEDGER_REASON)],
+    )
+    .await;
+    Err(format!(
+        "no usage ledger is configured ({})",
+        crate::usage_landing::NO_LEDGER_REASON
+    ))
 }
 
 /// 计量写不进去时，在耐久告警面上开一行。
@@ -4246,24 +4162,6 @@ fn exchange_raw_id(side: &str, sha256: &str) -> String {
     format!("llm-{side}-{sha256}")
 }
 
-/// 留底开关。默认开，`COGNEVA_GATEWAY_EXCHANGE_STORE=0` 关——关掉之后台账照写，
-/// 只是正文不落库；这是给"这台部署不该把提示词写进数据库"的准备，而不是故障开关。
-fn exchange_store_enabled() -> bool {
-    use std::sync::OnceLock;
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("COGNEVA_GATEWAY_EXCHANGE_STORE") {
-        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
-        Err(_) => true,
-    })
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(bytes);
-    hex::encode(h.finalize())
-}
-
 /// 一次调用的 token 计量落点：账本（PG 台账 ＋ 事件明细）与"上游说不说 usage"
 /// 那条计数。只在拿到真实 usage 或确知为零时调用；任何落点失败只降级为
 /// warn/debug，绝不影响请求路径——计量是观测，不是业务。
@@ -4278,6 +4176,8 @@ async fn record_llm_tokens(
     reading: UsageReading,
     latency_ms: u64,
     request: &RequestSide,
+    response_body: Option<&[u8]>,
+    response_seen_bytes: Option<u64>,
 ) -> Result<(), String> {
     let actor = request.actor.as_str();
     let origin = request.origin.as_str();
@@ -4285,7 +4185,7 @@ async fn record_llm_tokens(
     let task = request.task.clone();
     let key = LlmHealthTable::key(upstream);
     // 这三格不在请求路径上累加。它们是从账本滚出来的投影：同一次调用已经在
-    // `gateway_llm_usage` 里落了一行，这里再自己攒一本，就是两本账——重启丢一本、
+    // `llm_call` 里落了一行，这里再自己攒一本，就是两本账——重启丢一本、
     // 两本各走各的，观测面和账本对不上的时候没人说得清哪本是正解。正解是账本那本，
     // 投影由 [`publish_token_totals_from_ledger`] 在池的节拍上重算。
     //
@@ -4404,6 +4304,11 @@ async fn record_llm_tokens(
             latency_ms,
             // 真实调用的一行：配速没参与这一次的判定。
             pace: None,
+            bodies: cog_core::LlmCallBodies::from_bytes(
+                request.request_body.as_deref().map(|b| b.as_slice()),
+                response_body,
+                response_seen_bytes,
+            ),
         },
     )
     .await
@@ -4423,197 +4328,6 @@ async fn record_llm_tokens(
 /// 正文：重拼要经过一层协议解释，而解释会随上游习惯变；留底的价值正在于它不经解释。
 /// 它可能只是前缀（见 [`UsageScanner`] 的采集上限），所以 `response_seen_bytes` 单独
 /// 记上游到底发了多少：两者不等就说明有一截谁也没有副本，而不是这条正文本身就短。
-/// 把一整段字节写进大对象并封口。
-///
-/// 只给**手上已经有整段**的那两条路用（请求侧，以及响应的非流式/错误路径）。流式响应
-/// 不走这里：它的每一块在到达的那一拍就写进去了，末尾只取封口读数（见
-/// [`seal_stream_body`]）。
-///
-/// 写不进去就返回 `None`，调用方退回行内那一列——**这也是一条落点**，不是「没落成」：
-/// 退回之后正文仍在库里，只是换了一种形状。所以这里不删已经开出来的对象（只有封口
-/// 失败、正文确实已经完整写进去时才保留指针），也绝不把 `None` 读成「没有正文」。
-async fn put_body_object(state: &AppState, bytes: &[u8]) -> Option<BodyObject> {
-    let store = state.body_store.as_ref()?;
-    let writer = match store.open().await {
-        Ok(writer) => writer,
-        Err(e) => {
-            tracing::warn!(error = %e, "正文大对象开户失败，退回行内正文");
-            return None;
-        }
-    };
-    if let Err(e) = writer.write(bytes).await {
-        tracing::warn!(error = %e, "正文大对象写入失败，退回行内正文");
-        // 这一份不完整，而字节在调用方手上还有一份：丢掉，别让它冒充「崩在中途」。
-        cog_core::ignore_lost!(writer.discard().await);
-        return None;
-    }
-    match writer.seal().await {
-        Ok((sha256, bytes_len)) => Some(BodyObject {
-            oid: writer.oid(),
-            seal: Some(BodySeal {
-                sha256,
-                bytes: bytes_len,
-            }),
-        }),
-        Err(e) => {
-            // 正文写进去了，只是没验证过：**保留指针**。删掉就是把库里唯一的一份正文
-            // 删了，而读者要的是「有正文、未验证」，不是「没有正文」。
-            tracing::warn!(error = %e, "正文大对象封口失败，行内留指针而不写封口读数");
-            Some(BodyObject {
-                oid: writer.oid(),
-                seal: None,
-            })
-        }
-    }
-}
-
-/// 流式响应的封口读数。
-///
-/// 只有「每一块都写进去了」时才用大对象那份。任何一块写失败都会把 `keep_raw` 翻回
-/// `true`——那时内存里攒下的那一份才是完整的，库里那段是半截：把半截写成指针，
-/// 读者会拿到一份比上游短、却没有任何一列说它短的正文。
-async fn seal_stream_body(
-    scanner: &Arc<Mutex<UsageScanner>>,
-    body: &Arc<tokio::sync::OnceCell<Option<Arc<dyn cog_core::BodyWriter>>>>,
-) -> Option<BodyObject> {
-    let handle = body.get().cloned().flatten()?;
-    let keep_raw = scanner.lock().map(|s| s.keep_raw).unwrap_or(true);
-    if keep_raw {
-        // 写失败之后退回攒的那条路：这份半截的不完整，而完整的那份在内存里。
-        cog_core::ignore_lost!(handle.discard().await);
-        return None;
-    }
-    match handle.seal().await {
-        Ok((sha256, bytes_len)) => Some(BodyObject {
-            oid: handle.oid(),
-            seal: Some(BodySeal {
-                sha256,
-                bytes: bytes_len,
-            }),
-        }),
-        Err(e) => {
-            tracing::warn!(error = %e, "流式正文封口失败，行内只留指针");
-            Some(BodyObject {
-                oid: handle.oid(),
-                seal: None,
-            })
-        }
-    }
-}
-
-// 参数与交换表那一行的列一一对应：拆成结构体只是把同一组名字再写一遍一次。
-#[allow(clippy::too_many_arguments)]
-async fn record_exchange(
-    state: &AppState,
-    upstream: &LlmUpstream,
-    request: &RequestSide,
-    result: &str,
-    response: Option<&[u8]>,
-    response_seen_bytes: u64,
-    latency_ms: u64,
-    response_object: Option<BodyObject>,
-) {
-    if !exchange_store_enabled() {
-        return;
-    }
-    let Some(store) = state.pool_obs.usage.clone() else {
-        return;
-    };
-    // 请求侧手上没有字节（探测类路径），这张表就没什么可留的：一条只有响应、
-    // 没有问题的行，既回放不了也去不了重。宁可少一行，不留半行。
-    let Some(body) = request.request_body.as_ref() else {
-        return;
-    };
-    let request_sha256 = sha256_hex(body);
-    // 响应侧的两个「副本有多长 / 副本的哈希」跟着落点走：正文进了大对象时，手上那一份
-    // 是空的（流式路径在字节到达的那一拍就写走了），拿它去算会把「副本有 N 字节」写成 0
-    // ——而 0 是一次真实读数（「没有正文」），不是「量不到」。有指针时这两个数只能是封口
-    // 读数；封口没成（哈希列为 `NULL`）就是没量到，不是 0。
-    let response_sha256 = if response_object.is_some() {
-        response_object
-            .as_ref()
-            .and_then(|o| o.seal.as_ref())
-            .map(|s| s.sha256.clone())
-    } else {
-        response.map(sha256_hex)
-    };
-    // 封口没成时是 `None`（没量到），不是 0（量到就是没有）——见 `response_bytes`
-    // 那一格的说明：`0` 与「不知道」写成同一个数，正是这一族最忌的形状。
-    let response_bytes = if response_object.is_some() {
-        response_object
-            .as_ref()
-            .and_then(|o| o.seal.as_ref())
-            .map(|s| s.bytes)
-    } else {
-        Some(response.map(|b| b.len() as u64).unwrap_or(0))
-    };
-    // 模型名从请求体里读：上游条目的 `model` 是被改写之后的真相，但调用方声明的
-    // 那个名字在改写中丢了；两个都留着才回答得了"哪一边的模型在花钱"。
-    let model = serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string))
-        .unwrap_or_else(|| upstream.model.clone());
-    // 正文**直接落这一行**，对象存储不再当默认落点（属主 2026-11-19）。
-    //
-    // 一个落点同时买到三件事：同一次写（账与正文在一个事务里，不存在「行在、正文不在」）、
-    // 同一次读（取证按调用身份一次查询）、少一处会对不上的地方。PG 会把大值 TOAST 到
-    // 侧表，主表因此不会随正文变大。
-    // 实测 2026-11-19 本部署：请求正文平均 2.7 KB、最大 78 KB，响应正文平均 36 KB、最大 1.05 MB——那一天的读数，不是本软件的规格。
-    let request_raw = None;
-    let response_raw = None;
-    // 请求侧永远走行内：它在发出去之前整段都在手上，另开一段大对象只是多三次往返。
-    // 响应侧有落点就走大对象，没有（或写失败）才退回行内。**一侧一份**：两边都写
-    // 就是两份可能对不上的正本，而这正是这张表存在的理由所反对的形状。
-    let response_object = if response_object.is_some() {
-        // 流式路径已经把每一块写进去了，这里只接它的封口读数。
-        response_object
-    } else {
-        match response {
-            Some(bytes) => put_body_object(state, bytes).await,
-            None => None,
-        }
-    };
-    let request_inline = Some(String::from_utf8_lossy(body).into_owned());
-    let response_inline = if response_object.is_some() {
-        None
-    } else {
-        response.map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-    };
-    let record = LlmExchangeRecord {
-        upstream: LlmHealthTable::key(upstream),
-        api_style: upstream.api_style.clone(),
-        model,
-        actor: request.actor.clone(),
-        origin: request.origin.clone(),
-        task: request.task.clone(),
-        result: result.to_string(),
-        latency_ms,
-        request_sha256,
-        response_sha256,
-        request_bytes: body.len() as u64,
-        response_seen_bytes,
-        response_bytes,
-        request_raw,
-        response_raw,
-        request_inline,
-        response_inline,
-        response_body_object: response_object,
-    };
-    // **在请求路径上写完再返回**，不 spawn。
-    //
-    // spawn 出去的意思是：调用方已经拿到答复，而那一行还在队列里等写。进程在这之间
-    // 死掉（滚动、OOM、节点回收），这一次调用的账与它指向的正文引用就一起消失——
-    // 正文在归档里还有一份，但「谁在什么时候花了多少」再也对不上。留下这一行是这
-    // 条路径存在的全部理由，它不能是「大概率会写成」。
-    //
-    // 代价是一行 INSERT 的往返（本机库、毫秒级），而它换的是「答复发出 ⇒ 账已落地」。
-    // 真到了这一毫秒也付不起的时候，正确的改法是本地只追加暂存 + 搬运器（读一次
-    // 不丢），不是继续 spawn——那是把「可能丢」藏在成功路径里。
-    if let Err(e) = store.record_exchange(&record).await {
-        tracing::warn!(error = %e, "LLM 调用留底写入失败（用量台账不受影响）");
-    }
-}
-
 /// 从一条 SSE `data:` 负载或非流式 JSON body 里提取 token usage。
 /// 兼容两个协议面：OpenAI 尾帧的 `usage{prompt_tokens,completion_tokens}`；
 /// Anthropic 的 `message_start`（input_tokens）与 `message_delta`
@@ -4789,13 +4503,8 @@ fn extract_usage(json: &serde_json::Value) -> ReportedUsage {
 /// 兜底解析。扫描永不报错——认不出 usage 就是零，不是故障。
 struct UsageScanner {
     line_buf: Vec<u8>,
-    /// 整段响应。**只在没有别处承接正文时攒**（`keep_raw`）：接上大对象写者之后，
-    /// 字节在到达的那一拍就写进库，这里再留一份既是第二份正本，也是「无界」的反面
-    /// ——正文多大，进程内存就多大。
+    /// 整段响应。字节到达就留下，这是这次调用唯一的正文，落进 `llm_call` 事件。
     raw: Vec<u8>,
-    /// 是否把正文留在内存里。默认 `true`（测试与没有写者的部署走这条），
-    /// 接上写者时置 `false`。
-    keep_raw: bool,
     /// 这一跳一共看到多少字节，无论有没有留下来。
     ///
     /// 与 `raw.len()` 是两个问题：后者是副本有多长，前者是上游发了多少。两者现在相等
@@ -4845,12 +4554,9 @@ struct UsageScanner {
 
 impl Default for UsageScanner {
     fn default() -> Self {
-        // 派生出来的 `keep_raw` 会是 `false`，而那恰好是本字段存在之前的行为的反面：
-        // 不显式写这一格，「没有写者」的部署就会静默丢掉正文。
         Self {
             line_buf: Vec::new(),
             raw: Vec::new(),
-            keep_raw: true,
             // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
             seen: 0,
             // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
@@ -4906,11 +4612,7 @@ impl UsageScanner {
         // 看起来是完整的——只有把 `seen` 与副本长度摆在一起才看得出少了一截。正文
         // 是这次调用唯一的现场，现场不许被安静地切掉；大小由上游自己决定（受它自己的
         // 输出上限约束），不由我们拍一个数。
-        if self.keep_raw {
-            // 正文另有落点时这里不存：字节在到达那一拍就写进库了，这里再留一份是
-            // 第二份正本，也是「无界」的反面。解析照旧进行——用量帧在下面那段。
-            self.raw.extend_from_slice(chunk);
-        }
+        self.raw.extend_from_slice(chunk);
         while let Some(pos) = self.line_buf.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.line_buf.drain(..=pos).collect();
             let text = String::from_utf8_lossy(&line);
@@ -5126,9 +4828,6 @@ struct CapturedBody {
 
 struct UsageRecorder {
     scanner: Arc<Mutex<UsageScanner>>,
-    /// 这一段正文的句柄格。**存格子不存句柄**：构造记录器时第一块可能还没到，
-    /// 句柄那时还不存在；封口发生在流结束，那时格子里才有值。
-    body: Arc<tokio::sync::OnceCell<Option<Arc<dyn cog_core::BodyWriter>>>>,
     state: AppState,
     upstream: LlmUpstream,
     /// 请求侧的三件事实（谁、哪个环境、这份字节值多少），在请求还在手上的那一刻就
@@ -5189,26 +4888,15 @@ impl UsageRecorder {
     async fn land(&mut self) {
         let (reading, captured) = self.reading(false);
         let latency_ms = self.start.elapsed().as_millis() as u64;
-        let landed = record_llm_tokens(
+        let _ = record_llm_tokens(
             &self.state,
             &self.upstream,
             UsageResult::Ok,
             reading,
             latency_ms,
             &self.request,
-        )
-        .await
-        .is_ok();
-        let response_object = seal_stream_body(&self.scanner, &self.body).await;
-        record_exchange(
-            &self.state,
-            &self.upstream,
-            &self.request,
-            if landed { "ok" } else { "not_landed" },
             Some(&captured.bytes),
-            captured.seen,
-            latency_ms,
-            response_object,
+            Some(captured.seen),
         )
         .await;
     }
@@ -5219,7 +4907,6 @@ impl Drop for UsageRecorder {
         if self.claimed {
             return;
         }
-        let completed = self.scanner.lock().is_ok_and(|s| s.dropped_completed());
         let (reading, captured) = self.reading(true);
         let state = self.state.clone();
         let upstream = self.upstream.clone();
@@ -5227,10 +4914,6 @@ impl Drop for UsageRecorder {
         // keep out of the ledger, so `Drop` leaves a whole one behind rather
         // than a hollow that reads like one.
         let request = self.request.clone();
-        // 封口要在能 await 的地方做，而 `Drop` 不能——于是把两样东西交给那个自己的
-        // 任务：句柄格与扫描器（它留着「每一块都写进去了吗」这个读数）。
-        let scanner = self.scanner.clone();
-        let body = self.body.clone();
         let latency_ms = self.start.elapsed().as_millis() as u64;
         // [`Drop`] cannot await and the caller is already on its way out, so
         // the write rides a task of its own. Only a runtime that is itself
@@ -5245,20 +4928,8 @@ impl Drop for UsageRecorder {
                     reading,
                     latency_ms,
                     &request,
-                )
-                .await;
-                // 这里也要留底：用量行只留下三个计数，正文才是这次调用真正的现场。
-                // 标签按"流有没有走完"给，而不是"尾巴跑没跑"——后者对每一笔都成立。
-                let response_object = seal_stream_body(&scanner, &body).await;
-                record_exchange(
-                    &state,
-                    &upstream,
-                    &request,
-                    if completed { "ok" } else { "abandoned" },
                     Some(&captured.bytes),
-                    captured.seen,
-                    latency_ms,
-                    response_object,
+                    Some(captured.seen),
                 )
                 .await;
             });
@@ -5284,59 +4955,20 @@ fn wrap_usage_scan(
         asked,
         ..UsageScanner::default()
     }));
-    // 开了正文落点就把扫描器设成「不攒」，每一块在到达的这一拍照写出去；
-    // 写不进去时退回攒——宁可多一份内存，也不要静默丢一块正文。
-    let body_store = state.body_store.clone();
-    if body_store.is_some() {
-        scanner.lock().unwrap().keep_raw = false;
-    }
-    // 第一块到达时才开户：`wrap_usage_scan` 是同步函数，开户要 await。`OnceCell`
-    // 让「只开一次」成为类型上的事实，不是靠一个 `bool` 记着。
-    let writer: Arc<tokio::sync::OnceCell<Option<Arc<dyn cog_core::BodyWriter>>>> =
-        Arc::new(tokio::sync::OnceCell::new());
     let scan = scanner.clone();
-    let store_for_chunks = body_store.clone();
-    let writer_for_chunks = writer.clone();
     let scanned = stream.then(move |item| {
         let scan = scan.clone();
-        let body_store = store_for_chunks.clone();
-        let writer = writer_for_chunks.clone();
         async move {
-            match &item {
-                Ok(bytes) => {
-                    // 先在锁里取块、放锁，再等待写：guard 不许跨 await。
-                    let chunk = {
-                        let mut s = scan.lock().unwrap();
-                        s.feed(bytes);
-                        bytes.to_vec()
-                    };
-                    if let Some(store) = body_store.as_ref() {
-                        let handle = writer
-                            .get_or_init(|| async { store.open().await.ok().map(Arc::from) })
-                            .await;
-                        if let Some(handle) = handle.as_ref() {
-                            // 写不进去就退回攒：宁可多一份内存，也不要静默丢一块正文。
-                            if handle.write(&chunk).await.is_err() {
-                                scan.lock().unwrap().keep_raw = true;
-                            }
-                        } else {
-                            scan.lock().unwrap().keep_raw = true;
-                        }
-                    }
-                }
-                Err(_) => {
-                    let mut s = scan.lock().unwrap();
-                    s.saw_error = true;
-                }
+            if let Ok(bytes) = &item {
+                scan.lock().unwrap().feed(bytes);
+            } else {
+                scan.lock().unwrap().saw_error = true;
             }
             item
         }
     });
     let recorder = UsageRecorder {
         scanner,
-        // 句柄可能还没开（第一块没到）——那时没有正文可封，与「没接落点」同形：
-        // 两者的正文都在扫描器的内存里，落库时走行内列。
-        body: writer.clone(),
         state,
         upstream,
         request,
@@ -8441,6 +8073,7 @@ async fn stream_forward(
                         owner.as_deref(),
                         // 连接没建立起来，没有上游正文可读——这是"没问到"，不是某一种拒绝。
                         None,
+                        None,
                     )
                     .await;
                     mark_upstream_failure(&state, upstream, base, None, None, None, true).await;
@@ -8465,28 +8098,14 @@ async fn stream_forward(
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.to_string());
             let text = cog_core::logged_default!(resp.text().await);
-            // 上游拒了这一份请求：问题与答复都留底。这是"为什么被拒"唯一不经解释的
-            // 现场——拒绝分类是从这段文本里解析出来的，解析错的争议要靠它来判。
-            record_exchange(
-                &state,
-                upstream,
-                &RequestSide {
-                    actor: actor.clone(),
-                    origin: origin.clone(),
-                    task: task.clone(),
-                    owner: owner.clone(),
-                    session: session.clone(),
-                    prompt_dropped: None,
-                    estimated_input: Some(estimated_input),
-                    request_body: Some(request_body.clone()),
-                },
-                "error",
+            // 上游拒了这一份请求：问题与答复都落进这条失败事实的正文里。这是
+            // "为什么被拒"唯一不经解释的现场——拒绝分类是从这段文本里解析出来的，
+            // 解析错的争议要靠它来判。
+            let refused_bodies = cog_core::LlmCallBodies::from_bytes(
+                Some(request_body.as_slice()),
                 Some(text.as_bytes()),
-                text.len() as u64,
-                start.elapsed().as_millis() as u64,
-                None,
-            )
-            .await;
+                Some(text.len() as u64),
+            );
             let quota_reset = parse_quota_reset(&text, retry_after.as_deref());
             let quota_window = parse_quota_window_secs(&text);
             // 请求形态错误（400/404/422：坏消息链、不支持的参数、端点不存在）
@@ -8521,6 +8140,7 @@ async fn stream_forward(
                 task.as_deref(),
                 owner.as_deref(),
                 refusal_kind,
+                Some(refused_bodies),
             )
             .await;
             if request_shape_error {
@@ -8563,6 +8183,7 @@ async fn stream_forward(
             task.as_deref(),
             owner.as_deref(),
             // 成功的一行没有拒绝可分类。
+            None,
             None,
         )
         .await;
@@ -9373,6 +8994,7 @@ async fn call_llm(
                     None,
                     None,
                     None,
+                    None,
                 )
                 .await;
                 return Ok(resp);
@@ -9392,6 +9014,7 @@ async fn call_llm(
                     // 这一条读的是上游正文，成因在这里已经分好；传输失败没有正文时
                     // 它就是 `None`，两种"没有成因"在账上同形是实情。
                     refusal.refusal_kind,
+                    None,
                 )
                 .await;
                 mark_upstream_failure(
@@ -9451,8 +9074,8 @@ async fn call_one_upstream(
             session: None,
             prompt_dropped: None,
             estimated_input: Some(estimated_input),
-            // 这条路自己拼 JSON，不经过可留底的那份字节。
-            request_body: None,
+            // 这条路自己拼的 JSON 也是这次调用的输入，原样留在 `llm_call` 里。
+            request_body: Some(Arc::new(serde_json::to_vec(&request).unwrap_or_default())),
         };
         let resp = state
             .client
@@ -9495,6 +9118,7 @@ async fn call_one_upstream(
         // 版因此每次调用都 502（2026-11-29 实测四格红在 `no usage ledger is
         // configured`），而同一份代码里的注释写着「计量是观测，不是业务」。
         // 落账失败只进读数与告警（`land_usage_record` 自己记），不折成本次调用的失败。
+        let response_text = v.to_string();
         let _ = record_llm_tokens(
             state,
             upstream,
@@ -9502,6 +9126,8 @@ async fn call_one_upstream(
             reading,
             start.elapsed().as_millis() as u64,
             &request_side,
+            Some(response_text.as_bytes()),
+            Some(response_text.len() as u64),
         )
         .await;
         let content = v["content"][0]["text"]
@@ -9527,8 +9153,8 @@ async fn call_one_upstream(
         session: None,
         prompt_dropped: None,
         estimated_input: Some(estimated_input),
-        // 这条路自己拼 JSON，不经过可留底的那份字节。
-        request_body: None,
+        // 这条路自己拼的 JSON 也是这次调用的输入，原样留在 `llm_call` 里。
+        request_body: Some(Arc::new(serde_json::to_vec(&request).unwrap_or_default())),
     };
     let resp = state
         .client
@@ -9561,6 +9187,7 @@ async fn call_one_upstream(
     // 所以它缺席是上游的账（absent），不是我们没问。
     let reading =
         UsageReading::from_usage(extract_usage(&v), true).with_finish_reason(finish_reason_of(&v));
+    let response_text = v.to_string();
     record_llm_tokens(
         state,
         upstream,
@@ -9568,6 +9195,8 @@ async fn call_one_upstream(
         reading,
         start.elapsed().as_millis() as u64,
         &request_side,
+        Some(response_text.as_bytes()),
+        Some(response_text.len() as u64),
     )
     .await
     .map_err(UpstreamRefusal::transport)?;
@@ -11847,10 +11476,6 @@ pub async fn run(
     provider_compat: Option<Arc<dyn cog_core::ProviderCompatTable>>,
     pool_obs: Arc<PoolObservability>,
     volume_footprint: Vec<VolumeFootprint>,
-    // 流式正文的落点。交进来的理由与其余几样相同：本 crate 不认具体实现，而
-    // 「正文写在大对象里」这件事只有装配层知道该连哪个库。`None` 时正文留在
-    // 扫描器的内存里——那是今天的行为，不是一个新的默认。
-    body_store: Option<Arc<dyn cog_core::BodyStore>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // 两个节拍都是部署声明的：声明 1 秒就跑 1 秒，0 秒是忙等不是一个节拍，
     // 在这里按名字拒绝——不在读它的那一层悄悄抬成 5 秒或 30 秒。
@@ -11915,7 +11540,6 @@ pub async fn run(
             crate::spend_reading::Reading::default(),
         )),
         volume_footprint,
-        body_store,
         provider_compat,
         config: config.clone(),
     };
@@ -12413,6 +12037,8 @@ mod tests {
                 estimated_input: None,
                 request_body: None,
             },
+            None,
+            None,
         )
         .await;
 
@@ -12466,6 +12092,8 @@ mod tests {
                 estimated_input: None,
                 request_body: None,
             },
+            None,
+            None,
         )
         .await;
 
@@ -12712,6 +12340,7 @@ mod tests {
             // 这一发没人声明过人名，人这一格留空。
             None,
             Some(RefusalKind::QuotaCycle),
+            None,
         )
         .expect("a failed attempt must be visible in the ledger");
         assert_eq!(row.result, UsageResult::Error.as_str());
@@ -12738,6 +12367,7 @@ mod tests {
             12,
             "agent:generator",
             "sandbox",
+            None,
             None,
             None,
             None
@@ -12868,20 +12498,6 @@ mod tests {
             !s.raw.is_empty(),
             "没有写者时正文必须留在内存里，否则这一行的正文就是空的"
         );
-    }
-
-    /// 接上写者时不攒，但**解析照旧**：用量帧不能因为正文另存而消失。
-    #[test]
-    fn a_scanner_with_a_writer_still_reads_the_usage_frames() {
-        let mut s = UsageScanner {
-            keep_raw: false,
-            ..UsageScanner::default()
-        };
-        s.feed(b"data: {\"usage\":{\"input_tokens\":7,\"output_tokens\":9}}\n\n");
-        assert!(s.raw.is_empty(), "有写者时不再留第二份正文");
-        assert_eq!(s.tokens_input, 7);
-        assert_eq!(s.tokens_output, 9);
-        assert!(s.saw_usage);
     }
 
     /// 尾帧报的用量才能改之前读到的读数：一条流上 `message_start` 报的是
@@ -15588,7 +15204,6 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         alerts: Arc<dyn cog_core::PersistentAlertSink>,
     ) -> AppState {
         state.pool_obs = Arc::new(PoolObservability {
-            llm_call_events: None,
             usage_landing: None,
             metrics: state.pool_obs.metrics.clone(),
             analytics: None,
@@ -15601,17 +15216,13 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
     }
 
     /// 同一个测试状态，账本换成一个把行留在内存里的替身。
-    fn with_usage_ledger(
-        mut state: AppState,
-        ledger: Arc<dyn cog_core::LlmUsageLedger>,
-    ) -> AppState {
+    fn with_usage_ledger(mut state: AppState, ledger: Arc<StubLedger>) -> AppState {
         state.pool_obs = Arc::new(PoolObservability {
-            llm_call_events: None,
-            usage_landing: None,
+            usage_landing: Some(ledger.clone() as Arc<dyn cog_core::UsageLanding>),
             metrics: state.pool_obs.metrics.clone(),
             analytics: None,
             alerts: None,
-            usage: Some(ledger),
+            usage: Some(ledger as Arc<dyn cog_core::LlmUsageLedger>),
             usage_write_health: state.pool_obs.usage_write_health.clone(),
             durable: None,
         });
@@ -18913,7 +18524,6 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         let identity = "cogneva/test";
         let headers = identity_default_headers(identity);
         AppState {
-            body_store: None,
             provider_compat: Some(std::sync::Arc::new(StubCompatImages)),
             client: reqwest::Client::builder()
                 .default_headers(headers.clone())
@@ -18940,7 +18550,6 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
                 ),
             )),
             pool_obs: std::sync::Arc::new(PoolObservability {
-                llm_call_events: None,
                 usage_landing: None,
                 metrics: test_metrics(),
                 analytics: None,
@@ -20406,7 +20015,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         record.tokens_output = 22;
         record.tokens_cached = 33;
         record.tokens_cache_created = Some(44);
-        let call = llm_call_from(&record, "row-map");
+        let call = record.as_call("row-map");
         let attributes = call.attributes();
         // `task` 那一格在事件里是信封的列，不在载荷字节里（身份与归属不进载荷）：
         // 读侧问 `EventPayload::task_id`，与写入口把 row.task 填进信封是同一处取值。
@@ -20455,7 +20064,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         record.ttft_ms = Some(120);
         record.prompt_manifest = Some("{\"segments\":[\"aa\"]}".into());
         record.prompt_dropped = Some(3);
-        let call = llm_call_from(&record, "row-9");
+        let call = record.as_call("row-9");
         assert_eq!(call.call_id, cog_core::llm_call_id("row-9"));
         assert_eq!(call.tokens_reasoning, record.tokens_reasoning);
         assert_eq!(call.latency_ms, Some(record.latency_ms));
@@ -20484,7 +20093,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
             Some("t-1"),
             None,
         );
-        let call = llm_call_from(&with_task, "row-1");
+        let call = with_task.as_call("row-1");
         assert_eq!(call.task_id.as_deref(), Some("t-1"));
         assert_eq!(call.batch_id.as_deref(), Some("t-1"));
 
@@ -20495,7 +20104,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
             None,
             None,
         );
-        assert!(llm_call_from(&without, "row-2").batch_id.is_none());
+        assert!(without.as_call("row-2").batch_id.is_none());
     }
 
     /// 耐久面的序列清单必须与真正走耐久面的调用点一致。
@@ -21037,14 +20646,15 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
     }
 
     #[async_trait::async_trait]
-    impl cog_core::LlmUsageLedger for StubLedger {
-        async fn record(&self, row: &cog_core::LlmUsageRecord) -> Result<String, String> {
+    impl cog_core::UsageLanding for StubLedger {
+        async fn land(&self, row: &cog_core::LlmUsageRecord) -> Result<(), String> {
             self.records.lock().unwrap().push(row.clone());
-            Ok("stub-row".into())
+            Ok(())
         }
-        async fn record_exchange(&self, _: &cog_core::LlmExchangeRecord) -> Result<(), String> {
-            unimplemented!("projection stand-in")
-        }
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::LlmUsageLedger for StubLedger {
         async fn upstream_window(
             &self,
             _: &str,
@@ -21200,7 +20810,6 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         let mut state = test_state(vec![stub_upstream("https://a.example.com", "m1")]);
         let write_health = state.pool_obs.usage_write_health.clone();
         state.pool_obs = Arc::new(PoolObservability {
-            llm_call_events: None,
             usage_landing: None,
             metrics: metrics.clone(),
             analytics: None,
@@ -21332,7 +20941,6 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         );
         let write_health = state.pool_obs.usage_write_health.clone();
         state.pool_obs = Arc::new(PoolObservability {
-            llm_call_events: None,
             usage_landing: None,
             metrics: metrics.clone(),
             analytics: None,
@@ -21381,8 +20989,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
             analytics: None,
             alerts: None,
             usage: Some(ledger.clone() as Arc<dyn cog_core::LlmUsageLedger>),
-            llm_call_events: None,
-            usage_landing: None,
+            usage_landing: Some(ledger.clone() as Arc<dyn cog_core::UsageLanding>),
             usage_write_health: write_health,
             durable: None,
         });
@@ -21721,7 +21328,6 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         ));
         let write_health = state.pool_obs.usage_write_health.clone();
         state.pool_obs = Arc::new(PoolObservability {
-            llm_call_events: None,
             usage_landing: None,
             metrics: state.pool_obs.metrics.clone(),
             analytics: None,
@@ -21782,7 +21388,6 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         ));
         let write_health = state.pool_obs.usage_write_health.clone();
         state.pool_obs = Arc::new(PoolObservability {
-            llm_call_events: None,
             usage_landing: None,
             metrics: state.pool_obs.metrics.clone(),
             analytics: None,
@@ -21813,7 +21418,6 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         state.owner_budget = Some(Arc::new(StubHierarchy::new(&[])));
         let write_health = state.pool_obs.usage_write_health.clone();
         state.pool_obs = Arc::new(PoolObservability {
-            llm_call_events: None,
             usage_landing: None,
             metrics: state.pool_obs.metrics.clone(),
             analytics: None,

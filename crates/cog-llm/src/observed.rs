@@ -75,7 +75,10 @@ struct CallContext {
     session: String,
     task: String,
     model: String,
+    stage: String,
     prompt_manifest: Option<String>,
+    /// The exact input this call sent, serialized once when the call is made.
+    request_body: Option<String>,
 }
 
 fn call_context(options: &ChatOptions) -> CallContext {
@@ -87,8 +90,25 @@ fn call_context(options: &ChatOptions) -> CallContext {
         session: get(cog_core::LLM_SESSION_HEADER),
         task: get(cog_core::LLM_TASK_HEADER),
         model: options.model.clone().unwrap_or_default(),
+        stage: get(cog_core::LLM_STAGE_HEADER),
         prompt_manifest: None,
+        request_body: None,
     }
+}
+
+/// The input side of one call, as the event stream stores it.
+fn request_body_json(messages: &[Message], options: &ChatOptions) -> Option<String> {
+    serde_json::to_string(&serde_json::json!({
+        "model": options.model,
+        "messages": messages,
+        "tools": options.tools,
+        "response_format": matches!(options.response_format, cog_core::ResponseFormat::Json),
+        "temperature": options.temperature,
+        "max_tokens": options.max_tokens,
+        "metadata": options.metadata,
+        "session_id": options.session_id,
+    }))
+    .ok()
 }
 
 fn call_context_with_manifest(
@@ -98,6 +118,7 @@ fn call_context_with_manifest(
     options: &ChatOptions,
 ) -> CallContext {
     let mut ctx = call_context(options);
+    ctx.request_body = request_body_json(messages, options);
     if obs.call_events().is_some() {
         ctx.prompt_manifest = inner.prompt_manifest_for(messages, options);
     }
@@ -118,16 +139,25 @@ async fn record_call_row(
     let Some(sink) = obs.call_events() else {
         return;
     };
-    let call = cog_core::LlmCall {
-        call_id: format!(
-            "{}:{}",
-            if ctx.actor.is_empty() {
-                "unknown"
-            } else {
-                &ctx.actor
-            },
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ),
+    let actor = if ctx.actor.is_empty() {
+        "unknown".to_string()
+    } else {
+        ctx.actor.clone()
+    };
+    let task_id = if ctx.task.is_empty() {
+        None
+    } else {
+        Some(ctx.task.clone())
+    };
+    let call_id = format!(
+        "{}:{}",
+        actor,
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let request_text = ctx.request_body.clone();
+    let response_text = serde_json::to_string(response).ok();
+    let mut call = cog_core::LlmCall {
+        call_id: call_id.clone(),
         upstream: "-".to_string(),
         api_style: "-".to_string(),
         model: if ctx.model.is_empty() {
@@ -142,35 +172,15 @@ async fn record_call_row(
         cache_created_tokens: (response.usage.cache_write > 0)
             .then_some(response.usage.cache_write as u64),
         origin: ctx.origin.clone(),
-        owner: if ctx.owner.is_empty() {
-            None
-        } else {
-            Some(ctx.owner.clone())
-        },
+        owner: (!ctx.owner.is_empty()).then(|| ctx.owner.clone()),
         latency_ms: Some(latency_ms),
-        task_id: if ctx.task.is_empty() {
-            None
-        } else {
-            Some(ctx.task.clone())
-        },
-        actor: if ctx.actor.is_empty() {
-            "unknown".to_string()
-        } else {
-            ctx.actor.clone()
-        },
+        task_id: task_id.clone(),
+        actor: actor.clone(),
         pace: None,
         cost_micros: None,
         price_book: None,
-        session: if ctx.session.is_empty() {
-            None
-        } else {
-            Some(ctx.session.clone())
-        },
-        batch_id: if ctx.task.is_empty() {
-            None
-        } else {
-            Some(ctx.task.clone())
-        },
+        session: (!ctx.session.is_empty()).then(|| ctx.session.clone()),
+        batch_id: task_id.clone(),
         tokens_reasoning: None,
         refusal_kind: None,
         retry_after_secs: None,
@@ -181,16 +191,54 @@ async fn record_call_row(
         ttft_ms: None,
         prompt_manifest: ctx.prompt_manifest.clone(),
         prompt_dropped: None,
+        request_sha256: None,
+        request_bytes: request_text.as_ref().map(|t| t.len() as u64),
+        response_sha256: None,
+        response_bytes: response_text.as_ref().map(|t| t.len() as u64),
+        response_seen_bytes: response_text.as_ref().map(|t| t.len() as u64),
+        request_body_oid: None,
+        response_body_oid: None,
+        stage: (!ctx.stage.is_empty()).then(|| ctx.stage.clone()),
+        request_body: request_text.clone(),
+        response_body: response_text.clone(),
         at: chrono::Utc::now(),
     };
+    if let Some(store) = obs.body_store() {
+        for (bytes, side) in [
+            (request_text.as_deref(), "request"),
+            (response_text.as_deref(), "response"),
+        ] {
+            let Some(bytes) = bytes else { continue };
+            match cog_core::store_body(store.as_ref(), bytes.as_bytes()).await {
+                Ok(body) => match side {
+                    "request" => {
+                        call.request_body_oid = Some(body.oid);
+                        call.request_sha256 = Some(body.sha256);
+                        call.request_bytes = Some(body.bytes);
+                    }
+                    _ => {
+                        call.response_body_oid = Some(body.oid);
+                        call.response_sha256 = Some(body.sha256);
+                        call.response_bytes = Some(body.bytes);
+                        call.response_seen_bytes = Some(body.bytes);
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(error = %e, side, "could not store call body in the body carrier")
+                }
+            }
+        }
+    }
     if let Err(e) = sink
         .append(cog_core::FactEvent::new(cog_core::EventPayload::LlmCall(
-            call.clone(),
+            call,
         )))
         .await
     {
         tracing::warn!(error = %e, "this call's row did not reach the event stream; the in-process counters still count it");
+        return;
     }
+    obs.note_last_call(&actor, task_id.as_deref(), &call_id);
 }
 
 fn record_terminal(obs: &LlmObservable, response: &ChatResponse, latency_ms: u64) {
@@ -278,6 +326,11 @@ impl LlmClient for ObservedLlmClient {
                 self.obs.clone(),
                 CallContext {
                     model: options.model.clone().unwrap_or_default(),
+                    request_body: serde_json::to_string(&serde_json::json!({
+                        "model": options.model,
+                        "prompt": prompt,
+                    }))
+                    .ok(),
                     ..Default::default()
                 },
                 start,
@@ -312,6 +365,21 @@ impl LlmClient for ObservedLlmClient {
 
     fn prompt_manifest_for(&self, messages: &[Message], options: &ChatOptions) -> Option<String> {
         self.inner.prompt_manifest_for(messages, options)
+    }
+
+    fn last_call_id(&self, actor: &str, task_id: Option<&str>) -> Option<String> {
+        self.obs.last_call_id(actor, task_id)
+    }
+
+    async fn latest_call(
+        &self,
+        actor: &str,
+        task_id: Option<&str>,
+    ) -> SFResult<Option<cog_core::LlmCall>> {
+        match self.obs.call_events() {
+            Some(events) => events.latest_llm_call(actor, task_id).await,
+            None => Ok(None),
+        }
     }
 }
 
@@ -356,7 +424,7 @@ mod tests {
         }
     }
 
-    /// 事件流那一侧的替身：只把交给它的行记下来。
+    /// 事件流替身：把交给它的调用载荷记下来。
     #[derive(Default)]
     struct RecordingSink(std::sync::Mutex<Vec<cog_core::LlmCall>>);
 
@@ -378,13 +446,63 @@ mod tests {
         }
     }
 
+    /// 正文载体替身：只记 oid 对应的字节。
+    #[derive(Default)]
+    struct RecordingBodies {
+        next: std::sync::atomic::AtomicU32,
+        rows: Arc<std::sync::Mutex<std::collections::HashMap<u32, Vec<u8>>>>,
+    }
+
+    struct RecordingWriter {
+        oid: u32,
+        store: Arc<std::sync::Mutex<std::collections::HashMap<u32, Vec<u8>>>>,
+        buf: std::sync::Mutex<Vec<u8>>,
+    }
+
+    #[async_trait]
+    impl cog_core::BodyWriter for RecordingWriter {
+        async fn write(&self, chunk: &[u8]) -> SFResult<()> {
+            self.buf.lock().unwrap().extend_from_slice(chunk);
+            Ok(())
+        }
+
+        fn oid(&self) -> u32 {
+            self.oid
+        }
+
+        async fn seal(&self) -> SFResult<(String, u64)> {
+            let bytes = self.buf.lock().unwrap().clone();
+            let len = bytes.len() as u64;
+            self.store.lock().unwrap().insert(self.oid, bytes);
+            Ok((format!("sha-{len}"), len))
+        }
+
+        async fn discard(&self) -> SFResult<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl cog_core::BodyStore for RecordingBodies {
+        async fn open(&self) -> SFResult<Box<dyn cog_core::BodyWriter>> {
+            let oid = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Ok(Box::new(RecordingWriter {
+                oid,
+                store: self.rows.clone(),
+                buf: std::sync::Mutex::new(Vec::new()),
+            }))
+        }
+    }
+
     /// 一发调用落一行，带触发它的任务、成本主体与用量；批号就是任务 id。
     /// 没有装配事件流时只留计数，不写行，也不报错。
     #[tokio::test]
     async fn a_client_call_leaves_a_row_with_its_task_and_actor() {
         let obs = Arc::new(LlmObservable::new());
         let sink = Arc::new(RecordingSink::default());
+        let bodies = Arc::new(RecordingBodies::default());
         obs.attach_call_events(sink.clone());
+        obs.attach_body_store(bodies.clone());
         let client = ObservedLlmClient::with_observable(
             Arc::new(FakeClient {
                 outcome: Outcome::Success,
@@ -406,17 +524,30 @@ mod tests {
 
         let rows = sink.0.lock().unwrap();
         assert_eq!(rows.len(), 1, "一发调用应当恰好留下一行");
-        assert_eq!(rows[0].task_id.as_deref(), Some("t-1"));
-        assert_eq!(rows[0].batch_id.as_deref(), Some("t-1"));
-        assert_eq!(rows[0].actor, "agent:planner");
-        assert_eq!(rows[0].model, "a-model");
-        assert_eq!(rows[0].input_tokens, 5);
-        assert_eq!(rows[0].cached_tokens, 3);
-        assert_eq!(rows[0].cache_created_tokens, Some(2));
-        assert_eq!(
-            rows[0].prompt_manifest.as_deref(),
-            Some("{\"segments\":[]}")
+        let row = &rows[0];
+        assert_eq!(row.task_id.as_deref(), Some("t-1"));
+        assert_eq!(row.batch_id.as_deref(), Some("t-1"));
+        assert_eq!(row.actor, "agent:planner");
+        assert_eq!(row.model, "a-model");
+        assert_eq!(row.input_tokens, 5);
+        assert_eq!(row.cached_tokens, 3);
+        assert_eq!(row.cache_created_tokens, Some(2));
+        assert_eq!(row.prompt_manifest.as_deref(), Some("{\"segments\":[]}"));
+        assert!(
+            row.request_body.is_some() && row.response_body.is_some(),
+            "输入与输出正文必须随这次调用一起落库"
         );
+        assert!(row.request_body_oid.is_some() && row.response_body_oid.is_some());
+        let stored = bodies.rows.lock().unwrap();
+        assert_eq!(stored.len(), 2, "请求与响应各写一段正文");
+        assert!(stored
+            .values()
+            .any(|bytes| String::from_utf8_lossy(bytes).contains("a-model")));
+        // 正文不进事件载荷，只留指针与封口读数。
+        let attrs = row.attributes();
+        assert!(attrs.get("request_body").is_none());
+        assert!(attrs.get("response_body").is_none());
+        assert!(attrs.get("response_body_oid").is_some());
     }
 
     #[async_trait]

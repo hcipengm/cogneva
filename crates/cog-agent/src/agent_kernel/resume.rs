@@ -7,8 +7,72 @@
 //! 调用的结果」当且仅当那次调用执行到一半进程没了。少了这条顺序，未执行与
 //! 已执行不可分辨，续跑就只能二选一地猜。
 
-use cog_core::attempt_journal::{JournalEntry, JournalKind};
 use cog_core::Message;
+
+/// 一条参与续跑判定的对话消息。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalKind {
+    User,
+    Assistant,
+    ToolResult,
+    /// 已交付的尝试到此为止（纯续跑切点）。
+    Closed,
+}
+
+/// 一条参与续跑判定的对话消息。
+#[derive(Debug, Clone)]
+pub struct JournalEntry {
+    pub kind: JournalKind,
+    pub message: Option<Message>,
+    /// 工具结果那一条对着的调用 id；其余为空。
+    pub tool_call_id: Option<String>,
+    /// 工具名，便于不解析消息就能读日志。
+    pub tool: Option<String>,
+}
+
+impl JournalEntry {
+    pub fn message(
+        kind: JournalKind,
+        message: Message,
+        tool_call_id: Option<String>,
+        tool: Option<String>,
+    ) -> Self {
+        Self {
+            kind,
+            message: Some(message),
+            tool_call_id,
+            tool,
+        }
+    }
+
+    pub fn closed() -> Self {
+        Self {
+            kind: JournalKind::Closed,
+            message: None,
+            tool_call_id: None,
+            tool: None,
+        }
+    }
+}
+
+/// 工具调用的副作用等级——续跑时只读的重跑、写的重跑、有外部效果的不重跑。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectClass {
+    Read,
+    Write,
+    Effect,
+}
+
+/// 工具名 → 副作用等级；默认按最坏情况（Effect）处置。
+pub fn effect_of(tool: &str) -> EffectClass {
+    match tool {
+        "read_file" | "read_design_doc" | "raw_list" | "raw_fetch" | "read_task_ledger"
+        | "list_agents" | "search_code" | "grep" | "glob" | "git_status" | "git_diff"
+        | "command_output" => EffectClass::Read,
+        "write_file" | "edit_file" | "apply_patch" => EffectClass::Write,
+        _ => EffectClass::Effect,
+    }
+}
 
 /// 一次没有结果的工具调用。
 #[derive(Debug, Clone, PartialEq)]

@@ -70,7 +70,6 @@ macro_rules! ignore_lost {
 
 pub mod admission;
 pub mod atomic_write;
-pub mod attempt_journal;
 pub mod audit;
 pub mod bootstrap_sh;
 pub mod bound;

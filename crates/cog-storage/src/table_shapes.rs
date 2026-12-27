@@ -346,14 +346,6 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         },
     },
     DeclaredTable {
-        table: "usage_backfill_progress",
-        shape: TableShape::Document {
-            why: "回填进度的当前值：这一行就是「跑到哪了」（页游标 `(last_ts, last_id)`），\
-                  推进它就是那条事实本身。它不是按行从流上重算的投影——重建只能把整张表\
-                  从头扫一遍问「第一条还没有事件的行」——所以没有水位列，也不冒充投影。",
-        },
-    },
-    DeclaredTable {
         table: "users",
         shape: TableShape::Document {
             why: "一个人是权威文档：改邮箱、改显示名、停用一个账号都不是新事件，是同一个人的\
@@ -564,13 +556,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "agent 状态快照的正本：那份状态由 agent 自己写，流上没有对应的事实种类",
-        },
-    },
-    CensusRow {
-        table: "cog_attempt_journal",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "一次尝试的日志是那段运行的正本：`FACT_TABLES` 在册，流上没有对应的事实种类",
         },
     },
     CensusRow {
@@ -792,20 +777,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "gateway_llm_exchange",
-        class: CensusClass::Legacy {
-            successor: Some("llm_call"),
-            why: "这一族的行已由 `llm_call` 事实承载：读面切过去之后，这张表只剩删掉这一步",
-        },
-    },
-    CensusRow {
-        table: "gateway_llm_usage",
-        class: CensusClass::Legacy {
-            successor: Some("llm_call"),
-            why: "这一族的行已由 `llm_call` 事实承载：读面切过去之后，这张表只剩删掉这一步",
-        },
-    },
-    CensusRow {
         table: "gateway_llm_window",
         class: CensusClass::Config {
             why: "配速窗口是读数，按调用事件可重算。",
@@ -826,10 +797,10 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "pge_stage_product",
+        table: "pge_stage_call",
         class: CensusClass::Legacy {
-            successor: None,
-            why: "PGE 的阶段产物：中间结果存在这里以便续跑；流上没有对应的事实种类，重算等于重跑一次生成",
+            successor: Some("llm_call"),
+            why: "PGE 阶段索引：只存 (task, generation, repair, stage) → call_id，输出按 llm_call 响应现算，不复制解析结果",
         },
     },
     CensusRow {
@@ -969,13 +940,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "usage_backfill_progress",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "权威文档：行就是那段事实的当前值（`MUTABLE_TABLES` 里按文档登记），不是从流重算出来的",
-        },
-    },
-    CensusRow {
         table: "write_windows",
         class: CensusClass::Config {
             why: "允许写入的时间窗是部署配置。",
@@ -1022,6 +986,12 @@ pub const EVIDENCE_CARRIERS: &[EvidenceCarrier] = &[
         retention: CarrierRetention::Permanent,
     },
     EvidenceCarrier {
+        name: "LLM 调用正文",
+        carrier: "pg_largeobject",
+        pointed_by: "`llm_call` 载荷的 `request_body_oid` / `response_body_oid`",
+        retention: CarrierRetention::Permanent,
+    },
+    EvidenceCarrier {
         name: "会话附件",
         carrier: "attachments/",
         pointed_by: "`message_sent(kind=attachment)` 的 `key`",
@@ -1031,14 +1001,6 @@ pub const EVIDENCE_CARRIERS: &[EvidenceCarrier] = &[
         name: "原则密封包",
         carrier: "principles/",
         pointed_by: "提示段清单里的载体引用（待建 EV28）",
-        retention: CarrierRetention::Permanent,
-    },
-    EvidenceCarrier {
-        name: "LLM 留底正文",
-        carrier: "gateway_llm_exchange",
-        pointed_by: "调用事实自身的留底；不是别人的指针",
-        // 2026-11-25 复读：保留循环只测量，不删；`archive_batch` 是将来真要删时
-        // 的唯一入口（写归档→读回逐字节比→再删），现在没有生产调用者。
         retention: CarrierRetention::Permanent,
     },
 ];

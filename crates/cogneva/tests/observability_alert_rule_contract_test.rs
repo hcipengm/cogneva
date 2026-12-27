@@ -4886,12 +4886,6 @@ const UNREAD: &[(&str, Unread)] = &[
         ),
     ),
     (
-        "gateway_llm_exchange_bytes",
-        Unread::NotAReading(
-            "on-disk size of the prompt-and-response archive, and it lags what the retention deletes for the same reason the other three do -- PostgreSQL returns the space a DELETE freed only when it vacuums -- so a bound here would fire on the volume doing its job. The age rule is the reading with a criterion; the bytes say what the bodies are actually costing, which is why the archive is bounded by age rather than by a row count",
-        ),
-    ),
-    (
         "tier_migration_total",
         Unread::Elsewhere {
             readers: &[
@@ -5160,18 +5154,6 @@ const UNREAD: &[(&str, Unread)] = &[
         "cogneva_task_events_tasks",
         Unread::Gap(
             "how many distinct task streams the per-task archive holds, published beside cogneva_task_events_rows because a pass that retires many events out of one stream and one that retires the same events out of a thousand are different pictures of the same sweep. That is what makes it worth storing; it does not make it judgeable, and the bound it would be read against is the same undeclared row budget its sibling is missing",
-        ),
-    ),
-    (
-        "gateway_llm_exchange_rows",
-        Unread::Gap(
-            "how many prompt-and-response bodies the archive holds. Its two sibling readings are read -- llm_exchange_retention_behind compares the oldest body's age against the retention the loop publishes -- and this one has nothing to be compared with: the archive is bounded by age, so the body count follows the call volume and how large a body is, and no budget for either is declared. It is published because the table reached 307 MB before any retention ran, and the backup drill is sized from it",
-        ),
-    ),
-    (
-        "cogneva_llm_usage_rows",
-        Unread::Gap(
-            "how many per-call token rows the ledger holds. Everything that can be judged about this table is judged from age instead: llm_usage_retention_behind compares the oldest surviving row against the retention the loop publishes, and llm_usage_fold_behind compares the rows the hourly fold never reached against what the sweep is allowed to delete. Neither is a statement about how many rows is too many -- one call writes one row whatever the task was doing, so the count tracks call volume rather than the sweep, and no row budget for it is declared anywhere in the tree. It is published because the table reached 312,803 rows and 32 days' worth of history with no reading at all until 2026-10-27, and the nightly backup's budget is sized from it",
         ),
     ),
     // The re-measurement intake publishes two numbers from the same pass and only
@@ -5505,7 +5487,7 @@ const UNREAD: &[(&str, Unread)] = &[
 /// owners' call. That sentence is why the census has a reader and no rule, and
 /// it is written here rather than in the entry because the entry's whole value
 /// was the reader it named.
-const GAPS_AT_CENSUS: usize = 33;
+const GAPS_AT_CENSUS: usize = 31;
 
 /// How many closed-set series are drawn with nothing acting on them.
 ///
@@ -5540,7 +5522,8 @@ const GAPS_AT_CENSUS: usize = 33;
 /// 2026-12-09：合并 origin/main 带来两条已画未决的序列（事件流与记忆的读数在新
 /// 生产者里开始写入，规则尚未落地），同一笔里把常数从 32 抬到 34 并在此点名；
 /// 它们只能被画出来、还不能被决定，读者由各自主题的下一批规则补。
-const DRAWN_ONLY_AT_CENSUS: usize = 34;
+/// 2026-12-27：删除旧 exchange/usage 保留期指标与规则后，已画未决的序列少了一条。
+const DRAWN_ONLY_AT_CENSUS: usize = 33;
 
 #[test]
 fn every_series_the_closed_set_publishes_has_a_decided_reader() {

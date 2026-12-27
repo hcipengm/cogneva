@@ -9,7 +9,6 @@ pub mod config;
 pub mod config_delivery;
 pub mod data_volume;
 pub mod event_stream;
-pub mod exchange_retention;
 pub mod explainability;
 pub mod explainability_pg;
 pub mod host_ledger;
@@ -29,7 +28,6 @@ pub mod skip_store;
 pub mod snapshot;
 pub mod spend_verdict;
 pub mod traces;
-pub mod usage_retention;
 pub mod usage_store;
 
 pub use logs::{init_subscriber, install_early_subscriber, LogFilterHandle};

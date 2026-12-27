@@ -496,7 +496,7 @@ pub const STORE_GROWTH: ReadingSpec = ReadingSpec {
     warn: None,
     crit: None,
     higher_is_worse: true,
-    series: "metrics_samples_bytes / cogneva_checkpoints_bytes / cogneva_observability_events_bytes / cogneva_task_events_rows / cogneva_task_events_tasks / cogneva_llm_usage_rows",
+    series: "metrics_samples_bytes / cogneva_checkpoints_bytes / cogneva_observability_events_bytes / cogneva_task_events_rows / cogneva_task_events_tasks",
     produced_by: "crates/cog-storage/src/plugin.rs",
 };
 
@@ -624,7 +624,7 @@ pub const TASK_EVENT_STORE: ReadingSpec = ReadingSpec {
     id: "task_event_store_rows",
     title: "事件表的行数",
     group: ReadingGroup::Infra,
-    query: "max(cogneva_task_events_rows) or on() max(cogneva_task_events_tasks) or on() max(cogneva_llm_usage_rows)",
+    query: "max(cogneva_task_events_rows) or on() max(cogneva_task_events_tasks)",
     unit: "行",
     warn: None,
     crit: None,
@@ -691,24 +691,6 @@ pub const HTTP_LATENCY: ReadingSpec = ReadingSpec {
     higher_is_worse: true,
     series: "http_request_duration_ms / http_requests_total",
     produced_by: "crates/cog-gateway/src/lib.rs",
-};
-
-/// Exchanges and the latency the model calls inside them took.
-///
-/// The LLM account's own volume next to its own latency: an exchange count that
-/// climbs while latency does too is the pool serving more work per second than
-/// it can answer, which is the state right before the gate starts deferring.
-pub const LLM_EXCHANGE_VOLUME: ReadingSpec = ReadingSpec {
-    id: "llm_exchange_volume",
-    title: "LLM 交换量与调用延迟",
-    group: ReadingGroup::Delivery,
-    query: "max(llm_call_latency_ms) or on() max(gateway_llm_exchange_rows) or on() max(gateway_llm_exchange_bytes)",
-    unit: "毫秒",
-    warn: None,
-    crit: None,
-    higher_is_worse: true,
-    series: "llm_call_latency_ms / gateway_llm_exchange_rows / gateway_llm_exchange_bytes",
-    produced_by: "crates/cog-gateway/src/security_gateway.rs",
 };
 
 /// Tasks the SOP dispatcher injected, and roles it could not map.
@@ -1405,26 +1387,6 @@ pub const EVENT_UNDECODABLE: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-storage/src/postgres/change_candidate_store.rs",
 };
 
-/// How many LLM exchange rows the gateway took in over the last day.
-///
-/// The retention loop derives the keep window from this rate; the row is what a
-/// person reads when the window and the volume disagree. The rate is published
-/// only once two readings have been compared, so an absent series means "not
-/// measured yet", not "no growth" — which is why this is a reading and not a
-/// zero.
-pub const LLM_EXCHANGE_RATE: ReadingSpec = ReadingSpec {
-    id: "llm_exchange_rows_per_day",
-    title: "LLM 交换表每天的新增行数",
-    group: ReadingGroup::Delivery,
-    query: "sum(gateway_llm_exchange_rows_per_day) or on() vector(0)",
-    unit: "行/天",
-    warn: None,
-    crit: None,
-    higher_is_worse: false,
-    series: "gateway_llm_exchange_rows_per_day",
-    produced_by: "crates/cog-observability/src/exchange_retention.rs",
-};
-
 /// 每个站点「还能接多少」：可分配量减去已分配的 requests，取最紧的那一站。
 ///
 /// 由两族现算，不新增第三个产出者：分子分母都是 capacity_vector 已发布的同一拍读数，
@@ -1456,11 +1418,10 @@ pub const SITE_MEMORY_HEADROOM: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-reflection/src/capacity_vector.rs",
 };
 
-pub const READINGS: [&ReadingSpec; 72] = [
+pub const READINGS: [&ReadingSpec; 70] = [
     &DISK_FREE,
     &EVENT_STREAM_VOLUME,
     &EVENT_UNDECODABLE,
-    &LLM_EXCHANGE_RATE,
     &PG_CONNECTIONS,
     &DB_TIMEOUT_BOUND_SECONDS,
     &DB_VACUUM_BEHIND_TABLES,
@@ -1497,7 +1458,6 @@ pub const READINGS: [&ReadingSpec; 72] = [
     &TASK_EVENT_ARCHIVE_AGE,
     &VERSION_LAG,
     &HTTP_LATENCY,
-    &LLM_EXCHANGE_VOLUME,
     &SOP_DISPATCH,
     &LLM_UPSTREAM_FAILURE_RUN,
     &RESOURCE_EVENTS_BACKLOG,

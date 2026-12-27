@@ -4,6 +4,10 @@
   "properties": {
     "summary": { "type": "string", "description": "concise plan summary" },
     "plan": { "type": "object", "description": "structured plan details" },
-    "sub_tasks": { "type": "array", "description": "atom tasks decomposed from the goal" }
+    "sub_tasks": { "type": "array", "description": "atom tasks decomposed from the goal" },
+    "items": { "type": "array", "description": "task cells with terminal/now/gap" },
+    "definition": { "type": "string", "description": "what counts as done for this kind of work" },
+    "targets": { "type": "array", "items": { "type": "string" }, "description": "paths a change must touch" },
+    "design_doc_draft": { "type": "object" }
   }
 }

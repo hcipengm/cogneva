@@ -22,9 +22,6 @@ use cog_observability::usage_store::LlmUsageStore;
 pub struct GatewayObservability {
     pub pool: Arc<PoolObservability>,
     pub volume_footprint: Vec<VolumeFootprint>,
-    /// 流式正文的落点。`None` 表示这一代进程没有库可写，正文照旧留在扫描器的
-    /// 内存里——把它说成「正文进库了」是最贵的那种谎。
-    pub body_store: Option<Arc<dyn cog_core::BodyStore>>,
 }
 
 /// 造出安全网关的全部观测面，并把本进程的日志与卷走查一起装上。
@@ -72,34 +69,9 @@ pub async fn assemble(
         cog_core::ShutdownSignal::default(),
     );
 
-    // 流式正文的落点：与账本、告警、池读数同一个 `database_url`。正文写在大对象里，
-    // 行只留指针与封口时的哈希；不接上时正文留在进程内存里，而内存没有续跑。
-    //
-    // 这只池是本进程独立开的一只：账本与告警各自在 `connect_*` 里建自己的池，而
-    // 这里只要一个「写大对象」的句柄。代价是一条额外的连接预算，换来的是不必为了
-    // 一大对象去改那两条已经在跑的装配路径——真要省，该把 `build_pool_observability`
-    // 手里的池交出来共用，那是另一笔。
-    let body_store: Option<Arc<dyn cog_core::BodyStore>> = match config.database_url.as_deref() {
-        Some(url) => match sqlx::PgPool::connect(url).await {
-            Ok(pool) => Some(
-                std::sync::Arc::new(cog_storage::PostgresBodyStore::new(pool))
-                    as Arc<dyn cog_core::BodyStore>,
-            ),
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "流式正文的落点建不出来（连不上库）：正文留在内存里，重启就没了"
-                );
-                None
-            }
-        },
-        None => None,
-    };
-
     GatewayObservability {
         pool,
         volume_footprint,
-        body_store,
     }
 }
 
@@ -274,14 +246,6 @@ impl cog_core::PersistentAlertSink for DeferredSink<dyn cog_core::PersistentAler
 /// 不能读成「账本里本来就没有这一笔」。
 #[async_trait::async_trait]
 impl cog_core::LlmUsageLedger for DeferredSink<dyn cog_core::LlmUsageLedger> {
-    async fn record(&self, record: &cog_core::LlmUsageRecord) -> Result<String, String> {
-        self.ledger()?.record(record).await
-    }
-
-    async fn record_exchange(&self, record: &cog_core::LlmExchangeRecord) -> Result<(), String> {
-        self.ledger()?.record_exchange(record).await
-    }
-
     async fn upstream_window(
         &self,
         upstream: &str,
@@ -485,34 +449,10 @@ async fn connect_usage_ledger(url: &str) -> Result<Arc<dyn cog_core::LlmUsageLed
     let store = LlmUsageStore::connect(url)
         .await
         .map_err(|e| format!("PostgreSQL 连接失败: {e}"))?;
-    // 留底表（含正文）的保留期不在这里管：它由主应用里的
-    // `observability_exchange_retention` 循环按同一个库定期清，并把"最老一行多老 /
-    // 保留期是多少 / 占多少字节"发布成读数。放在启动时清一次等于把"一行能活多久"
-    // 绑在网关的滚动频率上。
     store
         .init_schema(&runner)
         .await
-        .map_err(|e| format!("gateway_llm_usage 建表失败: {e}"))?;
-    // 读切换之前，先把已有的行回填成事件：流只从切换那一刻开始，而「这周花了多少」
-    // 不区分切换前后——不回填就切读，等于把切换之前的花销从读数里抹掉。
-    // 幂等（键是行 id），所以每次启动都跑一遍是安全的；接不上就只记一行，
-    // 回填没做完之前读侧仍读行。
-    // 回填要一条自己的连接：账本 store 的连接不对外暴露，而回填是**独立的作业**，
-    // 不该借账本的池子——它的批大小与节奏都与请求路径无关。
-    match sqlx::PgPool::connect(url).await {
-        Ok(pool) => {
-            match cog_storage::postgres::usage_backfill::backfill_all(&pool, "gateway").await {
-                Ok(written) if written > 0 => {
-                    tracing::info!(written, "把账本里的调用回填成事件：读切换前的准备");
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!(error = %e, "调用回填没跑完；读侧在此之前仍读行，不会读到一个更小的数");
-                }
-            }
-        }
-        Err(e) => tracing::warn!(error = %e, "回填的连接建不出来；读侧仍读行"),
-    }
+        .map_err(|e| format!("gateway_llm_window 建表失败: {e}"))?;
     Ok(Arc::new(store))
 }
 
@@ -688,13 +628,6 @@ async fn build_pool_observability(
             Ok(pool) => {
                 let deployment = std::env::var(cog_core::env::DEPLOYMENT_NAME_ENV)
                     .unwrap_or_else(|_| "cogneva".to_string());
-                pool_obs = pool_obs.with_call_events(Arc::new(
-                    cog_storage::postgres::event_log::EventLogStore::new(
-                        pool.clone(),
-                        deployment.clone(),
-                    ),
-                ));
-                // 行与事件同一次提交：接上之后网关不再分两步写。
                 pool_obs = pool_obs.with_usage_landing(
                     crate::usage_landing_tx::postgres_usage_landing(pool, deployment),
                 );
@@ -834,12 +767,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl cog_core::LlmUsageLedger for CountingLedger {
-        async fn record(&self, _: &cog_core::LlmUsageRecord) -> Result<String, String> {
-            unimplemented!("这一格只读不写")
-        }
-        async fn record_exchange(&self, _: &cog_core::LlmExchangeRecord) -> Result<(), String> {
-            unimplemented!("这一格只读不写")
-        }
         async fn upstream_window(
             &self,
             _: &str,

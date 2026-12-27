@@ -9,13 +9,12 @@
 //! upstream quota running out between two calls — took every one of them with
 //! it, and the next pass over the same task bought them again.
 //!
-//! The raw request and response bodies are already kept losslessly by the
-//! gateway's exchange ledger. What that ledger cannot answer is *which attempt's
-//! which stage* a body belonged to: it indexes by time and actor, and a run's
-//! seven calls look alike there. This record is the structured half — one row per
-//! stage of one generation of one task, carrying the product itself and the
-//! identity needed to place it — so the two together say what was bought, by
-//! which stage, and what it produced.
+//! The model's raw request and response for every call live once in the canonical
+//! `llm_call` fact (+ its body carrier). This table is only an **index** from a
+//! stage position (`task_id, generation, repair_iteration, stage`) and its request
+//! digest to the `call_id` of the call that answered it. Planner/Generator/
+//! Evaluator outputs are recomputed from that call's response when needed; no
+//! parsed product is copied here.
 //!
 //! The task id is the run's own, not the id of the throwaway request each pass is
 //! issued under. A change handed over by the ledger is dispatched under an id its
@@ -106,64 +105,32 @@ impl PgeStage {
     }
 }
 
-/// One stage of one generation of one task, as it was produced.
+/// One stage position of one generation of one task, pointing at the canonical call.
 ///
-/// `product` is the stage's own output and nothing else: the plan for
-/// [`PgeStage::Planned`], the generator's envelope for
-/// [`PgeStage::Generated`], the verdict for [`PgeStage::Evaluated`]. It does not
-/// repeat the stages before it — those are their own rows, and a copy of the
-/// diff inside the verdict's row would be a second original that could disagree
-/// with the first.
+/// It carries only the index: `call_id` names the single `llm_call` fact whose
+/// response is the stage's output. The parsed `PlannerOutput` /
+/// `GeneratorOutput` / `EvaluationResult` is recomputed from that response on
+/// demand — never stored here.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PgeStageProduct {
-    /// The task whose run produced this, as the task graph knows it.
+pub struct PgeStageCall {
     pub task_id: String,
-    /// The pipeline's attempt counter within that run, from one.
     pub generation: u32,
-    /// Which repair of that attempt produced it; zero is the first generation.
     pub repair_iteration: u32,
     pub stage: PgeStage,
-    /// The request this stage answered, hashed.
-    ///
-    /// Resume is only safe when the request is the same one: a task id can be
-    /// re-issued against a different goal, and a generation produced for the
-    /// previous goal is not an answer to this one. The hash is what compares;
-    /// the request text itself lives once in the exchange ledger rather than
-    /// being copied onto every row of every stage.
+    /// Digest of the request this stage answered; resume only reuses when it matches.
     pub request_sha256: String,
-    /// The change identity the task carries, when it was dispatched for one.
-    ///
-    /// Copied rather than derived here so a reader of this table alone can place
-    /// the product without knowing the ledger's hash scheme; the ledger remains
-    /// the authority on what the identity means.
     pub change_identity: Option<Value>,
-    /// The stage's output, verbatim.
-    pub product: Value,
+    /// The canonical `llm_call` identity that answered this stage.
+    pub call_id: String,
 }
 
-/// Durable storage for PGE stage products.
-///
-/// Both methods are about one task's generations: writing one stage down as it
-/// is produced, and reading back what an earlier pass already bought for a
-/// generation. There is no delete and no edit — a stage product is what the
-/// model said at that moment, and a store that could rewrite one would make the
-/// record a current opinion rather than evidence.
+/// Durable index for PGE stage calls.
 #[async_trait]
 pub trait PgeStageStore: Send + Sync {
-    /// Write one stage down, replacing whatever that key held.
-    ///
-    /// The key is `(task_id, generation, repair_iteration, stage)`. A rewrite is
-    /// the same product produced again after a process restart, or a repair that
-    /// reached the same index a second time; either way the newest bytes are the
-    /// ones that describe the run that actually continued.
-    async fn record(&self, product: &PgeStageProduct) -> SFResult<()>;
+    /// Write one stage index, replacing whatever that key held.
+    async fn record(&self, call: &PgeStageCall) -> SFResult<()>;
 
-    /// Every stage product a run has for one generation, ordered by repair
+    /// Every stage index a run has for one generation, ordered by repair
     /// iteration and then by how far the stage got.
-    ///
-    /// All of them rather than the furthest, because the caller resuming a run
-    /// needs the plan even when the generator never ran, and a reader auditing
-    /// one needs to see that the plan exists without a generation beside it.
-    /// Empty when this task never reached that generation.
-    async fn generation(&self, task_id: &str, generation: u32) -> SFResult<Vec<PgeStageProduct>>;
+    async fn generation(&self, task_id: &str, generation: u32) -> SFResult<Vec<PgeStageCall>>;
 }

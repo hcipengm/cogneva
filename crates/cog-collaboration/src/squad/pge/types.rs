@@ -477,52 +477,32 @@ impl PlannerOutput {
     }
 }
 
-/// A named artifact produced by the Generator.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
-pub struct Artifact {
-    pub name: String,
-    pub content: String,
-    pub artifact_type: String,
-}
-
-/// True when an artifact is the self-evolution deliverable: a unified diff that
-/// a later apply gate consumes verbatim.
-///
-/// Both the declared type and the file name are honoured because generators
-/// emit both shapes. Every consumer of a change artifact asks through this one
-/// function: an inline copy at each call site drifts, and a site that drifts
-/// silently stops recognising artifacts (or starts recognising non-diffs) while
-/// still compiling.
-pub fn is_change_artifact(artifact_type: &str, name: &str) -> bool {
-    artifact_type == "change" || name.to_lowercase().ends_with(".diff")
-}
-
-impl Artifact {
-    pub fn is_change(&self) -> bool {
-        is_change_artifact(&self.artifact_type, &self.name)
-    }
-}
-
 /// Output produced by a Generator agent.
+///
+/// 只有一个载体 `content`：模型回答一个结构化对象就是这个对象；对自进化变更
+/// 任务，`content` 是那份 unified diff（取自工作树），随后仍作为这次调用的产出
+/// 进 `llm_call` 正本，不再另挂一份 artifact。
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 pub struct GeneratorOutput {
-    /// Primary output content.
     pub content: serde_json::Value,
-    /// Named deliverables.
-    pub artifacts: Vec<Artifact>,
 }
 
 impl GeneratorOutput {
     /// The output of a round that never reached the generator, or reached it and
-    /// got nothing. Whoever returns this must also say why in its outcome: an
-    /// empty output on its own is indistinguishable from a generator that ran
-    /// and wrote nothing, which is the reading this constructor exists to not
-    /// invite.
+    /// got nothing.
     pub fn none() -> Self {
         Self {
             content: serde_json::Value::Null,
-            artifacts: Vec::new(),
         }
+    }
+
+    /// 这份输出的变更正文（若它是一份 unified diff 字符串）。
+    pub fn change_diff(&self) -> Option<&str> {
+        self.content.as_str().filter(|text| {
+            !cog_core::parse_diff_affected_files(text)
+                .unwrap_or_default()
+                .is_empty()
+        })
     }
 }
 
@@ -536,9 +516,7 @@ impl GeneratorOutput {
 /// under the terminal prefix instead sent the learning chain after the
 /// environment while the defect sat in what the generator wrote.
 pub fn empty_envelope_reason() -> String {
-    format!(
-        "{EMPTY_GENERATION_PREFIX}: the generator returned an envelope with no content and no artifacts"
-    )
+    format!("{EMPTY_GENERATION_PREFIX}: the generator returned an envelope with no content")
 }
 
 /// Deterministic judgement of an empty envelope: one failed criterion that
@@ -588,24 +566,16 @@ impl GeneratorOutput {
         if !task.is_self_evolution() {
             return None;
         }
-        self.artifacts.iter().find_map(|artifact| {
-            if !artifact.is_change() {
-                return None;
-            }
-            cog_core::diff_structural_defect(&artifact.content).map(|defect| {
-                format!(
-                    "change artifact '{}' is not an appliable unified diff: {}",
-                    artifact.name, defect
-                )
-            })
-        })
+        let content = self.change_diff()?;
+        cog_core::diff_structural_defect(content)
+            .map(|defect| format!("generated change is not an appliable unified diff: {defect}"))
     }
 
     /// True when the generator returned an envelope with nothing in it: no
     /// content and no artifacts. The prompt was answered, so this is the
     /// generator failing to produce, never the transport failing to deliver.
     pub fn is_empty_envelope(&self) -> bool {
-        self.artifacts.is_empty() && content_is_blank(&self.content)
+        content_is_blank(&self.content)
     }
 
     /// True when the run failed for a deterministic environment/protocol
@@ -628,9 +598,6 @@ impl GeneratorOutput {
     /// The declaration matches the cause rather than the blanket terminal
     /// marker: see [`declaration_for_cause`].
     pub fn terminal_env_failure_reason(&self) -> Option<String> {
-        if !self.artifacts.is_empty() {
-            return None;
-        }
         let serde_json::Value::String(detail) = &self.content else {
             return None;
         };
@@ -655,25 +622,12 @@ impl GeneratorOutput {
 /// declared still touched it.
 pub fn change_targets(generation: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
-    let Some(artifacts) = generation.get("artifacts").and_then(|v| v.as_array()) else {
+    let Some(content) = generation.get("content").and_then(|v| v.as_str()) else {
         return paths;
     };
-    for artifact in artifacts {
-        let artifact_type = artifact
-            .get("artifact_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let name = artifact.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        if !is_change_artifact(artifact_type, name) {
-            continue;
-        }
-        let Some(content) = artifact.get("content").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        for target in cog_core::parse_diff_targets(content) {
-            if !paths.contains(&target.path) {
-                paths.push(target.path);
-            }
+    for target in cog_core::parse_diff_targets(content) {
+        if !paths.contains(&target.path) {
+            paths.push(target.path);
         }
     }
     paths
@@ -906,6 +860,70 @@ impl EvaluationResult {
     }
 }
 
+/// 把完成判那一次调用的答案重算成 [`EvaluationResult`]；与判者现场合成用同一
+/// 条规则（全到才 Pass、分数是到了的比例、feedback 是缺口清单）。
+pub fn completion_evaluation_from_answer(
+    answer: &serde_json::Value,
+    items: &[cog_core::contract::task_cells::TaskCells],
+) -> EvaluationResult {
+    if items.is_empty() {
+        return EvaluationResult {
+            verdict: Verdict::Fail,
+            feedback: "计划没有写出一条待办的终态/现在/差距：先让 planner 把三格写出来，再动树"
+                .into(),
+            score: Some(0),
+            criteria: Vec::new(),
+            details: Some(serde_json::json!("plan_without_items")),
+        };
+    }
+    // 直接就是 EvaluationResult 的答案（判者直接答结论的路径）原样读回。
+    if answer.get("verdicts").is_none() && answer.get("verdict").is_some() {
+        if let Ok(result) = serde_json::from_value::<EvaluationResult>(answer.clone()) {
+            return result;
+        }
+    }
+    if let Some(cause) = answer_names_its_own_cause(answer) {
+        let mut unanswered = EvaluationResult {
+            verdict: Verdict::Fail,
+            feedback: String::new(),
+            score: None,
+            criteria: Vec::new(),
+            details: Some(cause),
+        };
+        unanswered.feedback = unanswered
+            .terminal_env_failure_reason()
+            .unwrap_or_else(|| "the completion review answered nothing".to_string());
+        return unanswered;
+    }
+    let verdicts: Vec<CriterionVerdict> = answer
+        .get("verdicts")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| serde_json::from_value::<CriterionVerdict>(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let total = items.len().max(1);
+    let gaps: Vec<String> = verdicts
+        .iter()
+        .filter(|v| !v.ok)
+        .map(|v| format!("{}: {}", v.id, v.reason))
+        .collect();
+    let ok = verdicts.iter().filter(|v| v.ok).count();
+    EvaluationResult {
+        verdict: if !verdicts.is_empty() && gaps.is_empty() {
+            Verdict::Pass
+        } else {
+            Verdict::Fail
+        },
+        feedback: gaps.join("\n"),
+        score: Some((ok * 100 / total) as u32),
+        criteria: Vec::new(),
+        details: Some(serde_json::json!(verdicts)),
+    }
+}
+
 /// One local repair: the generation the repair produced and the judgement it got.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalRepairAttempt {
@@ -1058,7 +1076,6 @@ mod tests {
             content: serde_json::Value::String(format!(
                 "environment_error: LLM upstream refused ({cause}): HTTP 503 upstream unavailable"
             )),
-            artifacts: Vec::new(),
         };
         assert!(generator("server_error")
             .terminal_env_failure_reason()
@@ -1088,12 +1105,7 @@ mod tests {
 
     fn change_output(diff: &str) -> GeneratorOutput {
         GeneratorOutput {
-            content: serde_json::json!({}),
-            artifacts: vec![crate::squad::pge::types::Artifact {
-                name: "changes.diff".into(),
-                content: diff.into(),
-                artifact_type: "change".into(),
-            }],
+            content: serde_json::Value::String(diff.into()),
         }
     }
 
@@ -1105,7 +1117,7 @@ mod tests {
         let defect = output
             .change_artifact_defect(&self_evolution_task())
             .expect("a malformed diff must be reported");
-        assert!(defect.contains("changes.diff"), "{defect}");
+        assert!(defect.contains("appliable unified diff"), "{defect}");
     }
 
     #[test]
@@ -1369,7 +1381,6 @@ mod tests {
             content: serde_json::Value::String(
                 "environment_error: Agent execution error: API error: upstream unavailable".into(),
             ),
-            artifacts: Vec::new(),
         };
         let reason = output.terminal_env_failure_reason().unwrap();
         assert!(reason.starts_with(TERMINAL_ENV_FAILURE_PREFIX));
@@ -1390,7 +1401,6 @@ mod tests {
     fn a_bare_empty_output_is_a_generation_defect_not_a_transport_one() {
         let output = GeneratorOutput {
             content: serde_json::Value::Null,
-            artifacts: Vec::new(),
         };
         assert!(output.is_empty_envelope());
         assert!(!output.is_terminal_env_failure());
@@ -1403,7 +1413,6 @@ mod tests {
     fn a_whitespace_only_output_is_the_same_empty_envelope() {
         let output = GeneratorOutput {
             content: serde_json::Value::String("   \n".into()),
-            artifacts: Vec::new(),
         };
         assert!(output.is_empty_envelope());
         assert!(!output.is_terminal_env_failure());
@@ -1540,18 +1549,5 @@ mod tests {
             reason.contains("iteration budget") && reason.contains("max_iterations=10"),
             "the reason must name the budget and the observed numbers, got: {reason}"
         );
-    }
-
-    #[test]
-    fn artifacts_present_is_not_a_terminal_failure() {
-        let output = GeneratorOutput {
-            content: serde_json::Value::String("environment_error".into()),
-            artifacts: vec![Artifact {
-                name: "changes.diff".into(),
-                content: "diff --git a/x b/x".into(),
-                artifact_type: "change".into(),
-            }],
-        };
-        assert!(output.terminal_env_failure_reason().is_none());
     }
 }

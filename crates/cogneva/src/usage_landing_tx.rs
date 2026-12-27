@@ -1,58 +1,56 @@
-//! 用量行与调用事实的同事务落点。
+//! 用量事件与正文的唯一落点：正文进已有大对象载体，事件进唯一事件流。
 //!
-//! 两样东西在同一个库、同一张事件流旁边；把它们放在一个事务里，是为了让「行进了、
-//! 事件没进」这个中间态不存在。网关只拿到 `dyn UsageLanding`，看不到两张表。
+//! 网关只拿到 `dyn UsageLanding`，看不到库。这里用同一个池写正文载体
+//! （`PostgresBodyStore`）与事件流（`EventLogStore`），事件载荷只带指针与封口读数。
 
 use std::sync::Arc;
 
-use cog_core::{EventPayload, LlmUsageRecord, UsageLanding};
+use cog_core::{EventPayload, EventStore, FactEvent, LlmUsageRecord, UsageLanding};
 use sqlx::PgPool;
 
 /// 一个写者：一个库、一个部署名。
 pub struct PostgresUsageLanding {
     pool: PgPool,
-    writer: String,
+    events: cog_storage::postgres::event_log::EventLogStore,
 }
 
 impl PostgresUsageLanding {
     pub fn new(pool: PgPool, writer: impl Into<String>) -> Self {
-        Self {
-            pool,
-            writer: writer.into(),
-        }
-    }
-
-    /// 事件 id：与回填同一份拼法（`cog_core::llm_call_event_id`）。
-    fn event_id(call_id: &str) -> String {
-        cog_core::llm_call_event_id(call_id)
+        let events =
+            cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), writer.into());
+        Self { pool, events }
     }
 }
 
 #[async_trait::async_trait]
 impl UsageLanding for PostgresUsageLanding {
     async fn land(&self, record: &LlmUsageRecord) -> Result<(), String> {
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| format!("begin usage landing: {e}"))?;
-        // 停写行之后只剩事件这一份：读口已经全部从流上取数（`USAGE_READER_SOURCES`
-        // 的每个 stream 口都调 `*_from_stream`，门判调用点），回填把历史行搬成了
-        // 事件，`usage-parity --require-zero` 在现网归零。此前的部署声明
-        // （`COGNEVA_LLM_USAGE_ROWS=stop`）是一次切换用的临时开关；切换已完成，
-        // 开关随之退休——「人拍一个值」不是这份记录该有的形态。
         let row_id = uuid::Uuid::new_v4().to_string();
-        let call = record.as_call(&row_id);
-        let payload = EventPayload::LlmCall(call.clone());
-        let event_id = Self::event_id(&call.call_id);
-        let at = call.at;
-        let fields = payload.envelope(&event_id, &self.writer, at);
-        cog_storage::postgres::event_log::append_on(&mut tx, &fields)
+        let mut call = record.as_call(&row_id);
+        let bodies = cog_storage::postgres::body_store::PostgresBodyStore::new(self.pool.clone());
+        if let Some(request) = record.bodies.request.as_deref() {
+            let body = cog_core::store_body(&bodies, request.as_bytes())
+                .await
+                .map_err(|e| format!("store request body: {e}"))?;
+            call.request_body_oid = Some(body.oid);
+            call.request_sha256 = Some(body.sha256);
+            call.request_bytes = Some(body.bytes);
+        }
+        if let Some(response) = record.bodies.response.as_deref() {
+            let body = cog_core::store_body(&bodies, response.as_bytes())
+                .await
+                .map_err(|e| format!("store response body: {e}"))?;
+            call.response_body_oid = Some(body.oid);
+            call.response_sha256 = Some(body.sha256);
+            call.response_bytes = Some(body.bytes);
+            call.response_seen_bytes = record.bodies.response_seen_bytes.or(Some(body.bytes));
+        }
+        call.request_body = record.bodies.request.clone();
+        call.response_body = record.bodies.response.clone();
+        self.events
+            .append(FactEvent::new(EventPayload::LlmCall(call)))
             .await
-            .map_err(|e| format!("usage event: {e}"))?;
-        tx.commit()
-            .await
-            .map_err(|e| format!("commit usage landing: {e}"))
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -63,25 +61,21 @@ pub fn postgres_usage_landing(pool: PgPool, writer: impl Into<String>) -> Arc<dy
 
 #[cfg(test)]
 mod tests {
-    /// 行不再被写：落点里不许再出现对行表的写口。没有这次改动这条会红——把
-    /// `record_on` 放回去，行就又成了第二份记录，而读口已经没有一处读它。
+    /// 落点只写事件流与大对象正文载体，不再有旧留底/用量表，也不另起正文表。
     #[test]
-    fn the_landing_writes_only_the_event() {
+    fn the_landing_uses_the_event_stream_and_body_carrier_only() {
         let source = include_str!("usage_landing_tx.rs");
-        // 落点到文件末尾（它后面只有用例模块）。不按「测试边界」切：那一步只许在
-        // `cogneva/tests/common/rust_production.rs` 里算一次。
+        assert!(source.contains("store_body("));
+        assert!(source.contains("EventPayload::LlmCall"));
         let land = source
             .split("impl UsageLanding for PostgresUsageLanding")
             .nth(1)
             .unwrap_or("");
-        let forbidden = format!("LlmUsageStore::{}", "record_on");
+        let legacy_body = format!("{}{}", "llm_call", "_body");
         assert!(
-            !land.contains(&forbidden),
-            "落点又在写用量行：读口已全部切到流上，行只会是一份没人读的第二记录"
-        );
-        assert!(
-            land.contains("append_on"),
-            "落点没有写事件：两份都不写等于这笔花销没有落在任何地方"
+            !land.contains("gateway_llm_usage")
+                && !land.contains("gateway_llm_exchange")
+                && !land.contains(&legacy_body)
         );
     }
 }

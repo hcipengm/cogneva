@@ -10,6 +10,4 @@ pub mod types;
 pub use parse::{parse_evaluation_result, parse_generator_output, parse_planner_output};
 pub use pipeline::{PgePipeline, PgePipelineAttempt, PgePipelineConfig, PgePipelineResult};
 pub use stall::{made_progress, ProgressSignals, StallDetector, StallVerdict};
-pub use types::{
-    Artifact, Criterion, EvaluationResult, GeneratorOutput, PlannerOutput, TaskSpec, Verdict,
-};
+pub use types::{Criterion, EvaluationResult, GeneratorOutput, PlannerOutput, TaskSpec, Verdict};

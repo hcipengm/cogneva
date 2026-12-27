@@ -55,4 +55,18 @@ impl LlmClient for HotSwappableLlmClient {
         let current = self.current().await;
         current.health_check().await
     }
+
+    fn last_call_id(&self, actor: &str, task_id: Option<&str>) -> Option<String> {
+        let current = self.current.try_read().ok()?.clone();
+        current.last_call_id(actor, task_id)
+    }
+
+    async fn latest_call(
+        &self,
+        actor: &str,
+        task_id: Option<&str>,
+    ) -> SFResult<Option<cog_core::LlmCall>> {
+        let current = self.current().await;
+        current.latest_call(actor, task_id).await
+    }
 }

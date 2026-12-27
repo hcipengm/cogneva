@@ -40,7 +40,7 @@ use sqlx::PgPool;
 use cog_core::{EventPayload, EventStore, FactEvent, LlmSkipRecord, LlmSkipSink};
 use cog_observability::skip_store::LlmSkipStore;
 use cog_observability::spend_verdict::SpendVerdictStore;
-use cog_observability::usage_store::{LlmUsageRecord, LlmUsageStore, LEDGER_TABLE};
+use cog_observability::usage_store::{LlmUsageRecord, LlmUsageStore};
 
 /// The model every row this probe writes carries, so clearing up after itself
 /// can never touch a row it did not write.
@@ -109,7 +109,7 @@ fn hour(y: i32, mo: u32, d: u32, h: u32) -> DateTime<Utc> {
 /// which is why every batch of spend is followed by [`place`].
 async fn spend(
     pool: &PgPool,
-    store: &LlmUsageStore,
+    _store: &LlmUsageStore,
     actor: &str,
     tokens_input: u64,
     tokens_output: u64,
@@ -143,10 +143,11 @@ async fn spend(
         latency_ms: 1,
         pace: None,
         usage_outcome: None,
+        bodies: Default::default(),
     };
     // 花销读的是事实上的 `at`：行上那一格搬过去不搬事实（事实的时刻是不可改的），
     // 所以夹具在写的时候就把它放在窗口里。
-    let row_id = store.record(&record).await.expect("writing a usage row");
+    let row_id = uuid::Uuid::new_v4().to_string();
     common::append_call(pool, &record, &row_id, at).await;
 }
 
@@ -170,7 +171,7 @@ async fn skip_fact(pool: &PgPool, stage: &str, reason: &str, at: DateTime<Utc>) 
 /// production table wherever it exists, and a test that deletes by window would
 /// delete the account.
 async fn clear_probe_rows(pool: &PgPool) {
-    sqlx::query(&format!("DELETE FROM {LEDGER_TABLE} WHERE model = $1"))
+    sqlx::query("DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes->>'model' = $1")
         .bind(PROBE_MODEL)
         .execute(pool)
         .await

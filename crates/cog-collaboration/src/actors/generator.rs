@@ -26,6 +26,7 @@ pub struct PreviousAttempt<'a> {
 #[derive(Clone)]
 pub struct GeneratorActor {
     agent: Arc<dyn Agent>,
+    last_call_id: Arc<std::sync::Mutex<Option<String>>>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
     self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
@@ -51,9 +52,21 @@ fn state_the_completion_standard(ctx: &mut serde_json::Value, plan: &serde_json:
 }
 
 impl GeneratorActor {
+    /// 最近一次完成本阶段产出的调用身份；阶段索引只用它指向正本。
+    pub fn last_call_id(&self, _task_id: &str) -> Option<String> {
+        self.last_call_id.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn remember_call(&self, id: Option<String>) {
+        if let Ok(mut g) = self.last_call_id.lock() {
+            *g = id;
+        }
+    }
+
     pub fn new(agent: Arc<dyn Agent>) -> Self {
         Self {
             agent,
+            last_call_id: Arc::new(std::sync::Mutex::new(None)),
             knowledge: None,
             self_review: None,
             output_schema: None,
@@ -189,6 +202,7 @@ impl GeneratorActor {
         // 定义的来源是计划，不是任务输入：同一份计划下的每一片都按同一条完成标准做。
         state_the_completion_standard(&mut ctx, plan);
         let input = crate::actors::actor_input(task, contract, ctx);
+        self.remember_call(None);
         // A round that writes the tree must be able to say what it changed;
         // when the checkout is readable but untouched, the round is asked once
         // more with the same request plus one sentence, so keep that base.
@@ -196,6 +210,7 @@ impl GeneratorActor {
 
         let mut output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
+                self.remember_call(self.agent.last_call_id(&task.id));
                 let effective_schema = self.output_schema.as_ref().or_else(|| {
                     self.prompt_skill
                         .as_ref()
@@ -222,7 +237,6 @@ impl GeneratorActor {
                     content: serde_json::Value::String(
                         cog_core::contract::outcome::environment_error_content(&e),
                     ),
-                    artifacts: Vec::new(),
                 }
             }
         };
@@ -248,6 +262,7 @@ impl GeneratorActor {
         {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
                 output = crate::squad::pge::parse_generator_output(&value);
+                self.remember_call(self.agent.last_review_call_id(&task.id));
             }
         }
         // Last: whatever artifact the round ends up with is the one the tree is asked
@@ -263,7 +278,9 @@ impl GeneratorActor {
             // 再问一次仍然没有树可写，只会白付一通生成。只有自进化任务会带
             // repair_base；其它任务保留原答复，不为此多买一次生成。
             (Some(crate::observable::CHANGE_DIFF_SOURCE_MODEL), Some(base)) if checkout_read => {
-                self.repair_untouched_checkout(task, base, out).await
+                let first_call_id = self.last_call_id(&task.id);
+                self.repair_untouched_checkout(task, base, out, first_call_id)
+                    .await
             }
             _ => out,
         };
@@ -286,6 +303,7 @@ impl GeneratorActor {
         task: &Task,
         base: serde_json::Value,
         first: GeneratorOutput,
+        first_call_id: Option<String>,
     ) -> GeneratorOutput {
         let repair = checkout_repair_request(base);
         let result = match self.agent.prompt_for_task(&task.id, repair).await {
@@ -296,15 +314,18 @@ impl GeneratorActor {
                     error = %e,
                     "the round's checkout was untouched and asking again failed; keeping the answer it gave"
                 );
+                self.remember_call(first_call_id);
                 return first;
             }
         };
+        let second_call_id = self.agent.last_call_id(&task.id);
         let second = crate::squad::pge::parse_generator_output(&result);
         if !has_change_artifact(&second) {
             tracing::warn!(
                 task_id = %task.id,
                 "the round's checkout was untouched and the second answer carried no change; keeping the first"
             );
+            self.remember_call(first_call_id);
             return first;
         }
         // Whether the re-read found a checkout is not asked here: this branch is
@@ -312,12 +333,14 @@ impl GeneratorActor {
         // question it settles is where the second answer's diff came from.
         let (out, source, _) = prefer_workspace_change(self.agent.as_ref(), &task.id, second).await;
         if source == Some(crate::observable::CHANGE_DIFF_SOURCE_TREE) {
+            self.remember_call(second_call_id);
             return out;
         }
         tracing::warn!(
             task_id = %task.id,
             "the round's checkout was still untouched after asking again; keeping the first answer"
         );
+        self.remember_call(first_call_id);
         first
     }
 }
@@ -331,8 +354,8 @@ fn checkout_repair_request(mut base: serde_json::Value) -> serde_json::Value {
         "Your checkout is unchanged: this round answered with a diff it wrote from memory, \
          and only the checkout is read back -- a diff in the answer is not applied for you. \
          Make the change in the checkout itself with your tools (write_file, or a shell \
-         command that edits the file), then answer again with the same artifact, taking its \
-         content from `git --no-pager diff`. If the change you described is not the right \
+         command that edits the file), then answer again with the same single output, taking \
+         `content` from `git --no-pager diff`. If the change you described is not the right \
          one, change your mind and write the right one into the checkout instead."
             .to_string(),
     );
@@ -381,8 +404,7 @@ async fn prefer_workspace_change(
     if !has_change_artifact(&output) {
         return (output, None, false);
     }
-    let excluded = artifact_files_to_exclude(&output);
-    let (harvested, checkout_read) = match agent.workspace_change(task_id, &excluded).await {
+    let (harvested, checkout_read) = match agent.workspace_change(task_id, &[]).await {
         Ok(diff) => (diff, true),
         Err(e) => {
             tracing::warn!(
@@ -403,31 +425,7 @@ async fn prefer_workspace_change(
 }
 
 fn has_change_artifact(output: &GeneratorOutput) -> bool {
-    output.artifacts.iter().any(|artifact| artifact.is_change())
-}
-
-/// The files the round's own answer would have left in the checkout.
-///
-/// A change artifact's name is what the round was told to call its answer, and
-/// a run that took that answer from `git --no-pager diff` may have dropped the
-/// output into the tree under exactly that name. The tree then reads back as a
-/// change that creates the file, which is a change nobody wrote. Naming it out
-/// of the read is the only place it can be told apart from a file the round
-/// meant to add.
-///
-/// Only names that read as a diff are collected. A change artifact named like a
-/// source file — the contract asks for `.diff`, but the type alone is enough
-/// for an artifact to count as a change — would otherwise take a real file out
-/// of the diff, and a change missing a file it edited is worse than one whose
-/// diff is the model's own.
-fn artifact_files_to_exclude(output: &GeneratorOutput) -> Vec<String> {
-    output
-        .artifacts
-        .iter()
-        .filter(|artifact| artifact.is_change())
-        .map(|artifact| artifact.name.clone())
-        .filter(|name| name.to_lowercase().ends_with(".diff"))
-        .collect()
+    output.change_diff().is_some()
 }
 
 /// Drop every section that adds a file whose own content is a diff.
@@ -502,15 +500,7 @@ fn apply_workspace_change(
     if !diff.contains("diff --git") {
         return (output, Some(crate::observable::CHANGE_DIFF_SOURCE_MODEL));
     }
-    for artifact in &mut output.artifacts {
-        // The contract asks for exactly one change artifact. A second one is a
-        // different defect, and filling it with the same diff would hide it
-        // behind a duplicate.
-        if artifact.is_change() {
-            artifact.content = diff.clone();
-            break;
-        }
-    }
+    output.content = serde_json::Value::String(diff);
     (output, Some(crate::observable::CHANGE_DIFF_SOURCE_TREE))
 }
 
@@ -589,16 +579,9 @@ fn change_generation_contract() -> serde_json::Value {
         "output_format": "unified_diff",
         "response_format": "json",
         "schema": {
-            "content": "string: concise summary of the change",
-            "artifacts": [
-                {
-                    "artifact_type": "change",
-                    "name": "changes.diff",
-                    "content": "the unified diff git prints for your checkout"
-                }
-            ]
+            "content": "string: what `git --no-pager diff` prints in your checkout, verbatim"
         },
-        "artifact_instructions": "Output exactly one artifact: artifact_type='change', name='changes.diff', content = what `git --no-pager diff` prints in your checkout, verbatim.",
+        "artifact_instructions": "Output one JSON object with a single field `content` holding what `git --no-pager diff` prints in your checkout, verbatim.",
         "surface": format!("Your checkout is {surfaces}.", surfaces = cog_core::CONTRIBUTABLE_SURFACES),
     })
 }
@@ -641,8 +624,8 @@ mod tests {
 
         for (claim, needle) in [
             (
-                "the answer is one change artifact named changes.diff",
-                "name='changes.diff'",
+                "the answer is one content field carrying the checkout diff",
+                "single field `content`",
             ),
             (
                 "its content is the checkout's own diff, not a retyped one",
@@ -717,15 +700,11 @@ mod tests {
     /// diff cannot have.
     fn typed_change_output() -> GeneratorOutput {
         GeneratorOutput {
-            content: serde_json::json!("added the reader"),
-            artifacts: vec![crate::squad::pge::types::Artifact {
-                name: "changes.diff".into(),
-                artifact_type: "change".into(),
-                content: "diff --git a/crates/cogneta/src/a.rs b/crates/cogneta/src/a.rs\n\
-                          --- a/crates/cogneva/src/a.rs\n+++ b/crates/cogneta/src/a.rs\n\
-                          @@ -1 +1 @@\n-old\n+new\n"
-                    .into(),
-            }],
+            content: serde_json::json!(
+                "diff --git a/crates/cogneta/src/a.rs b/crates/cogneta/src/a.rs\n\
+                 --- a/crates/cogneva/src/a.rs\n+++ b/crates/cogneta/src/a.rs\n\
+                 @@ -1 +1 @@\n-old\n+new\n"
+            ),
         }
     }
 
@@ -738,7 +717,7 @@ mod tests {
         let (output, source) =
             apply_workspace_change(typed_change_output(), Some(TREE_DIFF.into()));
         assert_eq!(source, Some("tree"));
-        assert_eq!(output.artifacts[0].content, TREE_DIFF);
+        assert_eq!(output.content.as_str(), Some(TREE_DIFF));
     }
 
     #[test]
@@ -746,7 +725,7 @@ mod tests {
         let typed = typed_change_output();
         let (output, source) = apply_workspace_change(typed.clone(), None);
         assert_eq!(source, Some("model"));
-        assert_eq!(output.artifacts[0].content, typed.artifacts[0].content);
+        assert_eq!(output.content, typed.content);
     }
 
     #[test]
@@ -755,7 +734,7 @@ mod tests {
         let (output, source) =
             apply_workspace_change(typed.clone(), Some("nothing changed\n".into()));
         assert_eq!(source, Some("model"));
-        assert_eq!(output.artifacts[0].content, typed.artifacts[0].content);
+        assert_eq!(output.content, typed.content);
     }
 
     /// 重问的那一句要落在这一轮的上下文里，并且**不动**原来那半：这一轮的
@@ -804,15 +783,10 @@ mod tests {
     fn a_round_with_no_change_artifact_decides_nothing() {
         let output = GeneratorOutput {
             content: serde_json::json!("a report"),
-            artifacts: vec![crate::squad::pge::types::Artifact {
-                name: "report.md".into(),
-                artifact_type: "report".into(),
-                content: "@@ not a diff @@".into(),
-            }],
         };
         let (output, source) = apply_workspace_change(output, Some(TREE_DIFF.into()));
         assert_eq!(source, None);
-        assert_eq!(output.artifacts[0].content, "@@ not a diff @@");
+        assert_eq!(output.content, serde_json::json!("a report"));
     }
 
     /// A round that writes its answer out under a name the read was not told
@@ -843,40 +817,6 @@ diff --git a/prompts/notes.md b/prompts/notes.md\nnew file mode 100644\n\
 index 0000000..2222222\n--- /dev/null\n+++ b/prompts/notes.md\n@@ -0,0 +1,2 @@\n\
 +Example:\n+diff --git a/x.rs b/x.rs\n";
         assert_eq!(without_answer_files(harvested), harvested);
-    }
-
-    /// The file the round wrote its answer into is left out of the read. Any
-    /// artifact named like a diff counts as a change artifact — a name ending in
-    /// `.diff` is half of what `is_change` is — so all of them are named out; a
-    /// name that is a source file is not, because dropping a file the round
-    /// really edited is worse than keeping a diff the model typed out.
-    #[test]
-    fn only_the_artifacts_that_read_as_diffs_are_left_out_of_the_read() {
-        let mut output = typed_change_output();
-        output.artifacts.push(crate::squad::pge::types::Artifact {
-            name: "notes.diff".into(),
-            artifact_type: "report".into(),
-            content: "a second answer of the same shape".into(),
-        });
-        output.artifacts.push(crate::squad::pge::types::Artifact {
-            name: "report.md".into(),
-            artifact_type: "report".into(),
-            content: "what the round says it did".into(),
-        });
-        assert_eq!(
-            artifact_files_to_exclude(&output),
-            vec!["changes.diff".to_string(), "notes.diff".to_string()]
-        );
-
-        let source_named = GeneratorOutput {
-            content: serde_json::json!("edited the file"),
-            artifacts: vec![crate::squad::pge::types::Artifact {
-                name: "lib.rs".into(),
-                artifact_type: "change".into(),
-                content: TREE_DIFF.into(),
-            }],
-        };
-        assert!(artifact_files_to_exclude(&source_named).is_empty());
     }
 
     /// 带原则来的任务，原则真的排在这一块里；每一条都带着它自己那句话。
@@ -936,12 +876,7 @@ index 0000000..2222222\n--- /dev/null\n+++ b/prompts/notes.md\n@@ -0,0 +1,2 @@\n
             ) -> cog_core::SFResult<serde_json::Value> {
                 *self.seen.lock().unwrap() = Some(input);
                 Ok(serde_json::json!({
-                    "content": "added the reader",
-                    "artifacts": [{
-                        "name": "changes.diff",
-                        "artifact_type": "change",
-                        "content": "diff --git a/wrong/path.rs b/wrong/path.rs\n--- a/wrong/path.rs\n+++ b/wrong/path.rs\n@@ -1 +1 @@\n-old\n+new\n"
-                    }]
+                    "content": "diff --git a/wrong/path.rs b/wrong/path.rs\n--- a/wrong/path.rs\n+++ b/wrong/path.rs\n@@ -1 +1 @@\n-old\n+new\n"
                 }))
             }
             async fn workspace_change(
@@ -1039,7 +974,7 @@ index 0000000..2222222\n--- /dev/null\n+++ b/prompts/notes.md\n@@ -0,0 +1,2 @@\n
         let output = actor
             .generate(&task, &plan, 1, PreviousAttempt::default(), None)
             .await;
-        assert_eq!(output.artifacts[0].content, TREE_DIFF);
+        assert_eq!(output.content.as_str(), Some(TREE_DIFF));
         let request = seen.lock().unwrap().clone().expect("the prompt was sent");
         assert!(
             request["contract"].get("change_generation").is_some(),

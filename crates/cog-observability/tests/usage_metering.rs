@@ -59,6 +59,7 @@ fn row(actor: &str, result: &str, outcome: Option<MeteringOutcome>) -> LlmUsageR
         session: None,
         latency_ms: 1,
         pace: None,
+        bodies: Default::default(),
     }
 }
 
@@ -99,10 +100,10 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
         // than counted as unmetered: it spends nothing rather than an unknown.
         (row(&failed, "error", None), "write a failed attempt"),
     ] {
-        // 行与事实都要：这一族判的正是行上的那一列回读，而读侧从流上取数。
         let at = Utc::now();
-        let row_id = store.record(&record).await.expect(why);
+        let row_id = uuid::Uuid::new_v4().to_string();
         common::append_call(&pool, &record, &row_id, at).await;
+        let _ = why;
     }
 
     let until = chrono::Utc::now() + chrono::Duration::hours(1);
@@ -136,7 +137,8 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
     // The failed attempt is not on this face at all: its actor appears on no
     // cell, which is how "never got a body" stays out of the denominator.
     let failed_cells = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM gateway_llm_usage WHERE actor = $1 AND result = 'ok'",
+        "SELECT COUNT(*) FROM cogneva_event WHERE kind = 'llm_call' \
+           AND agent_id = $1 AND attributes->>'result' = 'ok'",
     )
     .bind(&failed)
     .fetch_one(&pool)
@@ -146,7 +148,8 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
 
     // And the three readings survive the round trip as three distinct values.
     let stored = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT usage_outcome FROM gateway_llm_usage WHERE actor = $1",
+        "SELECT attributes->>'usage_outcome' FROM cogneva_event \
+          WHERE kind = 'llm_call' AND agent_id = $1",
     )
     .bind(&silent)
     .fetch_one(&pool)
@@ -158,7 +161,8 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
         "the word travels on the row, so a later reader can tell this zero from a measured one"
     );
     let missing = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT usage_outcome FROM gateway_llm_usage WHERE actor = $1",
+        "SELECT attributes->>'usage_outcome' FROM cogneva_event \
+          WHERE kind = 'llm_call' AND agent_id = $1",
     )
     .bind(&legacy)
     .fetch_one(&pool)
@@ -167,7 +171,7 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
     assert_eq!(missing, None, "no reading is NULL, not a guessed cell");
 
     for actor in [&spoke, &silent, &legacy, &failed] {
-        sqlx::query("DELETE FROM gateway_llm_usage WHERE actor = $1")
+        sqlx::query("DELETE FROM cogneva_event WHERE kind = 'llm_call' AND agent_id = $1")
             .bind(actor)
             .execute(&pool)
             .await

@@ -735,7 +735,7 @@ mod tests {
 
         for (id, required_key) in [
             ("pge_planner", "sub_tasks"),
-            ("pge_generator", "artifacts"),
+            ("pge_generator", "content"),
             ("pge_evaluator", "verdict"),
         ] {
             let def = registry

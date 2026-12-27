@@ -892,6 +892,20 @@ pub trait EventStore: Send + Sync {
         Ok(None)
     }
 
+    /// 按调用身份取回一条 `llm_call` 事实，正文已从正文载体回填。
+    async fn llm_call_by_id(&self, _call_id: &str) -> crate::SFResult<Option<crate::LlmCall>> {
+        Ok(None)
+    }
+
+    /// 某个 actor 在某件任务上最近一条 `llm_call`（正文已回填）。
+    async fn latest_llm_call(
+        &self,
+        _actor: &str,
+        _task_id: Option<&str>,
+    ) -> crate::SFResult<Option<crate::LlmCall>> {
+        Ok(None)
+    }
+
     /// 最近 `window_seconds` 内的事件流事实摘要。默认不回答：只有持有
     /// `cogneva_event` 的存储实现能读它，别的写口不能凭空编一份。
     async fn recent_facts(
@@ -1125,7 +1139,7 @@ mod tests {
         (
             "llm_call",
             "call",
-            "d2858c6f3fbd0998ee2adc5457273ac6383ff77f9e4d1659915d52d9bc24ea77",
+            "e1f8c09eaa2b3d3a5c7c572c01625f28574f2b8aab46b9410918186835fb1284",
         ),
         (
             "llm_skip",
@@ -1397,6 +1411,16 @@ mod tests {
                 ttft_ms: None,
                 prompt_manifest: None,
                 prompt_dropped: None,
+                request_sha256: None,
+                request_bytes: None,
+                response_sha256: None,
+                response_bytes: None,
+                response_seen_bytes: None,
+                request_body_oid: None,
+                response_body_oid: None,
+                stage: None,
+                request_body: None,
+                response_body: None,
                 at,
             }),
             EventPayload::ToolCall(ToolCallEvent {

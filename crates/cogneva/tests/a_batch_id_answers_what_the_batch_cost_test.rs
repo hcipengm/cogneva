@@ -45,6 +45,16 @@ async fn call(events: &LlmCallEventStore, id: &str, batch: &str, input: u64, out
             ttft_ms: None,
             prompt_manifest: None,
             prompt_dropped: None,
+            request_sha256: None,
+            request_bytes: None,
+            response_sha256: None,
+            response_bytes: None,
+            response_seen_bytes: None,
+            request_body_oid: None,
+            response_body_oid: None,
+            stage: None,
+            request_body: None,
+            response_body: None,
             at: chrono::Utc::now(),
         })
         .await

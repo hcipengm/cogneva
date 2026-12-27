@@ -1514,6 +1514,20 @@ impl cog_core::Agent for Agent {
         self.workspace_change(task_id, exclude).await
     }
 
+    fn last_call_id(&self, task_id: &str) -> Option<String> {
+        let id = self.config.agent_id.trim();
+        let actor = if id.is_empty() || id.contains(':') {
+            format!("agent:{}", self.config.role)
+        } else {
+            format!("agent:{id}")
+        };
+        self.llm.last_call_id(&actor, Some(task_id))
+    }
+
+    fn last_review_call_id(&self, task_id: &str) -> Option<String> {
+        self.llm.last_call_id(&self.review_actor(), Some(task_id))
+    }
+
     async fn start(&self) {
         self.start().await;
     }

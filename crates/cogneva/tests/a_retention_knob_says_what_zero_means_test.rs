@@ -53,18 +53,6 @@ const WRAPPERS: &[(&str, &str)] = &[
 /// 一个文件要是有两个只增不减的旋钮，就登记两行。
 const KNOBS: &[(&str, &str, &str)] = &[
     (
-        "crates/cog-observability/src/exchange_retention.rs",
-        FALL_BACK,
-        "零天保留每一趟都把归档清空，而一张被清空的表与一张保留策略正常工作的表在读数上\
-         同形——「保留期写成了零」没有任何正当解释",
-    ),
-    (
-        "crates/cog-observability/src/usage_retention.rs",
-        FALL_BACK,
-        "零天清扫把用量账清空，读数于是从「这个部署停止了记账」变成「这个部署什么也没花」，\
-         而两者在面板上不可区分",
-    ),
-    (
         "crates/cogneva/src/storage_pressure.rs",
         FALL_BACK,
         "压力判词问的是「账本按保留期还留多少」：它读的是用量账同一个承诺\

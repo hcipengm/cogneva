@@ -187,8 +187,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(provider_compat),
                 observability.pool,
                 observability.volume_footprint,
-                // 流式正文的落点：装配层连的库与账本、告警、池读数是同一个。
-                observability.body_store,
             )
             .await
         }
@@ -224,7 +222,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
-        Command::UsageParity => cogneva::usage_parity::run_from_env().await,
         Command::TokenFaces => cogneva::token_faces::run_from_env().await,
         Command::Ledger => {
             // 五格住在任务图里时，这一侧要有库连接才读得到（文件退役之后，这是

@@ -67,6 +67,13 @@ impl cog_core::SystemPlugin for LlmPlugin {
                 "no EventStore in this process: calls are counted in memory but leave no event row"
             );
         }
+        if let Some(store) = ctx.consume_service::<dyn cog_core::BodyStore>() {
+            crate::observable::global_observable().attach_body_store(store);
+        } else {
+            tracing::warn!(
+                "no BodyStore in this process: call facts land without their request/response bodies"
+            );
+        }
         let hot_swap = Arc::new(crate::HotSwappableLlmClient::new(provider));
         ctx.publish(hot_swap.clone());
         info!("LlmPlugin LLM provider published");

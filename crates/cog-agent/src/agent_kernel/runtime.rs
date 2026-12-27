@@ -1,4 +1,4 @@
-use cog_core::attempt_journal::{self, EffectClass, JournalEntry, JournalKind};
+use crate::agent_kernel::resume::{effect_of, EffectClass, JournalEntry, JournalKind};
 use cog_core::{
     AgentEvent, AssistantMessageEvent, ContentBlock, Message, SFError, SFResult, ToolCall,
     ToolDefinition,
@@ -520,6 +520,9 @@ pub struct AgentRuntime {
     /// 开着几段，所以「这段对话花了多少」既不能从按人的总数里读，也不能由运行时
     /// 在这里算——它只把 id 挂到每一发上，折叠那一步读账本的行。
     call_session: Option<String>,
+    /// 这一跑的角色阶段身份（PGE 的 task/generation/repair/stage），只盖在调用头
+    /// 上作为定位字段，不进提示词。
+    call_stage: Option<String>,
     /// 这一轮的因果根：这一轮的用户意图事件 id。工具调用把它写进信封。
     call_causation: Option<String>,
     /// 这一轮用哪只模型，由人在这段对话里选的那一格给出；`None` 是没选过，
@@ -728,70 +731,6 @@ fn request_digest(
     hex::encode(hasher.finalize())
 }
 
-fn try_extract_json(text: &str) -> Option<serde_json::Value> {
-    let trimmed = text.trim();
-
-    // Direct JSON prefix.
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        if let Ok(v) = serde_json::from_str(trimmed) {
-            return Some(v);
-        }
-    }
-
-    // Look for a fenced JSON block.
-    if let Some(start) = trimmed.find("```json") {
-        let after_open = &trimmed[start + 7..];
-        if let Some(end) = after_open.find("```") {
-            let inner = after_open[..end].trim();
-            if let Ok(v) = serde_json::from_str(inner) {
-                return Some(v);
-            }
-        }
-    }
-
-    // Extract the outermost balanced object or array by scanning braces.
-    let start_obj = trimmed.find('{');
-    let start_arr = trimmed.find('[');
-    let start = match (start_obj, start_arr) {
-        (Some(o), Some(a)) => Some(o.min(a)),
-        (Some(o), None) => Some(o),
-        (None, Some(a)) => Some(a),
-        (None, None) => None,
-    }?;
-
-    let substr = &trimmed[start..];
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escape = false;
-    let mut end = None;
-    for (i, ch) in substr.char_indices() {
-        if in_string {
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' | '[' => depth += 1,
-            '}' | ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = Some(i + ch.len_utf8());
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let end = end?;
-    serde_json::from_str(&substr[..end]).ok()
-}
-
 /// The deliverable held in a finished turn's text: a JSON object or array,
 /// possibly inside a fence or surrounded by prose. `None` means the turn
 /// produced words but no product.
@@ -799,9 +738,32 @@ fn try_extract_json(text: &str) -> Option<serde_json::Value> {
 /// This is the same predicate `build_result` uses to decide it has something
 /// to hand over, and the two must stay one function: it is what separates
 /// "the run wrote a deliverable" from "the run wrote a sentence about one".
+/// 从 JSON 树里摘掉一个保留键（任意嵌套），返回它的字符串值。
+fn take_hidden_field(value: &mut serde_json::Value, key: &str) -> Option<String> {
+    match value {
+        serde_json::Value::Object(obj) => {
+            if let Some(found) = obj.remove(key) {
+                return found.as_str().map(str::to_string);
+            }
+            for child in obj.values_mut() {
+                if let Some(found) = take_hidden_field(child, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .find_map(|item| take_hidden_field(item, key)),
+        _ => None,
+    }
+}
+
 fn deliverable_in(text: &str) -> Option<serde_json::Value> {
-    try_extract_json(text)
-        .filter(|v| !v.is_null() && *v != serde_json::Value::Object(Default::default()))
+    match cog_core::try_extract_json(text) {
+        Some(v) if !v.is_null() && v != serde_json::Value::Object(Default::default()) => Some(v),
+        _ => None,
+    }
 }
 
 /// 这一句答案外面有没有壳，有就还它里面那句话。
@@ -1296,6 +1258,7 @@ impl AgentRuntime {
             call_owner: None,
             call_origin: None,
             call_session: None,
+            call_stage: None,
             call_causation: None,
             call_model: None,
             roster: None,
@@ -1879,6 +1842,10 @@ impl AgentRuntime {
         // 一段对话的花销是账本按这一列做的一次投影。
         let options = match self.call_session.as_deref() {
             Some(session) => options.with_session(session),
+            None => options,
+        };
+        let options = match self.call_stage.as_deref() {
+            Some(stage) => options.with_stage(stage),
             None => options,
         };
         match self.ledger_task_id(self.run_task_id.as_deref()) {
@@ -2747,66 +2714,12 @@ impl AgentRuntime {
         .await
     }
 
-    /// 这一轮把对话记在哪一行日志下。
-    ///
-    /// 所有有身份的运行都记，按 `agent_id` 而不是任务 id：任务内的角色按
-    /// `agent_id_for(task, role)` 算名字，员工页上的数字员工按工号算名字，
-    /// 两者在同一进程里都不冲突。不再要求 `owner_task_id`——界面上的员工一轮
-    /// Prompt 没有任务身份，过去因此整段不落日志，被预算或进程杀掉后无法续跑。
-    ///
-    /// 交付时日志关闭，下一条 Prompt 从新的一段开始；没交付（预算用尽、进程
-    /// 被杀、规则拦下）则留开着，下一次从那里接着跑。
-    fn journal_key(&self) -> Option<&str> {
-        let id = self.config.agent_id.trim();
-        (!id.is_empty()).then_some(id)
-    }
-
-    /// 记一条。没有装日志、或者这次运行没有主的任务，就什么都不做。
-    ///
-    /// 写不进去不打断运行：续跑是省钱的辅助，把「记不下来」变成「跑不了」，
-    /// 等于拿一条辅助设施换掉主线。失败留一条 warn 并计数，读的人分得清
-    /// 「日志一直在正常工作」与「日志从来没写进去过」。
-    async fn journal(&self, entry: JournalEntry) {
-        let Some(key) = self.journal_key() else {
-            return;
-        };
-        let Some(journal) = attempt_journal::current() else {
-            return;
-        };
-        if let Err(e) = journal.append(key, &entry).await {
-            attempt_journal::record_write_failure();
-            tracing::warn!(agent_id = %self.config.agent_id, error = %e, "attempt journal write failed; this run continues without a resume point");
-        }
-    }
-
-    /// 记下一条进入过上下文的消息。
-    ///
-    /// 取的是**上下文里那一条**（`history` 的最后一条），不是交进去的原文：
-    /// 工具结果进上下文时会按窗口预算收缩，日志要记的正是模型读到的那一份。
-    async fn journal_last_context_message(
-        &self,
-        kind: JournalKind,
-        tool_call_id: Option<String>,
-        tool: Option<String>,
-    ) {
-        let Some(message) = self.context.messages().last().cloned() else {
-            return;
-        };
-        self.journal(JournalEntry::message(kind, message, tool_call_id, tool))
-            .await;
-    }
-
-    /// 一次尝试跑完了：这次对话不再重放。
-    async fn journal_close(&self) {
-        self.journal(JournalEntry::closed()).await;
-    }
-
     /// 该不该在回合边界让路。
     ///
     /// 两个条件缺一不可：进程被要求停下，并且这次运行有日志可续。没有身份的
     /// 运行没有可续的地方，提前退出只是把已经做出来的东西扔掉。
     fn should_preempt(&self) -> bool {
-        self.journal_key().is_some() && crate::drain::requested()
+        !self.config.agent_id.trim().is_empty() && crate::drain::requested()
     }
 
     /// 在回合边界让路。记下这个结局，把尝试留在开着的状态。
@@ -2833,37 +2746,106 @@ impl AgentRuntime {
         )
     }
 
-    /// 接着上一次跑。
-    ///
-    /// 日志里有一条没交付的对话，就把它的消息原样交还给上下文，再把**没有
-    /// 结果的工具调用**按各自的副作用等级处置掉：读的重跑，写的重跑（工具
-    /// 本身拒绝锚点已不在的改写，所以重跑不会落两次），有外部效果的一律不重跑
-    /// ——把「不确定」连同它的事实交给模型，让它先去看一眼世界。
-    async fn resume_from_journal(&mut self) {
-        let Some(key) = self.journal_key().map(str::to_string) else {
-            return;
-        };
-        let Some(journal) = attempt_journal::current() else {
-            return;
-        };
-        let entries = match journal.load(&key).await {
-            Ok(entries) => entries,
+    /// 接着上一次跑：从唯一正本 `llm_call` 读回这条 agent 最近一次调用的
+    /// 请求消息与响应。最近一次响应带工具调用（或响应缺失，进程死在流里）⇒
+    /// 尝试开着，把消息与助手响应交给续跑计划；没有工具调用 ⇒ 那次已交付完，
+    /// 从头开始。
+    async fn resume_from_journal(
+        &mut self,
+        llm: &dyn cog_core::LlmClient,
+        run_task_id: Option<&str>,
+    ) {
+        let actor = self.actor_label();
+        let task = self.ledger_task_id(run_task_id);
+        let record = match llm.latest_call(&actor, task).await {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                self.record_attempt_start(crate::ATTEMPT_FRESH).await;
+                return;
+            }
             Err(e) => {
-                attempt_journal::record_write_failure();
-                tracing::warn!(agent_id = %self.config.agent_id, error = %e, "attempt journal could not be read; this run starts from the beginning");
+                tracing::warn!(
+                    agent_id = %self.config.agent_id,
+                    error = %e,
+                    "could not read the latest llm_call for resume; starting from the beginning"
+                );
+                self.record_attempt_start(crate::ATTEMPT_FRESH).await;
                 return;
             }
         };
+        let mut entries: Vec<JournalEntry> = Vec::new();
+        if let Some(request) = record.request_body.as_deref() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(request) {
+                if let Some(messages) = value.get("messages").cloned() {
+                    if let Ok(messages) = serde_json::from_value::<Vec<Message>>(messages) {
+                        for message in messages {
+                            match &message {
+                                Message::System { .. } => {}
+                                Message::User { .. } => entries.push(JournalEntry::message(
+                                    JournalKind::User,
+                                    message.clone(),
+                                    None,
+                                    None,
+                                )),
+                                Message::Assistant { .. } => entries.push(JournalEntry::message(
+                                    JournalKind::Assistant,
+                                    message.clone(),
+                                    None,
+                                    None,
+                                )),
+                                Message::ToolResult {
+                                    tool_call_id,
+                                    tool_name,
+                                    ..
+                                } => entries.push(JournalEntry::message(
+                                    JournalKind::ToolResult,
+                                    message.clone(),
+                                    Some(tool_call_id.clone()),
+                                    Some(tool_name.clone()),
+                                )),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut answer_had_tool_calls = false;
+        if let Some(response) = record.response_body.as_deref() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(response) {
+                if let Some(content) = value.get("content").cloned() {
+                    if let Ok(content) =
+                        serde_json::from_value::<Vec<cog_core::ContentBlock>>(content)
+                    {
+                        let message = Message::Assistant {
+                            content,
+                            tool_calls: None,
+                            usage: None,
+                            timestamp: chrono::Utc::now(),
+                        };
+                        answer_had_tool_calls = !message.tool_calls().is_empty();
+                        entries.push(JournalEntry::message(
+                            JournalKind::Assistant,
+                            message,
+                            None,
+                            None,
+                        ));
+                    }
+                }
+            }
+        } else {
+            // 响应没落盘：进程死在流里，按未完成处理。
+            answer_had_tool_calls = true;
+        }
+        if entries.is_empty() || !answer_had_tool_calls {
+            self.record_attempt_start(crate::ATTEMPT_FRESH).await;
+            return;
+        }
         let Some(plan) = crate::agent_kernel::resume::plan(&entries) else {
-            // 日志在、但没有可续的一段：这次尝试从头花一轮。它与「续上了」
-            // 是同一个计数器的两格，缺了这一格，续跑的次数就没有分母。
             self.record_attempt_start(crate::ATTEMPT_FRESH).await;
             return;
         };
         self.record_attempt_start(crate::ATTEMPT_RESUMED).await;
         self.record_unresolved_calls(&plan.doubts).await;
-        // 上下文里原本可能还留着上一轮的投影（同一个进程里同一件任务被再派
-        // 一次）。日志是耐久的那一份，重建成它，两条路径就只有一份历史。
         self.context.clear();
         let messages = plan.messages.len();
         for message in plan.messages {
@@ -2876,7 +2858,7 @@ impl AgentRuntime {
             messages,
             resumed_turns = plan.assistant_turns,
             doubts = plan.doubts.len(),
-            "resuming an interrupted attempt from its journal"
+            "resuming an interrupted attempt from the canonical llm_call"
         );
         self.resolve_doubts(&plan.doubts).await;
     }
@@ -2914,10 +2896,10 @@ impl AgentRuntime {
             (crate::LABEL_EFFECT_EXTERNAL, 0),
         ];
         for doubt in doubts {
-            let index = match cog_core::attempt_journal::effect_of(&doubt.tool) {
-                cog_core::attempt_journal::EffectClass::Read => 0,
-                cog_core::attempt_journal::EffectClass::Write => 1,
-                cog_core::attempt_journal::EffectClass::Effect => 2,
+            let index = match crate::agent_kernel::resume::effect_of(&doubt.tool) {
+                crate::agent_kernel::resume::EffectClass::Read => 0,
+                crate::agent_kernel::resume::EffectClass::Write => 1,
+                crate::agent_kernel::resume::EffectClass::Effect => 2,
             };
             counts[index].1 += 1;
         }
@@ -2954,7 +2936,7 @@ impl AgentRuntime {
                 agent_id: self.config.agent_id.clone(),
             });
         for doubt in doubts {
-            let text = match attempt_journal::effect_of(&doubt.tool) {
+            let text = match effect_of(&doubt.tool) {
                 // 只读：重跑一次，与它本来会得到的结果没有区别。
                 EffectClass::Read => self
                     .tools
@@ -2993,13 +2975,6 @@ impl AgentRuntime {
                 .to_string(),
             };
             let message = Message::tool_result_text(&doubt.call_id, &doubt.tool, text);
-            self.journal(JournalEntry::message(
-                JournalKind::ToolResult,
-                message.clone(),
-                Some(doubt.call_id.clone()),
-                Some(doubt.tool.clone()),
-            ))
-            .await;
             self.context.add_message(message);
         }
     }
@@ -3007,10 +2982,15 @@ impl AgentRuntime {
     /// The run itself, from the first turn to its answer.
     async fn run_turns(
         &mut self,
-        input: serde_json::Value,
+        mut input: serde_json::Value,
         llm: &dyn cog_core::LlmClient,
         run_task_id: Option<&str>,
     ) -> SFResult<serde_json::Value> {
+        // 阶段身份随任务输入带进来；读出后从提示里摘掉，只作调用定位字段。
+        // 同一阶段内的自审调用没有再带标记，沿用本阶段的身份，不被清空。
+        if let Some(stage) = take_hidden_field(&mut input, cog_core::INPUT_CALL_STAGE) {
+            self.call_stage = Some(stage);
+        }
         self.begin_run(run_task_id).await?;
 
         // 这件任务此前跑到哪儿了：先读日志，读得到就从那里接着跑。
@@ -3030,7 +3010,7 @@ impl AgentRuntime {
                  the request instead of resuming another task's conversation"
             );
         } else {
-            self.resume_from_journal().await;
+            self.resume_from_journal(llm, run_task_id).await;
         }
 
         // 刚被要求停下：连这一次尝试的请求都不再铺开。日志的最后一行还是
@@ -3083,8 +3063,6 @@ impl AgentRuntime {
             .unwrap_or_else(|| cog_core::contract::prompt::render_varying_half(&payload));
         if media.is_empty() {
             self.context.add_message(Message::user(rendered));
-            self.journal_last_context_message(JournalKind::User, None, None)
-                .await;
         } else {
             // 截图与录屏要作为媒体块交给模型，它才看得见——这是通用循环的
             // 能力，不该只有某一条专用判定路径有。
@@ -3092,8 +3070,6 @@ impl AgentRuntime {
             blocks.push(cog_core::ContentBlock::text(rendered));
             blocks.extend(media);
             self.context.add_message(Message::user_blocks(blocks));
-            self.journal_last_context_message(JournalKind::User, None, None)
-                .await;
         }
 
         // 入口处的尺寸判据：这段正文连「一个字符的开头 + 指针」的形态都装不下时，
@@ -3213,13 +3189,6 @@ impl AgentRuntime {
             // 判据：日志里有这一条、没有某个调用的结果，当且仅当那次调用执行到
             // 一半进程没了。记在工具之后，这段窗口里丢掉的是「它想干什么」，
             // 工具跑没跑也一并丢了。
-            self.journal(JournalEntry::message(
-                JournalKind::Assistant,
-                assistant_msg.clone(),
-                None,
-                None,
-            ))
-            .await;
 
             // If no tool calls, complete normally
             if tool_calls.is_empty() {
@@ -3270,17 +3239,9 @@ impl AgentRuntime {
                     // 「没跑」也是一条结果，而且要落盘：不落，下一次续跑读到的
                     // 就是「这几个调用没有结果」，把它们当成执行到一半、再跑一遍
                     // ——预算结束前明明没跑的东西，续跑时被重放了出去。
-                    self.journal_last_context_message(
-                        JournalKind::ToolResult,
-                        Some(tc.id.clone()),
-                        Some(tc.name.clone()),
-                    )
-                    .await;
                 }
                 self.context
                     .add_message(Message::user(FINAL_DRAFT_INSTRUCTION));
-                self.journal_last_context_message(JournalKind::User, None, None)
-                    .await;
                 // 这一问不再有自己的钟：它有没有卡住由流自己的停顿判据回答
                 // （`think_stall_timeout_secs`，每收到一个流事件就重置）。在它之上
                 // 再压一个总时长，挡住的不是「卡住的上游」，而是「一直在吐字的
@@ -3498,8 +3459,8 @@ impl AgentRuntime {
                     && self.run_filed_task.is_none()
                     && tc.name != "start_task"
                     && matches!(
-                        cog_core::attempt_journal::effect_of(&tc.name),
-                        cog_core::attempt_journal::EffectClass::Write
+                        crate::agent_kernel::resume::effect_of(&tc.name),
+                        crate::agent_kernel::resume::EffectClass::Write
                     );
                 let checked = if needs_task_first {
                     Err(ToolRunError::Failed(cog_core::SFError::Validation(format!(
@@ -3724,17 +3685,11 @@ impl AgentRuntime {
             // Step 5: Update context
             self.state = RuntimeState::Updating;
             self.context.add_message(assistant_msg);
-            for (tr, tc) in tool_result_messages.iter().zip(tool_calls.iter()) {
+            for (tr, _tc) in tool_result_messages.iter().zip(tool_calls.iter()) {
                 self.context.add_message(tr.clone());
                 // 记的是上下文收下的那一条（`messages` 的最后一条，可能被窗口
                 // 预算收缩过），不是交进去的原文：续跑把另一份交还给模型，
                 // 模型读到的历史就与它当时读到的不是同一个东西。
-                self.journal_last_context_message(
-                    JournalKind::ToolResult,
-                    Some(tc.id.clone()),
-                    Some(tc.name.clone()),
-                )
-                .await;
             }
             // After the results, so the note is the last thing read before the
             // next turn: a stretch of reads with nothing written is exactly the
@@ -3744,8 +3699,6 @@ impl AgentRuntime {
                 self.context.add_message(Message::user(note));
                 // 这段提醒也是对话的一部分：续跑把它补回来，模型读到的历史就
                 // 与当时逐字节一致，上游的前缀缓存也命中同一段。
-                self.journal_last_context_message(JournalKind::User, None, None)
-                    .await;
             }
 
             self.emit_event(AgentEvent::TurnEnd {
@@ -4009,7 +3962,6 @@ impl AgentRuntime {
         // 交付了，这段对话到此为止：同一件任务的下一次运行从零开始。关闭只写在
         // 交付这一条出口上——预算用尽、被规则拦下、上游报错都留着那条路，它们的
         // 对话是还没交出去的东西，下一次派发正是要从那里接着跑。
-        self.journal_close().await;
 
         Ok(result)
     }
@@ -4421,41 +4373,12 @@ impl AgentRuntime {
     /// 这里的形状曾经还有一个出口——再问一次模型把想改写成 JSON——那条路买不到
     /// 结构，只买到一个回合的等待和一句话的转述，已经去掉。
     fn build_result(&mut self, thought: &str) -> SFResult<serde_json::Value> {
-        // Many reasoning-first models (e.g. kimi-k2.6) already emit the answer
-        // as JSON inside the thinking stream. Re-use it directly to avoid a
-        // second `response_format: json_object` call that can stall or hang.
         tracing::info!(
             agent_id = %self.config.agent_id,
             thought_len = %thought.len(),
-            thought_prefix = %thought.chars().take(120).collect::<String>(),
-            "AgentRuntime build_result examining thought"
+            "AgentRuntime build_result returning the turn's deliverable"
         );
-        if let Some(parsed) = deliverable_in(thought) {
-            tracing::info!(
-                agent_id = %self.config.agent_id,
-                "AgentRuntime build_result extracted JSON from thought; skipping reformat"
-            );
-            return Ok(parsed);
-        }
-
-        // 想里没有可交付的 JSON：那句想就是答案，不再为它买第二次模型调用。
-        //
-        // 这里原先会再问一次模型「把上面这段想法改写成 JSON」。那一次调用买不到
-        // 任何结构——它没有 schema，返回的键由模型自己起，线上实测回来的是
-        // `{"role":"employee","thought":"…"}`，也就是同一句话换了个壳——代价却是
-        // 又等一个回合、又记一次账。与人对一句话，读者看见的还因此不是它说的
-        // 那句，而是模型对自己那句话的转述。
-        //
-        // 没有结构的答案下游本来就会读：`{ "result": thought }` 正是那次调用失败
-        // 或超时时一直在用的形状（`try_extract_change_artifact` 就按它取产出），
-        // 所以去掉这一次调用不新增一种结局，只是把最常见的那条路走成它一直在用的
-        // 兜底。
-        tracing::info!(
-            agent_id = %self.config.agent_id,
-            thought_len = %thought.len(),
-            "AgentRuntime build_result has no JSON deliverable; the thought is the result"
-        );
-        Ok(serde_json::json!({ "result": thought }))
+        Ok(cog_core::build_result_from_thought(thought))
     }
 
     /// 报一次「这一问的 prompt 比当前的上下文窗口还大」。
@@ -9922,8 +9845,8 @@ mod attempt_readings_tests {
 
     use super::*;
     use crate::agent_kernel::resume::Doubt;
+    use crate::agent_kernel::resume::EffectClass;
     use crate::recording_metrics::RecordingMetrics;
-    use cog_core::attempt_journal::EffectClass;
 
     fn runtime_with(spy: Arc<RecordingMetrics>) -> AgentRuntime {
         let (tx, _rx) = mpsc::channel(1);
@@ -10242,7 +10165,7 @@ mod attempt_readings_tests {
         // 闭集：标签取值只有这三个，新增一类必须同时改映射，否则会写成 "external"
         // 之外的东西而被规则选不中。
         assert_eq!(
-            match cog_core::attempt_journal::effect_of("read_file") {
+            match crate::agent_kernel::resume::effect_of("read_file") {
                 EffectClass::Read => crate::LABEL_EFFECT_READ,
                 EffectClass::Write => crate::LABEL_EFFECT_WRITE,
                 EffectClass::Effect => crate::LABEL_EFFECT_EXTERNAL,

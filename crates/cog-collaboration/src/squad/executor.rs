@@ -163,7 +163,7 @@ pub(crate) struct SquadDeps {
     pub ralph: RalphLoopConfig,
     /// 局部修复预算（配置面 `pge` 段）。None = [`crate::DEFAULT_LOCAL_REPAIR_MAX`]。
     pub local_repair_max: Option<u32>,
-    /// 阶段产物的持久化存储。None = 只留在内存里。
+    /// 阶段索引的持久化存储。None = 只留在内存里。
     pub stage_store: Option<Arc<dyn cog_core::PgeStageStore>>,
     /// 上游池的暂停开关，原样交给每一条 Ralph 循环。
     pub pause_gate: Option<Arc<dyn cog_core::SchedulerGate>>,
@@ -188,6 +188,10 @@ pub(crate) struct SquadDeps {
 fn archive_generations(pipeline: PgePipeline, squad: &Squad, deps: &SquadDeps) -> PgePipeline {
     let pipeline = match deps.stage_store.as_ref() {
         Some(store) => pipeline.with_stage_store(store.clone(), squad.task_id.clone()),
+        None => pipeline,
+    };
+    let pipeline = match deps.intent_events.as_ref() {
+        Some(events) => pipeline.with_llm_events(events.clone()),
         None => pipeline,
     };
     match deps.design_doc_draft_handler.as_ref() {

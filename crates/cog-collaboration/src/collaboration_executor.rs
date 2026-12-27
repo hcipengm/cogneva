@@ -1536,64 +1536,52 @@ impl CollaborationExecutor {
             return Err(ChangeYieldOutcome::PayloadMissing);
         };
 
-        let artifacts: Vec<crate::squad::pge::types::Artifact> = if let Ok(pipeline) =
+        let pipeline = if let Ok(pipeline) =
             serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())
         {
-            pipeline.final_generation.artifacts
+            pipeline
         } else {
             // A payload this build cannot read is not a run that produced
             // nothing: the envelope it arrived in is what moved.
             return Err(ChangeYieldOutcome::PayloadUnreadable);
         };
 
-        if artifacts.is_empty() {
+        let Some(content) = pipeline
+            .final_generation
+            .content
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+        else {
             return Err(ChangeYieldOutcome::NoArtifacts);
-        }
+        };
 
-        for artifact in artifacts {
-            if !artifact.is_change() {
-                continue;
+        let affected_files = match cog_core::parse_diff_affected_files(content) {
+            Ok(files) if !files.is_empty() => files,
+            Ok(_) => return Err(ChangeYieldOutcome::NonChangeArtifacts),
+            Err(e) => {
+                tracing::warn!(
+                    error=%e,
+                    "Generated change content does not look like a valid unified diff"
+                );
+                return Err(ChangeYieldOutcome::NonChangeArtifacts);
             }
+        };
 
-            let affected_files = match cog_core::parse_diff_affected_files(&artifact.content) {
-                Ok(files) => files,
-                Err(e) => {
-                    tracing::warn!(
-                        artifact=%artifact.name,
-                        error=%e,
-                        "Generated change artifact does not look like a valid unified diff"
-                    );
-                    Vec::new()
-                }
-            };
-
-            let change_id = Self::change_id_for(task_id, &artifact.content);
-            changes.push(cog_core::GeneratedChange {
-                // 这件变更来自这一件活：任务 id 是平台内的稳定身份，落地率按它读。
-                unit_of_work: Some(format!("task:{task_id}")),
-                change_id,
-                goal: goal.into(),
-                content: artifact.content,
-                affected_files,
-                rationale: None,
-                pge_mode: pge_mode.into(),
-                self_review_score: Self::extract_score(squad_result).map(|s| s as f32),
-                issue_number,
-                intent: class.intent,
-                // The spelling survives alongside the class it produced: the
-                // funnel asks the table again whenever the spelling is there,
-                // so a record written under a wrong arm is corrected by the
-                // fix rather than outliving it.
-                kind: class.kind.map(str::to_string),
-                producer: producer.map(str::to_string),
-            });
-        }
-
-        if changes.is_empty() {
-            // Artifacts came back and not one of them was a diff, so the run
-            // answered a different question than the one it was asked.
-            return Err(ChangeYieldOutcome::NonChangeArtifacts);
-        }
+        let change_id = Self::change_id_for(task_id, content);
+        changes.push(cog_core::GeneratedChange {
+            unit_of_work: Some(format!("task:{task_id}")),
+            change_id,
+            goal: goal.into(),
+            content: content.to_string(),
+            affected_files,
+            rationale: None,
+            pge_mode: pge_mode.into(),
+            self_review_score: Self::extract_score(squad_result).map(|s| s as f32),
+            issue_number,
+            intent: class.intent,
+            kind: class.kind.map(str::to_string),
+            producer: producer.map(str::to_string),
+        });
 
         Ok(changes)
     }
@@ -3100,9 +3088,7 @@ mod tests {
             .join("\n")
     }
 
-    fn roundtable_squad_result(
-        artifacts: Vec<crate::squad::pge::types::Artifact>,
-    ) -> crate::squad::SquadResult {
+    fn roundtable_squad_result(diff: &str) -> crate::squad::SquadResult {
         use crate::squad::pge::types::{EvaluationResult, GeneratorOutput, PlannerOutput, Verdict};
 
         let pipeline = crate::PgePipelineResult {
@@ -3119,8 +3105,7 @@ mod tests {
                 design_doc_draft: None,
             },
             final_generation: GeneratorOutput {
-                content: serde_json::json!({}),
-                artifacts,
+                content: serde_json::Value::String(diff.to_string()),
             },
             final_evaluation: EvaluationResult {
                 verdict: Verdict::Pass,
@@ -3151,18 +3136,12 @@ mod tests {
     /// landing record is written, and the task still reports success.
     #[test]
     fn a_roundtable_change_survives_the_envelope_it_arrives_in() {
-        use crate::squad::pge::types::Artifact;
-
         let diff = "--- a/crates/cog-core/src/lib.rs\n\
                     +++ b/crates/cog-core/src/lib.rs\n\
                     @@ -1 +1 @@\n\
                     -old\n\
                     +new\n";
-        let squad_result = roundtable_squad_result(vec![Artifact {
-            name: "change.diff".into(),
-            content: diff.into(),
-            artifact_type: "change".into(),
-        }]);
+        let squad_result = roundtable_squad_result(diff);
 
         let changes = CollaborationExecutor::extract_changes(
             &squad_result,
@@ -3189,18 +3168,12 @@ mod tests {
     /// 没有别的地方能查到是谁做的；漏记这一位，提交就只剩平台署名。
     #[test]
     fn a_change_carries_the_agent_that_produced_it() {
-        use crate::squad::pge::types::Artifact;
-
         let diff = "--- a/crates/cog-core/src/lib.rs\n\
                     +++ b/crates/cog-core/src/lib.rs\n\
                     @@ -1 +1 @@\n\
                     -old\n\
                     +new\n";
-        let squad_result = roundtable_squad_result(vec![Artifact {
-            name: "change.diff".into(),
-            content: diff.into(),
-            artifact_type: "change".into(),
-        }]);
+        let squad_result = roundtable_squad_result(diff);
 
         let changes = CollaborationExecutor::extract_changes(
             &squad_result,
@@ -3225,18 +3198,12 @@ mod tests {
     /// 只对新记录生效，盘上那批旧标签就得靠人工回填。
     #[test]
     fn a_change_carries_the_kind_the_table_was_asked_about() {
-        use crate::squad::pge::types::Artifact;
-
         let diff = "--- a/crates/cog-core/src/lib.rs\n\
                     +++ b/crates/cog-core/src/lib.rs\n\
                     @@ -1 +1 @@\n\
                     -old\n\
                     +new\n";
-        let squad_result = roundtable_squad_result(vec![Artifact {
-            name: "change.diff".into(),
-            content: diff.into(),
-            artifact_type: "change".into(),
-        }]);
+        let squad_result = roundtable_squad_result(diff);
 
         let changes = CollaborationExecutor::extract_changes(
             &squad_result,
@@ -3266,7 +3233,7 @@ mod tests {
     /// even after the change itself is recovered.
     #[test]
     fn a_roundtable_run_reports_its_score_and_plan() {
-        let squad_result = roundtable_squad_result(Vec::new());
+        let squad_result = roundtable_squad_result("");
 
         assert_eq!(
             CollaborationExecutor::extract_score(&squad_result),

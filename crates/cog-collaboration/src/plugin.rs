@@ -104,9 +104,8 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             match stage_store {
                 Some(store) => collab = collab.with_stage_store(store),
                 None => warn!(
-                    "no PGE stage-product store published; a run that dies between two \
-                     inference calls loses its plan, diff and verdict and the next pass \
-                     buys them again"
+                    "no PGE stage index published; a run that dies between two inference \
+                     calls buys its plan, diff and verdict again"
                 ),
             }
 

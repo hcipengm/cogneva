@@ -94,7 +94,7 @@ pub use ipc::{FileSystemIpc, IpcChannel, IpcMessage};
 pub use observable::{ChangeYieldOutcome, CollaborationObservable};
 pub use profile::{PgeMode, RouteDecision, RouteStage};
 pub use squad::pge::{
-    parse_evaluation_result, parse_generator_output, parse_planner_output, Artifact, Criterion,
+    parse_evaluation_result, parse_generator_output, parse_planner_output, Criterion,
     EvaluationResult, GeneratorOutput, PgePipeline, PgePipelineAttempt, PgePipelineConfig,
     PgePipelineResult, PlannerOutput, TaskSpec, Verdict,
 };

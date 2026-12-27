@@ -14,7 +14,7 @@ use sqlx::{PgPool, Row};
 
 use cog_core::{EventPayload, EventStore, FactEvent, LlmCall, SFError, SFResult};
 
-/// 事件流的写入器，只认这一种事实。落库走那条流**唯一的写口**。
+/// 调用事实的只读/测试写入口；生产写入经 `EventLogStore`（同一条事件流唯一写口）。
 pub struct LlmCallEventStore {
     pool: PgPool,
     store: std::sync::Arc<dyn EventStore>,
@@ -27,23 +27,15 @@ impl LlmCallEventStore {
         );
         Self { pool, store }
     }
-}
 
-impl LlmCallEventStore {
-    /// 写一条调用事实：与其他族同一条流、同一个写口。
     pub async fn append(&self, call: &LlmCall) -> SFResult<()> {
         let mut event = FactEvent::new(EventPayload::LlmCall(call.clone()));
-        event.event_id = Some(ulid_like_id(&call.call_id));
+        event.event_id = Some(cog_core::llm_call_event_id(&call.call_id));
         event.at = Some(call.at);
         self.store.append(event).await
     }
 }
 
-/// 一次「没命中」按**为什么没命中**分类后的一格：类名与条数。
-///
-/// 命中率低是一个数，而两种低法要做的活完全不同：前缀接不上（工具定义变了、system
-/// 里注入了每轮都变的东西、历史被改写）与接得上却没有命中（上一轮的字节这次没被
-/// 复用）。合成一个数，谁也看不出该修哪一层。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheMissClass {
     /// `model`／`system`／`tools`／`messages`／`none`（接得上却没命中）／`unmeasured`。
@@ -202,51 +194,5 @@ SELECT idempotency_key, agent_id AS actor, attributes, at FROM cogneva_event \
             calls.push(call);
         }
         Ok(calls)
-    }
-}
-
-/// 事件 id 由调用身份派生，同一身份重放得到同一个 id。
-///
-/// 不做成随机 ULID：那样重放会造出第二个 id，而 id 是主键——两个 id 指着同一件事，
-/// 读到的人要自己去猜哪条是真的。派生之后，`(writer, idempotency_key)` 与主键说的是
-/// 同一件事，两条保护不会互相打架。
-fn ulid_like_id(call_id: &str) -> String {
-    // 26 个字符的 Crockford base32 形状，取自调用身份的前 26 个合法字符，不足则补 0。
-    // 这不是 ULID 的时间序，只是同一个 26 字符外形——信封要的是「够长且稳定」，而
-    // 「按 id 排序即按时间排序」这条约定属于**入账事件**，不是这一族。
-    let mut out = String::with_capacity(26);
-    for ch in call_id.chars().filter(|c| c.is_ascii_alphanumeric()) {
-        if out.len() == 26 {
-            break;
-        }
-        out.push(ch.to_ascii_uppercase());
-    }
-    while out.len() < 26 {
-        out.push('0');
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 同一个调用身份派生出同一个 id：重放不会造出第二个主键。
-    #[test]
-    fn the_event_id_is_a_function_of_the_call_identity() {
-        assert_eq!(ulid_like_id("call-abc"), ulid_like_id("call-abc"));
-        assert_ne!(ulid_like_id("call-abc"), ulid_like_id("call-abd"));
-    }
-
-    /// id 恒为 26 个字符：信封那一列是定长的，短的会被拒或者被补齐到别人的形状。
-    #[test]
-    fn the_event_id_is_always_the_envelope_width() {
-        for call_id in ["", "x", &"y".repeat(40)] {
-            assert_eq!(ulid_like_id(call_id).len(), 26, "{call_id:?}");
-        }
-        assert!(
-            ulid_like_id("").chars().all(|c| c == '0'),
-            "an empty identity has to pad rather than fall short"
-        );
     }
 }

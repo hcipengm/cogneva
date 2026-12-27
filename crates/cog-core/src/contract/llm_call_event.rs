@@ -19,10 +19,77 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// 一次调用两边的原始正文，与指针一起在调用边界写一次。
+///
+/// 正文本身落到既有正文载体（大对象存储，`oid` 指针），事件载荷只
+/// 带指针（`request_sha256` / `request_bytes` / `response_sha256` /
+/// `response_bytes` / `response_seen_bytes`）。窗口聚合只读事件列，不读正文。
+/// `response_seen_bytes` 单独记上游一共发了多少——流被中途放开时它与
+/// `response_bytes` 不相等，那一截没有副本。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmCallBodies {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_seen_bytes: Option<u64>,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl LlmCallBodies {
+    /// 从两边的原始字节拼出这一份正文记录；`None` 是这一侧没有正文。
+    pub fn from_bytes(
+        request: Option<&[u8]>,
+        response: Option<&[u8]>,
+        response_seen_bytes: Option<u64>,
+    ) -> Self {
+        let response_seen_bytes = response_seen_bytes.or(response.map(|b| b.len() as u64));
+        Self {
+            request: request.map(|b| String::from_utf8_lossy(b).into_owned()),
+            request_sha256: request.map(sha256_hex),
+            request_bytes: request.map(|b| b.len() as u64),
+            response: response.map(|b| String::from_utf8_lossy(b).into_owned()),
+            response_sha256: response.map(sha256_hex),
+            response_bytes: response.map(|b| b.len() as u64),
+            response_seen_bytes,
+        }
+    }
+
+    /// 从两份已经编码好的文本拼出这一份正文记录。
+    pub fn from_texts(request: Option<String>, response: Option<String>) -> Self {
+        let request_bytes = request.as_ref().map(|s| s.len() as u64);
+        let response_bytes = response.as_ref().map(|s| s.len() as u64);
+        Self {
+            request_sha256: request.as_deref().map(|s| sha256_hex(s.as_bytes())),
+            request_bytes,
+            response_sha256: response.as_deref().map(|s| sha256_hex(s.as_bytes())),
+            response_bytes,
+            response_seen_bytes: response_bytes,
+            request,
+            response,
+        }
+    }
+}
+
 /// 一次上游调用，作为一条事实。
 ///
-/// 字段是「这次调用花了多少、为谁花的、成没成」这几件事本身；**正文不在这里**——
-/// 请求与响应的字节在留底那一面（S45／S47 之后才搬进库），事件只指向它。
+/// 字段是「这次调用花了多少、为谁花的、成没成」这几件事本身，加上两边的原始
+/// 输入输出（[`LlmCallBodies`]）。这条事件是唯一正本：用量投影、续跑与取证
+/// 都从这里读，不再有第二张留底表。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCall {
     /// 调用身份。幂等键由它导出：同一次调用无论重放几次，账上只有一条。
@@ -115,8 +182,48 @@ pub struct LlmCall {
     /// 装配时挤掉了多少条更早的消息。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_dropped: Option<u32>,
+    /// 请求正文的封口读数与载体指针（正文在已有正文载体里）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_bytes: Option<u64>,
+    /// 响应正文的封口读数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_seen_bytes: Option<u64>,
+    /// 请求正文的大对象指针（`large_object.oid`）；没有正文为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_oid: Option<u32>,
+    /// 响应正文的大对象指针。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body_oid: Option<u32>,
+    /// 这条调用属于哪个角色阶段（例如 `task:1:0:generated`）；调用边界盖章，
+    /// 让一条调用天生能定位到它的阶段，不靠时间窗反推。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// 写入/回读时手上的原始请求正文。**不进 `attributes`**（事件只带指针与封口读数）。
+    #[serde(skip)]
+    pub request_body: Option<String>,
+    /// 同上，响应正文。
+    #[serde(skip)]
+    pub response_body: Option<String>,
     /// 写入口取自己的钟填进来的时刻。
     pub at: DateTime<Utc>,
+}
+
+impl LlmCall {
+    /// 把正文记录里的封口读数抄到调用事件上；正文本身不进事件。
+    pub fn with_bodies(mut self, bodies: &LlmCallBodies) -> Self {
+        self.request_sha256 = bodies.request_sha256.clone();
+        self.request_bytes = bodies.request_bytes;
+        self.response_sha256 = bodies.response_sha256.clone();
+        self.response_bytes = bodies.response_bytes;
+        self.response_seen_bytes = bodies.response_seen_bytes;
+        self
+    }
 }
 
 /// 用量行与调用事件里同一格的两种键名。
@@ -221,6 +328,14 @@ impl LlmCall {
             "ttft_ms": self.ttft_ms,
             "prompt_manifest": self.prompt_manifest,
             "prompt_dropped": self.prompt_dropped,
+            "request_sha256": self.request_sha256,
+            "request_bytes": self.request_bytes,
+            "request_body_oid": self.request_body_oid,
+            "response_sha256": self.response_sha256,
+            "response_bytes": self.response_bytes,
+            "response_seen_bytes": self.response_seen_bytes,
+            "response_body_oid": self.response_body_oid,
+            "stage": self.stage,
         })
     }
 }
@@ -276,9 +391,121 @@ impl LlmCall {
             ttft_ms: number("ttft_ms"),
             prompt_manifest: text("prompt_manifest"),
             prompt_dropped: number("prompt_dropped").map(|n| n as u32),
+            request_sha256: text("request_sha256"),
+            request_bytes: number("request_bytes"),
+            request_body_oid: number("request_body_oid").map(|n| n as u32),
+            response_sha256: text("response_sha256"),
+            response_bytes: number("response_bytes"),
+            response_seen_bytes: number("response_seen_bytes"),
+            response_body_oid: number("response_body_oid").map(|n| n as u32),
+            stage: text("stage"),
+            request_body: None,
+            response_body: None,
             at,
         })
     }
+}
+
+/// 从一段自由文本里取出最外层的 JSON 对象/数组（允许 ```json 围栏或前后有散文）。
+///
+/// 运行时的交付物判定与 PGE 从 `llm_call` 响应重算阶段输出共用这一个函数：
+/// 两边各写一份时，一边认得的答案另一边会读成「没有交付物」。
+pub fn try_extract_json(text: &str) -> Option<serde_json::Value> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(v) = serde_json::from_str(trimmed) {
+            return Some(v);
+        }
+    }
+    if let Some(start) = trimmed.find("```json") {
+        let after_open = &trimmed[start + 7..];
+        if let Some(end) = after_open.find("```") {
+            let inner = after_open[..end].trim();
+            if let Ok(v) = serde_json::from_str(inner) {
+                return Some(v);
+            }
+        }
+    }
+    let start_obj = trimmed.find('{');
+    let start_arr = trimmed.find('[');
+    let start = match (start_obj, start_arr) {
+        (Some(o), Some(a)) => Some(o.min(a)),
+        (Some(o), None) => Some(o),
+        (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }?;
+    let substr = &trimmed[start..];
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut end = None;
+    for (i, ch) in substr.char_indices() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i + ch.len_utf8());
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = end?;
+    serde_json::from_str(&substr[..end]).ok()
+}
+
+/// 这一趟最后交付什么：想里带着 JSON 交付物就用它；没有，那句想本身就是交付物。
+pub fn build_result_from_thought(thought: &str) -> serde_json::Value {
+    match try_extract_json(thought) {
+        Some(v) if !v.is_null() && v != serde_json::json!({}) => v,
+        _ => serde_json::json!({ "result": thought }),
+    }
+}
+
+/// 从一条 `llm_call` 的响应原文重算角色的答案对象（与运行时交付物规则同一份）。
+///
+/// 客户端的响应正文是序列化后的 `ChatResponse`：按顺序把 text/thinking 块拼成
+/// 模型那一轮说的话，再套同一个交付物提取规则。重算不出来返回 `None`。
+pub fn role_result_from_call(record: &LlmCall) -> Option<serde_json::Value> {
+    let response = record.response_body.as_deref()?;
+    let value: serde_json::Value = serde_json::from_str(response).ok()?;
+    if let Some(blocks) = value.get("content").and_then(|c| c.as_array()) {
+        let mut thought = String::new();
+        for block in blocks {
+            let kind = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            let text = match kind {
+                "text" => block.get("text").and_then(|t| t.as_str()),
+                "thinking" | "reasoning" => block
+                    .get("thinking")
+                    .or_else(|| block.get("text"))
+                    .and_then(|t| t.as_str()),
+                _ => None,
+            };
+            if let Some(text) = text {
+                thought.push_str(text);
+            }
+        }
+        if !thought.trim().is_empty() {
+            return Some(build_result_from_thought(&thought));
+        }
+    }
+    if let Some(text) = value.as_str() {
+        return Some(build_result_from_thought(text));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -316,6 +543,16 @@ mod tests {
             ttft_ms: None,
             prompt_manifest: None,
             prompt_dropped: None,
+            request_sha256: None,
+            request_bytes: None,
+            response_sha256: None,
+            response_bytes: None,
+            response_seen_bytes: None,
+            request_body_oid: None,
+            response_body_oid: None,
+            stage: None,
+            request_body: None,
+            response_body: None,
             at: Utc::now(),
         }
     }

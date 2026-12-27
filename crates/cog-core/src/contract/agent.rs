@@ -185,6 +185,18 @@ pub trait Agent: Send + Sync {
     }
 
     async fn start(&self);
+
+    /// 最近一次为该任务落进 `llm_call` 正本的调用身份。阶段索引只用它指向
+    /// 正本，不复制模型输出；没有事件流或这一次没有落盘时为 `None`。
+    fn last_call_id(&self, _task_id: &str) -> Option<String> {
+        None
+    }
+
+    /// 最近一次自审改写调用的身份；未发生自审改写时为 `None`。
+    fn last_review_call_id(&self, _task_id: &str) -> Option<String> {
+        None
+    }
+
     async fn snapshot(&self, task_id: String) -> crate::SFResult<crate::snapshot::AgentCheckpoint>;
     async fn restore(&self, snapshot: &crate::snapshot::AgentCheckpoint) -> crate::SFResult<()>;
 

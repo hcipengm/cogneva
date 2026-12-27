@@ -60,8 +60,6 @@ pub enum Command {
     DbPressure,
     /// 四条压力读数装成一次判词：存储还跟不跟得上，该不该前移写入口。
     StoragePressure,
-    /// 用量行与事件流在同一窗口里的逐项对照（停写行之前盯它）。
-    UsageParity,
     /// 按平台面汇总 LLM token（input/output/cached），无归属行落 unknown。
     TokenFaces,
     /// 五格台账的读法与批次规则：`cogneva ledger status`。
@@ -111,7 +109,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 62] = [
+const SUBCOMMANDS: [(&str, Command); 61] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -179,7 +177,6 @@ const SUBCOMMANDS: [(&str, Command); 62] = [
     ("table-swap", Command::TableSwap),
     ("db-pressure", Command::DbPressure),
     ("storage-pressure", Command::StoragePressure),
-    ("usage-parity", Command::UsageParity),
     ("token-faces", Command::TokenFaces),
     ("ledger", Command::Ledger),
     ("intent", Command::Intent),
@@ -341,7 +338,6 @@ MAINTENANCE COMMANDS:
     table-swap <a> <b>       Swap two tables' identities
     db-pressure              Print the database's own pressure readings
     storage-pressure         Judge storage pressure, or record a decision
-    usage-parity             Compare the usage rows with the events they came from
     token-faces              Sum LLM tokens by platform face (unknown for unbound rows)
 
 OPTIONS:

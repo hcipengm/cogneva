@@ -2465,26 +2465,6 @@
           "face": "可观测与告警"
         },
         {
-          "name": "llm_exchange_retention_behind",
-          "promql": "(min_over_time(((max without (pod, container, instance) (gateway_llm_exchange_oldest_age_seconds)) and ((time() - (max without (pod, container, instance) (gateway_llm_exchange_oldest_age_seconds_observed_timestamp_seconds))) < 1800))[30m:1m]) > 2 * max without (pod, container, instance) (gateway_llm_exchange_keep_seconds and ((time() - gateway_llm_exchange_keep_seconds_observed_timestamp_seconds) < 1800))) and (count_over_time(max without (pod, container, instance) (gateway_llm_exchange_oldest_age_seconds)[1h:1m]) > count_over_time(max without (pod, container, instance) (gateway_llm_exchange_oldest_age_seconds)[30m:1m]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The prompt-and-response archive reaches back {value} second(s), more than twice the window the publishing process declares for its reads. Nothing deletes this archive any more: the loop measures rows, the size on disk, how far back the archive reaches and the window the deployment declares, and leaves every body where it is. So this is not a retirement falling behind -- it is the archive holding more history than the declared window promises, which makes that window a statement about how far back a question can be answered rather than a bound on what is stored. Two repairs, and they are different decisions: raise the window if the bodies are worth keeping that far back, or accept that reads answer over a narrower span than the table holds. What used to make this urgent was that deletion needed a verified copy of each body in the object store; that risk went with the deletion, and 'which rows have no readable copy' is now a question for the backup drill, which walks every table, rather than for a minute loop.",
-          "face": "资源泄漏与长稳"
-        },
-        {
-          "name": "llm_exchange_retention_pass_failed",
-          "promql": "(max without (pod, container, instance) (max_over_time(gateway_llm_exchange_sweep_failed[30m]) and ((time() - gateway_llm_exchange_sweep_failed_observed_timestamp_seconds) < 1800)))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The archive's measuring pass could not be completed at some attempt in the last half hour, {value} being the highest outcome those attempts recorded. A pass that fails leaves every value reading at its last value, so a loop that cannot run and an archive that is not growing would otherwise be told apart by nothing; this cell says the pass itself did not answer, and it is written on every pass so a healthy loop keeps it at 0.",
-          "face": "资源泄漏与长稳"
-        },
-        {
           "name": "task_event_archive_pass_failed",
           "promql": "(max without (pod, container, instance) (max_over_time(cogneva_task_events_sweep_failed[30m]) and ((time() - cogneva_task_events_sweep_failed_observed_timestamp_seconds) < 1800)))",
           "condition": {
@@ -2492,36 +2472,6 @@
           },
           "severity": "warning",
           "summary": "The per-task event archive's retention pass could not be completed at some attempt in the last half hour, {value} being the highest outcome those attempts recorded. A pass retires every task stream whose newest event is older than the retention, in batches, and then measures what is left; the row count, the stream count, the oldest age and the retention are stamped only once it returns, so a pass that fails leaves all of them at their last values and the age rule beside this one keeps reading a frozen archive until its own half hour age bound closes it -- a sweep that cannot run and one that is not keeping up then look the same. This is the reading that says the pass itself did not answer, and it is written on every pass rather than only the failed ones. The cause is the delete or the measure that refused, in that container's log; the loop's own liveness reading cannot see it, because the process beats whether or not its body finished. A deployment that retires nothing on purpose never writes it, because it runs no pass to fail.",
-          "face": "资源泄漏与长稳"
-        },
-        {
-          "name": "llm_usage_retention_behind",
-          "promql": "(min_over_time(((max without (pod, container, instance) (cogneva_llm_usage_oldest_age_seconds)) and ((time() - (max without (pod, container, instance) (cogneva_llm_usage_oldest_age_seconds_observed_timestamp_seconds))) < 1800))[30m:1m]) > 2 * max without (pod, container, instance) (cogneva_llm_usage_keep_seconds and ((time() - cogneva_llm_usage_keep_seconds_observed_timestamp_seconds) < 1800))) and (count_over_time(max without (pod, container, instance) (cogneva_llm_usage_oldest_age_seconds)[1h:1m]) > count_over_time(max without (pod, container, instance) (cogneva_llm_usage_oldest_age_seconds)[30m:1m]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The token ledger reaches back {value} second(s), more than twice the window the publishing process declares for its spend reads. Nothing deletes the detail any more, so this is not a retention falling behind: it is the ledger being older than the window the reads promise, which makes the published window a claim about how far back a question can go rather than a bound on what is stored. Two repairs are possible and they are different decisions: raise the declared window if the detail is worth keeping that far back, or accept that the reads answer over a narrower span than the ledger holds. Read cogneva_llm_usage_rows beside it for how much is there and cogneva_llm_usage_uncovered_rows for what the hourly fold never summed.",
-          "face": "资源泄漏与长稳"
-        },
-        {
-          "name": "llm_usage_fold_behind",
-          "promql": "(max without (pod, container, instance) (cogneva_llm_usage_uncovered_rows and ((time() - cogneva_llm_usage_uncovered_rows_observed_timestamp_seconds) < 1800))) and (max without (pod, container, instance) (cogneva_llm_usage_uncovered_oldest_age_seconds and ((time() - cogneva_llm_usage_uncovered_oldest_age_seconds_observed_timestamp_seconds) < 1800)) > max without (pod, container, instance) (cogneva_llm_usage_keep_seconds and ((time() - cogneva_llm_usage_keep_seconds_observed_timestamp_seconds) < 1800)))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The token ledger holds {value} row(s) older than the declared window that the hourly fold never summed ({value} is the count; the sibling series carries the age of the oldest of them). This is the fact that used to stop a sweep: a row no fold window covered is the only copy of that spend, so deleting it would have made the hour read as quiet forever with nothing left to recompute it from. Nothing deletes now, so the rule is not reporting a blocked pass -- it is saying which spans of the ledger can only be answered from the detail rows and not from the fold. The repair is a backfill of those windows, or a decision that the detail is the answer for that span.",
-          "face": "资源泄漏与长稳"
-        },
-        {
-          "name": "llm_usage_retention_pass_failed",
-          "promql": "(max without (pod, container, instance) (max_over_time(cogneva_llm_usage_sweep_failed[30m]) and ((time() - cogneva_llm_usage_sweep_failed_observed_timestamp_seconds) < 1800)))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The token ledger's measuring pass could not be completed at some attempt in the last half hour, {value} being the highest outcome those attempts recorded. A pass that fails leaves every value reading at its last value, so a loop that cannot run and a ledger that is not growing would otherwise be told apart by nothing; this cell says the pass itself did not answer, and it is written on every pass so a healthy loop keeps it at 0.",
           "face": "资源泄漏与长稳"
         },
         {
@@ -3924,59 +3874,9 @@
     "best_practices": []
   },
   "pge": {
-    "_comment": "PGE actor 输出契约。schemas 按 actor 名（planner/generator/evaluator/moderator/merger）配置 JSON Schema；配置后 schema 会注入 prompt 上下文并对 LLM 原始输出做校验，校验失败仅告警并回退宽松解析，不会中断流水线。默认为空 = 使用内置契约。",
+    "_comment": "PGE actor 输出契约。每个角色只有内置的一份单输出契约（planner/gen 计划与 content、evaluator 判词）；这里留空表示使用内置，不再维护第二套输出 schema。",
     "_comment_local_repair_max": "局部修复预算：Evaluator 判失败后保持当前 Plan 不变、把 feedback 回传给 Generator 再生成的次数，耗尽才做全局重置（重跑 Planner）。0 = 关闭这条路径，于是每次失败都从新 Plan 重来。写在这里是因为 schemas 一旦配置就很难注意到这条键缺了，而缺了的读法是 0。",
-    "schemas": {
-      "planner": {
-        "type": "object",
-        "required": [
-          "summary"
-        ],
-        "properties": {
-          "summary": {
-            "type": "string"
-          },
-          "sub_tasks": {
-            "type": "array"
-          },
-          "items": {
-            "type": "array",
-            "description": "每一条待办三格。terminal＝这件事做完之后世界是什么样子：自然语言、精确、不举例，不是读数、不是判据清单、不是样板。now＝此刻树上的样子，读这一轮的工作树之后写成话。gap＝终态减现在，只写差的那一件。",
-            "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "terminal",
-                "now",
-                "gap",
-                "state"
-              ],
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "terminal": {
-                  "type": "string"
-                },
-                "now": {
-                  "type": "string"
-                },
-                "gap": {
-                  "type": "string"
-                },
-                "state": {
-                  "type": "string",
-                  "enum": [
-                    "未落",
-                    "已落"
-                  ]
-                }
-              }
-            }
-          }
-        }
-      }
-    },
+    "schemas": {},
     "_comment_local_repair_max_value": "两条是默认值：Evaluator 判失败后先在原 Plan 上回传 feedback 让 Generator 重生成，两次都不过才重跑 Planner。改它要与代码里的 DEFAULT_LOCAL_REPAIR_MAX 一起改，否则部署里设的数与代码缺省不同源。"
   },
   "ralph": {

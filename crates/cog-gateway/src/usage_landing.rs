@@ -18,9 +18,7 @@
 //! told about while it is happening, not something to be inferred later from an
 //! hour that looks quiet.
 
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use cog_core::alerts::{ALERT_FACE_LABEL, ALERT_LABEL_VALUE_MAX_CHARS};
 use cog_core::PersistentAlertDraft;
@@ -76,16 +74,6 @@ pub(crate) const LANDING_DROP_REASONS: [&str; 3] = [
     EVENT_WRITE_FAILED_REASON,
 ];
 
-/// How many times one row is offered to the store before the loss is declared.
-///
-/// Three, not more: this is a detached task, so extra attempts cost nothing on
-/// the request path, but a store that is down for a minute fails every attempt
-/// of every caller anyway — the retries are for the transient case, and the
-/// alert is for the other one.
-// cap: fixed — 落库失败的重试次数，界的是写丢失的概率与请求耗时的折中
-// keep: 删掉后落库失败不重试，写丢失的概率直接交给一次抖动；由「写丢失的概率与请求耗时的折中」兜住
-pub(crate) const WRITE_ATTEMPTS: u32 = 3;
-
 /// Whether a row has started failing to land, so that only the edges are acted
 /// on.
 ///
@@ -139,105 +127,9 @@ pub(crate) fn write_failed_message(attempts: u32, last_error: &str) -> String {
     )
 }
 
-/// How long the first wait before a retry is.
-///
-/// A fifth of a second: long enough to ride out a connection reset, short
-/// enough that a store which is really down is declared in the same second
-/// rather than holding a task open behind it.
-// cap: fixed — 指数退避的基数，第 n 次重试等 base*2^n
-// keep: 删掉后指数退避没有基数，三次重试挤在同一刻；由「第 n 次重试等 base*2^n」兜住
-const BACKOFF_BASE_MS: u64 = 200;
-
-/// How long to wait before the next attempt, by the attempt that just failed.
-///
-/// Doubling from [`BACKOFF_BASE_MS`], so three attempts span about a second.
-/// The shift is capped so a caller that asks for many attempts spends its
-/// budget on a store that might come back rather than on one that will not.
-fn backoff_before(attempt: u32) -> Duration {
-    Duration::from_millis(BACKOFF_BASE_MS << attempt.min(4))
-}
-
-/// Offer one write to the store until it lands or the attempts run out.
-///
-/// Returns the number of attempts the success took, or the last error together
-/// with the attempts spent.
-pub(crate) async fn persist_with_retry<T, E, F, Fut>(
-    attempts: u32,
-    mut write: F,
-) -> Result<(T, u32), (E, u32)>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, E>>,
-{
-    let attempts = attempts.max(1);
-    let mut last = None;
-    for attempt in 0..attempts {
-        match write().await {
-            Ok(value) => return Ok((value, attempt + 1)),
-            Err(error) => {
-                last = Some(error);
-                // No sleep after the last attempt: the wait would be spent
-                // after the decision to give up was already made.
-                if attempt + 1 < attempts {
-                    tokio::time::sleep(backoff_before(attempt)).await;
-                }
-            }
-        }
-    }
-    Err((last.expect("at least one attempt ran"), attempts))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_write_that_fails_twice_and_lands_third_is_not_a_loss() {
-        let calls = Cell::new(0);
-        let result = persist_with_retry(WRITE_ATTEMPTS, || {
-            calls.set(calls.get() + 1);
-            let n = calls.get();
-            async move {
-                if n < 3 {
-                    Err("connection reset")
-                } else {
-                    Ok("landed")
-                }
-            }
-        })
-        .await;
-        assert_eq!(result, Ok(("landed", 3)), "三次里的第三次落地");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_write_that_never_lands_reports_the_attempts_and_the_last_error() {
-        let result =
-            persist_with_retry::<(), &str, _, _>(WRITE_ATTEMPTS, || async { Err("store is down") })
-                .await;
-        assert_eq!(
-            result,
-            Err(("store is down", WRITE_ATTEMPTS)),
-            "每一次都试过，报告的是最后一次的错误"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn one_attempt_is_still_one_attempt() {
-        let result = persist_with_retry::<(), &str, _, _>(0, || async { Err("boom") }).await;
-        assert_eq!(result, Err(("boom", 1)), "零次尝试读起来像「没量过」");
-    }
-
-    #[test]
-    fn the_backoff_grows_and_stops_growing_at_the_cap() {
-        assert_eq!(backoff_before(0), Duration::from_millis(200));
-        assert_eq!(backoff_before(1), Duration::from_millis(400));
-        assert_eq!(
-            backoff_before(9),
-            Duration::from_millis(3200),
-            "指数项封顶之后不再翻倍"
-        );
-    }
 
     #[test]
     fn only_the_edge_of_a_streak_is_a_transition() {
@@ -255,8 +147,7 @@ mod tests {
 
     #[test]
     fn the_message_says_what_the_loss_looks_like_from_outside() {
-        let message =
-            write_failed_message(WRITE_ATTEMPTS, "pq: the database system is starting up");
+        let message = write_failed_message(3, "pq: the database system is starting up");
         assert!(
             message.contains("与「没人调用」完全一样"),
             "读者要能从这句话知道安静的小时不是安静的：{message}"

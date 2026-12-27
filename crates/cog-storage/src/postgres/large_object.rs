@@ -8,7 +8,7 @@
 //!   "行里有指针"不等于"正文完整"——行只在封口之后写，指针、哈希、长度三列一起出现。
 //! - **崩溃留下已到达的字节**：进程死在中途时，库里是已经写进去的那一段，不是零；
 //!   行还没写，于是留成**孤儿大对象**：`pg_largeobject_metadata` 里有它，而
-//!   `gateway_llm_exchange` 里没有任何一行的 `response_body_oid` 指向它。**这道读数还没有
+//!   `llm_call` 事件里没有任何一行的 `request_body_oid`/`response_body_oid` 指向它。**这道读数还没有
 //!   执行者**（2026-11-22 复核：全树没有扫它的地方，磁盘只增不减）——设计上认得出，
 //!   今天没人扫。不靠一列「未封口时间戳」：行只在封口后写，那一列对每一行都非空，
 //!   一条永远为空的条件等于没有读数。
@@ -104,6 +104,17 @@ pub async fn unlink(pool: &PgPool, oid: u32) -> SFResult<()> {
         .await
         .map_err(|e| SFError::Database(format!("lo_unlink: {e}")))?;
     Ok(())
+}
+
+/// 按 oid 读回整段正文。只给取证/续跑用；窗口读不碰它。
+pub(crate) async fn read_all(pool: &PgPool, oid: u32) -> SFResult<Vec<u8>> {
+    let row = sqlx::query("SELECT lo_get($1::oid) AS body")
+        .bind(oid as i64)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| SFError::Database(format!("lo_get({oid}): {e}")))?;
+    row.try_get::<Vec<u8>, _>("body")
+        .map_err(|e| SFError::Database(format!("lo_get({oid}) body: {e}")))
 }
 
 /// 封口：把整段读回来算 sha256 与长度，落 `sealed`。

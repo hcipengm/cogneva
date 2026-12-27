@@ -443,101 +443,8 @@ pub struct LlmUsageRecord {
     /// 存在的全部理由：配速拒绝的缺口按 `spent + reserve − allowance` 复算，
     /// 而别的行上没有这一拍的数，给它们写 0 会让缺口读成"正好不欠额度"。
     pub pace: Option<PaceEvidence>,
-}
-
-/// 封口读数：把整段读回来算出的哈希与长度。
-///
-/// 哈希与上游字节的哈希相等，才叫「无损」——不相等的那一行不比没有更强。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BodySeal {
-    pub sha256: String,
-    pub bytes: u64,
-}
-
-/// 一段大对象上的正文：指针，加上封口读数（读过一次才有）。
-///
-/// `seal` 为 `None` 不是「没有正文」：指针指向的字节就在库里，只是封口那次回读失败了，
-/// 没人验证过它完整。这与「进程崩在中途、行还没写」是同一族读数（孤儿扫描会把它找出来），
-/// 而不是能靠「这一列空着」糊过去的东西——把一份存在却没验证过的正文写成「没有正文」，
-/// 正是这一族最忌的形状。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BodyObject {
-    pub oid: u32,
-    pub seal: Option<BodySeal>,
-}
-
-/// One LLM exchange: what was asked, what came back, and where the permanent
-/// copy of each sits.
-///
-/// The usage record beside it answers "how much"; this answers "what was
-/// asked and what came back". They are separate rows in separate tables
-/// because the two are written by the same call but read by different
-/// consumers: pacing and billing read the usage row on every window boundary
-/// and must not pay for text they never look at, while a person asking why a
-/// run burned 850k tokens reads one exchange and nothing else.
-///
-/// The bytes themselves do not live in this row. The row is swept at the
-/// deployment's retention and the table is read by the nightly backup, so a
-/// body here lasts as long as both allow; the copies are written to the memory
-/// Raw layer, which outlives every sweep, and this row is the index that names
-/// them. That split is also what makes the two sides comparable: the sizes and
-/// hashes stay here, so a reader can tell a short body from one this process
-/// could not hold without fetching either.
-#[derive(Debug, Clone)]
-pub struct LlmExchangeRecord {
-    pub upstream: String,
-    pub api_style: String,
-    pub model: String,
-    pub actor: String,
-    pub origin: String,
-    pub task: Option<String>,
-    /// `ok`, `abandoned` (the caller dropped the stream mid-flight), or
-    /// `error` (the upstream answered with a non-2xx body).
-    pub result: String,
-    pub latency_ms: u64,
-    /// SHA-256 of the exact bytes sent upstream.
-    pub request_sha256: String,
-    /// SHA-256 of the response bytes; `None` when no response body existed.
-    pub response_sha256: Option<String>,
-    /// How many bytes went upstream.
-    pub request_bytes: u64,
-    /// How many response bytes this process **saw**. Separate from
-    /// [`Self::response_bytes`] because the two answer different questions:
-    /// the captured count says how much the copy holds, and this one says how
-    /// much came back. A stream the gateway stops holding after a prefix leaves
-    /// the two unequal, and that inequality is the only trace of the bytes no
-    /// copy has.
-    pub response_seen_bytes: u64,
-    /// How many response bytes the permanent copy holds. Equal to
-    /// [`Self::response_seen_bytes`] unless the capture was cut, and `0` when
-    /// there was no body at all.
-    ///
-    /// `None` 是**另一件事**：正文写进了大对象却没有封口（回读失败），这时副本长度
-    /// 量不到。写成 `0` 会让「副本一个字节也没有」与「没量到」在读数上同形，而前者是
-    /// 一次真实读数。
-    pub response_bytes: Option<u64>,
-    /// 响应正文的大对象落点。**只有响应侧有指针**：请求正文在发出之前整段都在手上，
-    /// 直接写行内那一列；响应是流进来的，逐块写进大对象，行里只留指针。两侧不对称
-    /// 是因为两条路本来就不一样——给请求侧也开一段大对象，只是多三次数据库往返。
-    pub response_body_object: Option<BodyObject>,
-    /// The permanent copy of the bytes sent upstream, as the reference a reader
-    /// fetches it back by. `None` means no copy was made -- nothing is stored
-    /// under a name nobody can name.
-    ///
-    /// The id is the hash of the bytes, so one prompt sent a thousand times is
-    /// one object; the row still records each call, because which call sent it
-    /// is what the row is for.
-    pub request_raw: Option<String>,
-    /// The permanent copy of the response bytes `response_bytes` counts.
-    pub response_raw: Option<String>,
-    /// 没有归档副本时，正文**原样**写在这一格。
-    ///
-    /// 这一格存在只为一件事：正文不能因为「归档没配 / 归档拒绝 / 归档不可达」就
-    /// 消失。有副本时它是 `None`（正文在归档里，行只存键）；没有副本时它是那份字节
-    /// 本身——宁可这一行大，也不要这一行说了「有一次调用」却拿不出它说了什么。
-    pub request_inline: Option<String>,
-    /// 同上，响应那一侧。
-    pub response_inline: Option<String>,
+    /// 这一次调用的原始输入输出，随事实一起落进 `llm_call` 与正文表。
+    pub bodies: crate::LlmCallBodies,
 }
 
 /// One upstream's quota window as the ledger tells it.
@@ -881,6 +788,16 @@ impl LlmUsageRecord {
             ttft_ms: self.ttft_ms,
             prompt_manifest: self.prompt_manifest.clone(),
             prompt_dropped: self.prompt_dropped,
+            request_sha256: self.bodies.request_sha256.clone(),
+            request_bytes: self.bodies.request_bytes,
+            response_sha256: self.bodies.response_sha256.clone(),
+            response_bytes: self.bodies.response_bytes,
+            response_seen_bytes: self.bodies.response_seen_bytes,
+            request_body_oid: None,
+            response_body_oid: None,
+            stage: None,
+            request_body: self.bodies.request.clone(),
+            response_body: self.bodies.response.clone(),
             at: chrono::Utc::now(),
         }
     }
@@ -894,8 +811,6 @@ impl LlmUsageRecord {
 /// 方法都要有这一行，少一行就是「这个数从哪来」没人答。
 pub const USAGE_READER_SOURCES: &[(&str, &str)] = &[
     ("land", "write"),
-    ("record", "write"),
-    ("record_exchange", "write"),
     ("record_window", "write"),
     ("upstream_window", "window"),
     ("stored_window", "window"),
@@ -937,15 +852,6 @@ pub const USAGE_READER_SOURCES: &[(&str, &str)] = &[
 /// that never see the database, and a failure here is only ever logged.
 #[async_trait::async_trait]
 pub trait LlmUsageLedger: Send + Sync {
-    /// Land one metered call and answer **the row id it wrote**.
-    ///
-    /// 事件流里那一笔调用的身份由这一格派生（`row:{id}`），回填也用同一个拼法：
-    /// 两条路只有一套身份，同一行既走过 live 又被回填时写不出第二条事实。
-    async fn record(&self, record: &LlmUsageRecord) -> Result<String, String>;
-
-    /// Land one exchange's bodies.
-    async fn record_exchange(&self, record: &LlmExchangeRecord) -> Result<(), String>;
-
     /// What the ledger knows about one upstream's window phase.
     async fn upstream_window(
         &self,

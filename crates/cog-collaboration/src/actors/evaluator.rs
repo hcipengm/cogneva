@@ -24,6 +24,7 @@ pub enum CompletionAnswer {
 #[derive(Clone)]
 pub struct EvaluatorActor {
     agent: Arc<dyn Agent>,
+    last_call_id: Arc<std::sync::Mutex<Option<String>>>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
     self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
@@ -32,9 +33,21 @@ pub struct EvaluatorActor {
 }
 
 impl EvaluatorActor {
+    /// 最近一次完成本阶段产出的调用身份；阶段索引只用它指向正本。
+    pub fn last_call_id(&self, _task_id: &str) -> Option<String> {
+        self.last_call_id.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn remember_call(&self, id: Option<String>) {
+        if let Ok(mut g) = self.last_call_id.lock() {
+            *g = id;
+        }
+    }
+
     pub fn new(agent: Arc<dyn Agent>) -> Self {
         Self {
             agent,
+            last_call_id: Arc::new(std::sync::Mutex::new(None)),
             knowledge: None,
             self_review: None,
             output_schema: None,
@@ -105,6 +118,7 @@ impl EvaluatorActor {
         .await
         {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
+                self.remember_call(self.agent.last_review_call_id(&task.id));
                 return value;
             }
         }
@@ -336,17 +350,18 @@ impl EvaluatorActor {
         if items.is_empty() {
             return None;
         }
+        self.remember_call(None);
         let contract = serde_json::json!({
             "instructions": "Judge whether each terminal description is true of the working tree \
                 NOW, after the edit, where the item is about code. The terminal is prose and \
                 will NOT name files or commands: finding the code it is about is part of your \
                 task. Search the tree, read the code you find, understand what it actually \
                 does, and decide whether that implementation is the state the terminal \
-                describes. When this request carries a `deliverable` (the generator's content \
-                and artifacts), inspect those delivered bytes too: for a report or runtime \
+                describes. When this request carries a `deliverable` (the generator's single \
+                content output), inspect those delivered bytes too: for a report or runtime \
                 verification task, the delivered report is the evidence to judge, and an item \
                 must not be rejected merely because the report was not committed into the \
-                reviewer's working tree. For a code change, the delivered diff artifact is the \
+                reviewer's working tree. For a code change, the delivered diff content is the \
                 change under review even when the working tree has not been updated. For items \
                 whose terminal describes live runtime or cluster state that the tree cannot \
                 show, judge against the evidence the task result and now cell carry: do not \
@@ -388,7 +403,10 @@ impl EvaluatorActor {
             .prompt_for_task(&task.id, task.input.clone())
             .await
         {
-            Ok(value) => value,
+            Ok(value) => {
+                self.remember_call(self.agent.last_call_id(&task.id));
+                value
+            }
             Err(e) => {
                 return Some(CompletionAnswer::Unanswered(serde_json::Value::String(
                     cog_core::contract::outcome::environment_error_content(&e),
@@ -601,7 +619,7 @@ impl EvaluatorActor {
         // is whether this change should be made at all, and whether it passed by
         // loosening a gate.
         if is_self_evolution {
-            let validation = Self::validate_change_artifacts(generation);
+            let validation = Self::validate_change_content(generation);
             let (output, cause) = Self::judge_self_evolution_change(&validation, generation, plan);
             // The verdict's cell is the only reading of what the plan bought on
             // this path: the planner's calls are a line in the ledger either
@@ -672,9 +690,11 @@ impl EvaluatorActor {
             fields.remove(cog_core::INPUT_PLANNER_PRINCIPLES);
         }
         let input = crate::actors::actor_input(&task_without_principles, contract, ctx);
+        self.remember_call(None);
 
         let mut output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
+                self.remember_call(self.agent.last_call_id(&task.id));
                 let effective_schema = self.output_schema.as_ref().or_else(|| {
                     self.prompt_skill
                         .as_ref()
@@ -728,6 +748,7 @@ impl EvaluatorActor {
         {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
                 output = crate::squad::pge::parse_evaluation_result(&value);
+                self.remember_call(self.agent.last_review_call_id(&task.id));
             }
         }
         output
@@ -768,7 +789,7 @@ impl EvaluatorActor {
     /// another cell's reading: `uncovered` only means anything once there is a
     /// well-formed artifact to place, and that is the branch that reads it.
     fn judged_cell(validation: &str, declared: &[String], uncovered: &[String]) -> JudgedCell {
-        if !validation.starts_with("change_validation: change artifact(s) are valid") {
+        if !validation.starts_with("change_validation: change content is a valid") {
             return if validation.contains("no change artifact found") {
                 JudgedCell::NoArtifact
             } else {
@@ -801,7 +822,7 @@ impl EvaluatorActor {
         use crate::squad::pge::types::{change_targets, declared_targets, uncovered_targets};
 
         let declared = declared_targets(plan);
-        let well_formed = validation.starts_with("change_validation: change artifact(s) are valid");
+        let well_formed = validation.starts_with("change_validation: change content is a valid");
         let uncovered = if well_formed {
             uncovered_targets(generation, &declared)
         } else {
@@ -884,56 +905,23 @@ impl EvaluatorActor {
         )
     }
 
-    /// Validate that self-evolution artifacts contain a valid change.
-    /// Returns a criterion string describing the validation result.
-    fn validate_change_artifacts(generation: &serde_json::Value) -> String {
-        let artifacts = generation
-            .get("artifacts")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
+    /// Validate that the single generated content is a valid self-evolution change.
+    fn validate_change_content(generation: &serde_json::Value) -> String {
+        let Some(content) = generation.get("content").and_then(|v| v.as_str()) else {
+            return "change_validation: no change artifact found (expected the unified diff in content)".into();
+        };
 
-        let change_artifacts: Vec<&serde_json::Value> = artifacts
-            .iter()
-            .filter(|a| {
-                crate::squad::pge::types::is_change_artifact(
-                    a.get("artifact_type")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(""),
-                    a.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-                )
-            })
-            .collect();
-
-        if change_artifacts.is_empty() {
-            return "change_validation: no change artifact found (expected artifact_type='change' or name ending in .diff)".into();
+        // Judge every target the apply gate will judge, deletions included.
+        let targets = cog_core::parse_diff_targets(content);
+        if targets.is_empty() {
+            return "change_validation: failed to parse unified diff: no file paths found".into();
         }
-
-        for artifact in change_artifacts {
-            let Some(content) = artifact.get("content").and_then(|v| v.as_str()) else {
-                return "change_validation: change artifact has no string content".into();
-            };
-
-            // Judge every target the apply gate will judge, deletions included:
-            // a deletion names its file on the side that disappears, and
-            // deleting a protected file is the same offence as rewriting it.
-            let targets = cog_core::parse_diff_targets(content);
-            if targets.is_empty() {
-                return "change_validation: failed to parse unified diff: no file paths found"
-                    .into();
-            }
-
-            for target in &targets {
-                // The same question the apply gate asks, from the same place,
-                // so a change this evaluator passes is not one the gate refuses
-                // for a reason the generator was never told about.
-                if let Some(reason) = cog_core::forbidden_target_reason(&target.path) {
-                    return format!("change_validation: {}", reason);
-                }
+        for target in &targets {
+            if let Some(reason) = cog_core::forbidden_target_reason(&target.path) {
+                return format!("change_validation: {}", reason);
             }
         }
-
-        "change_validation: change artifact(s) are valid unified diffs".into()
+        "change_validation: change content is a valid unified diff".into()
     }
 }
 
@@ -1206,13 +1194,7 @@ mod tests {
     }
 
     fn generation_with_diff(diff: &str) -> serde_json::Value {
-        serde_json::json!({
-            "artifacts": [{
-                "artifact_type": "change",
-                "name": "changes.diff",
-                "content": diff,
-            }]
-        })
+        serde_json::json!({ "content": diff })
     }
 
     fn modify_diff(path: &str) -> String {
@@ -1239,7 +1221,7 @@ mod tests {
     }
 
     fn verdict_for(diff: &str) -> String {
-        EvaluatorActor::validate_change_artifacts(&generation_with_diff(diff))
+        EvaluatorActor::validate_change_content(&generation_with_diff(diff))
     }
 
     fn plan_naming(paths: &[&str]) -> serde_json::Value {
@@ -1254,7 +1236,7 @@ mod tests {
     /// assert both without the two drifting apart.
     fn judged_with_cell(diff: &str, plan: &serde_json::Value) -> (EvaluationResult, JudgedCell) {
         let generation = generation_with_diff(diff);
-        let validation = EvaluatorActor::validate_change_artifacts(&generation);
+        let validation = EvaluatorActor::validate_change_content(&generation);
         EvaluatorActor::judge_with_cell(&validation, &generation, plan)
     }
 
@@ -1329,7 +1311,7 @@ mod tests {
     fn an_unappliable_diff_keeps_its_own_cause_whatever_the_plan_declared() {
         let plan = plan_naming(&["README.md"]);
         let generation = generation_with_diff("not a diff at all\n");
-        let validation = EvaluatorActor::validate_change_artifacts(&generation);
+        let validation = EvaluatorActor::validate_change_content(&generation);
         let (result, _) =
             EvaluatorActor::judge_self_evolution_change(&validation, &generation, &plan);
 
@@ -1374,9 +1356,9 @@ mod tests {
             .cause(),
             judged_with_cell("not a diff at all\n", &plan).1.cause(),
         ];
-        // 没有产物那一格走不到 diff 上：给它一份 artifacts 空表。
-        let empty = serde_json::json!({ "artifacts": [] });
-        let validation = EvaluatorActor::validate_change_artifacts(&empty);
+        // 没有产物那一格走不到 diff 上：给它一份空 content。
+        let empty = serde_json::json!({ "content": serde_json::Value::Null });
+        let validation = EvaluatorActor::validate_change_content(&empty);
         let no_artifact = EvaluatorActor::judge_self_evolution_change(&validation, &empty, &plan).1;
 
         assert_eq!(cells[0], SELF_EVOLUTION_VERDICT_AIMED_ELSEWHERE);
@@ -1409,7 +1391,7 @@ mod tests {
         ] {
             let verdict = verdict_for(&modify_diff(path));
             assert!(
-                verdict.contains("are valid unified diffs"),
+                verdict.contains("is a valid unified diff"),
                 "{path} was refused: {verdict}"
             );
         }
@@ -1419,7 +1401,7 @@ mod tests {
     fn a_created_file_outside_src_is_accepted() {
         let verdict = verdict_for(&create_diff("crates/cogneva/src/new_module.rs"));
         assert!(
-            verdict.contains("are valid unified diffs"),
+            verdict.contains("is a valid unified diff"),
             "a creation was refused: {verdict}"
         );
     }
