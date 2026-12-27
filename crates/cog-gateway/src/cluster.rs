@@ -853,10 +853,6 @@ pub fn read_targets() -> Vec<(&'static str, String)> {
         ("pods", "/api/v1/pods".to_string()),
         ("persistentvolumeclaims", pvc_list_path().to_string()),
         ("events", event_list_path().to_string()),
-        // 配额与限额按集群范围读，与 `cluster_quota_handler` 同一条路径：探针探的
-        // 不是「能不能读到我这一个命名空间」，而是「这一面整体能不能读到」。
-        ("resourcequotas", "/api/v1/resourcequotas".to_string()),
-        ("limitranges", "/api/v1/limitranges".to_string()),
         // 入口层：谁暴露了哪个端口、解析到谁。读不到时拓扑上那一段是空的，
         // 而空与「这个集群没有入口」同形。
         ("services", "/api/v1/services".to_string()),
@@ -1809,77 +1805,6 @@ fn millicores(text: &str) -> Option<u64> {
     quantity_bytes(text).map(|value| (value * 1000.0).round() as u64)
 }
 
-// ─────────────────── 资源头寸：配额、默认限额、部署版本 ───────────────────
-//
-// 拓扑回答「东西跑在哪、那台机器还剩多少」，这一节回答另一半：「这个命名空间
-// 还剩多少配额、新 Pod 排不排得进来、每个工作负载现在跑的是第几版」。
-//
-// 配额与限额是准入前的账，部署的 revision 是变更落到了第几版。两者都读 apiserver，
-// 不经过任何缓存：一张配额卡上的数如果来自别处，它就和「申请被拒」不是同一个数了。
-
-use std::collections::BTreeMap;
-
-#[derive(Debug, Clone, Serialize)]
-pub struct QuotaEntry {
-    /// 资源名原样来自 apiserver：`requests.cpu`、`limits.memory`、`pods`……
-    pub resource: String,
-    /// hard 与 used 保留 apiserver 的写法（milli 与二进制后缀都原样）。换算是读者的事，
-    /// 这一层只多做一件事：给出两者相除的百分比，供界面画进度条。
-    pub hard: String,
-    pub used: String,
-    /// 两边都认得出同一维度才有值。认不出就不填——两个不同维度的数硬除出来的
-    /// 百分比不是读数，是发明。
-    pub percent: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct QuotaView {
-    /// 这条配额属于哪个命名空间。集群范围读一次就拿到全部命名空间的配额，
-    /// 少了这一格，两个命名空间里同名的 `default` 配额会在屏上并成一条：
-    /// 读者看到的限额是对的、归属是错的，而错的那一半没有任何一处报错。
-    pub namespace: String,
-    pub name: String,
-    pub entries: Vec<QuotaEntry>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LimitEntry {
-    /// `Container` 或 `Pod`。
-    pub kind: String,
-    pub resource: String,
-    pub max: Option<String>,
-    pub min: Option<String>,
-    /// 没写 requests 时准入补上的默认值。
-    pub default: Option<String>,
-    pub default_request: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LimitView {
-    /// 同 [`QuotaView::namespace`]：这条默认限额约束的是哪个命名空间的准入。
-    pub namespace: String,
-    pub name: String,
-    pub entries: Vec<LimitEntry>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ResourceReport {
-    /// 本进程所在的命名空间。**不是**这份读数覆盖的范围——范围是整个集群，
-    /// 由 `namespaces` 那一条说出来。留这一格是因为读者仍要问「我这个进程在哪」。
-    pub namespace: String,
-    /// 这份读数实际覆盖到的命名空间，按名字排序。
-    ///
-    /// 有它，「全量」这句话才可检验：读者数得出来是 3 个还是 6 个命名空间。
-    /// 空的配额列表有两种读法——「整个集群都没有 ResourceQuota」和「一个都没有读到」，
-    /// 而这一格能把它们分开。
-    pub namespaces: Vec<String>,
-    /// 读不到时写明原因。空列表本身不说明「配额是零」。
-    pub error: Option<String>,
-    pub quotas: Vec<QuotaView>,
-    pub limits: Vec<LimitView>,
-    pub collected_at: DateTime<Utc>,
-}
-
 /// 命名空间里的一个工作负载，不分工种。
 ///
 /// 这一面原先只读 Deployment，理由是版本号与滚动进度只有它有。但「这一版滚到第几步」
@@ -1931,51 +1856,6 @@ pub struct WorkloadsReport {
     pub collected_at: DateTime<Utc>,
 }
 
-/// 把 apiserver 的数量写法换算成同一维度的数，只为算「用了百分之几」。
-///
-/// 二进制后缀、十进制后缀与 milli 三种都要认；认不出就返回 None。同一维度的两个数
-/// （核数与毫核、GiB 与 MiB）才有比值，跨维度的两个数之间没有比值可言。
-fn quantity_units(text: &str) -> Option<f64> {
-    const BINARY: [(&str, f64); 5] = [
-        ("Ki", 1024.0),
-        ("Mi", 1024.0 * 1024.0),
-        ("Gi", 1024.0 * 1024.0 * 1024.0),
-        ("Ti", 1024.0 * 1024.0 * 1024.0 * 1024.0),
-        ("Pi", 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0),
-    ];
-    const DECIMAL: [(&str, f64); 4] = [("k", 1e3), ("M", 1e6), ("G", 1e9), ("T", 1e12)];
-
-    let text = text.trim();
-    for (suffix, scale) in BINARY {
-        if let Some(number) = text.strip_suffix(suffix) {
-            return number.trim().parse::<f64>().ok().map(|value| value * scale);
-        }
-    }
-    for (suffix, scale) in DECIMAL {
-        if let Some(number) = text.strip_suffix(suffix) {
-            return number.trim().parse::<f64>().ok().map(|value| value * scale);
-        }
-    }
-    if let Some(number) = text.strip_suffix('m') {
-        return number
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|value| value / 1000.0);
-    }
-    text.parse::<f64>().ok()
-}
-
-fn quota_percent(hard: &str, used: &str) -> Option<f64> {
-    let hard = quantity_units(hard)?;
-    if hard <= 0.0 {
-        return None;
-    }
-    let used = quantity_units(used)?;
-    // 一位小数：界面上画进度条与写百分比，再多一位也没有人用得到。
-    Some(((used / hard) * 1000.0).round() / 10.0)
-}
-
 /// 集群范围读回来的每个对象都带着自己的命名空间；这一格就是它的唯一来源。
 ///
 /// 不用「这次读的是哪个命名空间」去填：集群范围的那一读没有那一个名字，而拿
@@ -1993,114 +1873,6 @@ fn name_of(item: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
-}
-
-fn quotas_from(list: &Value) -> Vec<QuotaView> {
-    let Some(items) = list.get("items").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .map(|item| {
-            let hard = item.pointer("/status/hard").and_then(Value::as_object);
-            let used = item.pointer("/status/used").and_then(Value::as_object);
-            // 取两边的并集：一个刚建出来的配额对象可能只在 hard 里出现，
-            // 只按 used 列会把「已经限住但还没人用」的资源整条漏掉。
-            let mut resources: BTreeMap<&str, ()> = BTreeMap::new();
-            for map in [hard, used].into_iter().flatten() {
-                for resource in map.keys() {
-                    resources.insert(resource.as_str(), ());
-                }
-            }
-            let entries = resources
-                .keys()
-                .map(|resource| {
-                    let hard_text = hard
-                        .and_then(|map| map.get(*resource))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let used_text = used
-                        .and_then(|map| map.get(*resource))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let percent = if hard_text.is_empty() || used_text.is_empty() {
-                        None
-                    } else {
-                        quota_percent(&hard_text, &used_text)
-                    };
-                    QuotaEntry {
-                        resource: (*resource).to_string(),
-                        hard: hard_text,
-                        used: used_text,
-                        percent,
-                    }
-                })
-                .collect();
-            QuotaView {
-                namespace: namespace_of(item),
-                name: name_of(item),
-                entries,
-            }
-        })
-        .collect()
-}
-
-fn limits_from(list: &Value) -> Vec<LimitView> {
-    let Some(items) = list.get("items").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .map(|item| {
-            // 一个 LimitRange 的一个条目同时带 max / min / default / defaultRequest
-            // 四张表。按 (kind, resource) 并成一行：读的人问的是「内存这一档的上下限
-            // 与默认值是多少」，不是「spec.limits 里有几条」。
-            let mut merged: BTreeMap<(String, String), LimitEntry> = BTreeMap::new();
-            for spec in item
-                .pointer("/spec/limits")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let kind = spec
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                for field in ["max", "min", "default", "defaultRequest"] {
-                    let Some(map) = spec.get(field).and_then(Value::as_object) else {
-                        continue;
-                    };
-                    for (resource, value) in map {
-                        let entry = merged
-                            .entry((kind.clone(), resource.clone()))
-                            .or_insert_with(|| LimitEntry {
-                                kind: kind.clone(),
-                                resource: resource.clone(),
-                                max: None,
-                                min: None,
-                                default: None,
-                                default_request: None,
-                            });
-                        let slot = match field {
-                            "max" => &mut entry.max,
-                            "min" => &mut entry.min,
-                            "default" => &mut entry.default,
-                            _ => &mut entry.default_request,
-                        };
-                        *slot = value.as_str().map(str::to_string);
-                    }
-                }
-            }
-            LimitView {
-                namespace: namespace_of(item),
-                name: name_of(item),
-                entries: merged.into_values().collect(),
-            }
-        })
-        .collect()
 }
 
 /// 这一面认的六种工作负载，顺序就是它们在页面上的顺序。
@@ -2328,73 +2100,6 @@ fn workload_from(kind: WorkloadKind, item: &Value) -> Option<WorkloadView> {
             .unwrap_or_default(),
         conditions: conditions_of(item),
     })
-}
-
-pub async fn cluster_quota_handler() -> Json<ResourceReport> {
-    let collected_at = Utc::now();
-    let Ok(client) = KubeClient::in_cluster() else {
-        return Json(ResourceReport {
-            namespace: String::new(),
-            namespaces: Vec::new(),
-            error: Some("不在集群里跑，读不到配额".to_string()),
-            quotas: Vec::new(),
-            limits: Vec::new(),
-            collected_at,
-        });
-    };
-
-    let namespace = client.namespace().to_string();
-    let mut error = None;
-
-    // 集群范围读：配额与限额是**准入前**的账，一个命名空间限住了，别处申请不到
-    // 额度的 Pod 一样起不来。只读自己那一个，monitoring 的 Prometheus 被 LimitRange
-    // 挡在准入时的现场就永远不出现在资源页上——而那一面本该是「这个集群还剩多少」。
-    let quotas = match client.get_json("/api/v1/resourcequotas").await {
-        Ok(list) => quotas_from(&list),
-        Err(e) => {
-            error = Some(format!("读不到 ResourceQuota：{e}"));
-            Vec::new()
-        }
-    };
-
-    let limits = match client.get_json("/api/v1/limitranges").await {
-        Ok(list) => limits_from(&list),
-        Err(e) => {
-            error = Some(match error {
-                Some(previous) => format!("{previous}；读不到 LimitRange：{e}"),
-                None => format!("读不到 LimitRange：{e}"),
-            });
-            Vec::new()
-        }
-    };
-
-    Json(ResourceReport {
-        namespace,
-        namespaces: covered_namespaces(&quotas, &limits),
-        error,
-        quotas,
-        limits,
-        collected_at,
-    })
-}
-
-/// 这次读数实际覆盖到的命名空间。
-///
-/// 从读回来的对象自己身上数，不另读一次 `/api/v1/namespaces`：那一读会多一次往返，
-/// 而且它回答的是「集群里有几个命名空间」，不是「这份读数覆盖了谁」——两者在权限
-/// 不足时正好不同，而屏上要印的是后者。
-fn covered_namespaces(quotas: &[QuotaView], limits: &[LimitView]) -> Vec<String> {
-    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for quota in quotas {
-        seen.insert(quota.namespace.as_str());
-    }
-    for limit in limits {
-        seen.insert(limit.namespace.as_str());
-    }
-    seen.into_iter()
-        .filter(|namespace| !namespace.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 pub async fn cluster_deployments_handler() -> Json<WorkloadsReport> {
@@ -3591,74 +3296,6 @@ mod topology_tests {
             Some("Pending"),
             "另一个命名空间里同名的卷声明是它自己的那份，不是本命名空间那条"
         );
-    }
-
-    #[test]
-    fn a_quota_percentage_needs_two_readable_numbers() {
-        assert_eq!(quantity_units("500m"), Some(0.5));
-        assert_eq!(quantity_units("4Gi"), Some(4.0 * 1024.0 * 1024.0 * 1024.0));
-        assert_eq!(quota_percent("2", "500m"), Some(25.0));
-        assert_eq!(quota_percent("4Gi", "1Gi"), Some(25.0));
-        // 读不出数就不给百分比：宁可缺一格，也不发明一个比值。
-        assert_eq!(quota_percent("4Gi", "lots"), None);
-        assert_eq!(quota_percent("0", "0"), None);
-    }
-
-    #[test]
-    fn quota_entries_keep_resources_that_only_have_a_hard_limit() {
-        let list = json!({"items": [{
-            "metadata": {"name": "compute"},
-            "status": {
-                "hard": {"requests.cpu": "4", "requests.memory": "8Gi", "pods": "20"},
-                "used": {"requests.cpu": "500m", "requests.memory": "2Gi"}
-            }
-        }]});
-
-        let quotas = quotas_from(&list);
-        assert_eq!(quotas.len(), 1);
-        let entries = &quotas[0].entries;
-        assert_eq!(entries.len(), 3, "只出现在 hard 里的 pods 不能被漏掉");
-
-        let pods = entries.iter().find(|e| e.resource == "pods").expect("pods");
-        assert_eq!(pods.hard, "20");
-        assert_eq!(pods.used, "");
-        assert_eq!(pods.percent, None, "还没人用不是一个百分比");
-
-        let memory = entries
-            .iter()
-            .find(|e| e.resource == "requests.memory")
-            .expect("memory");
-        assert_eq!(memory.percent, Some(25.0));
-    }
-
-    #[test]
-    fn a_limit_range_row_joins_its_four_tables() {
-        let list = json!({"items": [{
-            "metadata": {"name": "defaults"},
-            "spec": {"limits": [{
-                "type": "Container",
-                "max": {"memory": "2Gi", "cpu": "1"},
-                "default": {"memory": "512Mi"},
-                "defaultRequest": {"memory": "256Mi"}
-            }]}
-        }]});
-
-        let limits = limits_from(&list);
-        let entries = &limits[0].entries;
-        assert_eq!(entries.len(), 2, "按 (kind, resource) 并成行");
-
-        let memory = entries
-            .iter()
-            .find(|e| e.resource == "memory")
-            .expect("memory");
-        assert_eq!(memory.kind, "Container");
-        assert_eq!(memory.max.as_deref(), Some("2Gi"));
-        assert_eq!(memory.min, None);
-        assert_eq!(memory.default.as_deref(), Some("512Mi"));
-        assert_eq!(memory.default_request.as_deref(), Some("256Mi"));
-
-        let cpu = entries.iter().find(|e| e.resource == "cpu").expect("cpu");
-        assert_eq!(cpu.default, None);
     }
 
     #[test]

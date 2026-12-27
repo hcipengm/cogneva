@@ -3241,49 +3241,6 @@ export interface ClusterTopology {
   collected_at: string;
 }
 
-export interface QuotaEntry {
-  resource: string;
-  /** apiserver 的原始写法（`4`、`500m`、`4Gi`），换算由界面做。 */
-  hard: string;
-  used: string;
-  /** 两边同维度才有的百分比；null 是「算不出」，不是零。 */
-  percent: number | null;
-}
-
-export interface QuotaView {
-  /** 这条配额属于哪个命名空间；读数按集群范围读回，靠这一格分组。 */
-  namespace: string;
-  name: string;
-  entries: QuotaEntry[];
-}
-
-export interface LimitEntry {
-  kind: string;
-  resource: string;
-  max: string | null;
-  min: string | null;
-  default: string | null;
-  default_request: string | null;
-}
-
-export interface LimitView {
-  /** 同 `QuotaView.namespace`。 */
-  namespace: string;
-  name: string;
-  entries: LimitEntry[];
-}
-
-export interface ResourceReport {
-  /** 本进程所在的命名空间——不是这份读数覆盖的范围，范围见 `namespaces`。 */
-  namespace: string;
-  /** 这份读数覆盖到的命名空间，按名字排序。 */
-  namespaces: string[];
-  error: string | null;
-  quotas: QuotaView[];
-  limits: LimitView[];
-  collected_at: string;
-}
-
 /**
  * 命名空间里的一个工作负载，不分工种。
  *

@@ -11,7 +11,7 @@ import {
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { resourceKey } from '@/store/frameTick';
 import { ClusterTopology } from '@/topology/ClusterTopology';
-import { clusterName, formatBytes, formatCpu, formatQuantity, isActivePod } from '@/topology/format';
+import { clusterName, formatBytes, formatCpu, isActivePod } from '@/topology/format';
 import { Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
 import { BarList } from '@/ui/plots';
 
@@ -32,15 +32,11 @@ export function ResourcesView() {
     '集群读数（同源派生投影）',
     (page) => page.topology
   );
-  const quota = useClusterConsoleSection(
-    '配额与限额（同源派生投影）',
-    (page) => page.quota
-  );
   // 这一面的两半都跟着执行者与任务走：一次派发起一批 Pod，一个 agent 收工放掉它
   // 占的额度。总线把这两件事都说出来了（`agent_start` / `agent_end` / 告警越线），
   // 这里只在「说有变化」时重读一次，数仍由服务端从集群现算——帧里没有配额。
   useKindTickedRefresh(
-    ['alerts', 'agents', resourceKey('cluster'), resourceKey('quota')],
+    ['alerts', 'agents', resourceKey('cluster')],
     [topology.refresh]
   );
 
@@ -48,16 +44,11 @@ export function ResourcesView() {
   // 余量与存储账本根本不会出现在这一面，而读者看不出少了谁——一张只有一半机器的
   // 账看起来和一张完整的账一模一样。
   const clusters = topology.data?.clusters ?? [];
-  const report = quota.data;
 
   return (
     <ViewFrame
       title="资源"
-      meta={
-        report
-          ? `整个集群 ${report.namespaces.length} 个命名空间 · ${new Date(report.collected_at).toLocaleTimeString('zh-CN')}`
-          : '按 30 秒重读'
-      }
+      meta="按 30 秒重读"
     >
       <section className="border-b border-[var(--line)]">
         <h2 className="px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
@@ -66,104 +57,6 @@ export function ResourcesView() {
         {/* 读数由这一面自己的那一份给进去（下面节点余量表算的是同一份），不在这里
             再读一遍：同一屏上同一个接口问两次，两处的数会各自按自己的间隔跳。 */}
         <ClusterTopology reading={topology} />
-      </section>
-
-      <section className="border-b border-[var(--line)]">
-        <h2 className="px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
-          配额与默认限额 · 准入前的账
-        </h2>
-        {quota.error ? (
-          <ReadError what="配额与限额" error={quota.error} onRetry={quota.refresh} />
-        ) : !report ? (
-          <Loading what="配额与限额" />
-        ) : report.error ? (
-          <p className="px-4 py-2 text-[11px] text-[var(--warn)]">{report.error}</p>
-        ) : report.quotas.length === 0 && report.limits.length === 0 ? (
-          <Empty>
-            整个集群没有 ResourceQuota 也没有 LimitRange：不是「配额是零」，是没有上限。
-            申请不会被配额拒绝，请求过大的 Pod 仍会被调度器挡在节点之外。
-          </Empty>
-        ) : (
-          <>
-            {byNamespace(report.quotas).map(([namespace, quotas]) => (
-              <div key={`quota-${namespace}`} className="border-t border-[var(--line)]">
-                <p className="px-4 py-1 text-[11px] uppercase tracking-wider text-[var(--muted)]">
-                  命名空间 <span className="mono normal-case tracking-normal">{namespace}</span>
-                </p>
-                {quotas.map((quotaView) => (
-                  <div
-                    key={`${namespace}|${quotaView.name}`}
-                    className="border-t border-[var(--line)] first:border-t-0"
-                  >
-                    <p className="px-4 py-1 text-[11px] text-[var(--muted)]">
-                      ResourceQuota <span className="mono">{quotaView.name}</span>
-                    </p>
-                    <Table
-                      columns={[
-                        { key: 'resource', title: '资源', width: '200px', render: (e) => (
-                          <span className="mono text-[11px]">{e.resource}</span>
-                        ) },
-                        { key: 'hard', title: '上限', width: '110px', render: (e) => (
-                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.hard)}</span>
-                        ) },
-                        { key: 'used', title: '已用', width: '110px', render: (e) => (
-                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.used)}</span>
-                        ) },
-                        { key: 'percent', title: '用掉', width: '160px', render: (e) => (
-                          <Meter percent={e.percent} />
-                        ) },
-                      ]}
-                      rows={quotaView.entries}
-                      rowKey={(e) => `${quotaView.name}|${e.resource}`}
-                    />
-                  </div>
-                ))}
-              </div>
-            ))}
-            {byNamespace(report.limits).map(([namespace, limits]) => (
-              <div key={`limit-${namespace}`} className="border-t border-[var(--line)]">
-                <p className="px-4 py-1 text-[11px] uppercase tracking-wider text-[var(--muted)]">
-                  命名空间 <span className="mono normal-case tracking-normal">{namespace}</span>
-                </p>
-                {limits.map((limitView) => (
-                  <div
-                    key={`${namespace}|${limitView.name}`}
-                    className="border-t border-[var(--line)] first:border-t-0"
-                  >
-                    <p className="px-4 py-1 text-[11px] text-[var(--muted)]">
-                      LimitRange <span className="mono">{limitView.name}</span>
-                      ：没写 requests/limits 的容器由这里补默认值，超上限的申请在准入时被拒
-                    </p>
-                    <Table
-                      columns={[
-                        { key: 'kind', title: '对象', width: '110px', render: (e) => (
-                          <span className="text-[11px]">{e.kind}</span>
-                        ) },
-                        { key: 'resource', title: '资源', width: '110px', render: (e) => (
-                          <span className="mono text-[11px]">{e.resource}</span>
-                        ) },
-                        { key: 'min', title: '最小', width: '90px', render: (e) => (
-                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.min)}</span>
-                        ) },
-                        { key: 'max', title: '最大', width: '90px', render: (e) => (
-                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.max)}</span>
-                        ) },
-                        { key: 'default', title: '默认上限', width: '100px', render: (e) => (
-                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.default)}</span>
-                        ) },
-                        { key: 'default_request', title: '默认申报', render: (e) => (
-                          <span className="mono text-[11px]">{formatQuantity(e.resource, e.default_request)}</span>
-                        ) },
-                      ]}
-                      rows={limitView.entries}
-                      rowKey={(e) => `${limitView.name}|${e.kind}|${e.resource}`}
-                    />
-                  </div>
-                ))}
-              </div>
-            ))}
-          </>
-        )}
       </section>
 
       {clusters.length === 0 ? (
@@ -483,20 +376,3 @@ function Left({
   );
 }
 
-/**
- * 按命名空间分组，组内保持服务端顺序，组间按名字排序。
- *
- * 配额与限额是集群范围读回来的：两个命名空间各有一个同名的 `default` 是常事。
- * 不分组的话屏上会出现两条「ResourceQuota default」，而读者没有线索知道它们是
- * 两个不同命名空间的对象——那是「归属错了，但没有一处报错」的形状。
- */
-function byNamespace<T extends { namespace: string }>(items: T[]): Array<[string, T[]]> {
-  const groups = new Map<string, T[]>();
-  for (const item of items) {
-    const key = item.namespace || '（未标注）';
-    const existing = groups.get(key);
-    if (existing) existing.push(item);
-    else groups.set(key, [item]);
-  }
-  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
-}

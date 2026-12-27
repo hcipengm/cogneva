@@ -9219,7 +9219,6 @@ rule_files:
 # rule: image_store_incomplete
 # rule: image_store_reclaimed_by_kubelet
 # rule: image_store_over_the_watermark_without_a_gc
-# rule: governance_ceiling_not_enforced
 # rule: governance_comparison_unreadable
 # rule: governance_face_not_on_target
 # rule: governance_face_unread
@@ -9254,8 +9253,6 @@ tests:
         values: '500x60'
       - series: 'node_filesystem_size_bytes{node="n1",mountpoint="/",fstype="ext4"}'
         values: '1000x60'
-      - series: 'cogneva_governance_drift_fields'
-        values: '0x60'
       - series: 'cogneva_governance_check_failures_total{namespace="cogneva",reason="api"}'
         values: '0x60'
       - series: 'cogneva_governance_face_state{face="resource",state="on_target"}'
@@ -9289,9 +9286,6 @@ tests:
         exp_alerts: []
       - eval_time: 60m
         alertname: image_store_over_the_watermark_without_a_gc
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: governance_ceiling_not_enforced
         exp_alerts: []
       - eval_time: 60m
         alertname: governance_comparison_unreadable
@@ -9392,8 +9386,6 @@ tests:
   # 四条亮；同一格里 `reading_stopped` 静（读数在写，只是写的是坏消息）。
   - interval: 1m
     input_series:
-      - series: 'cogneva_governance_drift_fields'
-        values: '3x120'
       - series: 'cogneva_governance_check_failures_total{namespace="cogneva",reason="api"}'
         values: '0x110 7x10'
       - series: 'cogneva_governance_face_state{face="security",state="drifted"}'
@@ -9401,11 +9393,6 @@ tests:
       - series: 'cogneva_governance_face_state{face="resource",state="unread"}'
         values: '1x120'
     alert_rule_test:
-      - eval_time: 120m
-        alertname: governance_ceiling_not_enforced
-        exp_alerts:
-          - exp_labels:
-              severity: warning
       - eval_time: 120m
         alertname: governance_comparison_unreadable
         exp_alerts:
@@ -9445,17 +9432,6 @@ tests:
         exp_alerts: []
       - eval_time: 60m
         alertname: governance_face_not_on_target
-        exp_alerts: []
-
-  # 漂移字段是 3，但这条读数只有二十分钟历史：还不够判「半小时里一直有漂移」。
-  # 删掉「读数存在超过半小时」那条腿，这一格会响。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_governance_drift_fields'
-        values: '3x20'
-    alert_rule_test:
-      - eval_time: 20m
-        alertname: governance_ceiling_not_enforced
         exp_alerts: []
 
   # 变更流在说坏消息：diff 只从 api 来（树上一份没有）、fix 这个意图只退役没落地、

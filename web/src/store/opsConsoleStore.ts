@@ -4,7 +4,6 @@ import type {
   ClusterComponentsPage,
   ClusterOverview,
   ClusterTopology,
-  ResourceReport,
   SupervisorQueueStats,
   SupervisorStatus,
 } from '@/api/client';
@@ -21,7 +20,6 @@ export interface ClusterConsolePage {
   supervisor_queue: ConsoleSection<SupervisorQueueStats>;
   components: ConsoleSection<ClusterComponentsPage>;
   topology: ConsoleSection<ClusterTopology>;
-  quota: ConsoleSection<ResourceReport>;
 }
 
 interface ClusterConsoleStore {

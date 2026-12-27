@@ -1295,7 +1295,7 @@ async fn subscribe_facts<S: OutboundSink + ?Sized>(
                 // The cluster panel's reads are independent. In particular the
                 // supervisor health pass used to hold every other section
                 // behind it, and two queue counters were read twice.
-                let (overview, supervisor_status, supervisor_queue, components, topology, quota) = tokio::join!(
+                let (overview, supervisor_status, supervisor_queue, components, topology) = tokio::join!(
                     async {
                         section(
                             crate::observability::cluster_overview_handler(axum::extract::State(
@@ -1375,7 +1375,6 @@ async fn subscribe_facts<S: OutboundSink + ?Sized>(
                     },
                     async { section(Ok(crate::cluster::cluster_components_handler().await.0)) },
                     async { section(Ok(crate::cluster::cluster_topology_handler().await.0)) },
-                    async { section(Ok(crate::cluster::cluster_quota_handler().await.0)) },
                 );
                 let supervisor_gate = match state.supervisor.as_ref() {
                     None => serde_json::json!({
@@ -1394,7 +1393,6 @@ async fn subscribe_facts<S: OutboundSink + ?Sized>(
                     "supervisor_queue": supervisor_queue,
                     "components": components,
                     "topology": topology,
-                    "quota": quota,
                 })]
             }
             "event_history" => {

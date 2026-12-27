@@ -70,28 +70,6 @@ fn names_a_namespace(path: &str) -> bool {
 }
 
 #[test]
-fn the_quota_face_reads_every_namespace() {
-    let body = body("cluster_quota_handler");
-    let paths = paths(&body);
-    assert!(!paths.is_empty(), "配额那一面一条路径都没读到：{body}");
-    for path in &paths {
-        assert!(
-            !names_a_namespace(path),
-            "配额/限额仍在读单命名空间路径 {path}：monitoring 与 kube-system 的\
-             ResourceQuota / LimitRange 不会出现在资源页上，而少了几个命名空间的账\
-             与一张完整的账在屏上同形"
-        );
-    }
-    for want in ["/api/v1/resourcequotas", "/api/v1/limitranges"] {
-        assert!(
-            paths.iter().any(|path| path == want),
-            "配额那一面没有直接读 {want}（读到的是 {paths:?}）：这两个对象的集群范围\
-             路径就长这样，读别的路径意味着它只覆盖了一部分命名空间"
-        );
-    }
-}
-
-#[test]
 fn the_workload_face_asks_for_the_cluster_wide_path() {
     let body = body("cluster_deployments_handler");
     assert!(
@@ -129,19 +107,16 @@ fn the_probe_asks_for_the_same_paths_as_the_faces() {
 /// Both reports say how many namespaces they covered. Without it, "no quotas
 /// anywhere in this cluster" and "the read covered nothing" print the same.
 #[test]
-fn both_reports_say_which_namespaces_they_covered() {
+fn the_workload_report_says_which_namespaces_it_covered() {
     let text = source();
-    for report in ["ResourceReport", "WorkloadsReport"] {
-        let at = text
-            .find(&format!("pub struct {report}"))
-            .unwrap_or_else(|| panic!("{CLUSTER} no longer declares {report}"));
-        let block = &text[at..at + text[at..].find("\n}").unwrap_or(0)];
-        assert!(
-            block.contains("pub namespaces: Vec<String>"),
-            "{report} 没有 `namespaces` 这一格：读者数不出这份读数覆盖了几个命名空间，\
-             「整个集群都没有」与「一个都没读到」就分不开"
-        );
-    }
+    let at = text
+        .find("pub struct WorkloadsReport")
+        .unwrap_or_else(|| panic!("{CLUSTER} no longer declares WorkloadsReport"));
+    let block = &text[at..at + text[at..].find("\n}").unwrap_or(0)];
+    assert!(
+        block.contains("pub namespaces: Vec<String>"),
+        "WorkloadsReport 没有 `namespaces` 这一格：读者数不出这份读数覆盖了几个命名空间"
+    );
 }
 
 /// The web client's types carry the namespace of every row. Without it the page
@@ -150,17 +125,15 @@ fn both_reports_say_which_namespaces_they_covered() {
 #[test]
 fn the_web_client_carries_the_namespace_of_every_row() {
     let client = read(&repo_root().join("web/src/api/client.ts"));
-    for interface in ["QuotaView", "LimitView", "WorkloadView"] {
-        let at = client
-            .find(&format!("export interface {interface} {{"))
-            .unwrap_or_else(|| panic!("client.ts no longer declares {interface}"));
-        let block = &client[at..at + client[at..].find("\n}").unwrap_or(0)];
-        assert!(
-            block.contains("namespace: string"),
-            "{interface} 没有 `namespace` 字段：两条不同命名空间的对象在表里并成一条，\
-             屏上看不出归属"
-        );
-    }
+    let at = client
+        .find("export interface WorkloadView {")
+        .unwrap_or_else(|| panic!("client.ts no longer declares WorkloadView"));
+    let block = &client[at..at + client[at..].find("\n}").unwrap_or(0)];
+    assert!(
+        block.contains("namespace: string"),
+        "WorkloadView 没有 `namespace` 字段：两条不同命名空间的对象在表里并成一条，\
+         屏上看不出归属"
+    );
 }
 
 /// The topology draws the entrance layer: which Service resolves to which pods.

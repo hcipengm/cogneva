@@ -1222,16 +1222,6 @@
           "face": "持久化存储"
         },
         {
-          "name": "governance_ceiling_not_enforced",
-          "promql": "(min_over_time((max without (pod, container, instance) (cogneva_governance_drift_fields))[30m:1m])) and (count_over_time((max without (pod, container, instance) (cogneva_governance_drift_fields))[1h:1m]) > count_over_time((max without (pod, container, instance) (cogneva_governance_drift_fields))[30m:1m]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "On {object}, {value} field(s) of a declared resource ceiling has differed from what the cluster enforces at every scrape for 30m: the repository and the cluster disagree about the ceiling, and the cluster is the one admitting pods. A resource ceiling belongs to the operator and only moves when the install face applies it, so a ceiling raised in the repository stays unenforced until then and pods are refused by the old one -- which reads as an admission error rather than as a stale declaration. Either apply the declaration to the cluster, or lower it back to what is enforced",
-          "face": "资源管理"
-        },
-        {
           "name": "governance_comparison_unreadable",
           "promql": "sum by (namespace, reason) (increase(cogneva_governance_check_failures_total[6h]))",
           "condition": {
