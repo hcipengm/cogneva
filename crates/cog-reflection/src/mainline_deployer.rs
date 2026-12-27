@@ -34080,7 +34080,15 @@ exit 0
         needed: &std::collections::BTreeSet<(String, String)>,
     ) -> Vec<String> {
         const READ_ONLY: &[&str] = &["get", "list", "watch"];
-        const REASONED: &[(&str, &str)] = &[("", "persistentvolumeclaims"), ("batch", "jobs")];
+        // Quota/LimitRange are no longer delivered, but a rollout still
+        // deletes the retired objects from the cluster before applying the
+        // release (see `mainline_rollout::prune_undeclared_admission_objects`).
+        const REASONED: &[(&str, &str)] = &[
+            ("", "persistentvolumeclaims"),
+            ("batch", "jobs"),
+            ("", "resourcequotas"),
+            ("", "limitranges"),
+        ];
         let mut extras = Vec::new();
         for (groups, resources, verbs) in grants {
             if verbs.iter().all(|v| READ_ONLY.contains(&v.as_str())) {

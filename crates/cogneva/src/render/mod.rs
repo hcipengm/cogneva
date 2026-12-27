@@ -635,7 +635,9 @@ fn strip_container_resource_declarations(docs: &mut [Value]) {
         let kind = doc.get("kind").and_then(Value::as_str).unwrap_or_default();
         match kind {
             "CronJob" => {
-                if let Some(pod) = doc.pointer_mut("/spec/jobTemplate/spec/template/spec") {
+                if let Some(pod) =
+                    doc.pointer_mut(cog_core::contract::env_supersede::CRONJOB_POD_TEMPLATE)
+                {
                     strip_containers(pod);
                 }
             }
@@ -645,7 +647,8 @@ fn strip_container_resource_declarations(docs: &mut [Value]) {
             | "Job"
             | "ReplicaSet"
             | "ReplicationController" => {
-                if let Some(pod) = doc.pointer_mut("/spec/template/spec") {
+                if let Some(pod) = doc.pointer_mut(cog_core::contract::env_supersede::POD_TEMPLATE)
+                {
                     strip_containers(pod);
                 }
             }
