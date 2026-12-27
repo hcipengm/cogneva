@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS pge_stage_call (
     request_sha256 TEXT NOT NULL,
     change_identity TEXT,
     call_id TEXT NOT NULL,
+    output_oid BIGINT,
+    output_sha256 TEXT,
+    output_bytes BIGINT,
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (task_id, generation, repair_iteration, stage)
 );

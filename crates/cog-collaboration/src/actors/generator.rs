@@ -27,6 +27,9 @@ pub struct PreviousAttempt<'a> {
 pub struct GeneratorActor {
     agent: Arc<dyn Agent>,
     last_call_id: Arc<std::sync::Mutex<Option<String>>>,
+    /// 本阶段最终交付物被工作树 `git diff` 改写时的正文；`None` 表示与模型
+    /// 答复一致，续跑直接从 `llm_call` 响应重算即可。
+    last_content_override: Arc<std::sync::Mutex<Option<String>>>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
     self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
@@ -57,6 +60,19 @@ impl GeneratorActor {
         self.last_call_id.lock().ok().and_then(|g| g.clone())
     }
 
+    pub fn last_content_override(&self) -> Option<String> {
+        self.last_content_override
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    fn remember_override(&self, content: Option<String>) {
+        if let Ok(mut g) = self.last_content_override.lock() {
+            *g = content;
+        }
+    }
+
     fn remember_call(&self, id: Option<String>) {
         if let Ok(mut g) = self.last_call_id.lock() {
             *g = id;
@@ -67,6 +83,7 @@ impl GeneratorActor {
         Self {
             agent,
             last_call_id: Arc::new(std::sync::Mutex::new(None)),
+            last_content_override: Arc::new(std::sync::Mutex::new(None)),
             knowledge: None,
             self_review: None,
             output_schema: None,
@@ -203,6 +220,7 @@ impl GeneratorActor {
         state_the_completion_standard(&mut ctx, plan);
         let input = crate::actors::actor_input(task, contract, ctx);
         self.remember_call(None);
+        self.remember_override(None);
         // A round that writes the tree must be able to say what it changed;
         // when the checkout is readable but untouched, the round is asked once
         // more with the same request plus one sentence, so keep that base.
@@ -271,6 +289,11 @@ impl GeneratorActor {
         // typed from memory, whenever that checkout is readable.
         let (out, source, checkout_read) =
             prefer_workspace_change(self.agent.as_ref(), &task.id, output).await;
+        if source == Some(crate::observable::CHANGE_DIFF_SOURCE_TREE) {
+            self.remember_override(out.change_diff().map(str::to_string));
+        } else {
+            self.remember_override(None);
+        }
         output = match (source, repair_base) {
             // 只有「检出读得到且读回来没有改动」才重问。一个根本读不到的
             // 检出（这一轮没有工作区、读失败）与一个没有改动的检出，在产物
@@ -334,6 +357,7 @@ impl GeneratorActor {
         let (out, source, _) = prefer_workspace_change(self.agent.as_ref(), &task.id, second).await;
         if source == Some(crate::observable::CHANGE_DIFF_SOURCE_TREE) {
             self.remember_call(second_call_id);
+            self.remember_override(out.change_diff().map(str::to_string));
             return out;
         }
         tracing::warn!(
@@ -341,6 +365,7 @@ impl GeneratorActor {
             "the round's checkout was still untouched after asking again; keeping the first answer"
         );
         self.remember_call(first_call_id);
+        self.remember_override(None);
         first
     }
 }
@@ -975,6 +1000,7 @@ index 0000000..2222222\n--- /dev/null\n+++ b/prompts/notes.md\n@@ -0,0 +1,2 @@\n
             .generate(&task, &plan, 1, PreviousAttempt::default(), None)
             .await;
         assert_eq!(output.content.as_str(), Some(TREE_DIFF));
+        assert_eq!(actor.last_content_override().as_deref(), Some(TREE_DIFF));
         let request = seen.lock().unwrap().clone().expect("the prompt was sent");
         assert!(
             request["contract"].get("change_generation").is_some(),

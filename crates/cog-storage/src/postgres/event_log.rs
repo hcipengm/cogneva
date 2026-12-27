@@ -350,6 +350,25 @@ impl cog_core::EventStore for EventLogStore {
         hydrate_llm_call_row(&self.pool, row).await
     }
 
+    async fn llm_call_for_stage(
+        &self,
+        task_id: &str,
+        stage: &str,
+    ) -> SFResult<Option<cog_core::LlmCall>> {
+        let row = sqlx::query(
+            "SELECT idempotency_key, agent_id, attributes, at FROM cogneva_event \
+              WHERE kind = 'llm_call' AND task_id = $1 \
+                AND attributes::jsonb ->> 'stage' = $2 \
+              ORDER BY at DESC, event_id DESC LIMIT 1",
+        )
+        .bind(task_id)
+        .bind(stage)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read llm_call for stage {stage}: {e}")))?;
+        hydrate_llm_call_row(&self.pool, row).await
+    }
+
     async fn append(&self, event: cog_core::FactEvent) -> SFResult<()> {
         let event_id = event
             .event_id

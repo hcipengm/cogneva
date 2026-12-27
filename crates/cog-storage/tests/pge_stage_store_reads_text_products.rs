@@ -40,6 +40,9 @@ async fn stage_indexes_point_at_the_canonical_call() {
         request_sha256: "a".repeat(64),
         change_identity: Some(serde_json::json!({"literal": "fn thing"})),
         call_id: "row:abc".to_string(),
+        output_oid: None,
+        output_sha256: None,
+        output_bytes: None,
     };
     store.record(&record).await.unwrap();
 

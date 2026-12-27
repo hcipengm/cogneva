@@ -193,18 +193,44 @@ struct ResumedStage {
 
 /// 一次角色调用的任务副本：只多带一个隐藏阶段标记，运行入口读出后从提示里摘掉，
 /// 盖在 `llm_call` 的定位字段上。
+fn stage_marker(task: &cog_core::Task, attempt: u32, repair: u32, stage: &str) -> String {
+    format!(
+        "task={};gen={};repair={};stage={};req={}",
+        task.id,
+        attempt,
+        repair,
+        stage,
+        GenerationArchive::request_sha256(task)
+    )
+}
+
 fn task_at_stage(task: &cog_core::Task, attempt: u32, repair: u32, stage: &str) -> cog_core::Task {
     let mut staged = task.clone();
     if let Some(fields) = staged.input.as_object_mut() {
         fields.insert(
             cog_core::INPUT_CALL_STAGE.to_string(),
-            serde_json::json!(format!(
-                "task={};gen={};repair={};stage={}",
-                task.id, attempt, repair, stage
-            )),
+            serde_json::json!(stage_marker(task, attempt, repair, stage)),
         );
     }
     staged
+}
+
+async fn stage_call_value(
+    events: &std::sync::Arc<dyn cog_core::EventStore>,
+    task: &cog_core::Task,
+    attempt: u32,
+    repair: u32,
+    stage: &str,
+) -> Option<serde_json::Value> {
+    let marker = stage_marker(task, attempt, repair, stage);
+    match events.llm_call_for_stage(&task.id, &marker).await {
+        Ok(Some(call)) => cog_core::role_result_from_call(&call),
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(task_id = %task.id, stage = %marker, error = %e, "could not look up the stage call by its marker");
+            None
+        }
+    }
 }
 
 /// 这一轮已经钉住的工作集：条目与任务事实一起交给完成判，不再让管线从
@@ -315,6 +341,7 @@ impl PgePipeline {
         repair_iteration: u32,
         stage: cog_core::PgeStage,
         call_id: Option<String>,
+        output: Option<&str>,
     ) {
         let Some(archive) = self.archive.as_ref() else {
             return;
@@ -342,8 +369,15 @@ impl PgePipeline {
                 .filter(|v| !v.is_null())
                 .cloned(),
             call_id,
+            output_oid: None,
+            output_sha256: None,
+            output_bytes: None,
         };
-        match archive.store.record(&record).await {
+        let stored = match output {
+            Some(text) => archive.store.record_output(&record, text.as_bytes()).await,
+            None => archive.store.record(&record).await,
+        };
+        match stored {
             Ok(()) => tracing::debug!(
                 task_id = %archive.task_id,
                 attempt,
@@ -363,7 +397,7 @@ impl PgePipeline {
     }
 
     async fn archive_plan(&self, task: &cog_core::Task, attempt: u32, call_id: Option<String>) {
-        self.archive_stage(task, attempt, 0, cog_core::PgeStage::Planned, call_id)
+        self.archive_stage(task, attempt, 0, cog_core::PgeStage::Planned, call_id, None)
             .await;
     }
 
@@ -374,6 +408,7 @@ impl PgePipeline {
         repair_iteration: u32,
         generation: &GeneratorOutput,
         call_id: Option<String>,
+        content_override: Option<&str>,
     ) {
         if generation.is_empty_envelope() {
             return;
@@ -384,6 +419,7 @@ impl PgePipeline {
             repair_iteration,
             cog_core::PgeStage::Generated,
             call_id,
+            content_override,
         )
         .await;
     }
@@ -410,6 +446,7 @@ impl PgePipeline {
             repair_iteration,
             cog_core::PgeStage::Evaluated,
             call_id,
+            None,
         )
         .await;
     }
@@ -471,6 +508,20 @@ impl PgePipeline {
             let Some(value) = cog_core::role_result_from_call(&record) else {
                 continue;
             };
+            let value = if row.stage == cog_core::PgeStage::Generated && row.output_oid.is_some() {
+                match archive.store.output(row).await {
+                    Ok(Some(bytes)) => serde_json::json!({
+                        "content": String::from_utf8_lossy(&bytes),
+                    }),
+                    Ok(None) => value,
+                    Err(e) => {
+                        tracing::warn!(task_id = %archive.task_id, call_id = %row.call_id, error = %e, "could not read the harvested stage output; falling back to the call response");
+                        value
+                    }
+                }
+            } else {
+                value
+            };
             match row.stage {
                 cog_core::PgeStage::Planned => {
                     resumed.plan = Some(crate::squad::pge::parse_planner_output(&value, goal));
@@ -506,6 +557,82 @@ impl PgePipeline {
                         &mut resumed.initial
                     } else {
                         resumed.repairs.entry(row.repair_iteration).or_default()
+                    };
+                    if let Some(generation) = slot.generation.as_ref() {
+                        evaluation.enforce_change_artifact_integrity(
+                            generation.change_artifact_defect(task),
+                        );
+                        slot.evaluation = Some(evaluation);
+                    }
+                }
+            }
+        }
+        // 索引行可能因进程死在「调用已落盘、索引未写」之间而缺失；阶段标记写在
+        // `llm_call` 自身属性上，按同一（task, generation, repair, stage, req）兜底找。
+        if resumed.plan.is_none() {
+            if let Some(value) = stage_call_value(events, task, attempt, 0, "planned").await {
+                resumed.plan = Some(crate::squad::pge::parse_planner_output(&value, goal));
+            }
+        }
+        let plan_items = resumed
+            .plan
+            .as_ref()
+            .map(|plan| plan.items.clone())
+            .unwrap_or_default();
+        for repair_iteration in 0..=self.config.local_repair_max {
+            let missing_generation = if repair_iteration == 0 {
+                resumed.initial.generation.is_none()
+            } else {
+                resumed
+                    .repairs
+                    .get(&repair_iteration)
+                    .is_none_or(|slot| slot.generation.is_none())
+            };
+            if missing_generation {
+                if let Some(value) =
+                    stage_call_value(events, task, attempt, repair_iteration, "generated").await
+                {
+                    let generation = crate::squad::pge::parse_generator_output(&value);
+                    if !generation.is_empty_envelope() {
+                        let slot = if repair_iteration == 0 {
+                            &mut resumed.initial
+                        } else {
+                            resumed.repairs.entry(repair_iteration).or_default()
+                        };
+                        slot.generation = Some(generation);
+                        slot.evaluation = None;
+                    }
+                }
+            }
+            let has_generation = if repair_iteration == 0 {
+                resumed.initial.generation.is_some()
+            } else {
+                resumed
+                    .repairs
+                    .get(&repair_iteration)
+                    .is_some_and(|slot| slot.generation.is_some())
+            };
+            let missing_evaluation = if repair_iteration == 0 {
+                resumed.initial.evaluation.is_none()
+            } else {
+                resumed
+                    .repairs
+                    .get(&repair_iteration)
+                    .is_none_or(|slot| slot.evaluation.is_none())
+            };
+            if has_generation && missing_evaluation {
+                if let Some(value) =
+                    stage_call_value(events, task, attempt, repair_iteration, "evaluated").await
+                {
+                    let mut evaluation =
+                        crate::squad::pge::types::completion_evaluation_from_answer(
+                            &value,
+                            &plan_items,
+                        );
+                    let slot = if repair_iteration == 0 {
+                        &mut resumed.initial
+                    } else {
+                        resumed.repairs.entry(repair_iteration).or_default()
                     };
                     if let Some(generation) = slot.generation.as_ref() {
                         evaluation.enforce_change_artifact_integrity(
@@ -1012,6 +1139,7 @@ impl PgePipeline {
                 .map(|g| serde_json::to_value(g).unwrap_or_default());
             let plan_json = serde_json::to_value(&plan).unwrap_or_default();
             let mut generation_call_id = None;
+            let mut generation_override = None;
             let mut generation = match resumed.as_ref().and_then(|r| r.initial.generation.clone()) {
                 Some(generation) => generation,
                 None => {
@@ -1030,6 +1158,7 @@ impl PgePipeline {
                         )
                         .await;
                     generation_call_id = generator.last_call_id(&task.id);
+                    generation_override = generator.last_content_override();
                     generation
                 }
             };
@@ -1049,8 +1178,15 @@ impl PgePipeline {
             // 信封在评估之前落盘：从这里往后每一通调用都可能因为上游配额耗尽而
             // 中断整条流水线，而中断带走的是内存里的这一份 generation。落盘放在
             // 评估之前，才有「下一通调用失败时 diff 已经在盘上」这个性质。
-            self.archive_generation(task, attempt, 0, &generation, generation_call_id.clone())
-                .await;
+            self.archive_generation(
+                task,
+                attempt,
+                0,
+                &generation,
+                generation_call_id.clone(),
+                generation_override.as_deref(),
+            )
+            .await;
 
             // An empty envelope is not a terminal failure, and it is nothing to
             // spend an inference call on either: there is no artifact to judge,
@@ -1143,6 +1279,7 @@ impl PgePipeline {
                     .cloned();
 
                 let mut repair_generation_call_id = None;
+                let mut repair_generation_override = None;
                 match resumed_repair.as_ref().and_then(|r| r.generation.clone()) {
                     Some(recorded) => generation = recorded,
                     None => {
@@ -1165,6 +1302,7 @@ impl PgePipeline {
                             )
                             .await;
                         repair_generation_call_id = generator.last_call_id(&task.id);
+                        repair_generation_override = generator.last_content_override();
 
                         // Same terminal-failure guard as the initial generation: a
                         // repair that produced nothing for environment reasons must
@@ -1191,6 +1329,7 @@ impl PgePipeline {
                             repair_iteration,
                             &generation,
                             repair_generation_call_id.clone(),
+                            repair_generation_override.as_deref(),
                         )
                         .await;
                     }
@@ -3180,6 +3319,7 @@ mod tests {
     #[derive(Default)]
     struct MemoryStageStore {
         rows: std::sync::Mutex<Vec<cog_core::PgeStageCall>>,
+        outputs: std::sync::Mutex<std::collections::HashMap<u32, Vec<u8>>>,
     }
 
     impl MemoryStageStore {
@@ -3212,6 +3352,29 @@ mod tests {
             });
             rows.push(call.clone());
             Ok(())
+        }
+
+        async fn record_output(
+            &self,
+            call: &cog_core::PgeStageCall,
+            output: &[u8],
+        ) -> cog_core::SFResult<()> {
+            let oid = (self.outputs.lock().unwrap().len() as u32) + 1;
+            self.outputs.lock().unwrap().insert(oid, output.to_vec());
+            let mut indexed = call.clone();
+            indexed.output_oid = Some(oid);
+            indexed.output_sha256 = Some(format!("sha-{}", output.len()));
+            indexed.output_bytes = Some(output.len() as u64);
+            self.record(&indexed).await
+        }
+
+        async fn output(
+            &self,
+            call: &cog_core::PgeStageCall,
+        ) -> cog_core::SFResult<Option<Vec<u8>>> {
+            Ok(call
+                .output_oid
+                .and_then(|oid| self.outputs.lock().unwrap().get(&oid).cloned()))
         }
 
         async fn generation(
@@ -3835,6 +3998,9 @@ mod tests {
             request_sha256: request.clone(),
             change_identity: None,
             call_id: product.to_string(),
+            output_oid: None,
+            output_sha256: None,
+            output_bytes: None,
         };
         {
             let mut rows = store.rows.lock().unwrap();
@@ -3889,5 +4055,226 @@ mod tests {
             resumed.history[0].local_repairs[0].feedback,
             "add the sampling timestamps"
         );
+    }
+    fn stage_call_with_response(call_id: &str, response: serde_json::Value) -> cog_core::LlmCall {
+        let response_body = serde_json::json!({
+            "content": [{"type": "text", "text": response.to_string()}]
+        })
+        .to_string();
+        cog_core::LlmCall {
+            call_id: call_id.to_string(),
+            upstream: "-".into(),
+            api_style: "-".into(),
+            model: "m".into(),
+            result: "ok".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: 0,
+            cache_created_tokens: None,
+            origin: "gateway_pool".into(),
+            owner: None,
+            latency_ms: Some(1),
+            task_id: None,
+            actor: "agent:test".into(),
+            cost_micros: None,
+            price_book: None,
+            batch_id: None,
+            session: None,
+            pace: None,
+            tokens_reasoning: None,
+            refusal_kind: None,
+            retry_after_secs: None,
+            usage_outcome: None,
+            estimated_input: None,
+            refused_scope: None,
+            finish_reason: None,
+            ttft_ms: None,
+            prompt_manifest: None,
+            prompt_dropped: None,
+            request_sha256: None,
+            request_bytes: None,
+            response_sha256: None,
+            response_bytes: None,
+            response_seen_bytes: None,
+            request_body_oid: None,
+            response_body_oid: None,
+            stage: None,
+            request_body: None,
+            response_body: Some(response_body),
+            at: chrono::Utc::now(),
+        }
+    }
+
+    struct StageCallEvents {
+        calls: std::sync::Mutex<std::collections::HashMap<String, cog_core::LlmCall>>,
+    }
+
+    impl StageCallEvents {
+        fn new(mut entries: Vec<(String, cog_core::LlmCall)>) -> Self {
+            let mut calls = std::collections::HashMap::new();
+            for (key, call) in entries.drain(..) {
+                calls.insert(key, call);
+            }
+            Self {
+                calls: std::sync::Mutex::new(calls),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::EventStore for StageCallEvents {
+        fn writer(&self) -> &str {
+            "probe"
+        }
+
+        fn next_event_id(&self) -> String {
+            "E".into()
+        }
+
+        async fn append(&self, _event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+
+        async fn llm_call_for_stage(
+            &self,
+            task_id: &str,
+            stage: &str,
+        ) -> cog_core::SFResult<Option<cog_core::LlmCall>> {
+            Ok(self
+                .calls
+                .lock()
+                .unwrap()
+                .get(&format!("{task_id}\0{stage}"))
+                .cloned())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_harvested_tree_diff_is_reused_from_the_stage_output_body() {
+        let store = std::sync::Arc::new(MemoryStageStore::default());
+        let task = test_task("edit x.rs");
+        let request = GenerationArchive::request_sha256(&task);
+        let plan_value = serde_json::json!({
+            "summary": "s",
+            "plan": {"steps": ["edit"]},
+            "items": [{
+                "id": "t1",
+                "terminal": "the tree holds the edit",
+                "now": "no edit yet",
+                "gap": "the edit is missing"
+            }]
+        });
+        let wrong = "diff --git a/wrong.rs b/wrong.rs\n--- a/wrong.rs\n+++ b/wrong.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        let tree = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        let generated_call = serde_json::json!({"content": wrong}).to_string();
+        let row = |stage, call_id: String, output: Option<&str>| cog_core::PgeStageCall {
+            task_id: "change-ledger-abc".into(),
+            generation: 1,
+            repair_iteration: 0,
+            stage,
+            request_sha256: request.clone(),
+            change_identity: None,
+            call_id,
+            output_oid: None,
+            output_sha256: None,
+            output_bytes: None,
+        };
+        cog_core::PgeStageStore::record(
+            store.as_ref(),
+            &row(cog_core::PgeStage::Planned, plan_value.to_string(), None),
+        )
+        .await
+        .unwrap();
+        cog_core::PgeStageStore::record_output(
+            store.as_ref(),
+            &row(cog_core::PgeStage::Generated, generated_call, None),
+            tree.as_bytes(),
+        )
+        .await
+        .unwrap();
+        cog_core::PgeStageStore::record(
+            store.as_ref(),
+            &row(
+                cog_core::PgeStage::Evaluated,
+                serde_json::json!({
+                    "verdict": "pass",
+                    "feedback": "good",
+                    "score": 100,
+                    "criteria": []
+                })
+                .to_string(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        let resumed = PgePipeline::new(config())
+            .with_stage_store(store.clone(), "change-ledger-abc")
+            .with_llm_events(std::sync::Arc::new(MemoryCallStore))
+            .execute_task(
+                &task,
+                serde_json::json!({}),
+                &PlannerActor::new(std::sync::Arc::new(never_asked())),
+                &GeneratorActor::new(std::sync::Arc::new(never_asked())),
+                &EvaluatorActor::new(std::sync::Arc::new(never_asked())),
+            )
+            .await;
+        assert!(resumed.passed);
+        assert_eq!(
+            resumed.final_generation.content,
+            serde_json::json!(tree),
+            "续跑必须使用工作树 harvest 的最终 diff，而不是模型原始答复"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stage_call_missing_its_index_row_is_found_by_the_stage_marker() {
+        let store = std::sync::Arc::new(MemoryStageStore::default());
+        let task = test_task("edit x.rs");
+        let plan_value = serde_json::json!({
+            "summary": "s",
+            "plan": {"steps": ["edit"]},
+            "items": [{
+                "id": "t1",
+                "terminal": "the tree holds the edit",
+                "now": "no edit yet",
+                "gap": "the edit is missing"
+            }]
+        });
+        let diff = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        let eval_value = serde_json::json!({
+            "verdict": "pass",
+            "feedback": "good",
+            "score": 100,
+            "criteria": []
+        });
+        let events = StageCallEvents::new(vec![
+            (
+                format!("{}\0{}", task.id, stage_marker(&task, 1, 0, "planned")),
+                stage_call_with_response("c-plan", plan_value),
+            ),
+            (
+                format!("{}\0{}", task.id, stage_marker(&task, 1, 0, "generated")),
+                stage_call_with_response("c-gen", serde_json::json!({"content": diff})),
+            ),
+            (
+                format!("{}\0{}", task.id, stage_marker(&task, 1, 0, "evaluated")),
+                stage_call_with_response("c-eval", eval_value),
+            ),
+        ]);
+        let resumed = PgePipeline::new(config())
+            .with_stage_store(store, "change-ledger-abc")
+            .with_llm_events(std::sync::Arc::new(events))
+            .execute_task(
+                &task,
+                serde_json::json!({}),
+                &PlannerActor::new(std::sync::Arc::new(never_asked())),
+                &GeneratorActor::new(std::sync::Arc::new(never_asked())),
+                &EvaluatorActor::new(std::sync::Arc::new(never_asked())),
+            )
+            .await;
+        assert!(resumed.passed);
+        assert_eq!(resumed.final_generation.content, serde_json::json!(diff));
+        assert_eq!(resumed.final_plan.plan["steps"][0], "edit");
     }
 }

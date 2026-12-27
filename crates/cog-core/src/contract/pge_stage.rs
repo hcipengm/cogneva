@@ -122,6 +122,12 @@ pub struct PgeStageCall {
     pub change_identity: Option<Value>,
     /// The canonical `llm_call` identity that answered this stage.
     pub call_id: String,
+    /// 可选：Generator 从工作树 `git diff` 换入的最终交付物在既有正文载体里的
+    /// 封口指针。只在这种后处理改写了模型答复时出现；其余情况为空，输出现算自
+    /// `llm_call` 响应。
+    pub output_oid: Option<u32>,
+    pub output_sha256: Option<String>,
+    pub output_bytes: Option<u64>,
 }
 
 /// Durable index for PGE stage calls.
@@ -129,6 +135,18 @@ pub struct PgeStageCall {
 pub trait PgeStageStore: Send + Sync {
     /// Write one stage index, replacing whatever that key held.
     async fn record(&self, call: &PgeStageCall) -> SFResult<()>;
+
+    /// 写一条阶段索引并把后处理改写后的最终交付正文放进既有正文载体，索引上
+    /// 只留 oid/封口读数指针。
+    async fn record_output(&self, call: &PgeStageCall, output: &[u8]) -> SFResult<()> {
+        let _ = output;
+        self.record(call).await
+    }
+
+    /// 读回该阶段索引指向的最终交付正文；没有 override 返回 `None`。
+    async fn output(&self, _call: &PgeStageCall) -> SFResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
 
     /// Every stage index a run has for one generation, ordered by repair
     /// iteration and then by how far the stage got.

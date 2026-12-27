@@ -26,23 +26,31 @@ CREATE TABLE IF NOT EXISTS pge_stage_call (
     request_sha256 TEXT NOT NULL,
     change_identity TEXT,
     call_id TEXT NOT NULL,
+    output_oid BIGINT,
+    output_sha256 TEXT,
+    output_bytes BIGINT,
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (task_id, generation, repair_iteration, stage)
 )"#;
 
 const RECORD_SQL: &str = "\
 INSERT INTO pge_stage_call \
-    (task_id, generation, repair_iteration, stage, stage_rank, request_sha256, change_identity, call_id) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+    (task_id, generation, repair_iteration, stage, stage_rank, request_sha256, change_identity, call_id, \
+     output_oid, output_sha256, output_bytes) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
 ON CONFLICT (task_id, generation, repair_iteration, stage) DO UPDATE \
     SET stage_rank = EXCLUDED.stage_rank, \
         request_sha256 = EXCLUDED.request_sha256, \
         change_identity = EXCLUDED.change_identity, \
         call_id = EXCLUDED.call_id, \
+        output_oid = EXCLUDED.output_oid, \
+        output_sha256 = EXCLUDED.output_sha256, \
+        output_bytes = EXCLUDED.output_bytes, \
         recorded_at = NOW()";
 
 const GENERATION_SQL: &str = "\
-SELECT task_id, generation, repair_iteration, stage, request_sha256, change_identity, call_id \
+SELECT task_id, generation, repair_iteration, stage, request_sha256, change_identity, call_id, \
+       output_oid, output_sha256, output_bytes \
 FROM pge_stage_call \
 WHERE task_id = $1 AND generation = $2 \
 ORDER BY repair_iteration, stage_rank";
@@ -103,6 +111,17 @@ fn decode(row: &sqlx::postgres::PgRow) -> SFResult<PgeStageCall> {
         call_id: row
             .try_get("call_id")
             .map_err(|e| SFError::Database(e.to_string()))?,
+        output_oid: row
+            .try_get::<Option<i64>, _>("output_oid")
+            .map_err(|e| SFError::Database(e.to_string()))?
+            .map(|v| v as u32),
+        output_sha256: row
+            .try_get("output_sha256")
+            .map_err(|e| SFError::Database(e.to_string()))?,
+        output_bytes: row
+            .try_get::<Option<i64>, _>("output_bytes")
+            .map_err(|e| SFError::Database(e.to_string()))?
+            .map(|v| v.max(0) as u64),
     })
 }
 
@@ -127,10 +146,39 @@ impl PgeStageStore for PostgresPgeStageStore {
             .bind(&call.request_sha256)
             .bind(change_identity)
             .bind(&call.call_id)
+            .bind(call.output_oid.map(|v| v as i64))
+            .bind(call.output_sha256.as_deref())
+            .bind(call.output_bytes.map(|v| v as i64))
             .execute(&self.pool)
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    async fn record_output(&self, call: &PgeStageCall, output: &[u8]) -> SFResult<()> {
+        let body_store = crate::postgres::body_store::PostgresBodyStore::new(self.pool.clone());
+        let body = cog_core::store_body(&body_store, output).await?;
+        let mut indexed = call.clone();
+        indexed.output_oid = Some(body.oid);
+        indexed.output_sha256 = Some(body.sha256);
+        indexed.output_bytes = Some(body.bytes);
+        if let Err(e) = self.record(&indexed).await {
+            if let Err(cleanup) = crate::postgres::large_object::unlink(&self.pool, body.oid).await
+            {
+                tracing::warn!(error = %cleanup, oid = body.oid, "could not clean up stage output body after index failure");
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    async fn output(&self, call: &PgeStageCall) -> SFResult<Option<Vec<u8>>> {
+        let Some(oid) = call.output_oid else {
+            return Ok(None);
+        };
+        Ok(Some(
+            crate::postgres::large_object::read_all(&self.pool, oid).await?,
+        ))
     }
 
     async fn generation(&self, task_id: &str, generation: u32) -> SFResult<Vec<PgeStageCall>> {

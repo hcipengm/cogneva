@@ -125,16 +125,20 @@ fn call_context_with_manifest(
     ctx
 }
 
-/// 把这一发的事实写成事件流上的一行（成功才写；失败那一面由 `record_error` 记）。
+/// 把这一发的事实写成事件流上的一行，并在正文载体里存输入/输出原文。
 ///
 /// 写在**流交回下游之前**：答复发了、事实还在队列里，进程死在两者之间就少一笔，
 /// 而少一笔是所有读数一起偏一点、偏得没有痕迹的那种错。写不进去只告警——事件流
-/// 的可用性不该把一次答复拖住。
-async fn record_call_row(
+/// 的可用性不该把一次答复拖住。成功调用才更新“最近一次调用”映射；错误/失败调用
+/// 只留事实，不让阶段索引指向它。
+async fn append_call_row(
     obs: &LlmObservable,
     ctx: &CallContext,
-    response: &ChatResponse,
+    result: &str,
+    response_text: Option<String>,
+    usage: (u64, u64, u64, Option<u64>),
     latency_ms: u64,
+    note_last: bool,
 ) {
     let Some(sink) = obs.call_events() else {
         return;
@@ -155,13 +159,6 @@ async fn record_call_row(
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
     let request_text = ctx.request_body.clone();
-    let response_text = match serde_json::to_string(response) {
-        Ok(text) => Some(text),
-        Err(e) => {
-            tracing::warn!(error = %e, "could not serialize a chat response for the call record");
-            None
-        }
-    };
     let mut call = cog_core::LlmCall {
         call_id: call_id.clone(),
         upstream: "-".to_string(),
@@ -171,12 +168,11 @@ async fn record_call_row(
         } else {
             ctx.model.clone()
         },
-        result: "ok".to_string(),
-        input_tokens: response.usage.input as u64,
-        output_tokens: response.usage.output as u64,
-        cached_tokens: response.usage.cache_read as u64,
-        cache_created_tokens: (response.usage.cache_write > 0)
-            .then_some(response.usage.cache_write as u64),
+        result: result.to_string(),
+        input_tokens: usage.0,
+        output_tokens: usage.1,
+        cached_tokens: usage.2,
+        cache_created_tokens: usage.3,
         origin: ctx.origin.clone(),
         owner: (!ctx.owner.is_empty()).then(|| ctx.owner.clone()),
         latency_ms: Some(latency_ms),
@@ -244,7 +240,69 @@ async fn record_call_row(
         tracing::warn!(error = %e, "this call's row did not reach the event stream; the in-process counters still count it");
         return;
     }
-    obs.note_last_call(&actor, task_id.as_deref(), &call_id);
+    if note_last {
+        obs.note_last_call(&actor, task_id.as_deref(), &call_id);
+    }
+}
+
+/// 一次收到响应体的调用：成功记 `ok`，响应自带错误记 `error`。
+async fn record_call_row(
+    obs: &LlmObservable,
+    ctx: &CallContext,
+    response: &ChatResponse,
+    latency_ms: u64,
+) {
+    let response_text = match serde_json::to_string(response) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not serialize a chat response for the call record");
+            None
+        }
+    };
+    let failed = response.error_message.is_some();
+    append_call_row(
+        obs,
+        ctx,
+        if failed { "error" } else { "ok" },
+        response_text,
+        (
+            response.usage.input as u64,
+            response.usage.output as u64,
+            response.usage.cache_read as u64,
+            (response.usage.cache_write > 0).then_some(response.usage.cache_write as u64),
+        ),
+        latency_ms,
+        !failed,
+    )
+    .await;
+}
+
+/// 连响应流都没拿到的失败：输入与错误原文也落进 `llm_call`，不是只留在指标里。
+async fn record_failure_row(
+    obs: &LlmObservable,
+    ctx: &CallContext,
+    error: &cog_core::SFError,
+    latency_ms: u64,
+) {
+    let response_text = match serde_json::to_string(
+        &serde_json::json!({ "error": error.to_string() }),
+    ) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not serialize a failed call's error for the call record");
+            None
+        }
+    };
+    append_call_row(
+        obs,
+        ctx,
+        "error",
+        response_text,
+        (0, 0, 0, None),
+        latency_ms,
+        false,
+    )
+    .await;
 }
 
 fn record_terminal(obs: &LlmObservable, response: &ChatResponse, latency_ms: u64) {
@@ -301,18 +359,14 @@ impl LlmClient for ObservedLlmClient {
         options: &ChatOptions,
     ) -> SFResult<AssistantMessageEventStream> {
         let start = Instant::now();
+        let ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
         match self.inner.chat_stream(messages, options).await {
-            Ok(stream) => Ok(observed_stream(
-                stream,
-                self.obs.clone(),
-                call_context_with_manifest(&self.inner, &self.obs, messages, options),
-                start,
-            )),
+            Ok(stream) => Ok(observed_stream(stream, self.obs.clone(), ctx, start)),
             Err(e) => {
                 // 连流都没拿到——上游在首字节之前就拒了，agent 的流量正是
-                // 这个形态失败的。这一跳的失败面就在这条路上，不记在这里
-                // 就等于「上游全拒」在 D9 上留下一个 0。
+                // 这个形态失败的。这一跳的失败面同时记指标与调用事实。
                 self.obs.record_error(CallFailure::NoStream);
+                record_failure_row(&self.obs, &ctx, &e, start.elapsed().as_millis() as u64).await;
                 Err(e)
             }
         }
@@ -324,25 +378,22 @@ impl LlmClient for ObservedLlmClient {
         options: &CompleteOptions,
     ) -> SFResult<AssistantMessageEventStream> {
         let start = Instant::now();
+        // `CompleteOptions` 不带身份：这一路写下的行只有模型，`actor` 记
+        // `unknown`、没有批号——那是这条入口的事实，不替它编一个。
+        let ctx = CallContext {
+            model: options.model.clone().unwrap_or_default(),
+            request_body: serde_json::to_string(&serde_json::json!({
+                "model": options.model,
+                "prompt": prompt,
+            }))
+            .ok(),
+            ..Default::default()
+        };
         match self.inner.complete_stream(prompt, options).await {
-            // `CompleteOptions` 不带身份：这一路写下的行只有模型，`actor` 记
-            // `unknown`、没有批号——那是这条入口的事实，不替它编一个。
-            Ok(stream) => Ok(observed_stream(
-                stream,
-                self.obs.clone(),
-                CallContext {
-                    model: options.model.clone().unwrap_or_default(),
-                    request_body: serde_json::to_string(&serde_json::json!({
-                        "model": options.model,
-                        "prompt": prompt,
-                    }))
-                    .ok(),
-                    ..Default::default()
-                },
-                start,
-            )),
+            Ok(stream) => Ok(observed_stream(stream, self.obs.clone(), ctx, start)),
             Err(e) => {
                 self.obs.record_error(CallFailure::NoStream);
+                record_failure_row(&self.obs, &ctx, &e, start.elapsed().as_millis() as u64).await;
                 Err(e)
             }
         }
@@ -350,16 +401,17 @@ impl LlmClient for ObservedLlmClient {
 
     async fn chat(&self, messages: &[Message], options: &ChatOptions) -> SFResult<ChatResponse> {
         let start = Instant::now();
+        let ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
         match self.inner.chat(messages, options).await {
             Ok(response) => {
                 let latency_ms = start.elapsed().as_millis() as u64;
                 self.record_response(&response, latency_ms);
-                let ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
                 record_call_row(&self.obs, &ctx, &response, latency_ms).await;
                 Ok(response)
             }
             Err(e) => {
                 self.obs.record_error(CallFailure::NoStream);
+                record_failure_row(&self.obs, &ctx, &e, start.elapsed().as_millis() as u64).await;
                 Err(e)
             }
         }
@@ -800,5 +852,56 @@ mod tests {
             .map(|m| m.value)
             .sum();
         assert_eq!(published, 1.0, "两条序列相加就是这一层的失败次数");
+    }
+    #[tokio::test]
+    async fn a_call_that_failed_before_the_stream_leaves_a_call_fact_with_its_input() {
+        let obs = Arc::new(LlmObservable::new());
+        let sink = Arc::new(RecordingSink::default());
+        let bodies = Arc::new(RecordingBodies::default());
+        obs.attach_call_events(sink.clone());
+        obs.attach_body_store(bodies.clone());
+        let client = ObservedLlmClient::with_observable(
+            Arc::new(FakeClient {
+                outcome: Outcome::ConnectFailure,
+            }),
+            obs,
+        );
+        let options = ChatOptions {
+            model: Some("a-model".into()),
+            ..Default::default()
+        };
+        assert!(client
+            .chat_stream(&[Message::user("hi")], &options)
+            .await
+            .is_err());
+        let rows = sink.0.lock().unwrap();
+        assert_eq!(rows.len(), 1, "首包前的失败也要落一条 llm_call 事实");
+        assert_eq!(rows[0].result, "error");
+        assert!(rows[0].request_body_oid.is_some());
+        assert!(rows[0].response_body_oid.is_some());
+        assert_eq!(bodies.rows.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refused_response_is_recorded_with_result_error() {
+        let obs = Arc::new(LlmObservable::new());
+        let sink = Arc::new(RecordingSink::default());
+        let bodies = Arc::new(RecordingBodies::default());
+        obs.attach_call_events(sink.clone());
+        obs.attach_body_store(bodies);
+        let client = ObservedLlmClient::with_observable(
+            Arc::new(FakeClient {
+                outcome: Outcome::Refused,
+            }),
+            obs,
+        );
+        let mut stream = client
+            .chat_stream(&[Message::user("hi")], &ChatOptions::default())
+            .await
+            .unwrap();
+        drain(&mut stream).await;
+        let rows = sink.0.lock().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].result, "error");
     }
 }

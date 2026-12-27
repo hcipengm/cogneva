@@ -906,6 +906,15 @@ pub trait EventStore: Send + Sync {
         Ok(None)
     }
 
+    /// 按任务的阶段标记取该阶段最近一次调用（索引丢失时的定位兜底）。
+    async fn llm_call_for_stage(
+        &self,
+        _task_id: &str,
+        _stage: &str,
+    ) -> crate::SFResult<Option<crate::LlmCall>> {
+        Ok(None)
+    }
+
     /// 最近 `window_seconds` 内的事件流事实摘要。默认不回答：只有持有
     /// `cogneva_event` 的存储实现能读它，别的写口不能凭空编一份。
     async fn recent_facts(
