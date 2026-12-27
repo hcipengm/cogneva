@@ -553,8 +553,6 @@ mod export_package_names_test;
 mod gateway_answers_a_waited_prompt;
 #[path = "gateway_refuses_a_caller_named_reply_stream.rs"]
 mod gateway_refuses_a_caller_named_reply_stream;
-#[path = "governance_routes.rs"]
-mod governance_routes;
 #[path = "graph_readings_keep_the_failure_test.rs"]
 mod graph_readings_keep_the_failure_test;
 #[path = "host_paths_are_not_baked_in_test.rs"]

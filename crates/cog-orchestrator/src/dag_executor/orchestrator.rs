@@ -5284,30 +5284,6 @@ mod tests {
         );
         cog_core::progress::reset_for_tests();
     }
-
-    /// 被扣住的行要带名字，不能只报数。
-    ///
-    /// 现场第一次遇到时，日志只有「kind: t, rows: 1」——reader 只能去数据库里
-    /// 手捞；而其中一条一直带着验收标准，只是写在派发器不读的那个字段里。
-    #[test]
-    fn held_rows_are_named_by_kind_and_id() {
-        let held = evolution_task("held-without-a-criterion");
-        let mut stated = evolution_task("states-a-criterion");
-        stated.terminal = ["有产出"].join("；");
-        let mut closed = evolution_task("already-done");
-        closed.status = TaskStatus::Completed;
-        let mut duty = evolution_task("face-duty");
-        duty.task_type = TaskType::Custom(crate::governance_acts::FACE_DUTY_TASK_TYPE.into());
-
-        let by_kind = unclosable_kinds(&[held, stated, closed, duty]);
-        assert_eq!(
-            by_kind.get("generator"),
-            Some(&vec!["held-without-a-criterion".to_string()]),
-            "只有「pending、可执行、说不出怎样算完」的那一行被扣住: {by_kind:?}"
-        );
-        assert_eq!(by_kind.len(), 1, "{by_kind:?}");
-    }
-
     /// 行自己的提交写了判据，行上就必须有。
     ///
     /// 带 `planner.verified` 的提交不经过分解，没有 planner 会把「怎样算做完」
@@ -7304,49 +7280,6 @@ mod tests {
             TaskStatus::Failed
         );
     }
-
-    /// 面行的常驻职责不被派发器接手，同一份图里的普通工作照常就绪。
-    ///
-    /// 这一行是可执行的（漂移读数只把可执行行算作「owner 有开口的工作」），
-    /// 所以只按 `is_executable` 过滤会让派发器把它当活接走：跑满整轮预算、
-    /// 一事无成、按退化循环判死，面的唯一在场证据随之消失，而没有任何路径
-    /// 重建这一行。
-    #[tokio::test]
-    async fn a_faces_standing_duty_is_never_dispatched() {
-        let dag = DagExecutor::new("ws-face-duty".into());
-        let duty = Task::new(
-            "face-work-x",
-            TaskType::Custom(crate::governance_acts::FACE_DUTY_TASK_TYPE.into()),
-            serde_json::json!({}),
-        );
-        let duty_id = duty.id.clone();
-        dag.add_task(duty).await.unwrap();
-        assert!(
-            duty_id.starts_with("face-work-"),
-            "the fixture is shaped like the row the duty constructor writes"
-        );
-
-        let mut work = Task::new("work-x", TaskType::DagNode, serde_json::json!({}));
-        work.add_how_it_ends("门测试跑绿");
-        let work_id = work.id.clone();
-        dag.add_task(work).await.unwrap();
-
-        let ready: Vec<String> = dag
-            .find_ready_tasks()
-            .await
-            .into_iter()
-            .map(|t| t.id)
-            .collect();
-        assert!(
-            !ready.contains(&duty_id),
-            "the dispatcher took a standing duty as work: {ready:?}"
-        );
-        assert!(
-            ready.contains(&work_id),
-            "ordinary work must stay ready or the exclusion is too wide: {ready:?}"
-        );
-    }
-
     /// 可重试的失败回到 Pending，但要等够该任务类型的退避才重新就绪。
     /// 没有这一步，重试就是零延迟重投——`RetryMatrix::delay` 配了也等于没有。
     #[tokio::test]

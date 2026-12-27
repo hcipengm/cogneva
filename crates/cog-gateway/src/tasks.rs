@@ -482,117 +482,22 @@ pub fn estimated_goal_tokens(goal: &str, payload_chars: usize) -> u64 {
 ///
 ///
 /// 一条行都不带的调用方（例如聊天入口）由分解侧补出同样的行。
-/// What a submitted row asked to be bound to, or why the two claims cannot
-/// both be true.
-///
-/// A face's owner is the answer to "who does this face's work", so a row that
-/// names a face and no unit is bound to that owner instead of being left free:
-/// a face-bound row with no owner reads as drifted from the moment it is
-/// queued. Naming a unit on a face-bound row is allowed only when the roster
-/// already names that unit for the face -- accepting a mismatch here and
-/// letting the drift pass report it later is a row written with an answer the
-/// writer already knew to be wrong.
-///
-/// A unit with no face is a different row, not a mismatched one. It serves no
-/// face, so there is no binding to contradict; it says only who holds it, and
-/// an owned row is not offered to the shared queue -- the unit it names asks
-/// for it. That is how a unit that is on no face still authors its own work:
-/// the alternative, refusing the name, left every session that is not a face's
-/// owner able to file nothing at all, so its work existed nowhere but in its
-/// transcript.
-fn binding_of(
-    item: &Task,
-    face: Option<&cog_core::Face>,
-) -> Result<(Option<String>, Option<String>), String> {
-    match (item.face_id.as_deref(), item.owner_unit.as_deref()) {
-        (None, None) => Ok((None, None)),
-        (None, Some(unit)) if unit.trim().is_empty() => Err(format!(
-            "task {} names an empty unit; a row held by nobody in particular has no owner to \
-             ask for it",
-            item.id
-        )),
-        (None, Some(unit)) => Ok((None, Some(unit.to_string()))),
-        (Some(face_id), _) => {
-            let Some(face) = face else {
-                return Err(format!(
-                    "task {} names face '{face_id}', which is not on the roster",
-                    item.id
-                ));
-            };
-            match (face.owner_unit.as_deref(), item.owner_unit.as_deref()) {
-                (None, _) => Err(format!(
-                    "face '{face_id}' has no owner; a task cannot be bound to it until it is \
-                     staffed"
-                )),
-                (Some(owner), Some(unit)) if owner != unit => Err(format!(
-                    "task {} names unit '{unit}' but face '{face_id}' is owned by '{owner}'",
-                    item.id
-                )),
-                (Some(owner), _) => Ok((Some(face_id.to_string()), Some(owner.to_string()))),
-            }
-        }
-    }
-}
-
-/// Whether this row is injected as it was submitted, and so can carry a
-/// binding through to the graph.
-///
-/// Only a verified `intent_kind=task` row is. A goal's rows, and an unverified
-/// task's rows, are hints to the planner; the rows that run are the planner's,
-/// and they know nothing about a face the submitter named.
-fn binding_carrier(item: &Task, intent_kind: IntentKind) -> bool {
-    intent_kind == IntentKind::Task
-        && item
-            .action_planner_meta
-            .as_ref()
-            .is_some_and(|claim| claim.verified)
-}
-
-/// Check every row that names a face or a unit against the roster, and fill in
-/// the owner a face-bound row would otherwise be queued without.
-///
-/// A binding is accepted only on a row that will be injected as submitted.
-/// Every other row is a hint to the planner and comes back as a different
-/// row, so a face and owner written on it would be dropped without a word --
-/// the caller would believe it bound work to a face that never received any.
 async fn resolve_bindings(
-    state: &GatewayState,
+    _state: &GatewayState,
     items: &mut [Task],
-    intent_kind: IntentKind,
+    _intent_kind: IntentKind,
 ) -> Result<(), ApiError> {
-    if !items
-        .iter()
-        .any(|item| item.face_id.is_some() || item.owner_unit.is_some())
-    {
-        return Ok(());
-    }
     for item in items.iter() {
-        if !binding_carrier(item, intent_kind) {
-            return Err(ApiError::bad_request(format!(
-                "task {} names a face or a unit, but a row that goes through planning is \
-                 replaced by what the planner returns; submit it as intent_kind=task with \
-                 planner.verified, or leave the binding off",
+        if item
+            .owner_unit
+            .as_deref()
+            .is_some_and(|unit| unit.trim().is_empty())
+        {
+            return Err(ApiError::owner_mismatch(format!(
+                "task {} names an empty unit; a row held by nobody in particular has no owner",
                 item.id
             )));
         }
-    }
-    let store = state.governance_store.as_ref().ok_or_else(|| {
-        ApiError::service_unavailable(
-            "no shared database is published, so a submitted task cannot be checked \
-                 against the face it names",
-        )
-    })?;
-    let nodes = store.face_nodes().await?;
-    let faces: std::collections::HashMap<String, cog_core::Face> = nodes
-        .iter()
-        .filter_map(cog_core::Face::from_task)
-        .map(|face| (face.face_id.clone(), face))
-        .collect();
-    for item in items.iter_mut() {
-        let face = item.face_id.as_deref().and_then(|id| faces.get(id));
-        let (face_id, unit) = binding_of(item, face).map_err(ApiError::owner_mismatch)?;
-        item.face_id = face_id;
-        item.owner_unit = unit;
     }
     Ok(())
 }
@@ -3234,86 +3139,6 @@ mod tests {
         }
         task
     }
-
-    fn face(face_id: &str, owner: Option<&str>) -> cog_core::Face {
-        cog_core::Face {
-            face_id: face_id.into(),
-            owner_unit: owner.map(Into::into),
-            bound_by_handover_id: None,
-            spec: cog_core::FaceSpec::first(face_id, cog_core::FaceKind::Face),
-            updated_at: chrono::Utc::now(),
-        }
-    }
-
-    /// 一张面绑定的行只能落在面主手里：命名了面就继承面主，命名了别的 unit 就当场拒，
-    /// 而不是先入队、再让漂移读数过一会儿把它读红。后者等于把已经知道错的答案写进账。
-    #[test]
-    fn a_face_bound_row_takes_the_face_owner_or_is_refused_at_submission() {
-        let owned = face("task-management", Some("worker"));
-        let vacant = face("security", None);
-
-        let mut bound = task_item("t1", None);
-        bound.face_id = Some("task-management".into());
-        assert_eq!(
-            binding_of(&bound, Some(&owned)),
-            Ok((Some("task-management".into()), Some("worker".into()))),
-            "naming only the face binds the row to that face's owner"
-        );
-
-        let mut mismatched = task_item("t2", None);
-        mismatched.face_id = Some("task-management".into());
-        mismatched.owner_unit = Some("6e".into());
-        let refusal = binding_of(&mismatched, Some(&owned)).unwrap_err();
-        assert!(refusal.contains("owned by 'worker'"), "{refusal}");
-
-        let mut unknown = task_item("t3", None);
-        unknown.face_id = Some("no-such-face".into());
-        assert!(binding_of(&unknown, None)
-            .unwrap_err()
-            .contains("not on the roster"));
-
-        let mut to_vacancy = task_item("t4", None);
-        to_vacancy.face_id = Some("security".into());
-        assert!(binding_of(&to_vacancy, Some(&vacant))
-            .unwrap_err()
-            .contains("has no owner"));
-
-        // A row that serves no face has no binding to contradict, so naming its
-        // holder is not a claim about any face. Refusing it left a unit that is
-        // on no face unable to author any row at all.
-        let mut own_work = task_item("t5", None);
-        own_work.owner_unit = Some("89".into());
-        assert_eq!(binding_of(&own_work, None), Ok((None, Some("89".into()))));
-
-        let mut nameless = task_item("t5b", None);
-        nameless.owner_unit = Some("  ".into());
-        assert!(binding_of(&nameless, None)
-            .unwrap_err()
-            .contains("names an empty unit"));
-
-        assert_eq!(binding_of(&task_item("t6", None), None), Ok((None, None)));
-    }
-
-    /// 走规划的行会被规划器返回的东西替换，点在上面的面与 unit 一个字都到不了图。
-    /// 接受它等于让提交者以为绑好了，而那一行从来没有存在过——所以带绑定的行只收
-    /// 「按提交原样注入」的那一种形状。
-    #[test]
-    fn a_binding_is_refused_on_a_row_the_planner_will_replace() {
-        let mut bound = task_item("t1", Some(true));
-        bound.face_id = Some("task-management".into());
-        assert!(binding_carrier(&bound, IntentKind::Task));
-        assert!(
-            !binding_carrier(&bound, IntentKind::Goal),
-            "a goal's rows are hints; the planner's rows carry no binding"
-        );
-
-        let unverified = task_item("t2", None);
-        assert!(
-            !binding_carrier(&unverified, IntentKind::Task),
-            "an unverified task still goes through planning"
-        );
-    }
-
     /// 绑定过的字段要真的落到行上；否则校验通过、提交成功，而任务图里仍是一张没有
     /// 归属的行，下一拍又被读成漂移。
     #[test]

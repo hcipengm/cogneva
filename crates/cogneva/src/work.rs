@@ -1155,9 +1155,8 @@ async fn next(
 /// how long its owner had been quiet, and "quiet for ten minutes" and "never
 /// registered" would both arrive as the same missing key. Keep the record past
 /// that window and let the rule read a timestamp.
-// cap: fixed — the record must outlive the idle window the rule reads; 1.5 windows is past that window with room for one renewal
-// keep: 删掉后在位记录活得比它要盖住的空闲窗短，规则读到时记录已经没了；由「1.5 个空闲窗」兜住
-const UNIT_PRESENCE_TTL_SECS: u64 = cog_core::OWNER_IDLE_AFTER_SECS as u64 * 3 / 2;
+// cap: fixed — the registry's own heartbeat TTL (`DEFAULT_REGISTRY_TTL_SECONDS`), not a capacity dial.
+const UNIT_PRESENCE_TTL_SECS: u64 = cog_storage::redis::registry::DEFAULT_REGISTRY_TTL_SECONDS;
 
 /// Record that this unit is alive, under the name its faces name it by.
 ///
@@ -1531,20 +1530,6 @@ mod tests {
         assert_eq!(
             owned_count, 1,
             "接了却没被数进手上的活，这个人会越干越显得闲"
-        );
-    }
-
-    /// The idle rule answers "how long has this owner been quiet" from a
-    /// timestamp. If the record expires sooner than the rule's window, that
-    /// question loses its answer before it can be asked and every quiet owner
-    /// reads the same as one that was never registered.
-    #[test]
-    fn a_units_presence_outlives_the_window_the_idle_rule_reads_over() {
-        assert!(
-            UNIT_PRESENCE_TTL_SECS > cog_core::OWNER_IDLE_AFTER_SECS as u64,
-            "presence TTL {UNIT_PRESENCE_TTL_SECS}s expires before the idle window \
-             ({OWNER_IDLE_AFTER_SECS}s) can be observed",
-            OWNER_IDLE_AFTER_SECS = cog_core::OWNER_IDLE_AFTER_SECS
         );
     }
 

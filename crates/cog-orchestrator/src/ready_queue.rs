@@ -148,7 +148,6 @@ pub fn is_stop_the_line(task: &Task) -> bool {
 /// caller had stated -- is how two live rows sat here for a day.
 pub fn is_dispatchable_work(task: &Task) -> bool {
     task.is_executable
-        && !is_face_duty(task)
         && states_what_done_means(task)
         && !is_waiting_for_design_doc_projection(task)
         && !task.is_blocked_out_of_batch()
@@ -175,7 +174,7 @@ pub fn is_waiting_for_design_doc_projection(task: &Task) -> bool {
 /// Writing the second as `!states_what_done_means(task)` alone would count face
 /// duties and non-executable rows, which are left alone for reasons of their own.
 pub fn held_for_want_of_a_criterion(task: &Task) -> bool {
-    task.is_executable && !is_face_duty(task) && !states_what_done_means(task)
+    task.is_executable && !states_what_done_means(task)
 }
 
 /// Whether the row says what would close it.
@@ -189,12 +188,6 @@ pub fn held_for_want_of_a_criterion(task: &Task) -> bool {
 /// the executor writes about itself.
 pub fn states_what_done_means(task: &Task) -> bool {
     task.states_how_it_ends()
-}
-
-/// Whether a row is a face's standing duty marker.
-pub fn is_face_duty(task: &Task) -> bool {
-    matches!(&task.task_type, cog_core::TaskType::Custom(kind)
-        if kind == crate::governance_acts::FACE_DUTY_TASK_TYPE)
 }
 
 /// 为什么一条活的认领没有被批准。
@@ -282,7 +275,7 @@ pub fn approve_claim_for(
         return Err(ClaimRefusal::Anonymous);
     }
     // 「能不能接」先于「谁在接」：一条不是活的行的状态永远不值得解释。
-    if !task.is_executable || is_face_duty(task) {
+    if !task.is_executable {
         return Err(ClaimRefusal::NoBodyToRun);
     }
     if !states_what_done_means(task) {
@@ -914,32 +907,6 @@ mod tests {
     fn task(id: &str, ty: TaskType, input: serde_json::Value) -> Task {
         Task::new(id, ty, input)
     }
-
-    /// The duty exclusion has to be about the type and nothing else: the row
-    /// is executable by design (the drift reading counts only executable rows),
-    /// so a predicate that stopped at `is_executable` would let the dispatcher
-    /// start it again.
-    #[test]
-    fn a_face_duty_is_never_dispatchable_but_ordinary_work_is() {
-        let duty = task(
-            "face-work-x",
-            TaskType::Custom(crate::governance_acts::FACE_DUTY_TASK_TYPE.into()),
-            serde_json::json!({}),
-        );
-        assert!(
-            duty.is_executable,
-            "the reading counts only executable work"
-        );
-        assert!(!is_dispatchable_work(&duty));
-
-        let mut work = task("work-x", TaskType::DagNode, serde_json::json!({}));
-        work.add_how_it_ends("门测试跑绿");
-        assert!(
-            is_dispatchable_work(&work),
-            "the exclusion must not swallow ordinary work"
-        );
-    }
-
     #[test]
     fn the_two_queues_are_distinct_and_derived_from_the_workspace() {
         assert_eq!(ready_stream("ws"), "orchestrator:ready:ws");
@@ -1520,41 +1487,6 @@ mod tests {
             .remove("criterion_review_refused");
         assert!(is_dispatchable_work(&row));
     }
-
-    /// 判据是画在**派发**这一道上的，不是画在所有行上：不执行的承载行与面
-    /// 值守行本来就不该被派发，缺判据不能让它们换一个理由被拒。
-    ///
-    /// 同一页的另一半是「被留住的」：它俩在有体可跑的那一族上互补。把那一半写成
-    /// `!states_what_done_means` 一句话，面值守行与承载行就会一起被算进「因为没判据
-    /// 而停着」，读数上的那一格从此永远有数。
-    #[test]
-    fn what_is_held_for_want_of_a_criterion_is_the_complement_over_work_that_runs() {
-        let mut row = task(
-            "work-2",
-            TaskType::Custom("platform_ci_fix".into()),
-            serde_json::json!({}),
-        );
-        assert!(held_for_want_of_a_criterion(&row));
-        assert!(!is_dispatchable_work(&row));
-
-        row.add_how_it_ends("分支的下一次运行判绿");
-        assert!(!held_for_want_of_a_criterion(&row));
-        assert!(is_dispatchable_work(&row));
-
-        // 面值守行有体可跑、也是可执行的，但它不是「等判据」：派发器留它是因为它是
-        // 值守行，判据补上也还是留。
-        let mut duty = task(
-            "face-work-y",
-            TaskType::Custom(crate::governance_acts::FACE_DUTY_TASK_TYPE.into()),
-            serde_json::json!({}),
-        );
-        assert!(!held_for_want_of_a_criterion(&duty));
-        duty.add_how_it_ends("值班有人在");
-        assert!(!held_for_want_of_a_criterion(&duty));
-
-        let goal = Task::goal_row("goal-2", "ship it");
-        assert!(!held_for_want_of_a_criterion(&goal));
-    }
     #[test]
     fn a_row_with_no_body_to_run_is_excluded_for_its_own_reason() {
         let mut goal_row = Task::goal_row("goal-1", "ship it");
@@ -1803,60 +1735,6 @@ mod tests {
             approve_claim(&claimed, "E0455", lease, later).expect("租约过期的认领不再拦人");
         assert_eq!(retaken.claimed_by(), Some("E0455"));
     }
-
-    /// 不是活的、说不清怎么算完的、已经跑完的行，都不批准认领。
-    ///
-    /// 四种拒绝分开报，因为修法不同：面值班行是类型问题，没验收标准是提交问题，
-    /// 跑完是抢单来晚了。
-    #[test]
-    fn a_claim_is_refused_for_rows_that_are_not_work_or_are_already_settled() {
-        let now = chrono::Utc::now();
-        let lease = chrono::Duration::seconds(300);
-
-        let mut duty = task(
-            "face-work-x",
-            TaskType::Custom(crate::governance_acts::FACE_DUTY_TASK_TYPE.into()),
-            serde_json::json!({}),
-        );
-        duty.terminal = ["the face is staffed"].join("；");
-        assert_eq!(
-            approve_claim(&duty, "E0412", lease, now),
-            Err(ClaimRefusal::NoBodyToRun)
-        );
-
-        let no_criterion = task("t2", TaskType::DagNode, serde_json::json!({}));
-        assert_eq!(
-            approve_claim(&no_criterion, "E0412", lease, now),
-            Err(ClaimRefusal::NoCriterion)
-        );
-
-        let mut done = task("t3", TaskType::DagNode, serde_json::json!({}));
-        done.terminal = ["the build passes"].join("；");
-        done.status = cog_core::TaskStatus::Completed;
-        assert_eq!(
-            approve_claim(&done, "E0412", lease, now),
-            Err(ClaimRefusal::MovedOn(cog_core::TaskStatus::Completed)),
-            "接活不是复活"
-        );
-
-        let mut running = task("t4", TaskType::DagNode, serde_json::json!({}));
-        running.terminal = ["the build passes"].join("；");
-        running.begin_run("run-7", lease, now);
-        assert_eq!(
-            approve_claim(&running, "E0455", lease, now),
-            Err(ClaimRefusal::MovedOn(cog_core::TaskStatus::Running))
-        );
-
-        let mut unnamed = task("t5", TaskType::DagNode, serde_json::json!({}));
-        unnamed.terminal = ["the build passes"].join("；");
-        assert_eq!(
-            approve_claim(&unnamed, "  ", lease, now),
-            Err(ClaimRefusal::Anonymous)
-        );
-        // 上一条不是死路：同一条行给一个有名字的人就能接。
-        assert!(approve_claim(&unnamed, "E0412", lease, now).is_ok());
-    }
-
     /// 指定了归属的行只归那个人——急件那一列例外，它是「谁空谁跑」。
     ///
     /// 两处的答案必须与 [`carries_an_owner`] 同源：若这里绕过它自己判一次，

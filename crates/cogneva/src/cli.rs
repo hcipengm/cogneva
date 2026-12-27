@@ -98,7 +98,6 @@ pub enum Command {
     GitMirrorUpload,
     McpServe,
     WriteRole,
-    Governance,
     Work,
     Outbox,
     Principles,
@@ -109,7 +108,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 61] = [
+const SUBCOMMANDS: [(&str, Command); 60] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -152,7 +151,6 @@ const SUBCOMMANDS: [(&str, Command); 61] = [
     ("git-mirror-upload", Command::GitMirrorUpload),
     ("mcp-serve", Command::McpServe),
     ("write-role", Command::WriteRole),
-    ("governance", Command::Governance),
     ("work", Command::Work),
     ("outbox", Command::Outbox),
     ("principles", Command::Principles),

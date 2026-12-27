@@ -907,23 +907,6 @@ const PRODUCED: &[(&str, &str)] = &[
         "cogneva_governance_check_failures_total",
         "crates/cog-reflection/src/governance_drift.rs",
     ),
-    // The other drift loop, and the one whose verdict is about people rather
-    // than about the cluster: one series per declared face, published with the
-    // state as a label rather than as a value because the verdict is a closed
-    // set and an enum encoded as a number needs its mapping published beside it
-    // before anyone can read a 3. It is scrape-only rather than in the closed
-    // set, so the producer check cannot find it by name and needs this row.
-    (
-        "cogneva_governance_face_state",
-        "crates/cog-orchestrator/src/face_drift.rs",
-    ),
-    // A red face whose remedy the action planner refused. The drift reading
-    // says red either way, so this is the only cell that separates "the fix
-    // is queued" from "nobody could be asked to fix it".
-    (
-        "cogneva_face_drift_dispatch_failures_total",
-        "crates/cog-orchestrator/src/face_drift.rs",
-    ),
     // The observability stack's half of the same pair. Its manifests have one
     // delivery path -- the install script -- so once installed, the repository
     // and the cluster each go their own way, and the convergence loop that
@@ -6607,100 +6590,6 @@ fn the_derivation_gate_separates_a_label_list_from_an_operand() {
     ));
     assert!(promql::summed_metric_names("sum(max by (tier) (X_total))").contains("X_total"));
 }
-
-/// The face drift rule has to fire on every state the enum does not call quiet.
-///
-/// The verdict travels as a label value, and a rule that names the states to
-/// fire on reads a state added later as healthy: the new value matches no
-/// branch, the expression returns nothing, and the alert stays silent through
-/// exactly the drift that state was added to describe. That is the same
-/// silence a stopped publisher produces, which is why this rule names what is
-/// quiet instead -- everything that is not `on_target`, minus the yellow
-/// states and minus the states another rule answers with a hold.
-///
-/// A state may leave this rule's range only by being answered somewhere else,
-/// and "somewhere else" is checked rather than taken on trust: a rule whose
-/// expression selects that one state and whose `for_seconds` is set. `unread`
-/// is the state that needs this: it is what a scrape reads while the registry
-/// cannot be asked, so a rollout makes every face say it for one beat, and a
-/// rule without a hold turns that into one alert per face. A state that is
-/// merely added to the exclusion list with no rule behind it fails here.
-///
-/// Both halves are read from the code that owns them rather than copied here:
-/// the tiers come from `DriftState`, the exclusion comes out of the shipped
-/// expression. A state added to the enum without a decision fails this test in
-/// whichever direction is wrong -- fired on while it is a yellow, covered by a
-/// hold that does not exist, or quietly folded into healthy.
-#[test]
-fn the_face_drift_rule_is_quiet_on_exactly_the_states_the_enum_calls_yellow() {
-    let rules = chart_json()["observability"]["infra_watch"]["rules"]
-        .as_array()
-        .expect("observability.infra_watch.rules is not an array")
-        .clone();
-    let rule = rules
-        .iter()
-        .find(|r| r["name"] == "governance_face_not_on_target")
-        .expect("面漂移规则不见了：没有任何东西会报一个面正在漂");
-    let expression = rule["promql"].as_str().unwrap_or_default();
-
-    assert!(
-        expression.contains(r#"state!="on_target""#),
-        "面漂移规则不再以「不是 on_target」为射程，新增状态会被默认读成健康:\n{expression}"
-    );
-    let quiet = quoted_label_after(expression, r#"state!~""#).unwrap_or_else(|| {
-        panic!("面漂移规则没有点名安静的状态，三个黄档会跟着红档一起报警:\n{expression}")
-    });
-    let quiet: BTreeSet<&str> = quiet.split('|').collect();
-
-    // A state this rule does not report may be reported by a rule of its own,
-    // but only one that holds: `for_seconds` is the only thing that separates
-    // "this face cannot be read right now" from "this process has not finished
-    // starting".
-    let held: BTreeSet<&str> = cog_core::DriftState::ALL
-        .iter()
-        .map(|state| state.as_str())
-        .filter(|name| {
-            let selector = format!(r#"state="{name}""#);
-            rules.iter().any(|r| {
-                r["promql"].as_str().unwrap_or_default().contains(&selector)
-                    && r["for_seconds"].as_u64().unwrap_or(0) > 0
-            })
-        })
-        .collect();
-
-    let mut wrong: Vec<String> = Vec::new();
-    for state in cog_core::DriftState::ALL {
-        let name = state.as_str();
-        if state.is_yellow() && !quiet.contains(name) {
-            wrong.push(format!(
-                "{name} 是黄档，但不在规则点名安静的状态里——它会按红档报警"
-            ));
-        }
-        if !state.is_yellow() && quiet.contains(name) && !held.contains(name) {
-            wrong.push(format!(
-                "{name} 不是黄档，却被规则当成安静的，而没有任何规则带着保持时长替它报警——它永远不会响"
-            ));
-        }
-        if !state.is_yellow() && !quiet.contains(name) && held.contains(name) {
-            wrong.push(format!(
-                "{name} 已经在一条带保持时长的规则里，却又被红档规则立刻报——同一件事会响两次"
-            ));
-        }
-    }
-    for listed in &quiet {
-        let justified = match cog_core::DriftState::parse(listed) {
-            Some(state) => state.is_yellow() || held.contains(listed),
-            None => false,
-        };
-        if !justified {
-            wrong.push(format!(
-                "规则点名的安静状态 {listed} 既不是枚举里的黄档、也没有带保持时长的规则接手——这个名字没人认领"
-            ));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
 /// The quoted value after a marker in a PromQL expression.
 fn quoted_label_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
     let start = text.find(marker)? + marker.len();

@@ -68,6 +68,9 @@ pub const EMPLOYEE_SEQ_KEY: &str = "cogneva:employees:seq";
 
 // ─── Redis implementation ───
 
+/// Registry key TTL: the store heartbeat convention, not a tunable.
+pub const DEFAULT_REGISTRY_TTL_SECONDS: u64 = 30;
+
 /// Redis-backed [`AgentRegistry`].
 pub struct RedisAgentRegistry {
     connection: crate::redis::RedisConnection,
@@ -81,7 +84,7 @@ impl RedisAgentRegistry {
         Self {
             connection: connection.into(),
             // not-a-bound: 租约 TTL：到期按「心跳停了」判持有者已死，不是按钟杀活
-            ttl_seconds: 30,
+            ttl_seconds: DEFAULT_REGISTRY_TTL_SECONDS,
             events: None,
         }
     }
@@ -843,7 +846,7 @@ impl MemoryAgentRegistry {
         Self {
             store: RwLock::new(MemoryStore::default()),
             // not-a-bound: 租约 TTL：到期按「心跳停了」判持有者已死，不是按钟杀活
-            ttl_seconds: 30,
+            ttl_seconds: DEFAULT_REGISTRY_TTL_SECONDS,
         }
     }
 

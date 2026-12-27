@@ -181,7 +181,6 @@ async fn spawn_app_full(
         mcp_call_counts: None,
         plugin_call_counts: None,
         workspace_store: None,
-        governance_store: None,
         security_keys: None,
         principle_ledger: None,
         change_ledger: None,

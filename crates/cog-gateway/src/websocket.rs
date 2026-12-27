@@ -1003,20 +1003,6 @@ async fn subscribe_facts<S: OutboundSink + ?Sized>(
                     }
                 }
             }
-            "governance_faces" => match crate::governance::read_faces(state).await {
-                Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
-                Err(e) => {
-                    send_op_error(socket, "read_failed", &e.message).await?;
-                    return Ok(());
-                }
-            },
-            "governance_drift" => match crate::governance::read_drift(state).await {
-                Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
-                Err(e) => {
-                    send_op_error(socket, "read_failed", &e.message).await?;
-                    return Ok(());
-                }
-            },
             "governance_principles" => match crate::governance::read_principles(state).await {
                 Ok(page) => vec![serde_json::to_value(page).unwrap_or(Value::Null)],
                 Err(e) => {

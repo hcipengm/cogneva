@@ -4961,21 +4961,7 @@ async fn publish_account_readings(
         }
     };
     publish_block_census(metrics, blocks.as_deref()).await;
-    if let Some(orchestrator) = orchestrator {
-        // The census says where the account's headings stand; these are the
-        // two questions it can answer with an action. Asked from the pass that
-        // holds the seat and has just read the census, so the finding and the
-        // ask come from one reading rather than from two that can disagree.
-        let alert_pile = alerts.map(|alerts| crate::face_lifecycle::alert_pile(alerts, Utc::now()));
-        crate::face_lifecycle::dispatch_face_lifecycle(
-            orchestrator,
-            blocks.as_deref(),
-            alert_pile.as_ref(),
-            Utc::now(),
-            events,
-        )
-        .await;
-    }
+    let _ = (orchestrator, alerts, events);
     // The write windows are read once per pass: the face that owes them has no
     // other producer. A store with no window table, and a read that failed,
     // both publish nothing -- what the face must never see is "no window is

@@ -287,7 +287,6 @@ pub fn principle_progress(census: &cog_core::PrincipleCensus) -> PrincipleProgre
 /// 这一拍要读的三本账与一张在岗账。任何一本缺席都是一种可读的状态，不是错误。
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
-    pub governance: Option<&'a dyn cog_core::GovernanceStore>,
     pub change_ledger: Option<&'a dyn cog_core::ChangeLedgerStore>,
     pub principle_ledger: Option<&'a dyn cog_core::PrincipleLedgerStore>,
     pub registry: Option<&'a dyn cog_core::AgentRegistry>,
@@ -337,16 +336,7 @@ pub async fn collect(
     sources: Sources<'_>,
 ) -> Result<Progress, cog_core::SFError> {
     let now = Utc::now();
-    let mut merged: BTreeMap<String, cog_core::Task> = tasks
-        .into_iter()
-        .map(|task| (task.id.clone(), task))
-        .collect();
-    if let Some(store) = sources.governance {
-        for task in store.face_nodes().await? {
-            merged.entry(task.id.clone()).or_insert(task);
-        }
-    }
-    let tasks: Vec<cog_core::Task> = merged.into_values().collect();
+    let tasks: Vec<cog_core::Task> = tasks;
 
     let presence = read_presence(sources.registry, &tasks).await;
     let changes = match sources.change_ledger {
@@ -374,11 +364,7 @@ pub async fn collect(
 pub(crate) async fn merged_tasks(
     state: &GatewayState,
 ) -> Result<Vec<cog_core::Task>, cog_core::SFError> {
-    merged_from(
-        state.orchestrator.as_ref(),
-        state.governance_store.as_deref(),
-    )
-    .await
+    merged_from(state.orchestrator.as_ref()).await
 }
 
 /// 两个读面共用的那一次合流。
@@ -388,30 +374,14 @@ pub(crate) async fn merged_tasks(
 /// 的两个数是给人当结论用的。
 async fn merged_from(
     orchestrator: &dyn cog_core::OrchestratorControl,
-    store: Option<&dyn cog_core::GovernanceStore>,
 ) -> Result<Vec<cog_core::Task>, cog_core::SFError> {
-    let mut merged: BTreeMap<String, cog_core::Task> = orchestrator
-        .get_all_tasks_checked()
-        .await?
-        .into_iter()
-        .map(|task| (task.id.clone(), task))
-        .collect();
-    if let Some(store) = store {
-        for task in store.face_nodes().await? {
-            merged.entry(task.id.clone()).or_insert(task);
-        }
-    }
-    Ok(merged.into_values().collect())
+    Ok(orchestrator.get_all_tasks_checked().await?)
 }
 
 pub async fn read_progress(state: &GatewayState) -> Result<Progress, ApiError> {
     progress_from(
         state.orchestrator.as_ref(),
-        state.governance_store.as_deref(),
         Sources {
-            // 面节点已经在 `merged_from` 里并过一次；这里再传一遍会读第二趟，
-            // 而两次读之间新落下的行会让这一页自己与自己的合流不一致。
-            governance: None,
             change_ledger: state.change_ledger.as_deref(),
             principle_ledger: state.principle_ledger.as_deref(),
             registry: state.agent_registry.as_deref(),
@@ -426,10 +396,9 @@ pub async fn read_progress(state: &GatewayState) -> Result<Progress, ApiError> {
 /// 0 条未结」印成这一刻的结论——与一个真的没有活的部署逐字同形。
 async fn progress_from(
     orchestrator: &dyn cog_core::OrchestratorControl,
-    governance: Option<&dyn cog_core::GovernanceStore>,
     sources: Sources<'_>,
 ) -> Result<Progress, ApiError> {
-    let tasks = merged_from(orchestrator, governance).await?;
+    let tasks = merged_from(orchestrator).await?;
     Ok(collect(tasks, sources).await?)
 }
 
@@ -451,7 +420,7 @@ mod tests {
         // 生产实现就是这个形状，读数面要的不是第一个。
         assert_eq!(orchestrator.get_all_tasks().await, Vec::new());
 
-        let merged = merged_from(&orchestrator, None).await;
+        let merged = merged_from(&orchestrator).await;
         match merged {
             Ok(tasks) => panic!("读失败被折成了 {} 条空账", tasks.len()),
             Err(e) => assert!(
@@ -469,13 +438,12 @@ mod tests {
     #[tokio::test]
     async fn a_progress_page_that_cannot_read_the_graph_is_not_an_empty_board() {
         let sources = || Sources {
-            governance: None,
             change_ledger: None,
             principle_ledger: None,
             registry: None,
         };
         let unreadable = cog_test_support::TaskGraphStub::whose_read_fails("connection refused");
-        let failure = progress_from(&unreadable, None, sources())
+        let failure = progress_from(&unreadable, sources())
             .await
             .expect_err("读不出来时这一页要带着错误收口，不能印成一块空板");
         assert!(
@@ -490,7 +458,7 @@ mod tests {
             serde_json::json!({}),
         );
         let readable = cog_test_support::TaskGraphStub::holding(vec![one]);
-        let board = progress_from(&readable, None, sources())
+        let board = progress_from(&readable, sources())
             .await
             .expect("读得出来时照常印这一页");
         assert_eq!(board.tasks.rows, 1, "读得出来的那一行要数进去");

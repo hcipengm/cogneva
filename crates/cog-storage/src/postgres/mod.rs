@@ -22,7 +22,6 @@ pub mod doc_sync_store;
 pub mod employee_events;
 pub mod event_log;
 pub mod evolution_lease;
-pub mod governance_store;
 pub mod hook_archive;
 pub mod intent_events;
 pub mod item_events;
@@ -69,7 +68,6 @@ pub use dataset_catalog::{
     sha256_of, DatasetCatalog, DatasetEntry, NewDataset, PostgresDatasetCatalog,
 };
 pub use decision_stats_store::PostgresDecisionStatsStore;
-pub use governance_store::PostgresGovernanceStore;
 pub use hook_archive::{HookArchiveRow, PostgresHookArchive};
 pub use metrics_backend::{gauge_latest_sql, PostgresMetricsBackend};
 pub use notification_store::PostgresNotificationStore;

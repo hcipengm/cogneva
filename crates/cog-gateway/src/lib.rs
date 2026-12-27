@@ -381,7 +381,6 @@ pub struct GatewayState {
     /// shared database is published: the governance routes answer with a
     /// failure rather than an empty roster, because an empty roster is a claim
     /// that there are no faces.
-    pub governance_store: Option<Arc<dyn cog_core::GovernanceStore>>,
     /// 原则台账：语料有多少条、各自被判成什么、哪几条真的拦下过东西。
     /// 与面名册同样按请求现读；`None` 时那条路由报「没有台账」而不是回一份
     /// 全零的账——全零会被读成「一条原则都没有」。
@@ -829,10 +828,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
     let admin_routes = Router::new()
         .route("/api/v1/tasks", post(tasks::create_task_handler))
         .route("/api/v1/intents", post(intent::submit_intent_handler))
-        .route(
-            "/api/v1/governance/faces",
-            post(governance::import_face_handler),
-        )
         .route(
             "/api/v1/tasks/{id}/schedule",
             post(tasks::schedule_task_handler),

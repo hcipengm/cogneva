@@ -361,15 +361,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         ctx.publish_observable(outward_census.clone());
         self.outward_census = Some(outward_census);
 
-        // Face drift is a scrape-only reading over the graph and the agents'
-        // heartbeats. The handle goes up here because that is when the readers
-        // take their snapshot; `start` only attaches the dispatch loop to it.
-        if let Some(store) = ctx.consume_service::<dyn cog_core::GovernanceStore>() {
-            ctx.publish_observable(Arc::new(crate::face_drift::FaceDriftObservable::new(
-                store,
-                ctx.consume_service::<dyn cog_core::AgentRegistry>(),
-            )));
-        }
         info!("OrchestratorPlugin observable published");
         self.drain_timeout_ms.store(
             ctx.config().system.shutdown_timeout_ms,
@@ -1136,39 +1127,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         // is published beside it and computes the same reading on every scrape,
         // which is why a stopped loop cannot keep a stale verdict looking
         // current.
-        match ctx.consume_service::<dyn cog_core::GovernanceStore>() {
-            Some(store) => {
-                let agents = ctx.consume_service::<dyn cog_core::AgentRegistry>();
-                let face_shutdown = ctx
-                    .consume::<cog_core::ShutdownSignal>()
-                    .map(|s| (*s).clone())
-                    .unwrap_or_default();
-                crate::face_drift::spawn_face_drift_loop(
-                    store.clone(),
-                    agents.clone(),
-                    ctx.consume_service::<dyn cog_core::OrchestratorControl>(),
-                    ctx.consume_service::<dyn cog_core::MetricsBackend>(),
-                    ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
-                    ctx.consume_service::<dyn cog_core::EventStore>(),
-                    ctx.config().dag_executor.workspace_id.clone(),
-                    face_shutdown,
-                );
-                // Deadlines close on their own schedule, faster than a drift
-                // pass: a ballot that reached its deadline is answered by the
-                // rules whether or not anybody is looking at the face.
-                let close_shutdown = ctx
-                    .consume::<cog_core::ShutdownSignal>()
-                    .map(|s| (*s).clone())
-                    .unwrap_or_default();
-                crate::governance_acts::spawn_decision_close_loop(
-                    store,
-                    ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
-                    close_shutdown,
-                );
-            }
-            None => info!("face drift loop not started: no GovernanceStore published"),
-        }
-
         // SOP dispatch loop.
         //
         // Which faces to keep planned is configuration, not code: the loop runs
