@@ -6,6 +6,7 @@ use cog_core::{
 };
 use futures::{FutureExt, StreamExt};
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -421,6 +422,34 @@ fn stall_poll_interval() -> Duration {
 // 拍子由窗口导出，这个数就不再是主力。
 const STALL_POLL_FLOOR: Duration = Duration::from_secs(1);
 
+/// 本进程已经接下、还没有把结果发布出去并 ack 的任务处理数。
+///
+/// 关停时用它把「停收新活」与「让手上这活走完」分开：订阅循环先停，lease
+/// 续期与结果消费继续跑，直到这里归零或排空预算到点。
+#[derive(Default)]
+struct InFlightTasks {
+    count: AtomicUsize,
+}
+
+impl InFlightTasks {
+    fn enter(self: &Arc<Self>) -> InFlightGuard {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        InFlightGuard(self.clone())
+    }
+
+    fn count(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+}
+
+struct InFlightGuard(Arc<InFlightTasks>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.count.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Dispatcher that routes ready tasks to the first [`TaskExecutor`] whose
 /// [`TaskExecutor::supports`] returns `true`.
 /// Decouples the orchestrator from concrete execution crates
@@ -437,6 +466,7 @@ pub struct TaskExecutorRouter {
     /// `start` 挂上——发布它的 crate 与本 crate 的 `init` 谁先谁后不由这里定，
     /// 而 `start` 在所有 `init` 之后才跑。
     pool_source: Option<Arc<dyn cog_core::LlmPoolStatusSource>>,
+    in_flight: Arc<InFlightTasks>,
 }
 
 impl TaskExecutorRouter {
@@ -445,6 +475,27 @@ impl TaskExecutorRouter {
             executors: Arc::new(tokio::sync::RwLock::new(Vec::new())),
             orchestrator: None,
             pool_source: None,
+            in_flight: Arc::new(InFlightTasks::default()),
+        }
+    }
+
+    /// 当前已经接下、还没发布结果并 ack 的任务处理数。
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight.count()
+    }
+
+    /// 等手上的任务处理走完，最多等 `limit`。返回是否已经归零。
+    pub async fn wait_for_in_flight(&self, limit: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            if self.in_flight.count() == 0 {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            tokio::time::sleep(cog_core::progress::WATCH_TICK.min(deadline - now)).await;
         }
     }
 
@@ -1139,6 +1190,7 @@ impl TaskExecutorRouter {
         bytes: &[u8],
         _hold: &crate::observable::ClaimHold,
     ) {
+        let _in_flight = self.in_flight.enter();
         let task: Task = match serde_json::from_slice(bytes) {
             Ok(t) => t,
             Err(e) => {
@@ -2276,6 +2328,58 @@ mod ready_pipeline_tests {
         assert!(matches!(msg, DagMessage::TaskComplete { .. }));
         let acks = backend.acks.lock().await;
         assert_eq!(acks[0].2, vec!["m-ok".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn shutdown_wait_returns_only_after_the_claimed_task_publishes_and_acks() {
+        let backend = Arc::new(ScriptedBackend::default());
+        let pipe = test_pipe(backend.clone());
+        let router = Arc::new(
+            TaskExecutorRouter::new()
+                .with_executor(Arc::new(SlowExecutor {
+                    sleep_secs: 1,
+                    panic_instead: false,
+                }))
+                .await,
+        );
+        let payload = serde_json::to_vec(&test_task(60)).unwrap();
+        let running = {
+            let router = router.clone();
+            let pipe = pipe.clone();
+            tokio::spawn(async move {
+                router
+                    .process_ready_message(&pipe, "m-drain".into(), &payload, &test_hold())
+                    .await;
+            })
+        };
+
+        let started = std::time::Instant::now();
+        while router.in_flight_count() == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the claimed task never entered processing"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !router.wait_for_in_flight(Duration::from_millis(50)).await,
+            "the drain wait must not report empty while the task is still running"
+        );
+        running.await.unwrap();
+        assert!(
+            router.wait_for_in_flight(Duration::from_secs(5)).await,
+            "once the task is done the drain wait must return true"
+        );
+        assert_eq!(
+            backend.published.lock().await.len(),
+            1,
+            "the draining task must still publish its result"
+        );
+        assert_eq!(
+            backend.acks.lock().await.len(),
+            1,
+            "the draining task must still ack its ready message"
+        );
     }
 
     #[test]

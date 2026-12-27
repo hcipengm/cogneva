@@ -173,8 +173,18 @@ impl std::fmt::Debug for GenerationArchive {
 /// Three independent halves, because a run can stop between any two of them: a
 /// plan with no generation is a planner that was paid for and a generator that
 /// never reached its upstream, and the next pass should buy only the second.
+/// Repairs are kept beside the initial attempt because each one is another paid
+/// generation and verdict on the same request.
+#[derive(Default)]
 struct ResumedAttempt {
     plan: Option<PlannerOutput>,
+    initial: ResumedStage,
+    repairs: std::collections::BTreeMap<u32, ResumedStage>,
+}
+
+/// One generation and the verdict it received, if either was reached.
+#[derive(Default, Clone)]
+struct ResumedStage {
     generation: Option<GeneratorOutput>,
     evaluation: Option<EvaluationResult>,
 }
@@ -319,7 +329,8 @@ impl PgePipeline {
     /// 这一轮生成的信封。
     ///
     /// 空信封里没有任何可以重建的东西；写它只会让「这里存了几份生成」这个读数
-    /// 失真。
+    /// 失真。内容型交付（例如一份只写在 `content` 里的报告）同样是一份已经付过
+    /// 费的生成，不能因为 `artifacts` 为空就丢掉。
     async fn archive_generation(
         &self,
         task: &cog_core::Task,
@@ -327,7 +338,7 @@ impl PgePipeline {
         repair_iteration: u32,
         generation: &GeneratorOutput,
     ) {
-        if generation.artifacts.is_empty() {
+        if generation.is_empty_envelope() {
             return;
         }
         self.archive_stage(
@@ -349,7 +360,7 @@ impl PgePipeline {
         generation: &GeneratorOutput,
         evaluation: &EvaluationResult,
     ) {
-        if generation.artifacts.is_empty() {
+        if generation.is_empty_envelope() {
             return;
         }
         self.archive_stage(
@@ -392,14 +403,10 @@ impl PgePipeline {
             }
         };
         let want = GenerationArchive::request_sha256(task);
-        let mut resumed = ResumedAttempt {
-            plan: None,
-            generation: None,
-            evaluation: None,
-        };
+        let mut resumed = ResumedAttempt::default();
         // Rows arrive in the order they were reached (repair iteration, then
-        // stage), so walking them forward leaves the furthest point of this
-        // generation in hand. A generation reached by a repair replaces the one
+        // stage), so walking them forward leaves the furthest point of each
+        // repair in hand. A generation reached by a repair replaces the one
         // before it, and with it the verdict: that verdict was passed on a
         // different diff.
         for row in rows.iter().filter(|row| row.request_sha256 == want) {
@@ -409,27 +416,42 @@ impl PgePipeline {
                         cog_core::logged_ok!(serde_json::from_value(row.product.clone()));
                 }
                 cog_core::PgeStage::Generated => {
-                    resumed.generation =
+                    let generation: Option<GeneratorOutput> =
                         cog_core::logged_ok!(serde_json::from_value(row.product.clone()));
-                    resumed.evaluation = None;
+                    // An empty envelope is not a generation: the pipeline treats
+                    // it by its own cause, and resuming it would only repeat that
+                    // judgement. Content-only deliverables are real generation.
+                    let generation = generation.filter(|g| !g.is_empty_envelope());
+                    let slot = if row.repair_iteration == 0 {
+                        &mut resumed.initial
+                    } else {
+                        resumed.repairs.entry(row.repair_iteration).or_default()
+                    };
+                    slot.generation = generation;
+                    slot.evaluation = None;
                 }
                 cog_core::PgeStage::Evaluated => {
-                    resumed.evaluation =
+                    let evaluation: Option<EvaluationResult> =
                         cog_core::logged_ok!(serde_json::from_value(row.product.clone()));
+                    let slot = if row.repair_iteration == 0 {
+                        &mut resumed.initial
+                    } else {
+                        resumed.repairs.entry(row.repair_iteration).or_default()
+                    };
+                    // A verdict is only meaningful beside the generation it judged.
+                    if slot.generation.is_some() {
+                        slot.evaluation = evaluation;
+                    }
                 }
             }
         }
-        // An empty envelope is not a generation: the pipeline treats it by its
-        // own cause, and resuming it would only repeat that judgement.
-        if resumed
-            .generation
-            .as_ref()
-            .is_some_and(|generation| generation.artifacts.is_empty())
-        {
-            resumed.generation = None;
-            resumed.evaluation = None;
-        }
-        (resumed.plan.is_some() || resumed.generation.is_some()).then_some(resumed)
+        (resumed.plan.is_some()
+            || resumed.initial.generation.is_some()
+            || resumed
+                .repairs
+                .values()
+                .any(|repair| repair.generation.is_some()))
+        .then_some(resumed)
     }
 
     /// Build the failing result for a deterministic environment/protocol
@@ -844,7 +866,7 @@ impl PgePipeline {
                 .as_ref()
                 .map(|g| serde_json::to_value(g).unwrap_or_default());
             let plan_json = serde_json::to_value(&plan).unwrap_or_default();
-            let mut generation = match resumed.as_ref().and_then(|r| r.generation.clone()) {
+            let mut generation = match resumed.as_ref().and_then(|r| r.initial.generation.clone()) {
                 Some(generation) => generation,
                 None => {
                     generator
@@ -886,7 +908,7 @@ impl PgePipeline {
             // here". Judge it deterministically under its own cause instead, and
             // hand the repair loop a name it can act on.
             let mut evaluation = if let Some(recorded) =
-                resumed.as_ref().and_then(|r| r.evaluation.clone())
+                resumed.as_ref().and_then(|r| r.initial.evaluation.clone())
             {
                 // 上一次已经问过判词，而且它判的就是这一份生成。
                 recorded
@@ -950,43 +972,63 @@ impl PgePipeline {
                 }
 
                 let repair_feedback = evaluation.feedback.clone();
-                let repair_eval_json = serde_json::to_value(&evaluation).unwrap_or_default();
-                let repair_gen_json = serde_json::to_value(&generation).unwrap_or_default();
+                let resumed_repair = resumed
+                    .as_ref()
+                    .and_then(|r| r.repairs.get(&repair_iteration))
+                    .cloned();
 
-                generation = generator
-                    .generate(
-                        task,
-                        &plan_json,
-                        attempt,
-                        crate::actors::PreviousAttempt {
-                            evaluation: Some(&repair_eval_json),
-                            generation: Some(&repair_gen_json),
-                            repair_feedback: Some(&repair_feedback),
-                        },
-                        None,
-                    )
-                    .await;
+                match resumed_repair.as_ref().and_then(|r| r.generation.clone()) {
+                    Some(recorded) => generation = recorded,
+                    None => {
+                        let repair_eval_json =
+                            serde_json::to_value(&evaluation).unwrap_or_default();
+                        let repair_gen_json = serde_json::to_value(&generation).unwrap_or_default();
+                        generation = generator
+                            .generate(
+                                task,
+                                &plan_json,
+                                attempt,
+                                crate::actors::PreviousAttempt {
+                                    evaluation: Some(&repair_eval_json),
+                                    generation: Some(&repair_gen_json),
+                                    repair_feedback: Some(&repair_feedback),
+                                },
+                                None,
+                            )
+                            .await;
 
-                // Same terminal-failure guard as the initial generation: a
-                // repair that produced nothing for environment reasons must
-                // not be evaluated or retried.
-                if generation.is_terminal_env_failure() {
-                    tracing::warn!(
-                        attempt,
-                        repair_iteration,
-                        "Generator repair reported terminal environment failure; aborting pipeline"
-                    );
-                    return Self::terminal_result(attempt, plan.clone(), generation, None, history);
+                        // Same terminal-failure guard as the initial generation: a
+                        // repair that produced nothing for environment reasons must
+                        // not be evaluated or retried.
+                        if generation.is_terminal_env_failure() {
+                            tracing::warn!(
+                                attempt,
+                                repair_iteration,
+                                "Generator repair reported terminal environment failure; aborting pipeline"
+                            );
+                            return Self::terminal_result(
+                                attempt,
+                                plan.clone(),
+                                generation,
+                                None,
+                                history,
+                            );
+                        }
+
+                        // 与首轮同一条：修复出来的信封在下一次调用之前就落盘。
+                        self.archive_generation(task, attempt, repair_iteration, &generation)
+                            .await;
+                    }
                 }
-
-                // 与首轮同一条：修复出来的信封在下一次调用之前就落盘。
-                self.archive_generation(task, attempt, repair_iteration, &generation)
-                    .await;
 
                 // Same rule as the initial generation: a repair that delivered
                 // nothing is judged under its own cause, not spent on an
                 // inference call that can only answer "there is nothing here".
-                evaluation = if generation.is_empty_envelope() {
+                evaluation = if let Some(recorded) =
+                    resumed_repair.as_ref().and_then(|r| r.evaluation.clone())
+                {
+                    recorded
+                } else if generation.is_empty_envelope() {
                     tracing::warn!(
                         attempt,
                         repair_iteration,
@@ -1029,8 +1071,20 @@ impl PgePipeline {
 
                 // 修复出来的那一代同样把判词写在自己的记录里：重入时读到的是
                 // 「这一代已经判过了」，而不是「还要再问一次」。
-                self.archive_evaluation(task, attempt, repair_iteration, &generation, &evaluation)
+                if resumed_repair
+                    .as_ref()
+                    .and_then(|r| r.evaluation.as_ref())
+                    .is_none()
+                {
+                    self.archive_evaluation(
+                        task,
+                        attempt,
+                        repair_iteration,
+                        &generation,
+                        &evaluation,
+                    )
                     .await;
+                }
 
                 local_repairs.push(LocalRepairAttempt {
                     repair_iteration,
@@ -3417,6 +3471,171 @@ mod tests {
         assert_eq!(
             resumed.final_generation.artifacts[0].content, fresh_diff,
             "the diff answers this request, not the previous one"
+        );
+    }
+
+    /// 只把报告写在 `content` 里、`artifacts` 为空的交付，也是一份付过费的生成。
+    ///
+    /// 曾经这里按 `artifacts.is_empty()` 跳过落盘，于是运行时/报告类任务每重试
+    /// 一次都要重新调用 Generator 与 Evaluator；第二趟三个角色都被问到就炸，
+    /// 能跑完才证明它们从记录里接着用。
+    #[tokio::test]
+    async fn a_content_only_deliverable_is_reused_by_the_next_pass() {
+        let store = std::sync::Arc::new(MemoryStageStore::default());
+        let archive =
+            || PgePipeline::new(config()).with_stage_store(store.clone(), "change-ledger-report");
+        let task = test_task("write the terminal verification report");
+        let report = GeneratorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!({
+                "content": {"report": "six nodes ready; every workload on the new revision"},
+                "artifacts": [],
+            }),
+        }));
+
+        let bought = archive()
+            .execute_task(
+                &task,
+                serde_json::json!({}),
+                &planning_agent(),
+                &report,
+                &passing_evaluator(),
+            )
+            .await;
+        assert!(bought.passed, "the content-only generation passes");
+        assert!(
+            store
+                .stage("change-ledger-report", 1, cog_core::PgeStage::Generated)
+                .is_some(),
+            "a content-only generation must be recorded"
+        );
+        assert!(
+            store
+                .stage("change-ledger-report", 1, cog_core::PgeStage::Evaluated)
+                .is_some(),
+            "the verdict on that generation must be recorded too"
+        );
+
+        let resumed = archive()
+            .execute_task(
+                &task,
+                serde_json::json!({}),
+                &PlannerActor::new(std::sync::Arc::new(never_asked())),
+                &GeneratorActor::new(std::sync::Arc::new(never_asked())),
+                &EvaluatorActor::new(std::sync::Arc::new(never_asked())),
+            )
+            .await;
+        assert!(
+            resumed.passed,
+            "the second pass reused the content-only deliverable and its verdict"
+        );
+        assert_eq!(
+            resumed.final_generation.content["report"],
+            "six nodes ready; every workload on the new revision"
+        );
+    }
+
+    /// 同一次尝试里的局部修复也是付过费的：重入时从记录接着判/接着修，不重买。
+    #[tokio::test]
+    async fn recorded_local_repairs_are_replayed_without_buying_them_again() {
+        let store = std::sync::Arc::new(MemoryStageStore::default());
+        let task = test_task("produce the report");
+        let request = GenerationArchive::request_sha256(&task);
+        let plan: PlannerOutput = serde_json::from_value(serde_json::json!({
+            "summary": "s",
+            "plan": {"steps": ["write"]},
+            "items": [{
+                "id": "t1",
+                "terminal": "the report is delivered",
+                "now": "no report yet",
+                "gap": "the report is missing"
+            }]
+        }))
+        .unwrap();
+        let initial: GeneratorOutput = serde_json::from_value(serde_json::json!({
+            "content": {"report": "draft"},
+            "artifacts": [],
+        }))
+        .unwrap();
+        let initial_eval: EvaluationResult = serde_json::from_value(serde_json::json!({
+            "verdict": "fail",
+            "feedback": "add the sampling timestamps",
+            "score": 40,
+            "criteria": []
+        }))
+        .unwrap();
+        let repaired: GeneratorOutput = serde_json::from_value(serde_json::json!({
+            "content": {"report": "final with timestamps"},
+            "artifacts": [],
+        }))
+        .unwrap();
+        let repaired_eval: EvaluationResult = serde_json::from_value(serde_json::json!({
+            "verdict": "pass",
+            "feedback": "good",
+            "score": 95,
+            "criteria": []
+        }))
+        .unwrap();
+
+        let row = |repair_iteration, stage, product: serde_json::Value| cog_core::PgeStageProduct {
+            task_id: "change-ledger-repairs".into(),
+            generation: 1,
+            repair_iteration,
+            stage,
+            request_sha256: request.clone(),
+            change_identity: None,
+            product,
+        };
+        {
+            let mut rows = store.rows.lock().unwrap();
+            rows.extend([
+                row(
+                    0,
+                    cog_core::PgeStage::Planned,
+                    serde_json::to_value(&plan).unwrap(),
+                ),
+                row(
+                    0,
+                    cog_core::PgeStage::Generated,
+                    serde_json::to_value(&initial).unwrap(),
+                ),
+                row(
+                    0,
+                    cog_core::PgeStage::Evaluated,
+                    serde_json::to_value(&initial_eval).unwrap(),
+                ),
+                row(
+                    1,
+                    cog_core::PgeStage::Generated,
+                    serde_json::to_value(&repaired).unwrap(),
+                ),
+                row(
+                    1,
+                    cog_core::PgeStage::Evaluated,
+                    serde_json::to_value(&repaired_eval).unwrap(),
+                ),
+            ]);
+        }
+
+        let resumed = PgePipeline::new(config())
+            .with_stage_store(store.clone(), "change-ledger-repairs")
+            .execute_task(
+                &task,
+                serde_json::json!({}),
+                &PlannerActor::new(std::sync::Arc::new(never_asked())),
+                &GeneratorActor::new(std::sync::Arc::new(never_asked())),
+                &EvaluatorActor::new(std::sync::Arc::new(never_asked())),
+            )
+            .await;
+
+        assert!(resumed.passed, "the recorded repair pass is resumed");
+        assert_eq!(
+            resumed.final_generation.content["report"],
+            "final with timestamps"
+        );
+        assert_eq!(resumed.history[0].local_repairs.len(), 1);
+        assert_eq!(
+            resumed.history[0].local_repairs[0].feedback,
+            "add the sampling timestamps"
         );
     }
 }

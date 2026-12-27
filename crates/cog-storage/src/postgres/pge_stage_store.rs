@@ -110,13 +110,23 @@ fn decode(row: &sqlx::postgres::PgRow) -> SFResult<PgeStageProduct> {
         request_sha256: row
             .try_get("request_sha256")
             .map_err(|e| SFError::Database(e.to_string()))?,
-        change_identity: row
-            .try_get("change_identity")
-            .map_err(|e| SFError::Database(e.to_string()))?,
-        product: row
-            .try_get("product")
-            .map_err(|e| SFError::Database(e.to_string()))?,
+        change_identity: decode_json_column(
+            row.try_get("change_identity")
+                .map_err(|e| SFError::Database(e.to_string()))?,
+        )?,
+        product: decode_json_column(
+            row.try_get("product")
+                .map_err(|e| SFError::Database(e.to_string()))?,
+        )?
+        .unwrap_or(serde_json::Value::Null),
     })
+}
+
+/// 这一列在 110 号迁移之后是 TEXT：把 JSON 文本按文本读回，而不是让 sqlx
+/// 按 JSONB 去解（类型对不上会让整行读不出来，续跑于是悄悄退化成从头再买）。
+fn decode_json_column(text: Option<String>) -> SFResult<Option<serde_json::Value>> {
+    text.map(|text| serde_json::from_str(&text).map_err(SFError::from))
+        .transpose()
 }
 
 #[async_trait]
@@ -126,6 +136,11 @@ impl PgeStageStore for PostgresPgeStageStore {
             .map_err(|_| SFError::Validation("pge stage: generation out of range".into()))?;
         let repair_iteration = i32::try_from(product.repair_iteration)
             .map_err(|_| SFError::Validation("pge stage: repair iteration out of range".into()))?;
+        let change_identity = product
+            .change_identity
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         sqlx::query(RECORD_SQL)
             .bind(&product.task_id)
             .bind(generation)
@@ -133,7 +148,7 @@ impl PgeStageStore for PostgresPgeStageStore {
             .bind(product.stage.as_str())
             .bind(product.stage.rank())
             .bind(&product.request_sha256)
-            .bind(product.change_identity.as_ref())
+            .bind(change_identity)
             .bind(product.product.to_string())
             .execute(&self.pool)
             .await

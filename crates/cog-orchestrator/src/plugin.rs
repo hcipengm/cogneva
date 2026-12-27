@@ -59,6 +59,8 @@ pub struct OrchestratorPlugin {
     /// The outward loop's reading. Published in `init` because that is when
     /// the scrapers take their snapshot; `start` attaches the loop to it.
     outward_census: Option<Arc<crate::outward::OutwardCensus>>,
+    /// 关停时手上在飞任务最多等多久；来自 `system.shutdown_timeout_ms`。
+    drain_timeout_ms: std::sync::atomic::AtomicU64,
 }
 
 impl OrchestratorPlugin {
@@ -70,6 +72,7 @@ impl OrchestratorPlugin {
             exec_loop: None,
             action_planner: None,
             outward_census: None,
+            drain_timeout_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -365,6 +368,10 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             )));
         }
         info!("OrchestratorPlugin observable published");
+        self.drain_timeout_ms.store(
+            ctx.config().system.shutdown_timeout_ms,
+            std::sync::atomic::Ordering::Relaxed,
+        );
 
         self.initialized = true;
         Ok(())
@@ -565,8 +572,14 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                             }
                         });
 
-                        // DagExecutorRuntime result consumer.
-                        let runtime_shutdown = dag_shutdown.clone();
+                        // Result consumer and lease renewer deliberately do not
+                        // stop with the intake signal: a draining task still
+                        // has to publish and have its result applied, and its
+                        // lease has to stay fresh while it does. They retire
+                        // with the process after `OrchestratorPlugin::shutdown`
+                        // has waited for the in-flight work.
+                        let background_shutdown = cog_core::ShutdownSignal::new();
+                        let runtime_shutdown = background_shutdown.clone();
                         let runtime_clone = runtime.clone();
                         tokio::spawn(async move {
                             if let Err(e) = runtime_clone.run_consumer(runtime_shutdown).await {
@@ -760,7 +773,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                         // task taken away by whoever sweeps next. The renewal is
                         // scoped to this process's run id, so a deployment holding
                         // no task renews nothing and the loop is a no-op query.
-                        let renew_shutdown = dag_shutdown.clone();
+                        let renew_shutdown = background_shutdown.clone();
                         let renew_orchestrator = self
                             .shared_orchestrator
                             .clone()
@@ -1251,6 +1264,25 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
     }
 
     async fn shutdown(&self) -> cog_core::SFResult<()> {
+        if let Some(ref exec_loop) = self.exec_loop {
+            let limit = std::time::Duration::from_millis(
+                self.drain_timeout_ms
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            );
+            if limit.is_zero() {
+                warn!(
+                    in_flight = exec_loop.in_flight_count(),
+                    "no shutdown timeout was declared; in-flight tasks are left to their journals"
+                );
+            } else if exec_loop.wait_for_in_flight(limit).await {
+                info!("every in-flight task finished before shutdown");
+            } else {
+                warn!(
+                    in_flight = exec_loop.in_flight_count(),
+                    "shutdown ran out of time with task processing still in flight; they resume from their journals and stage records"
+                );
+            }
+        }
         info!("OrchestratorPlugin shutdown");
         Ok(())
     }
