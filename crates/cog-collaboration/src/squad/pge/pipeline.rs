@@ -4167,7 +4167,7 @@ mod tests {
         let wrong = "diff --git a/wrong.rs b/wrong.rs\n--- a/wrong.rs\n+++ b/wrong.rs\n@@ -1 +1 @@\n-old\n+new\n";
         let tree = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new\n";
         let generated_call = serde_json::json!({"content": wrong}).to_string();
-        let row = |stage, call_id: String, output: Option<&str>| cog_core::PgeStageCall {
+        let row = |stage, call_id: String| cog_core::PgeStageCall {
             task_id: "change-ledger-abc".into(),
             generation: 1,
             repair_iteration: 0,
@@ -4181,13 +4181,13 @@ mod tests {
         };
         cog_core::PgeStageStore::record(
             store.as_ref(),
-            &row(cog_core::PgeStage::Planned, plan_value.to_string(), None),
+            &row(cog_core::PgeStage::Planned, plan_value.to_string()),
         )
         .await
         .unwrap();
         cog_core::PgeStageStore::record_output(
             store.as_ref(),
-            &row(cog_core::PgeStage::Generated, generated_call, None),
+            &row(cog_core::PgeStage::Generated, generated_call),
             tree.as_bytes(),
         )
         .await
@@ -4203,7 +4203,6 @@ mod tests {
                     "criteria": []
                 })
                 .to_string(),
-                None,
             ),
         )
         .await
