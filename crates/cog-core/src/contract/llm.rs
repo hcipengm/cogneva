@@ -1200,13 +1200,90 @@ pub fn chat_completions_url(base_url: &str) -> String {
 }
 
 /// The endpoint a base URL names on the Anthropic messages face.
+///
+/// Vendors document two spellings of the same base: one that already ends in
+/// the version segment (`https://api.anthropic.com/v1`,
+/// `https://api.deepseek.com/anthropic/v1`) and one that stops before it
+/// (`https://api.deepseek.com/anthropic`, `https://api.kimi.com/coding/`).
+/// The Anthropic SDK convention appends `/v1/messages` to the latter, so both
+/// spellings must name the endpoint the vendor documents.
 pub fn messages_url(base_url: &str) -> String {
-    format!("{}/messages", base_url.trim_end_matches('/'))
+    let base = base_url.trim_end_matches('/');
+    let last = base.rsplit('/').next().unwrap_or_default();
+    let has_version = last
+        .strip_prefix('v')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    if has_version {
+        format!("{base}/messages")
+    } else {
+        format!("{base}/v1/messages")
+    }
 }
 
 /// The endpoint a base URL names on the responses face.
 pub fn responses_url(base_url: &str) -> String {
     format!("{}/responses", base_url.trim_end_matches('/'))
+}
+
+#[cfg(test)]
+mod face_url_tests {
+    use super::*;
+
+    /// Vendor-documented Anthropic bases come both with and without the version
+    /// segment; both must resolve to the endpoint the vendor serves.
+    #[test]
+    fn messages_url_accepts_vendor_bases_with_or_without_a_version_segment() {
+        for (base, want) in [
+            (
+                "https://api.anthropic.com",
+                "https://api.anthropic.com/v1/messages",
+            ),
+            (
+                "https://api.anthropic.com/v1",
+                "https://api.anthropic.com/v1/messages",
+            ),
+            (
+                "https://api.anthropic.com/v1/",
+                "https://api.anthropic.com/v1/messages",
+            ),
+            (
+                "https://api.deepseek.com/anthropic",
+                "https://api.deepseek.com/anthropic/v1/messages",
+            ),
+            (
+                "https://api.deepseek.com/anthropic/v1",
+                "https://api.deepseek.com/anthropic/v1/messages",
+            ),
+            (
+                "https://api.kimi.com/coding/",
+                "https://api.kimi.com/coding/v1/messages",
+            ),
+            (
+                "http://gw.example/api/v2",
+                "http://gw.example/api/v2/messages",
+            ),
+        ] {
+            assert_eq!(messages_url(base), want, "{base}");
+        }
+    }
+
+    /// The Kimi OpenAI and Anthropic base URLs map to distinct documented
+    /// endpoints; the Anthropic endpoint keeps its `/v1` segment.
+    #[test]
+    fn kimi_protocol_bases_compose_the_endpoints_the_vendor_documents() {
+        assert_eq!(
+            chat_completions_url("https://api.kimi.com/coding/v1"),
+            "https://api.kimi.com/coding/v1/chat/completions"
+        );
+        assert_eq!(
+            responses_url("https://api.kimi.com/coding/v1"),
+            "https://api.kimi.com/coding/v1/responses"
+        );
+        assert_eq!(
+            messages_url("https://api.kimi.com/coding/"),
+            "https://api.kimi.com/coding/v1/messages"
+        );
+    }
 }
 
 /// The reason recorded when an inbound request names a face no member of the
