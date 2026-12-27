@@ -57,6 +57,7 @@ impl Scratch {
                 "150_envelope_terminal_shape.up.sql",
                 "151_event_stream_partitioned.up.sql",
                 "178_pge_stage_facts.up.sql",
+                "179_pge_stage_index.up.sql",
             ],
         )
         .await;
@@ -210,9 +211,9 @@ async fn replaying_the_same_call_writes_nothing_the_second_time() {
     scratch.done().await;
 }
 
-/// Stages are found from the marker on `llm_call` itself, and a harvested tree
-/// diff is a `tool_call` fact whose body sits in the existing large-object
-/// carrier. No stage index table is created or read.
+/// Stages are found from the marker on `llm_call` itself; a harvested tree diff
+/// is recorded as a `pge_stage` adoption fact whose body sits in the existing
+/// large-object carrier. No stage index table is created or read.
 #[tokio::test]
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
 async fn stage_markers_and_harvest_facts_are_read_from_the_event_stream() {
@@ -251,33 +252,24 @@ async fn stage_markers_and_harvest_facts_are_read_from_the_event_stream() {
     let diff_ref = cog_core::store_body(&body_store, tree)
         .await
         .expect("store harvested diff");
-    let harvest = cog_core::ToolCallEvent::from_bytes(
-        "pge-harvest:stage-call-1",
-        "stage-probe",
-        cog_core::PGE_HARVEST_TOOL,
-        None,
-        "agent:generator",
-        b"{}",
-        Some(tree),
-        "ok",
-        None,
-        None,
-        Some(cog_core::body_artifact(diff_ref.oid)),
-        Some(marker.into()),
-        None,
-        Utc::now(),
-    );
+    let fact = cog_core::PgeStageFact {
+        stage: marker.to_string(),
+        call_id: "stage-call-1".into(),
+        output_oid: Some(diff_ref.oid),
+        output_sha256: Some(diff_ref.sha256.clone()),
+        output_bytes: Some(diff_ref.bytes),
+    };
     store
-        .append(FactEvent::new(EventPayload::ToolCall(harvest)))
+        .append(FactEvent::new(EventPayload::PgeStage(fact)))
         .await
-        .expect("append harvest fact");
+        .expect("append stage adoption fact");
     let found = store
-        .stage_tool_call(marker)
+        .pge_stage_fact(marker)
         .await
-        .expect("read harvest fact")
-        .expect("the harvest fact is found by its session marker");
-    let uri = found.artifact.as_deref().expect("artifact pointer");
-    let oid = cog_core::body_oid_from_artifact(uri).expect("large object pointer");
+        .expect("read stage fact")
+        .expect("the stage fact is found by its marker");
+    assert_eq!(found.call_id, "stage-call-1");
+    let oid = found.output_oid.expect("body pointer");
     assert_eq!(
         PostgresBodyStore::new(scratch.pool.clone())
             .read(oid)
@@ -285,15 +277,23 @@ async fn stage_markers_and_harvest_facts_are_read_from_the_event_stream() {
             .unwrap(),
         tree
     );
+    assert_eq!(
+        store
+            .llm_call_id_for_stage(marker)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("stage-call-1")
+    );
     let indexed: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_indexes \
           WHERE schemaname = current_schema() \
-            AND indexname = 'idx_cogneva_event_llm_stage'",
+            AND indexname IN ('idx_cogneva_event_llm_stage', 'idx_cogneva_event_pge_stage')",
     )
     .fetch_one(&scratch.pool)
     .await
     .expect("read index catalogue");
-    assert!(indexed > 0, "the stage marker partial index exists");
+    assert_eq!(indexed, 2, "both stage marker partial indexes exist");
 
     cog_storage::postgres::large_object::unlink(&scratch.pool, response_ref.oid)
         .await

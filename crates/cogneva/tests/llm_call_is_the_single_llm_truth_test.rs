@@ -1,7 +1,7 @@
 //! 唯一事实源门：LLM 调用事实只落 `cogneva_event` 的 `llm_call`，正文复用既有
 //! 正文载体（大对象）并用指针写进载荷；旧留底/用量表、第二张正文表与对话日志
-//! 表都不在生产代码里；PGE 阶段位置只写在 llm_call 自身的 stage 标记上，harvest
-//! 正文由事件流里的 tool_call 事实指向既有正文载体；Generator 只有一个载体。
+//! 表都不在生产代码里；PGE 阶段位置写在 llm_call 自身的 stage 标记上，多调用采纳
+//! 或 harvest 时由 pge_stage 事实记选中 call_id 与正文指针；Generator 只有一个载体。
 
 use crate::common::routes::repo_root;
 use crate::common::rust_production::{production_text, production_texts};
@@ -87,14 +87,16 @@ fn the_only_llm_fact_is_llm_call_on_the_event_stream() {
             .expect("pipeline.rs");
     assert!(pipeline.contains("role_result_from_call"));
     assert!(pipeline.contains("llm_call_for_stage"));
-    assert!(pipeline.contains("stage_tool_call"));
-    assert!(pipeline.contains("PGE_HARVEST_TOOL"));
+    assert!(pipeline.contains("record_stage_adoption"));
+    assert!(pipeline.contains("pge_stage_fact"));
+    assert!(pipeline.contains("PgeStageFact"));
+    assert!(!pipeline.contains("PGE_HARVEST_TOOL"));
     assert!(!pipeline.contains("row.product"));
     let event_log =
         std::fs::read_to_string(root.join("crates/cog-storage/src/postgres/event_log.rs"))
             .expect("event_log.rs");
     assert!(event_log.contains("llm_call_for_stage"));
-    assert!(event_log.contains("stage_tool_call"));
+    assert!(event_log.contains("pge_stage_fact"));
 
     // GeneratorOutput 只有一个载体 content。
     let types =

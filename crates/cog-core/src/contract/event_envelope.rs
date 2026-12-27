@@ -78,7 +78,7 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 29] = [
+pub const KINDS: [&str; 30] = [
     "round_opened",
     "round_closed",
     "change_candidate",
@@ -90,6 +90,9 @@ pub const KINDS: [&str; 29] = [
     "change_landed",
     "llm_call",
     "tool_call",
+    // PGE 阶段采纳事实：当一个阶段发了不止一次模型调用、或工作树 diff 改写了
+    // 交付物时，记录采纳的 call_id 与 harvest 正文指针；正常单调用不写。
+    "pge_stage",
     // 任务事实按 aggregate.fact 写成 task.*：定义、转移、尝试、判词、租约、判据修订。
     // 旧词（task_defined / task_transition / task）只做读兼容，不再写入。
     "task.defined",

@@ -298,152 +298,177 @@ impl PgePipeline {
         self
     }
 
-    /// 把工作树 `git diff` 换入后的最终交付正文记成一条 `tool_call` 事实。
+    /// Record a stage adoption fact when the marker alone cannot answer.
     ///
-    /// `llm_call` 已经先落盘（正文是模型原始答复），但 harvest 改写了交付物；
-    /// 把改写后的正文存进既有正文载体，并由事件流里带同一阶段标记的 `tool_call`
-    /// 事实携带指针与哈希——续跑从事件流读回它，不靠任何索引表上的指针。
-    async fn record_harvested_output(
+    /// The chosen call is written when it differs from the newest call carrying
+    /// the stage marker (self-review rewrites, a rejected second generation), and
+    /// when a harvested workspace diff replaced the model's answer. The body of a
+    /// harvested diff goes into the existing body carrier; the fact holds only
+    /// its pointer and sealing readings.
+    async fn record_stage_adoption(
         &self,
         task: &cog_core::Task,
         attempt: u32,
         repair_iteration: u32,
+        stage: &str,
         call_id: Option<&str>,
         content_override: Option<&str>,
     ) {
-        let Some(diff) = content_override else {
+        let Some(call_id) = call_id else {
             return;
         };
-        let (Some(events), Some(bodies)) = (self.events.as_ref(), self.bodies.as_ref()) else {
-            tracing::warn!(
-                task_id = %task.id,
-                attempt,
-                repair_iteration,
-                "harvested tree diff was not recorded: event stream or body store is not attached"
-            );
+        let Some(events) = self.events.as_ref() else {
             return;
         };
-        let marker = stage_marker(task, attempt, repair_iteration, "generated");
-        let body = match cog_core::store_body(bodies.as_ref(), diff.as_bytes()).await {
-            Ok(body) => body,
+        let marker = stage_marker(task, attempt, repair_iteration, stage);
+        let needs_selection = match events.llm_call_id_for_stage(&marker).await {
+            Ok(Some(latest)) => latest != call_id,
+            Ok(None) => true,
             Err(e) => {
                 tracing::warn!(
                     task_id = %task.id,
-                    attempt,
-                    repair_iteration,
+                    stage = %marker,
                     error = %e,
-                    "could not store the harvested tree diff body"
+                    "could not check the latest stage call; recording the adopted call"
                 );
-                return;
+                true
             }
         };
-        let identity = call_id.unwrap_or(marker.as_str());
-        let arguments = serde_json::json!({ "stage": marker }).to_string();
-        let call = cog_core::ToolCallEvent::from_bytes(
-            format!("pge-harvest:{identity}"),
-            task.id.clone(),
-            cog_core::PGE_HARVEST_TOOL,
-            None,
-            "agent:generator",
-            arguments.as_bytes(),
-            Some(diff.as_bytes()),
-            "ok",
-            None,
-            None,
-            Some(cog_core::body_artifact(body.oid)),
-            Some(marker.clone()),
-            None,
-            chrono::Utc::now(),
-        );
+        if !needs_selection && content_override.is_none() {
+            return;
+        }
+        let mut output_oid = None;
+        let mut output_sha256 = None;
+        let mut output_bytes = None;
+        if let Some(diff) = content_override {
+            let Some(bodies) = self.bodies.as_ref() else {
+                tracing::warn!(
+                    task_id = %task.id,
+                    stage = %marker,
+                    "harvested tree diff was not recorded: body store is not attached"
+                );
+                return;
+            };
+            let body = match cog_core::store_body(bodies.as_ref(), diff.as_bytes()).await {
+                Ok(body) => body,
+                Err(e) => {
+                    tracing::warn!(
+                        task_id = %task.id,
+                        stage = %marker,
+                        error = %e,
+                        "could not store the harvested tree diff body"
+                    );
+                    return;
+                }
+            };
+            output_oid = Some(body.oid);
+            output_sha256 = Some(body.sha256);
+            output_bytes = Some(body.bytes);
+        }
+        let fact = cog_core::PgeStageFact {
+            stage: marker.clone(),
+            call_id: call_id.to_string(),
+            output_oid,
+            output_sha256,
+            output_bytes,
+        };
         if let Err(e) = events
-            .append(cog_core::FactEvent::new(cog_core::EventPayload::ToolCall(
-                call,
+            .append(cog_core::FactEvent::new(cog_core::EventPayload::PgeStage(
+                fact,
             )))
             .await
         {
             tracing::warn!(
                 task_id = %task.id,
-                attempt,
-                repair_iteration,
+                stage = %marker,
                 error = %e,
-                "could not append the harvested tree diff fact"
+                "could not record the stage adoption fact"
             );
             return;
         }
         tracing::debug!(
             task_id = %task.id,
-            attempt,
-            repair_iteration,
-            oid = body.oid,
-            bytes = body.bytes,
-            "harvested tree diff recorded on the event stream"
+            stage = %marker,
+            call_id,
+            output_oid,
+            "stage adoption recorded"
         );
     }
 
-    /// 读回这个阶段 harvest 的最终交付正文；没有或校验不过时返回 `None`。
-    async fn harvested_output(
+    async fn read_stage_body(
         &self,
-        task: &cog_core::Task,
-        attempt: u32,
-        repair_iteration: u32,
+        marker: &str,
+        fact: &cog_core::PgeStageFact,
+        oid: u32,
     ) -> Option<String> {
-        let (Some(events), Some(bodies)) = (self.events.as_ref(), self.bodies.as_ref()) else {
-            return None;
-        };
-        let marker = stage_marker(task, attempt, repair_iteration, "generated");
-        let call = match events.stage_tool_call(&marker).await {
-            Ok(Some(call)) => call,
-            Ok(None) => return None,
-            Err(e) => {
-                tracing::warn!(
-                    task_id = %task.id,
-                    stage = %marker,
-                    error = %e,
-                    "could not look up the harvested tree diff fact"
-                );
-                return None;
-            }
-        };
-        let Some(uri) = call.artifact.as_deref() else {
-            tracing::warn!(task_id = %task.id, stage = %marker, "harvested diff fact has no body pointer");
-            return None;
-        };
-        let Some(oid) = cog_core::body_oid_from_artifact(uri) else {
-            tracing::warn!(
-                task_id = %task.id,
-                stage = %marker,
-                pointer = %uri,
-                "harvested diff pointer does not name a body object"
-            );
-            return None;
-        };
+        let bodies = self.bodies.as_ref()?;
         let bytes = match bodies.read(oid).await {
             Ok(bytes) => bytes,
             Err(e) => {
-                tracing::warn!(
-                    task_id = %task.id,
-                    stage = %marker,
-                    oid,
-                    error = %e,
-                    "could not read the harvested tree diff body"
-                );
+                tracing::warn!(stage = %marker, oid, error = %e, "could not read the harvested tree diff body");
                 return None;
             }
         };
         use sha2::{Digest, Sha256};
         let digest = format!("{:x}", Sha256::digest(&bytes));
-        if call.result_sha256.as_deref() != Some(digest.as_str())
-            || call.result_bytes != bytes.len() as u64
+        if fact.output_sha256.as_deref() != Some(digest.as_str())
+            || fact.output_bytes != Some(bytes.len() as u64)
         {
-            tracing::warn!(
-                task_id = %task.id,
-                stage = %marker,
-                oid,
-                "harvested tree diff body does not match its event hash"
-            );
+            tracing::warn!(stage = %marker, oid, "harvested tree diff body does not match its fact hash");
             return None;
         }
         Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Load one stage's output: the adoption fact when present, otherwise the
+    /// newest `llm_call` carrying the stage marker.
+    async fn stage_output_value(
+        &self,
+        task: &cog_core::Task,
+        attempt: u32,
+        repair_iteration: u32,
+        stage: &str,
+    ) -> Option<serde_json::Value> {
+        let events = self.events.as_ref()?;
+        let marker = stage_marker(task, attempt, repair_iteration, stage);
+        match events.pge_stage_fact(&marker).await {
+            Ok(Some(fact)) => match events.llm_call_by_id(&fact.call_id).await {
+                Ok(Some(call)) => {
+                    if let Some(mut value) = cog_core::role_result_from_call(&call) {
+                        if stage == "generated" {
+                            if let Some(oid) = fact.output_oid {
+                                if let Some(diff) = self.read_stage_body(&marker, &fact, oid).await
+                                {
+                                    value = serde_json::json!({ "content": diff });
+                                }
+                            }
+                        }
+                        return Some(value);
+                    }
+                }
+                Ok(None) => tracing::warn!(
+                    task_id = %task.id,
+                    stage = %marker,
+                    call_id = %fact.call_id,
+                    "stage adoption fact points at a missing llm_call; falling back to the marker"
+                ),
+                Err(e) => tracing::warn!(
+                    task_id = %task.id,
+                    stage = %marker,
+                    call_id = %fact.call_id,
+                    error = %e,
+                    "could not load the adopted call; falling back to the marker"
+                ),
+            },
+            Ok(None) => {}
+            Err(e) => tracing::warn!(
+                task_id = %task.id,
+                stage = %marker,
+                error = %e,
+                "could not read the stage adoption fact; falling back to the marker"
+            ),
+        }
+        stage_call_value(events, &marker).await
     }
 
     /// What an earlier pass over this task already bought for this generation.
@@ -461,15 +486,16 @@ impl PgePipeline {
         task: &cog_core::Task,
         attempt: u32,
     ) -> Option<ResumedAttempt> {
-        let events = self.events.as_ref()?;
+        if self.events.is_none() {
+            return None;
+        }
         let goal = task
             .input
             .get("goal")
             .and_then(serde_json::Value::as_str)
             .unwrap_or(task.id.as_str());
         let mut resumed = ResumedAttempt::default();
-        let planned_marker = stage_marker(task, attempt, 0, "planned");
-        if let Some(value) = stage_call_value(events, &planned_marker).await {
+        if let Some(value) = self.stage_output_value(task, attempt, 0, "planned").await {
             resumed.plan = Some(crate::squad::pge::parse_planner_output(&value, goal));
         }
         let plan_items = resumed
@@ -478,12 +504,10 @@ impl PgePipeline {
             .map(|plan| plan.items.clone())
             .unwrap_or_default();
         for repair_iteration in 0..=self.config.local_repair_max {
-            let generated_marker = stage_marker(task, attempt, repair_iteration, "generated");
-            if let Some(value) = stage_call_value(events, &generated_marker).await {
-                let value = match self.harvested_output(task, attempt, repair_iteration).await {
-                    Some(diff) => serde_json::json!({ "content": diff }),
-                    None => value,
-                };
+            if let Some(value) = self
+                .stage_output_value(task, attempt, repair_iteration, "generated")
+                .await
+            {
                 let generation = crate::squad::pge::parse_generator_output(&value);
                 if !generation.is_empty_envelope() {
                     let slot = if repair_iteration == 0 {
@@ -506,8 +530,10 @@ impl PgePipeline {
             if !has_generation {
                 continue;
             }
-            let evaluated_marker = stage_marker(task, attempt, repair_iteration, "evaluated");
-            if let Some(value) = stage_call_value(events, &evaluated_marker).await {
+            if let Some(value) = self
+                .stage_output_value(task, attempt, repair_iteration, "evaluated")
+                .await
+            {
                 let mut evaluation = crate::squad::pge::types::completion_evaluation_from_answer(
                     &value,
                     &plan_items,
@@ -613,6 +639,7 @@ impl PgePipeline {
             },
         )
         .await
+        .0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -625,7 +652,7 @@ impl PgePipeline {
         generation: &GeneratorOutput,
         context: &serde_json::Value,
         boundary: CompletionBoundary<'_>,
-    ) -> EvaluationResult {
+    ) -> (EvaluationResult, Option<String>) {
         let fixed_batch = boundary.batch_tasks.is_some();
         let mut surfaces = match boundary.batch_tasks {
             Some(batch_tasks) => batch_tasks
@@ -642,13 +669,16 @@ impl PgePipeline {
             }
         }
         if let Some(reason) = registry.unmeasured_reason(&surfaces) {
-            return EvaluationResult {
-                verdict: Verdict::Fail,
-                feedback: reason,
-                score: Some(0),
-                criteria: Vec::new(),
-                details: None,
-            };
+            return (
+                EvaluationResult {
+                    verdict: Verdict::Fail,
+                    feedback: reason,
+                    score: Some(0),
+                    criteria: Vec::new(),
+                    details: None,
+                },
+                None,
+            );
         }
         let artifacts: Vec<(String, String, String)> = generation
             .change_diff()
@@ -670,13 +700,16 @@ impl PgePipeline {
         let observations = match registry.observe_all(&surfaces, &world) {
             Ok(observations) => observations,
             Err(reason) => {
-                return EvaluationResult {
-                    verdict: Verdict::Fail,
-                    feedback: reason,
-                    score: Some(0),
-                    criteria: Vec::new(),
-                    details: None,
-                };
+                return (
+                    EvaluationResult {
+                        verdict: Verdict::Fail,
+                        feedback: reason,
+                        score: Some(0),
+                        criteria: Vec::new(),
+                        details: None,
+                    },
+                    None,
+                );
             }
         };
         let changed_any = observations.iter().any(|observation| observation.changed);
@@ -692,22 +725,22 @@ impl PgePipeline {
         };
         let non_empty_deliverable = content_non_empty;
         if !non_empty_deliverable && !changed_any {
-            return EvaluationResult {
+            return (EvaluationResult {
                 verdict: Verdict::Fail,
                 feedback: "empty_output: the run handed back no non-empty deliverable and no observable change".into(),
                 score: Some(0),
                 criteria: Vec::new(),
                 details: None,
-            };
+            }, None);
         }
         if !observations.is_empty() && !changed_any && non_empty_deliverable {
-            return EvaluationResult {
+            return (EvaluationResult {
                     verdict: Verdict::Fail,
                     feedback: "unchanged_from_baseline: the delivered change did not move any declared observable surface".into(),
                     score: Some(0),
                     criteria: Vec::new(),
                     details: None,
-                };
+                }, None);
         }
         if !observations.is_empty() && changed_any && !in_scope_any {
             let detail = observations
@@ -722,13 +755,16 @@ impl PgePipeline {
                             .collect::<Vec<_>>()
                     )
                 });
-            return EvaluationResult {
-                verdict: Verdict::Fail,
-                feedback: format!("out_of_scope: {detail}"),
-                score: Some(0),
-                criteria: Vec::new(),
-                details: None,
-            };
+            return (
+                EvaluationResult {
+                    verdict: Verdict::Fail,
+                    feedback: format!("out_of_scope: {detail}"),
+                    score: Some(0),
+                    criteria: Vec::new(),
+                    details: None,
+                },
+                None,
+            );
         }
         let change_fingerprint = if !surfaces.is_empty() {
             Some(cog_core::contract::observable_surface::combined_fingerprint(&observations))
@@ -782,12 +818,13 @@ impl PgePipeline {
                         crate::squad::pge::types::EvaluationResult,
                     >(cached.clone())
                     {
-                        return reused;
+                        return (reused, None);
                     }
                 }
             }
         }
         let deliverable = serde_json::json!({ "content": generation.content });
+        let model_called = !boundary.items.is_empty();
         let mut evaluation = evaluator
             .completion_evaluation_with_deliverable_and_design_docs(
                 goal,
@@ -798,7 +835,10 @@ impl PgePipeline {
             )
             .await;
         evaluation.enforce_change_artifact_integrity(generation.change_artifact_defect(task));
-        evaluation
+        let call_id = model_called
+            .then(|| evaluator.last_call_id(&task.id))
+            .flatten();
+        (evaluation, call_id)
     }
 
     /// Run the pipeline with a structured [`cog_core::Task`] instead of a plain `goal` string.
@@ -910,6 +950,7 @@ impl PgePipeline {
 
             // Stage 1: Planner — or, on a declared scope, the plan the request
             // already states.
+            let mut plan_call_id = None;
             let mut plan = match resumed.as_ref().and_then(|r| r.plan.clone()) {
                 Some(plan) => plan,
                 None => match scope {
@@ -925,6 +966,7 @@ impl PgePipeline {
                                 None,
                             )
                             .await;
+                        plan_call_id = planner.last_call_id(&task.id);
                         plan
                     }
                     PlanScope::Declared(declared) => (*declared).clone(),
@@ -950,6 +992,9 @@ impl PgePipeline {
                 let generation = GeneratorOutput::none();
                 return Self::terminal_result(attempt, plan, generation, None, history);
             }
+
+            self.record_stage_adoption(task, attempt, 0, "planned", plan_call_id.as_deref(), None)
+                .await;
 
             if let Some(draft) = plan.design_doc_draft.clone() {
                 let generation = GeneratorOutput::none();
@@ -1030,12 +1075,14 @@ impl PgePipeline {
                 return Self::terminal_result(attempt, plan, generation, None, history);
             }
 
-            // 模型原始答复已由调用写入口落进 llm_call 正本；只有工作树 harvest
-            // 改写了交付正文时，才把它记成事件流上的 tool_call 事实，且在评估之前。
-            self.record_harvested_output(
+            // 模型原始答复已由调用写入口落进 llm_call 正本；阶段被采纳的调用
+            // 若与标记最新一条不同，或 harvest 改写了交付正文，记一条 pge_stage 事实，
+            // 且在评估之前。
+            self.record_stage_adoption(
                 task,
                 attempt,
                 0,
+                "generated",
                 generation_call_id.as_deref(),
                 generation_override.as_deref(),
             )
@@ -1046,6 +1093,7 @@ impl PgePipeline {
             // so the evaluator's only possible answer is "there is nothing
             // here". Judge it deterministically under its own cause instead, and
             // hand the repair loop a name it can act on.
+            let mut evaluation_call_id: Option<String> = None;
             let mut evaluation = if let Some(recorded) =
                 resumed.as_ref().and_then(|r| r.initial.evaluation.clone())
             {
@@ -1067,7 +1115,7 @@ impl PgePipeline {
                     .unwrap_or_default()
                     .to_string();
                 let staged_task = task_at_stage(task, attempt, 0, "evaluated");
-                Self::judge_completion_with(
+                let (evaluation, call_id) = Self::judge_completion_with(
                     &self.surface_adapters,
                     evaluator,
                     &goal,
@@ -1080,7 +1128,9 @@ impl PgePipeline {
                         batch_tasks: fixed_batch.map(|b| b.tasks),
                     },
                 )
-                .await
+                .await;
+                evaluation_call_id = call_id;
+                evaluation
             };
 
             // Same guard as the two above, on the third role: an evaluator that
@@ -1100,6 +1150,16 @@ impl PgePipeline {
                     history,
                 );
             }
+
+            self.record_stage_adoption(
+                task,
+                attempt,
+                0,
+                "evaluated",
+                evaluation_call_id.as_deref(),
+                None,
+            )
+            .await;
 
             let mut local_repairs: Vec<LocalRepairAttempt> = Vec::new();
             let mut repair_stall = StallDetector::new(self.config.stall_threshold);
@@ -1158,11 +1218,12 @@ impl PgePipeline {
                             );
                         }
 
-                        // 与首轮同一条：harvest 改写过的交付正文在评估之前记成事件流事实。
-                        self.record_harvested_output(
+                        // 与首轮同一条：采纳调用或 harvest 正文在评估之前记成阶段事实。
+                        self.record_stage_adoption(
                             task,
                             attempt,
                             repair_iteration,
+                            "generated",
                             repair_generation_call_id.as_deref(),
                             repair_generation_override.as_deref(),
                         )
@@ -1173,6 +1234,7 @@ impl PgePipeline {
                 // Same rule as the initial generation: a repair that delivered
                 // nothing is judged under its own cause, not spent on an
                 // inference call that can only answer "there is nothing here".
+                let mut repair_evaluation_call_id: Option<String> = None;
                 evaluation = if let Some(recorded) =
                     resumed_repair.as_ref().and_then(|r| r.evaluation.clone())
                 {
@@ -1192,7 +1254,7 @@ impl PgePipeline {
                         .unwrap_or_default()
                         .to_string();
                     let staged_task = task_at_stage(task, attempt, repair_iteration, "evaluated");
-                    Self::judge_completion_with(
+                    let (evaluation, call_id) = Self::judge_completion_with(
                         &self.surface_adapters,
                         evaluator,
                         &goal,
@@ -1205,7 +1267,9 @@ impl PgePipeline {
                             batch_tasks: fixed_batch.map(|b| b.tasks),
                         },
                     )
-                    .await
+                    .await;
+                    repair_evaluation_call_id = call_id;
+                    evaluation
                 };
 
                 if let Some(reason) = evaluation.terminal_env_failure_reason() {
@@ -1222,6 +1286,16 @@ impl PgePipeline {
                         history,
                     );
                 }
+
+                self.record_stage_adoption(
+                    task,
+                    attempt,
+                    repair_iteration,
+                    "evaluated",
+                    repair_evaluation_call_id.as_deref(),
+                    None,
+                )
+                .await;
 
                 local_repairs.push(LocalRepairAttempt {
                     repair_iteration,
@@ -3096,7 +3170,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingEvents {
         calls: std::sync::Mutex<std::collections::HashMap<String, cog_core::LlmCall>>,
-        tool_calls: std::sync::Mutex<Vec<cog_core::ToolCallEvent>>,
+        stage_facts: std::sync::Mutex<Vec<cog_core::PgeStageFact>>,
     }
 
     impl RecordingEvents {
@@ -3123,10 +3197,22 @@ mod tests {
         }
 
         async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
-            if let cog_core::EventPayload::ToolCall(call) = event.payload {
-                self.tool_calls.lock().unwrap().push(call);
+            if let cog_core::EventPayload::PgeStage(fact) = event.payload {
+                self.stage_facts.lock().unwrap().push(fact);
             }
             Ok(())
+        }
+
+        async fn llm_call_by_id(
+            &self,
+            call_id: &str,
+        ) -> cog_core::SFResult<Option<cog_core::LlmCall>> {
+            let calls = self.calls.lock().unwrap();
+            Ok(calls
+                .values()
+                .find(|call| call.call_id == call_id)
+                .cloned()
+                .or_else(|| calls.get(call_id).cloned()))
         }
 
         async fn llm_call_for_stage(
@@ -3136,18 +3222,27 @@ mod tests {
             Ok(self.calls.lock().unwrap().get(stage).cloned())
         }
 
-        async fn stage_tool_call(
+        async fn pge_stage_fact(
             &self,
             stage: &str,
-        ) -> cog_core::SFResult<Option<cog_core::ToolCallEvent>> {
+        ) -> cog_core::SFResult<Option<cog_core::PgeStageFact>> {
             Ok(self
-                .tool_calls
+                .stage_facts
                 .lock()
                 .unwrap()
                 .iter()
                 .rev()
-                .find(|call| call.session.as_deref() == Some(stage))
+                .find(|fact| fact.stage == stage)
                 .cloned())
+        }
+
+        async fn llm_call_id_for_stage(&self, stage: &str) -> cog_core::SFResult<Option<String>> {
+            Ok(self
+                .calls
+                .lock()
+                .unwrap()
+                .get(stage)
+                .map(|call| call.call_id.clone()))
         }
     }
 
@@ -3729,16 +3824,15 @@ mod tests {
             .with_llm_events(events.clone())
             .with_body_store(bodies.clone());
         let tree = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new\n";
-        pipeline
-            .record_harvested_output(&task, 1, 0, Some("c-gen"), Some(tree))
-            .await;
-        let recorded = events.tool_calls.lock().unwrap().clone();
-        assert_eq!(recorded.len(), 1, "one harvest fact is appended");
         let marker = stage_marker(&task, 1, 0, "generated");
-        assert_eq!(recorded[0].session.as_deref(), Some(marker.as_str()));
-        assert_eq!(recorded[0].tool, cog_core::PGE_HARVEST_TOOL);
-        let uri = recorded[0].artifact.as_deref().expect("body pointer");
-        let oid = cog_core::body_oid_from_artifact(uri).expect("large object pointer");
+        pipeline
+            .record_stage_adoption(&task, 1, 0, "generated", Some(marker.as_str()), Some(tree))
+            .await;
+        let recorded = events.stage_facts.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1, "one stage adoption fact is appended");
+        assert_eq!(recorded[0].stage, marker);
+        assert_eq!(recorded[0].call_id, marker);
+        let oid = recorded[0].output_oid.expect("body pointer");
         use cog_core::BodyStore;
         assert_eq!(bodies.read(oid).await.unwrap(), tree.as_bytes());
 
@@ -3757,6 +3851,67 @@ mod tests {
             serde_json::json!(tree),
             "续跑必须使用工作树 harvest 的最终 diff，而不是模型原始答复"
         );
+    }
+
+    /// 同一阶段发了不止一条同标记调用时，采纳事实指向选中的那条，而不是最新那条。
+    #[tokio::test]
+    async fn the_adopted_call_wins_over_a_newer_call_with_the_same_stage_marker() {
+        let task = test_task("edit x.rs");
+        let marker = stage_marker(&task, 1, 0, "planned");
+        let chosen = stage_call_with_response(
+            "chosen-call",
+            serde_json::json!({
+                "summary": "s",
+                "plan": {"steps": ["adopted"]},
+                "items": []
+            }),
+        );
+        let newer = stage_call_with_response(
+            "newer-call",
+            serde_json::json!({
+                "summary": "s",
+                "plan": {"steps": ["superseded"]},
+                "items": []
+            }),
+        );
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            (marker.clone(), newer),
+            ("chosen-call".into(), chosen),
+        ]));
+        let pipeline = PgePipeline::new(config()).with_llm_events(events.clone());
+        pipeline
+            .record_stage_adoption(&task, 1, 0, "planned", Some("chosen-call"), None)
+            .await;
+        let facts = events.stage_facts.lock().unwrap().clone();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].stage, marker);
+        assert_eq!(facts[0].call_id, "chosen-call");
+        let resumed = pipeline
+            .archived_attempt(&task, 1)
+            .await
+            .expect("the adopted plan is resumed");
+        assert_eq!(
+            resumed.plan.expect("plan").plan["steps"][0],
+            "adopted",
+            "the newer call carrying the same marker must not shadow the adopted one"
+        );
+    }
+
+    /// 单调用阶段采纳的就是标记最新的那条：不写多余事实。
+    #[tokio::test]
+    async fn a_single_call_stage_writes_no_adoption_fact() {
+        let task = test_task("edit x.rs");
+        let marker = stage_marker(&task, 1, 0, "planned");
+        let call = stage_call_with_response(
+            "same-call",
+            serde_json::json!({"summary": "s", "plan": {"steps": ["edit"]}, "items": []}),
+        );
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![(marker, call)]));
+        let pipeline = PgePipeline::new(config()).with_llm_events(events.clone());
+        pipeline
+            .record_stage_adoption(&task, 1, 0, "planned", Some("same-call"), None)
+            .await;
+        assert!(events.stage_facts.lock().unwrap().is_empty());
     }
 
     /// 阶段输出直接按 `llm_call` 自带的 stage 标记查到，没有索引表可缺。

@@ -82,6 +82,10 @@ pub const KIND_FAMILIES: &[KindFamily] = &[
         kinds: &["tool_call"],
     },
     KindFamily {
+        aggregate: "pge_stage",
+        kinds: &["pge_stage"],
+    },
+    KindFamily {
         aggregate: "llm_skip",
         kinds: &["llm_skip"],
     },
@@ -263,6 +267,12 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         kind: "tool_call",
         writer: Some("crates/cog-agent/src/agent_kernel/runtime.rs"),
         reader: Some("crates/cog-storage/src/postgres/tool_call_events.rs"),
+        why: "",
+    },
+    EventClassRow {
+        kind: "pge_stage",
+        writer: Some("crates/cog-collaboration/src/squad/pge/pipeline.rs"),
+        reader: Some("crates/cog-storage/src/postgres/event_log.rs"),
         why: "",
     },
     EventClassRow {

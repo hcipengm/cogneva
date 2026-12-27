@@ -46,8 +46,7 @@ pub struct ToolCallEvent {
     /// 不给它，就得按哈希去载体取正文再解析——那是把一次读数变成一次回源，而回源
     /// 读不到时整份清单会静默变空。给一格之后，清单是事件自己回答的。
     pub path: Option<String>,
-    /// 正文的存放处（`artifact://…` 或大对象指针 `pg_largeobject:<oid>`）；
-    /// `None` 表示这一份正文没有可取的载体。
+    /// 正文的存放处（`artifact://…`）；`None` 表示这一份正文没有可取的载体。
     ///
     /// 事件里存的是哈希，哈希只证明「取回来的字节对不对」，不告诉人去哪取。
     /// 这一格是那个指针：没有它，一次调用的参数与结果只能永远留在触发它的
@@ -141,47 +140,6 @@ impl ToolCallEvent {
             actor: actor.into(),
             at,
         }
-    }
-}
-
-impl ToolCallEvent {
-    /// 从流里读回来：`attributes` 那一列就是 [`Self::attributes`] 写下去的 JSON。
-    ///
-    /// 与 [`crate::LlmCall::from_attributes`] 同一条规矩：读不出来的整个调用返回
-    /// `None`，由调用方如实说「读不回来」；缺失的可选格保持 `None`。
-    pub fn from_attributes(
-        call_id: String,
-        unit_of_work: String,
-        actor: String,
-        attributes: &serde_json::Value,
-        at: DateTime<Utc>,
-    ) -> Option<Self> {
-        let text = |key: &str| {
-            attributes
-                .get(key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        };
-        let number = |key: &str| attributes.get(key).and_then(serde_json::Value::as_u64);
-        Some(Self {
-            call_id,
-            unit_of_work,
-            tool: text("tool")?,
-            tool_description: text("tool_description"),
-            schema_sha256: text("schema_sha256"),
-            arguments_sha256: text("arguments_sha256")?,
-            arguments_bytes: number("arguments_bytes")?,
-            result_sha256: text("result_sha256"),
-            result_bytes: number("result_bytes")?,
-            outcome: text("outcome")?,
-            latency_ms: number("latency_ms"),
-            path: text("path"),
-            artifact: text("artifact"),
-            session: text("session"),
-            causation: text("causation"),
-            actor,
-            at,
-        })
     }
 }
 

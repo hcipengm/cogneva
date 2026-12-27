@@ -366,50 +366,41 @@ impl cog_core::EventStore for EventLogStore {
         hydrate_llm_call_row(&self.pool, row).await
     }
 
-    async fn stage_tool_call(&self, stage: &str) -> SFResult<Option<cog_core::ToolCallEvent>> {
+    async fn pge_stage_fact(&self, stage: &str) -> SFResult<Option<cog_core::PgeStageFact>> {
         let row = sqlx::query(
-            "SELECT idempotency_key, agent_id, task_id, session, causation_id, attributes, at \
-               FROM cogneva_event \
-              WHERE kind = 'tool_call' AND session = $1 \
-                AND (NULLIF(attributes, '')::jsonb ->> 'tool') = $2 \
+            "SELECT attributes FROM cogneva_event \
+              WHERE kind = 'pge_stage' \
+                AND (NULLIF(attributes, '')::jsonb ->> 'stage') = $1 \
               ORDER BY at DESC, event_id DESC LIMIT 1",
         )
         .bind(stage)
-        .bind(cog_core::PGE_HARVEST_TOOL)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| SFError::Database(format!("read stage tool call for {stage}: {e}")))?;
+        .map_err(|e| SFError::Database(format!("read pge_stage fact for {stage}: {e}")))?;
         let Some(row) = row else { return Ok(None) };
-        let call_id: String = row
-            .try_get("idempotency_key")
-            .map_err(|e| SFError::Database(format!("read stage tool call identity: {e}")))?;
-        let actor: String = row.try_get("agent_id").unwrap_or_default();
-        let unit_of_work: Option<String> = row.try_get("task_id").unwrap_or_default();
-        let session: Option<String> = row.try_get("session").unwrap_or_default();
-        let causation: Option<String> = row.try_get("causation_id").unwrap_or_default();
         let text: String = row
             .try_get("attributes")
-            .map_err(|e| SFError::Database(format!("read stage tool call payload: {e}")))?;
-        let at: DateTime<Utc> = row
-            .try_get("at")
-            .map_err(|e| SFError::Database(format!("read stage tool call time: {e}")))?;
-        let attributes: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+            .map_err(|e| SFError::Database(format!("read pge_stage payload: {e}")))?;
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
             SFError::Database(format!(
-                "stage tool call {call_id} carries a payload that is not JSON: {e}"
+                "pge_stage fact for {stage} carries a payload that is not JSON: {e}"
             ))
         })?;
-        let Some(mut call) = cog_core::ToolCallEvent::from_attributes(
-            call_id,
-            unit_of_work.unwrap_or_default(),
-            actor,
-            &attributes,
-            at,
-        ) else {
-            return Ok(None);
-        };
-        call.session = session;
-        call.causation = causation;
-        Ok(Some(call))
+        Ok(cog_core::PgeStageFact::from_attributes(&value))
+    }
+
+    async fn llm_call_id_for_stage(&self, stage: &str) -> SFResult<Option<String>> {
+        let id: Option<String> = sqlx::query_scalar(
+            "SELECT idempotency_key FROM cogneva_event \
+              WHERE kind = 'llm_call' \
+                AND (NULLIF(attributes, '')::jsonb ->> 'stage') = $1 \
+              ORDER BY at DESC, event_id DESC LIMIT 1",
+        )
+        .bind(stage)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read llm_call id for stage {stage}: {e}")))?;
+        Ok(id)
     }
 
     async fn append(&self, event: cog_core::FactEvent) -> SFResult<()> {

@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_cogneva_event_pge_stage;

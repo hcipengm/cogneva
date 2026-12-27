@@ -49,19 +49,6 @@ pub trait BodyStore: Send + Sync {
     async fn read(&self, oid: u32) -> SFResult<Vec<u8>>;
 }
 
-/// 事件 `artifact` 字段里指向大对象正文的指针前缀。
-pub const BODY_ARTIFACT_PREFIX: &str = "pg_largeobject:";
-
-/// 把一个正文大对象 oid 写成事件载荷里的指针字符串。
-pub fn body_artifact(oid: u32) -> String {
-    format!("{BODY_ARTIFACT_PREFIX}{oid}")
-}
-
-/// 从事件载荷的指针字符串读回大对象 oid；不是这个前缀就返回 `None`。
-pub fn body_oid_from_artifact(uri: &str) -> Option<u32> {
-    uri.strip_prefix(BODY_ARTIFACT_PREFIX)?.parse().ok()
-}
-
 /// 一段已封口正文的指针与封口读数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyRef {
@@ -84,18 +71,5 @@ pub async fn store_body(store: &dyn BodyStore, bytes: &[u8]) -> SFResult<BodyRef
             let _ = writer.discard().await;
             Err(e)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_body_artifact_pointer_round_trips_its_oid() {
-        let uri = body_artifact(42);
-        assert_eq!(body_oid_from_artifact(&uri), Some(42));
-        assert_eq!(body_oid_from_artifact("artifact://ns/id"), None);
-        assert_eq!(body_oid_from_artifact("pg_largeobject:not-a-number"), None);
     }
 }

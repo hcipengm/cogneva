@@ -981,7 +981,7 @@ pub const EVIDENCE_CARRIERS: &[EvidenceCarrier] = &[
     EvidenceCarrier {
         name: "LLM 调用与阶段正文",
         carrier: "pg_largeobject",
-        pointed_by: "`llm_call` 载荷的 `request_body_oid` / `response_body_oid` 与 PGE harvest `tool_call` 的 `artifact`",
+        pointed_by: "`llm_call` 载荷的 `request_body_oid` / `response_body_oid` 与 `pge_stage` 事实的 `output_oid`",
         retention: CarrierRetention::Permanent,
     },
     EvidenceCarrier {

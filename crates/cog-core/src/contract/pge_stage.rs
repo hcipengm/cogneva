@@ -10,11 +10,15 @@
 //! reading the marker back from `llm_call`, with no second table that could be
 //! written, lost or disagree with the call.
 //!
-//! When the generator's final deliverable is the workspace's own `git diff`
-//! rather than the text the model answered, that harvested body is recorded as
-//! a `tool_call` fact for the same stage marker, with its bytes in the existing
-//! body carrier. No pointer to it is kept in a side table: the event stream is
-//! what a resume rebuilds from.
+//! A stage may issue more than one model call (self-review rewrites, a second
+//! generation after an untouched checkout), so the marker alone cannot say
+//! which call was adopted. When the adopted call is not the newest call
+//! carrying the marker — or when the generator's final deliverable is the
+//! workspace's own `git diff` rather than the text the model answered — a
+//! `pge_stage` fact on the same stream records the adopted `call_id` and, for
+//! a harvested diff, the pointer to its bytes in the existing body carrier.
+//! The normal single-call path needs no extra fact: the marker on the call is
+//! already unambiguous.
 
 /// Where a dispatched task carries the identity of the change it was handed over
 /// for, in its input.
@@ -35,10 +39,41 @@ pub const INPUT_CHANGE_IDENTITY: &str = "change_identity";
 /// pass would hand them over a second time.
 pub const INPUT_CHANGE_IDENTITIES: &str = "change_identities";
 
-/// Tool name on the `tool_call` fact that records a PGE stage's harvested
-/// workspace diff.
+/// One stage adoption fact on the event stream.
 ///
-/// The fact's `session` is the stage marker; its result bytes are the diff in
-/// the body carrier; its `artifact` is the body pointer. A resume finds the
-/// latest harvest fact by the marker instead of trusting a side table.
-pub const PGE_HARVEST_TOOL: &str = "pge.workspace_diff";
+/// Written only when the marker on `llm_call` cannot answer alone: another
+/// call in the same stage exists, or a harvested workspace diff replaced the
+/// model's answer. `stage` is the stage marker; `call_id` is the adopted
+/// canonical call; the optional body pointer names the harvested diff in the
+/// existing large-object carrier (never the body itself).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PgeStageFact {
+    /// Stage marker (`task=...;gen=...;repair=...;stage=...;req=...`).
+    pub stage: String,
+    /// The canonical `llm_call` identity adopted for this stage.
+    pub call_id: String,
+    /// Harvested final output body pointer, when the tree diff replaced the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_oid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<u64>,
+}
+
+impl PgeStageFact {
+    /// Idempotency key: the adopted call for this stage marker.
+    pub fn idempotency_key(&self) -> String {
+        format!("pge_stage:{}:{}", self.stage, self.call_id)
+    }
+
+    /// Payload attributes, the same shape the reader parses back.
+    pub fn attributes(&self) -> serde_json::Value {
+        serde_json::to_value(self).expect("PgeStageFact is serializable")
+    }
+
+    /// Parse the payload written by [`Self::attributes`].
+    pub fn from_attributes(value: &serde_json::Value) -> Option<Self> {
+        serde_json::from_value(value.clone()).ok()
+    }
+}

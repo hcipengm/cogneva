@@ -82,6 +82,8 @@ pub enum EventPayload {
     LlmCall(LlmCall),
     /// 一次工具调用。
     ToolCall(ToolCallEvent),
+    /// PGE 阶段采纳事实：选中的调用身份与可选的 harvest 正文指针。
+    PgeStage(crate::PgeStageFact),
     /// 一条原则被判成什么。
     ///
     /// `state`/`platform_gate` 是 `None` 时读作「只有人能判」：表里这两格清空，
@@ -179,7 +181,8 @@ impl EventPayload {
             | Self::StoragePressureRaised(..)
             | Self::StoragePressureDecided(..)
             | Self::Redacted(..)
-            | Self::DocSync(..) => EventClass::Domain,
+            | Self::DocSync(..)
+            | Self::PgeStage(..) => EventClass::Domain,
         }
     }
 }
@@ -234,6 +237,7 @@ impl EventPayload {
             EventPayload::ChangeDecided(..) => "change_decided",
             EventPayload::LlmCall(_) => "llm_call",
             EventPayload::ToolCall(_) => "tool_call",
+            EventPayload::PgeStage(..) => "pge_stage",
             EventPayload::PrincipleJudged(..) => "principle_judged",
 
             EventPayload::Redacted(..) => "redacted",
@@ -572,6 +576,14 @@ impl EventPayload {
                 idempotency_key: call.idempotency_key(),
                 workspace: None,
                 attributes: call.attributes().to_string(),
+            },
+            EventPayload::PgeStage(fact) => Parts {
+                step: "adopted".into(),
+                agent_id: "pge".into(),
+                task_id: None,
+                idempotency_key: fact.idempotency_key(),
+                workspace: None,
+                attributes: fact.attributes().to_string(),
             },
             EventPayload::PrincipleJudged(fact) => Parts {
                 step: "measured".into(),
@@ -912,11 +924,16 @@ pub trait EventStore: Send + Sync {
         Ok(None)
     }
 
-    /// 按阶段标记取该阶段最近一条收割正文的 `tool_call` 事实。
+    /// 按阶段标记取最近一条 `pge_stage` 采纳事实（仅多调用或 harvest 时才有）。
+    async fn pge_stage_fact(&self, _stage: &str) -> crate::SFResult<Option<crate::PgeStageFact>> {
+        Ok(None)
+    }
+
+    /// 最新一条带该阶段标记的 `llm_call` 的身份（只取 id，不读正文）。
     ///
-    /// Generator 从工作树 `git diff` 换入最终交付物时，正文落既有大对象载体，
-    /// 由这条 `tool_call` 事实携带指针与哈希；索引不再单独存指针。
-    async fn stage_tool_call(&self, _stage: &str) -> crate::SFResult<Option<crate::ToolCallEvent>> {
+    /// 写侧用它判断采纳的调用是否就是标记指向的最新一条；是则无需再写
+    /// `pge_stage` 事实，普通单调用阶段不产生额外事件。
+    async fn llm_call_id_for_stage(&self, _stage: &str) -> crate::SFResult<Option<String>> {
         Ok(None)
     }
 
@@ -1164,6 +1181,11 @@ mod tests {
             "message_sent",
             "sent",
             "ceebad3d1ef62502a47812cdd5846407f9da192f9d88ccbf32339c3e746735f2",
+        ),
+        (
+            "pge_stage",
+            "adopted",
+            "7077477b940e1fe0d66adf41cc1416c92feb16634b8f4c16e5a9edd9398ebbcd",
         ),
         (
             "principle_judged",
@@ -1455,6 +1477,13 @@ mod tests {
                 causation: Some("e-1".into()),
                 actor: "worker".into(),
                 at,
+            }),
+            EventPayload::PgeStage(crate::PgeStageFact {
+                stage: "task=t-1;gen=1;repair=0;stage=generated;req=abc".into(),
+                call_id: "call-1".into(),
+                output_oid: Some(7),
+                output_sha256: Some("def".into()),
+                output_bytes: Some(3),
             }),
             EventPayload::PrincipleJudged(crate::contract::event_principle::PrincipleJudgedFact {
                 slug: "no-hardcoded-knobs".into(),

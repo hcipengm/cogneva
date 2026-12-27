@@ -158,6 +158,21 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
+        kind: "pge_stage",
+        step: "adopted",
+        version: 1,
+        fields: &[
+            ("stage", "阶段标记（task/generation/repair/stage/req）"),
+            ("call_id", "采纳的 llm_call 身份"),
+            (
+                "output_oid",
+                "harvest 最终交付正文的大对象指针；无改写为 null",
+            ),
+            ("output_sha256", "harvest 正文的 sha256"),
+            ("output_bytes", "harvest 正文字节数"),
+        ],
+    },
+    PayloadField {
         kind: "llm_skip",
         step: "skipped",
         version: 1,
