@@ -1,3 +1,4 @@
+// census-keep: shapes=file-destroys — 删除的是本次新建且尚未被阶段索引引用的大对象正文（索引写失败时的回退清理），不是已有事实；由索引尚未引用它兜住
 //! PostgreSQL-backed stage index for the PGE pipeline.
 //!
 //! Rows are only a pointer: a stage position `(task_id, generation,
