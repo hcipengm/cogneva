@@ -1152,8 +1152,9 @@ impl ActionPlanOrchestrator {
             ));
         }
 
-        let all_verified = !tasks.is_empty()
-            && tasks.iter().all(|t| {
+        let executable: Vec<&Task> = tasks.iter().filter(|t| t.is_executable).collect();
+        let all_verified = !executable.is_empty()
+            && executable.iter().all(|t| {
                 t.action_planner_meta
                     .as_ref()
                     .map(|m| m.verified)
@@ -5277,6 +5278,39 @@ mod tests {
             dag.get_all_tasks().await.len(),
             2,
             "one graph node per submitted task, and no decomposition nodes besides"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_verified_task_with_goal_row_is_injected_without_decomposition() {
+        let dag: Arc<dyn cog_core::DagExecutor> = Arc::new(crate::DagExecutor::new(
+            "ws-verified-with-anchor".to_string(),
+        ));
+        let executor = Arc::new(RecordingAtomicExecutor::default());
+        let planner = ActionPlanOrchestrator::new()
+            .with_task_executor(executor.clone())
+            .with_dag_executor(dag.clone());
+        let registry = SkillRegistry::new();
+        let mut task = hint_task("t-work");
+        task.is_executable = true;
+        task.terminal = "done".into();
+        task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
+            verified: true,
+            version: None,
+            note: None,
+            source: Some(cog_core::ActionPlannerSource::UserProvided),
+            confidence: None,
+            timestamp: Some(Utc::now()),
+        });
+        let rows = vec![task, Task::goal_row("goal-anchor", "do the work")];
+        let ids = planner
+            .process_goal_impl("do the work", rows, &registry)
+            .await
+            .unwrap();
+        assert!(ids.contains(&"t-work".to_string()), "{ids:?}");
+        assert!(
+            executor.seen.lock().unwrap().is_empty(),
+            "the anchor row must not make a verified batch look unverified"
         );
     }
 

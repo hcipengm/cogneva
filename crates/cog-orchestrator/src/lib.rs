@@ -3,6 +3,7 @@ pub mod backup_runs;
 pub mod change_ledger;
 pub mod change_measure;
 pub mod dag_executor;
+pub mod dependency_analysis;
 pub mod face_drift;
 pub mod face_lifecycle;
 pub mod face_staffing;
