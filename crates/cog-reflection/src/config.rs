@@ -359,14 +359,6 @@ pub struct ChangeJobConfig {
     pub ttl_secs_after_finished: u64,
     /// 轮询 Job 状态的间隔（秒）。
     pub poll_interval_secs: u64,
-    /// Job 容器的资源面（K8s quantity 字符串）。缺任何一项都会把该容器的 QoS
-    /// 打回 BestEffort，而它偏偏是决定「这条变更过不过」的那个进程。取值来自本
-    /// Pod 在真实 release 构建中的实测（工作集峰值 1.41GiB、CPU 速率 1.16 核）；
-    /// 内存上限给到实测峰值的数倍，因为 rustc 的峰值远高于平均值。
-    pub job_cpu_request: String,
-    pub job_memory_request: String,
-    pub job_cpu_limit: String,
-    pub job_memory_limit: String,
     /// 执行 Job 的镜像拉取策略。Job 的镜像取自本 Pod 的 `imageID`（带摘要），
     /// 同一节点上必然已在本地，故默认 `IfNotPresent`。
     pub image_pull_policy: String,
@@ -408,10 +400,6 @@ impl Default for ChangeJobConfig {
                 + CHANGE_JOB_TEARDOWN_SECS,
             ttl_secs_after_finished: cog_core::day::SECONDS_PER_DAY as u64,
             poll_interval_secs: CHANGE_JOB_POLL_INTERVAL_SECS,
-            job_cpu_request: "500m".into(),
-            job_memory_request: "2Gi".into(),
-            job_cpu_limit: "2000m".into(),
-            job_memory_limit: "6Gi".into(),
             image_pull_policy: "IfNotPresent".into(),
             delivery_dir: cog_core::paths::app_path_str("sandbox/change-exec"),
             kubectl_bin: "kubectl".into(),
@@ -478,18 +466,6 @@ impl ChangeJobConfig {
         }
         if let Some(v) = knob("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_POLL_INTERVAL_SECS", &get)? {
             self.poll_interval_secs = v;
-        }
-        if let Some(v) = get("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_CPU_REQUEST") {
-            self.job_cpu_request = v;
-        }
-        if let Some(v) = get("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_MEMORY_REQUEST") {
-            self.job_memory_request = v;
-        }
-        if let Some(v) = get("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_CPU_LIMIT") {
-            self.job_cpu_limit = v;
-        }
-        if let Some(v) = get("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_MEMORY_LIMIT") {
-            self.job_memory_limit = v;
         }
         if let Some(v) = get("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_DELIVERY_DIR") {
             self.delivery_dir = v;
@@ -895,27 +871,6 @@ pub struct MainlineDeployerConfig {
     /// 回滚。此值是启动阶段自己的上界：init 真卡死时不能无限等，否则拿不到
     /// 干净回滚。
     pub startup_timeout_secs: u64,
-    /// Resource face of the rollout Job's container (requests/limits, K8s
-    /// quantity strings). Missing any of them drops that container's QoS back
-    /// to BestEffort; why it must not be BestEffort is argued at the Job
-    /// manifest. The default is sized from the container's own history instead
-    /// of its idle state: a run averages 0.07-0.12 cores with a busiest minute
-    /// of 0.37, 63-92% of CFS periods are throttled at a 500m cap, and the
-    /// working-set peak reaches 243MiB. `cpu_request` is also this container's
-    /// CFS weight, so a request of a few millicores -- the lowest claim in the
-    /// namespace by an order of magnitude -- makes it the first to be squeezed
-    /// while its preflight reads run. `cpu_limit` was one core, on the theory
-    /// that a burst which is not itself parallel cannot be throttled by one;
-    /// the container's own cgroup under that value read `cpu.max`
-    /// 100000/100000 with 261 of 509 active periods throttled and 4.85s of CPU
-    /// time clipped from a 36.3s run whose 30-second peak was 0.41 cores, so
-    /// the theory was wrong and the limit is re-measured upward instead.
-    /// `memory_limit` is twice the measured peak, since the GC thrashes as the
-    /// heap nears the cap and this process decides whether to roll back.
-    pub job_cpu_request: String,
-    pub job_memory_request: String,
-    pub job_cpu_limit: String,
-    pub job_memory_limit: String,
     /// 空闲心跳日志的最小间隔（秒）。SameRev 收敛路径静默返回（无推进即
     /// 无日志），单凭日志无法证明部署器存活；心跳按该间隔打一条 INFO
     /// 状态摘要（bare HEAD / last_good / in_flight / 失败计数）。0 表示
@@ -1010,10 +965,6 @@ impl Default for MainlineDeployerConfig {
             failure_cooldown_secs: cog_core::day::SECONDS_PER_HOUR as u64,
             rollout_timeout_secs: (5 * cog_core::day::SECONDS_PER_MINUTE) as u64,
             startup_timeout_secs: (15 * cog_core::day::SECONDS_PER_MINUTE) as u64,
-            job_cpu_request: "200m".into(),
-            job_memory_request: "64Mi".into(),
-            job_cpu_limit: "2".into(),
-            job_memory_limit: "512Mi".into(),
             heartbeat_log_secs: cog_core::day::SECONDS_PER_HOUR as u64,
             manifest_dir: "deploy/rendered/k3s-single".into(),
             deliver_manifests: true,
@@ -1262,18 +1213,6 @@ impl MainlineDeployerConfig {
         }
         if let Some(v) = knob("COGNEVA_MAINLINE_DEPLOYER_STARTUP_TIMEOUT_SECS", &get)? {
             self.startup_timeout_secs = v;
-        }
-        if let Some(v) = get(cog_core::env::ROLLOUT_JOB_CPU_REQUEST) {
-            self.job_cpu_request = v;
-        }
-        if let Some(v) = get(cog_core::env::ROLLOUT_JOB_MEMORY_REQUEST) {
-            self.job_memory_request = v;
-        }
-        if let Some(v) = get(cog_core::env::ROLLOUT_JOB_CPU_LIMIT) {
-            self.job_cpu_limit = v;
-        }
-        if let Some(v) = get(cog_core::env::ROLLOUT_JOB_MEMORY_LIMIT) {
-            self.job_memory_limit = v;
         }
         if let Some(v) = knob("COGNEVA_MAINLINE_DEPLOYER_HEARTBEAT_LOG_SECS", &get)? {
             self.heartbeat_log_secs = v;
@@ -1754,7 +1693,6 @@ mod tests {
         let env: HashMap<&str, &str> = [
             ("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_ENABLED", "true"),
             ("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_MAX_PARALLEL", "2"),
-            ("COGNEVA_SELF_EVOLUTION_CHANGE_JOB_MEMORY_LIMIT", "3Gi"),
             (
                 "COGNEVA_SELF_EVOLUTION_CHANGE_JOB_KUBECTL_BIN",
                 "/usr/local/bin/kubectl",
@@ -1767,7 +1705,6 @@ mod tests {
             .unwrap();
         assert!(cfg.enabled);
         assert_eq!(cfg.max_parallel, 2);
-        assert_eq!(cfg.job_memory_limit, "3Gi");
         assert_eq!(cfg.kubectl_bin, "/usr/local/bin/kubectl");
         // 默认走 PATH 上的 kubectl：本 Pod 把 k3s 多调用二进制挂成
         // /usr/local/bin/kubectl（argv[0]=kubectl 即 kubectl），正好在 PATH 上。
@@ -1907,31 +1844,15 @@ mod tests {
     }
 
     #[test]
-    fn rollout_budget_and_job_resources_come_from_the_config_surface() {
-        let env: HashMap<&str, &str> = [
-            ("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_TIMEOUT_SECS", "420"),
-            (cog_core::env::ROLLOUT_JOB_CPU_REQUEST, "20m"),
-            (cog_core::env::ROLLOUT_JOB_MEMORY_REQUEST, "64Mi"),
-            (cog_core::env::ROLLOUT_JOB_CPU_LIMIT, "1"),
-            (cog_core::env::ROLLOUT_JOB_MEMORY_LIMIT, "512Mi"),
-        ]
-        .into_iter()
-        .collect();
+    fn rollout_budget_comes_from_the_config_surface() {
+        let env: HashMap<&str, &str> = [("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_TIMEOUT_SECS", "420")]
+            .into_iter()
+            .collect();
         let mut cfg = MainlineDeployerConfig::default();
-        // 默认值不与配置面脱钩：就绪预算仍是 300s，Job 有显式 requests/limits
-        // （缺任何一项都会退化成 BestEffort）。
         assert_eq!(cfg.rollout_timeout_secs, 300);
-        assert!(!cfg.job_cpu_request.is_empty());
-        assert!(!cfg.job_memory_request.is_empty());
-        assert!(!cfg.job_cpu_limit.is_empty());
-        assert!(!cfg.job_memory_limit.is_empty());
         cfg.apply_env_with(|k| env.get(k).map(|s| s.to_string()))
             .unwrap();
         assert_eq!(cfg.rollout_timeout_secs, 420);
-        assert_eq!(cfg.job_cpu_request, "20m");
-        assert_eq!(cfg.job_memory_request, "64Mi");
-        assert_eq!(cfg.job_cpu_limit, "1");
-        assert_eq!(cfg.job_memory_limit, "512Mi");
     }
 
     #[test]

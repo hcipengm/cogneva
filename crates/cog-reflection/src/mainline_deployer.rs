@@ -50,7 +50,6 @@ use tracing::{debug, error, info, warn};
 use crate::config::{CodePlatform, MainlineDeployerConfig, RolloutTargetConfig};
 use crate::rollout_resources::RolloutResourceReading;
 use crate::version_contract::VersionReadings;
-use crate::workload_resources;
 
 /// buildah 存储库放 sandbox PVC：与金丝雀 publisher 共享基镜像层缓存，
 /// Pod 重启不丢。
@@ -11895,111 +11894,6 @@ impl MainlineDeployer {
         }
     }
 
-    /// 判定 Job 的运行史落点。与 state.json 同一块持久卷：换掉进程映像换不掉它。
-    fn rollout_sizing_path(&self) -> std::path::PathBuf {
-        std::path::Path::new(&self.cfg.state_dir).join("rollout-resource-window.json")
-    }
-
-    fn load_rollout_sizing(&self) -> Vec<workload_resources::RunSample> {
-        match std::fs::read_to_string(self.rollout_sizing_path()) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-            Err(_) => Vec::new(),
-        }
-    }
-
-    fn save_rollout_sizing(&self, history: &[workload_resources::RunSample]) {
-        let path = self.rollout_sizing_path();
-        if let Some(parent) = path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                warn!(path = %parent.display(), error = %e, "could not create the rollout sizing directory; this run's reading is not persisted");
-                return;
-            }
-        }
-        match serde_json::to_string(history) {
-            Ok(text) => {
-                if let Err(e) = std::fs::write(&path, text) {
-                    warn!(path = %path.display(), error = %e, "could not save the rollout sizing history");
-                }
-            }
-            Err(e) => warn!(error = %e, "could not encode the rollout sizing history"),
-        }
-    }
-
-    /// 把一次跑的自量读数并进运行史。写进去的是**这一次跑**的平均核数与内存峰值，
-    /// 不是声明的上限：上限是这一轮写进去的输入，拿它当结果等于没有测量。
-    fn record_rollout_sizing(&self, reading: &RolloutResourceReading) {
-        let (Some(cpu), Some(memory)) =
-            (reading.average_cpu_millicores(), reading.memory_peak_bytes)
-        else {
-            return;
-        };
-        let at = reading
-            .at_unix
-            .unwrap_or_else(|| chrono::Utc::now().timestamp().max(0) as u64);
-        let mut history = self.load_rollout_sizing();
-        history.push(workload_resources::RunSample {
-            at,
-            cpu_millicores: cpu,
-            memory_bytes: memory,
-            throttled_ratio: reading.cpu_throttled_period_ratio().unwrap_or(0.0),
-        });
-        workload_resources::prune_runs(&mut history, at);
-        self.save_rollout_sizing(&history);
-    }
-
-    /// 下一次判定 Job 的目标资源；运行史不够时 `None`，调用方沿用 chart 的种子。
-    fn next_rollout_job_resources(&self) -> Option<(workload_resources::Targets, &'static str)> {
-        workload_resources::rollout_job_targets(&self.load_rollout_sizing())
-            .map(|targets| (targets, workload_resources::SOURCE_DERIVED))
-    }
-
-    /// 把「下一次判定 Job 会写成什么」报到容器资源回路的读数面上。
-    ///
-    /// 判定 Job 与容器资源回路共用一个面：同一条尺寸律、同一个 `source` 标签。
-    /// 运行史还不够一趟时清单会沿用 chart 的种子，读数也照实说自己是种子，别让
-    /// 下游把「还没量到」读成「量出来是这些」。
-    fn publish_rollout_sizing(&self) {
-        let Some(readings) = &self.workload_resources else {
-            return;
-        };
-        let workload = workload_resources::ROLLOUT_JOB_WORKLOAD;
-        let container = workload_resources::ROLLOUT_JOB_CONTAINER;
-        // 每一拍都记一次求值：目标不动时读数也不会动，这个计数是「回路还在
-        // 跑」的唯一证据。
-        readings.note_evaluated(workload, container);
-        let target = self.next_rollout_job_resources().or_else(|| {
-            self.rollout_job_seed()
-                .map(|targets| (targets, workload_resources::SOURCE_SEED))
-        });
-        match target {
-            Some((targets, source)) => {
-                let samples = self.load_rollout_sizing().len();
-                readings.observe(workload, container, targets, source, samples);
-            }
-            None => warn!(
-                "the rollout job's chart seed did not parse as quantities; its sizing is not published"
-            ),
-        }
-    }
-
-    /// chart 给判定 Job 的四个种子量，转成与实测 target 同一种单位。
-    ///
-    /// 四个里有一个解析不了就整组不给：只报一半会让读数看起来像一次完整的实测。
-    fn rollout_job_seed(&self) -> Option<workload_resources::Targets> {
-        Some(workload_resources::Targets {
-            cpu_request_millicores: workload_resources::parse_cpu_millicores(
-                &self.cfg.job_cpu_request,
-            )?,
-            memory_request_bytes: workload_resources::parse_memory_bytes(
-                &self.cfg.job_memory_request,
-            )?,
-            cpu_limit_millicores: workload_resources::parse_cpu_millicores(
-                &self.cfg.job_cpu_limit,
-            )?,
-            memory_limit_bytes: workload_resources::parse_memory_bytes(&self.cfg.job_memory_limit)?,
-        })
-    }
-
     /// 把这一轮判定的资源读数报到观测面。
     ///
     /// 两侧的对照在这里合起来：**声明的量**是部署器自己写进 Job 清单的，**用掉的量**是判定
@@ -12007,11 +11901,6 @@ impl MainlineDeployer {
     /// 也不拿上一轮的值顶：那一轮要么被杀得没来得及看自己，要么节点上没有一个能自读的
     /// cgroup，两种都不是"这一轮没超限"。
     async fn report_rollout_resources(&self, name: &str) {
-        use cog_core::metric_names::{
-            ROLLOUT_JOB_CPU_THROTTLED_RATIO, ROLLOUT_JOB_MEMORY_PEAK_RATIO,
-            ROLLOUT_JOB_READING_UNIX,
-        };
-
         let Some(reading) = self.job_resource_reading(name).await else {
             warn!(
                 job = %name,
@@ -12020,39 +11909,7 @@ impl MainlineDeployer {
             return;
         };
         info!(job = %name, reading = %reading, "the rollout judgement's own resource reading");
-
-        // 先记运行史，再发布：发布的是「下一次会写成什么」，而它正是由这条
-        // 刚读回来的读数决定的。
-        self.record_rollout_sizing(&reading);
-        self.publish_rollout_sizing();
-        // 同一个读数也带着这一轮三段等待各自的时长：并进三个界，下一次派发就按
-        // 新的尾部申报。没有那一段的样本时三个界原地不动。
         self.record_rollout_durations(&reading);
-
-        let Some(metrics) = &self.metrics else {
-            return;
-        };
-        for (metric, value) in [
-            (
-                ROLLOUT_JOB_CPU_THROTTLED_RATIO,
-                reading.cpu_throttled_period_ratio(),
-            ),
-            (ROLLOUT_JOB_MEMORY_PEAK_RATIO, reading.memory_peak_ratio()),
-            (
-                ROLLOUT_JOB_READING_UNIX,
-                reading.at_unix.map(|at| at as f64),
-            ),
-        ] {
-            let Some(value) = value else {
-                continue;
-            };
-            if let Err(e) = metrics
-                .record_gauge(metric, value, std::collections::HashMap::new())
-                .await
-            {
-                warn!(job = %name, metric = %metric, error = %e, "could not record a rollout resource reading");
-            }
-        }
     }
 
     /// 判定进程自己写下的一行读数，从 Job 的 Pod 终止消息里读回。
@@ -17546,10 +17403,6 @@ exit 0
             failure_cooldown_secs: 60,
             rollout_timeout_secs: 60,
             startup_timeout_secs: 900,
-            job_cpu_request: "7m".into(),
-            job_memory_request: "21Mi".into(),
-            job_cpu_limit: "333m".into(),
-            job_memory_limit: "199Mi".into(),
             heartbeat_log_secs: 3600,
             manifest_dir: "deploy/k3s".into(),
             // 上游跟踪在用例里默认关：多数用例只关心 bare 前进后的收敛路径；
@@ -34807,176 +34660,6 @@ exit 0
         // 进程被杀得连读数都没读到：空消息，不是一行空文本。
         write_termination_message(&path, None, None, None).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
-    }
-
-    /// 部署器把判定进程自己量到的读数收回来，按三个口径上报：两个比值加一个取样时刻。
-    /// 读数写在终止消息里，读回端按形状认行——同一份消息里那条落点要走开。
-    #[tokio::test]
-    async fn the_deployer_publishes_the_reading_the_run_took_of_itself() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let bin_dir = root.join("bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        // 真实布局：kubelet 把整个终止消息塞进一个字段，内嵌换行原样带出来。
-        write_fake_bin(
-            &bin_dir,
-            "kread",
-            "#!/bin/sh\nprintf 'version:wait:cogneva-web:observed\\nrollout-resources:v1:at=1700000000:cpu_quota_us=200000:cpu_period_us=100000:cpu_periods=263:cpu_throttled_periods=7:memory_max=2147483648:memory_peak=1073741824\\n'\nexit 0\n",
-        );
-        let cfg = test_config(
-            root,
-            Path::new("/nonexistent"),
-            "noop",
-            &bin_dir.join("kread").to_string_lossy(),
-        );
-        let metrics = std::sync::Arc::new(cog_test_support::MemoryMetricsBackend::new());
-        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, Path::new("/nonexistent")))
-            .with_metrics(metrics.clone());
-
-        deployer.report_rollout_resources("j").await;
-
-        let gauge = |metric: cog_core::MetricName| {
-            let metrics = metrics.clone();
-            async move {
-                let samples = metrics
-                    .query_gauge_latest(metric.as_str())
-                    .await
-                    .expect("the gauge store answers");
-                assert_eq!(samples.len(), 1, "{metric} 没有被上报");
-                samples[0].value
-            }
-        };
-        assert_eq!(
-            gauge(cog_core::metric_names::ROLLOUT_JOB_CPU_THROTTLED_RATIO).await,
-            7.0 / 263.0
-        );
-        assert_eq!(
-            gauge(cog_core::metric_names::ROLLOUT_JOB_MEMORY_PEAK_RATIO).await,
-            0.5
-        );
-        assert_eq!(
-            gauge(cog_core::metric_names::ROLLOUT_JOB_READING_UNIX).await,
-            1_700_000_000.0
-        );
-    }
-
-    /// 判定进程没留下读数时什么都不报，而不是报一个 0：那一轮要么被杀得没来得及看自己，
-    /// 要么节点上没有一个能自读的 cgroup——两种都不是"这一轮没被限流"。
-    #[tokio::test]
-    async fn a_run_that_left_no_reading_reports_no_ratio_at_all() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let bin_dir = root.join("bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        // 被杀的那一轮：终止消息里只有部署器代写的落点，没有读数。
-        write_fake_bin(
-            &bin_dir,
-            "kdead",
-            "#!/bin/sh\nprintf 'version:job:rollout:oom\\n'\nexit 0\n",
-        );
-        let cfg = test_config(
-            root,
-            Path::new("/nonexistent"),
-            "noop",
-            &bin_dir.join("kdead").to_string_lossy(),
-        );
-        let metrics = std::sync::Arc::new(cog_test_support::MemoryMetricsBackend::new());
-        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, Path::new("/nonexistent")))
-            .with_metrics(metrics.clone());
-
-        deployer.report_rollout_resources("j").await;
-
-        for metric in [
-            cog_core::metric_names::ROLLOUT_JOB_CPU_THROTTLED_RATIO,
-            cog_core::metric_names::ROLLOUT_JOB_MEMORY_PEAK_RATIO,
-            cog_core::metric_names::ROLLOUT_JOB_READING_UNIX,
-        ] {
-            assert!(
-                metrics
-                    .query_gauge_latest(metric.as_str())
-                    .await
-                    .unwrap()
-                    .is_empty(),
-                "{metric} 在没有读数的一轮里被写了个值"
-            );
-        }
-    }
-
-    /// 判定 Job 的尺寸与容器资源回路共用同一个读数面：运行史还不够一趟时是 chart 的
-    /// 种子（`source=seed`），够一趟之后同一个量换成实测（`source=derived`）。求值计数
-    /// 每一拍都走——目标不动时，这个计数是回路还在跑的唯一证据。
-    #[tokio::test]
-    async fn the_rollout_jobs_sizing_lands_on_the_container_resource_surface() {
-        use cog_core::contract::observability::Observable;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let cfg = test_config(root, Path::new("/nonexistent"), "noop", "kubectl");
-        let readings = std::sync::Arc::new(workload_resources::WorkloadResourcesReadings::new());
-        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, Path::new("/nonexistent")))
-            .with_workload_resources(readings.clone());
-
-        async fn published(
-            readings: &workload_resources::WorkloadResourcesReadings,
-            name: &str,
-        ) -> cog_core::contract::observability::RawMetric {
-            let metrics = readings.collect_metrics("").await.unwrap();
-            metrics
-                .into_iter()
-                .find(|m| {
-                    m.name == name
-                        && m.labels
-                            .get(workload_resources::CONTAINER_LABEL)
-                            .map(String::as_str)
-                            == Some(workload_resources::ROLLOUT_JOB_CONTAINER)
-                })
-                .unwrap_or_else(|| panic!("{name} 没有出现在读数面上"))
-        }
-
-        deployer.publish_rollout_sizing();
-        let seed = published(&readings, workload_resources::REQUEST_CPU_METRIC).await;
-        assert_eq!(seed.value, 7.0, "还没量到任何一趟时，读的应是 chart 的种子");
-        assert_eq!(
-            seed.labels
-                .get(workload_resources::SOURCE_LABEL)
-                .map(String::as_str),
-            Some(workload_resources::SOURCE_SEED)
-        );
-        assert_eq!(
-            readings.evaluations(
-                workload_resources::ROLLOUT_JOB_WORKLOAD,
-                workload_resources::ROLLOUT_JOB_CONTAINER
-            ),
-            1
-        );
-
-        for _ in 0..12 {
-            deployer.record_rollout_sizing(&a_reading());
-        }
-        deployer.publish_rollout_sizing();
-
-        let derived = published(&readings, workload_resources::REQUEST_CPU_METRIC).await;
-        assert_eq!(
-            derived.value, 60.0,
-            "请求应取实测均值的 p95 再按 10m 向上取整，而不是任何声明的数"
-        );
-        assert_eq!(
-            derived
-                .labels
-                .get(workload_resources::SOURCE_LABEL)
-                .map(String::as_str),
-            Some(workload_resources::SOURCE_DERIVED)
-        );
-        let memory = published(&readings, workload_resources::REQUEST_MEMORY_METRIC).await;
-        assert_eq!(memory.value, 1_073_741_824.0, "内存请求应取实测峰值的 p95");
-        assert_eq!(
-            readings.evaluations(
-                workload_resources::ROLLOUT_JOB_WORKLOAD,
-                workload_resources::ROLLOUT_JOB_CONTAINER
-            ),
-            2,
-            "目标没动的那一拍也必须留下求值记录"
-        );
     }
 
     // ── buildah 库回收 ──
