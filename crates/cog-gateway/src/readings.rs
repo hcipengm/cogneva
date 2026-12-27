@@ -1179,26 +1179,6 @@ pub const WORKLOAD_MEMORY_DERIVED: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-reflection/src/workload_resources.rs",
 };
 
-/// The default resources the namespace's LimitRange hands to containers that
-/// declare none.
-///
-/// B1 removed every pinned resource, so this default is what runs the workloads
-/// that declare nothing -- a hook Job, an init container. A default that is too
-/// small shows up as a Job killed mid-run, and this is the only place the number
-/// it was given is visible.
-pub const LIMIT_RANGE_DEFAULTS: ReadingSpec = ReadingSpec {
-    id: "limit_range_default_memory_bytes",
-    title: "LimitRange 默认内存",
-    group: ReadingGroup::Infra,
-    query: "max(cogneva_limit_range_default_memory_bytes) or on() max(cogneva_limit_range_default_request_memory_bytes) or on() max(cogneva_limit_range_default_cpu_millicores) or on() max(cogneva_limit_range_default_request_cpu_millicores) or on() max(cogneva_limit_range_defaults_evaluations_total)",
-    unit: "字节",
-    warn: None,
-    crit: None,
-    higher_is_worse: false,
-    series: "cogneva_limit_range_default_memory_bytes / cogneva_limit_range_default_request_memory_bytes / cogneva_limit_range_default_cpu_millicores / cogneva_limit_range_default_request_cpu_millicores / cogneva_limit_range_defaults_evaluations_total",
-    produced_by: "crates/cog-reflection/src/workload_resources.rs",
-};
-
 /// The wait the pacing law computed for the build-cache scan.
 ///
 /// The declared interval is the floor; a target that sits at the floor means the
@@ -1476,7 +1456,7 @@ pub const SITE_MEMORY_HEADROOM: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-reflection/src/capacity_vector.rs",
 };
 
-pub const READINGS: [&ReadingSpec; 73] = [
+pub const READINGS: [&ReadingSpec; 72] = [
     &DISK_FREE,
     &EVENT_STREAM_VOLUME,
     &EVENT_UNDECODABLE,
@@ -1543,7 +1523,6 @@ pub const READINGS: [&ReadingSpec; 73] = [
     &PRINCIPLE_LEDGER_ROWS,
     &WORKLOAD_CPU_DERIVED,
     &WORKLOAD_MEMORY_DERIVED,
-    &LIMIT_RANGE_DEFAULTS,
     &PACING_TARGET,
     &RETENTION_TARGET_ROWS,
     &PLUGIN_PIN_AUDIT,

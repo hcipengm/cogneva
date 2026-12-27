@@ -67,10 +67,6 @@ pub const SECRET_INTERNAL: &str = "cogneva-secrets";
 /// The out-of-band Secret: the only object carrying real upstream credentials,
 /// and the only one mounted into the security gateway alone.
 pub const SECRET_OOB: &str = "cogneva-secrets-oob";
-/// The namespace's ResourceQuota. The eval bench's Pods are written into it, so
-/// the name is one the code has to know rather than one it merely observes.
-pub const QUOTA: &str = "cogneva-quota";
-
 /// The ConfigMap carrying the database-role bootstrap script, mounted by the
 /// Job of the same name. Nothing in this crate addresses it by name -- the
 /// chart mounts it and the Job runs it -- but a product-named object the

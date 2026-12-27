@@ -2138,10 +2138,7 @@ impl Observable for CapacityVectorReadings {
                 RawMetric::new(CAGES_PER_REPLICA_METRIC, capacity.cages as f64)
                     .with_label(crate::LABEL_SITE, site.clone())
                     .with_label(LABEL_TASK_CLASS, task_class.clone())
-                    .with_label(
-                        crate::volume_capacity::BOUND_LABEL,
-                        capacity.bound.to_string(),
-                    ),
+                    .with_label("bound", capacity.bound.to_string()),
             );
         }
         for vector in &vectors {

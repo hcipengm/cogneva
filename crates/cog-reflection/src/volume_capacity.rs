@@ -91,18 +91,6 @@ pub const STATE_PEAK: &str = "peak";
 /// is what makes that readable without going to the claim object.
 pub const STATE_GRANTED: &str = "granted";
 
-/// The bound a claim was clamped by, and its size.
-pub const CEILING_METRIC: &str = "cogneva_volume_capacity_ceiling_bytes";
-
-/// Which admission object set the bound.
-pub const BOUND_LABEL: &str = "bound";
-
-/// The per-claim maximum a LimitRange declares.
-pub const BOUND_LIMIT_RANGE: &str = "limit_range";
-
-/// The room left under the namespace ResourceQuota.
-pub const BOUND_QUOTA: &str = "quota";
-
 /// The label naming what became of a claim this round.
 pub const OUTCOME_LABEL: &str = crate::LABEL_OUTCOME;
 
@@ -697,142 +685,6 @@ fn claim_from_value(v: &serde_json::Value) -> Result<LiveClaim, String> {
     })
 }
 
-/// Which of the two admission objects set the bound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bound {
-    LimitRange,
-    Quota,
-}
-
-impl Bound {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Bound::LimitRange => BOUND_LIMIT_RANGE,
-            Bound::Quota => BOUND_QUOTA,
-        }
-    }
-}
-
-/// The largest request admission would accept for one claim, and which object
-/// set that number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ceiling {
-    pub bytes: u64,
-    pub bound: Bound,
-}
-
-/// The largest request admission would accept for one claim, or `None` when the
-/// cluster states no bound.
-///
-/// Two objects bound it and both are read here: the LimitRange's per-claim
-/// maximum, and what the namespace quota has left once this claim's own current
-/// request is taken back out of the total it is already counted in.
-///
-/// The tighter one is reported together with its name rather than as a bare
-/// number: "above what admission accepts" does not say which of the two objects
-/// has to move, and the operator reading a clamp had to compare the peak with
-/// the declaration to guess. The choice is already made here -- it is this
-/// function's whole job -- so it travels rather than being recomputed.
-pub fn admission_ceiling(limit_range_max: Option<u64>, quota_free: Option<u64>) -> Option<Ceiling> {
-    let out = match (limit_range_max, quota_free) {
-        (Some(a), Some(b)) if a <= b => Ceiling {
-            bytes: a,
-            bound: Bound::LimitRange,
-        },
-        (Some(_), Some(b)) => Ceiling {
-            bytes: b,
-            bound: Bound::Quota,
-        },
-        (Some(a), None) => Ceiling {
-            bytes: a,
-            bound: Bound::LimitRange,
-        },
-        (None, Some(b)) => Ceiling {
-            bytes: b,
-            bound: Bound::Quota,
-        },
-        (None, None) => return None,
-    };
-    Some(out)
-}
-
-/// The per-claim storage maximum a LimitRange declares, if it declares one.
-pub fn limit_range_max_storage(json: &str) -> Result<Option<u64>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("limit ranges are not JSON: {e}"))?;
-    let mut best: Option<u64> = None;
-    let items = v
-        .get("items")
-        .and_then(|i| i.as_array())
-        .ok_or("limit range list carries no items")?;
-    for item in items {
-        let limits = item
-            .pointer("/spec/limits")
-            .and_then(|l| l.as_array())
-            .into_iter()
-            .flatten();
-        for limit in limits {
-            if limit.get("type").and_then(|t| t.as_str()) != Some("PersistentVolumeClaim") {
-                continue;
-            }
-            let Some(text) = limit.pointer("/max/storage").and_then(|s| s.as_str()) else {
-                continue;
-            };
-            let Some(bytes) = quantity_bytes(text) else {
-                return Err(format!("max.storage = {text} is not a quantity"));
-            };
-            if bytes < 0.0 || bytes >= u64::MAX as f64 {
-                return Err(format!("max.storage = {text} is outside the byte range"));
-            }
-            let bytes = bytes as u64;
-            best = Some(best.map_or(bytes, |b| b.min(bytes)));
-        }
-    }
-    Ok(best)
-}
-
-/// The storage left under a namespace quota, given how much of it this claim
-/// already accounts for.
-///
-/// `used` is the sum of every claim's request, this one included, so the room
-/// this claim can grow into is `hard - used + its own current request`.
-pub fn quota_free_storage(json: &str, own_request: u64) -> Result<Option<u64>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("quota is not JSON: {e}"))?;
-    let items = v
-        .get("items")
-        .and_then(|i| i.as_array())
-        .ok_or("quota list carries no items")?;
-    let mut free: Option<u64> = None;
-    for item in items {
-        let Some(hard) = item
-            .pointer("/status/hard")
-            .and_then(|h| h.get("requests.storage"))
-        else {
-            continue;
-        };
-        let used = item
-            .pointer("/status/used/requests.storage")
-            .and_then(|s| s.as_str())
-            .ok_or("quota used requests.storage is missing")?;
-        let Some(hard) = hard.as_str().and_then(quantity_bytes) else {
-            return Err("quota hard requests.storage is not a quantity".into());
-        };
-        let Some(used) = quantity_bytes(used) else {
-            return Err("quota used requests.storage is not a quantity".into());
-        };
-        if hard < 0.0 || hard >= u64::MAX as f64 || used < 0.0 || used >= u64::MAX as f64 {
-            return Err("quota storage quantity is outside the byte range".into());
-        }
-        let room = (hard as u64)
-            .saturating_sub(used as u64)
-            .checked_add(own_request)
-            .ok_or("quota room exceeds the representable byte range")?;
-        free = Some(free.map_or(room, |f: u64| f.min(room)));
-    }
-    Ok(free)
-}
-
 /// This process's view of one claim's decision history.
 struct ClaimState {
     peak: Vec<u64>,
@@ -856,7 +708,6 @@ struct ClaimState {
     local_shortfall_since: Option<u64>,
     /// The bound that stopped the last round, kept only while it is the current
     /// conclusion: a claim that grew or reached its target has no bound to name.
-    ceiling: Option<Ceiling>,
     refused_until: Option<std::time::Instant>,
     /// What the last round concluded, so the account gets one row per change of
     /// state rather than one per tick. A claim that has been above the ceiling
@@ -873,7 +724,6 @@ impl ClaimState {
             granted: None,
             class: None,
             local_shortfall_since: None,
-            ceiling: None,
             refused_until: None,
             last_outcome: None,
         }
@@ -919,7 +769,6 @@ pub struct VolumeCapacityReadings {
     peak: Mutex<HashMap<String, AtomicU64>>,
     granted: Mutex<HashMap<String, AtomicU64>>,
     class: Mutex<HashMap<String, String>>,
-    ceiling: Mutex<HashMap<String, Ceiling>>,
 }
 
 impl VolumeCapacityReadings {
@@ -965,23 +814,6 @@ impl VolumeCapacityReadings {
         match class {
             Some(class) => {
                 table.insert(claim.to_string(), class.to_string());
-            }
-            None => {
-                table.remove(claim);
-            }
-        }
-    }
-
-    /// Publish the bound that stopped this claim, or take it back down.
-    ///
-    /// Withheld rather than published as a zero when the claim is no longer
-    /// clamped: a zero bound is "admission allows nothing at all", which is a
-    /// different and much louder statement than "nothing is in the way".
-    pub fn observe_ceiling(&self, claim: &str, ceiling: Option<Ceiling>) {
-        let mut table = self.ceiling.lock().unwrap();
-        match ceiling {
-            Some(ceiling) => {
-                table.insert(claim.to_string(), ceiling);
             }
             None => {
                 table.remove(claim);
@@ -1044,13 +876,6 @@ impl Observable for VolumeCapacityReadings {
                             .with_label(STATE_LABEL, state),
                     );
                 }
-            }
-            if let Some(ceiling) = self.ceiling.lock().unwrap().get(&claim).copied() {
-                out.push(
-                    RawMetric::new(CEILING_METRIC, ceiling.bytes as f64)
-                        .with_label(CLAIM_LABEL, claim.clone())
-                        .with_label(BOUND_LABEL, ceiling.bound.as_str()),
-                );
             }
         }
         Ok(out)
@@ -1616,7 +1441,6 @@ async fn reconcile(
     // The bound is a conclusion about the round that just ended, so it is taken
     // back down here and set again only if this round is clamped. A claim that
     // stopped being clamped must not keep naming a wall it no longer stands at.
-    state.ceiling = None;
 
     // An expansion that has been asked for and not yet carried out: the request
     // is already ahead of the capacity, and a second patch while the class is
@@ -1721,29 +1545,6 @@ async fn reconcile(
         }
     }
 
-    let ceiling = read_ceiling(&ns, live.declared).await;
-    if let Some(ceiling) = ceiling {
-        if wanted > ceiling.bytes {
-            warn!(
-                claim = %target.claim,
-                wanted,
-                ceiling = ceiling.bytes,
-                bound = ceiling.bound.as_str(),
-                "volume capacity: the size this volume needs is above what admission allows"
-            );
-            state.ceiling = Some(ceiling);
-            return settle(
-                state,
-                target,
-                peak,
-                live.declared,
-                Some(wanted),
-                Some(ceiling.bytes),
-                CapacityOutcome::Clamped,
-            );
-        }
-    }
-
     let patch = format!(
         "{{\"spec\":{{\"resources\":{{\"requests\":{{\"storage\":\"{}\"}}}}}}}}",
         wanted
@@ -1774,7 +1575,7 @@ async fn reconcile(
                 peak,
                 live.declared,
                 Some(wanted),
-                ceiling.map(|c| c.bytes),
+                None,
                 CapacityOutcome::Grew,
             )
         }
@@ -1788,7 +1589,7 @@ async fn reconcile(
                 peak,
                 live.declared,
                 Some(wanted),
-                ceiling.map(|c| c.bytes),
+                None,
                 CapacityOutcome::Refused,
             )
         }
@@ -1831,33 +1632,6 @@ async fn clear_shortfall_stamp(claim: &str, ns: &str) {
              claim will read as older than it is until the clear succeeds"
         );
     }
-}
-
-/// The bound admission would enforce, read fresh each time it is needed: the
-/// quota moves as other claims are created, and a cached ceiling would let this
-/// loop write a request the namespace can no longer accept.
-async fn read_ceiling(ns: &str, own_request: u64) -> Option<Ceiling> {
-    let limit = kubectl(&["get", "limitrange", "-n", ns, "-o", "json"])
-        .await
-        .ok()
-        .and_then(|json| match limit_range_max_storage(&json) {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(error = %e, "volume capacity: limit range unreadable; ceiling unknown");
-                None
-            }
-        });
-    let quota = kubectl(&["get", "resourcequota", "-n", ns, "-o", "json"])
-        .await
-        .ok()
-        .and_then(|json| match quota_free_storage(&json, own_request) {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(error = %e, "volume capacity: quota unreadable; ceiling unknown");
-                None
-            }
-        });
-    admission_ceiling(limit, quota)
 }
 
 /// Run the loop until shutdown.
@@ -2006,7 +1780,6 @@ pub fn spawn_volume_capacity_loop(
                             );
                         }
                         readings.observe_class(&target.claim, state.class.as_deref());
-                        readings.observe_ceiling(&target.claim, state.ceiling);
                         offer_cache_ceiling(
                             cache.as_deref(),
                             cache_claim.as_deref(),
@@ -2580,115 +2353,6 @@ mod tests {
         assert!(parse_claim(&claim_json("1Gi", "lots")).is_err());
         assert!(parse_claim("not json").is_err());
     }
-
-    #[test]
-    fn the_ceiling_is_the_tighter_of_the_two_admission_bounds() {
-        let tighter = |bytes, bound| Some(Ceiling { bytes, bound });
-        assert_eq!(
-            admission_ceiling(Some(200), Some(480)),
-            tighter(200, Bound::LimitRange)
-        );
-        assert_eq!(
-            admission_ceiling(Some(480), Some(200)),
-            tighter(200, Bound::Quota)
-        );
-        assert_eq!(
-            admission_ceiling(Some(200), None),
-            tighter(200, Bound::LimitRange)
-        );
-        assert_eq!(
-            admission_ceiling(None, Some(480)),
-            tighter(480, Bound::Quota)
-        );
-        assert_eq!(admission_ceiling(None, None), None);
-    }
-
-    #[test]
-    fn a_bound_named_apart_from_its_size_reaches_the_reading() {
-        // The reading carries the name of the object that has to move, because
-        // "above what admission accepts" does not say which one it is. The
-        // series is withheld once the claim stops being clamped: a zero here
-        // would mean admission allows nothing, not that nothing is in the way.
-        let readings = VolumeCapacityReadings::new();
-        readings.record("cogneva-evolution-source-pvc", CapacityOutcome::Clamped);
-        readings.observe_sizes(
-            "cogneva-evolution-source-pvc",
-            192 * GIB,
-            149 * GIB,
-            72 * GIB,
-        );
-        readings.observe_ceiling(
-            "cogneva-evolution-source-pvc",
-            admission_ceiling(Some(200 * GIB), Some(90 * GIB)),
-        );
-        let metrics = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(readings.collect_metrics(""));
-        let metrics = metrics.unwrap();
-        let ceiling = metrics
-            .iter()
-            .find(|m| m.name == CEILING_METRIC)
-            .expect("a clamped claim names its bound");
-        assert_eq!(
-            ceiling.labels.get(BOUND_LABEL).map(String::as_str),
-            Some(BOUND_QUOTA)
-        );
-        assert_eq!(ceiling.value, (90 * GIB) as f64);
-
-        let granted = metrics
-            .iter()
-            .find(|m| {
-                m.name == BYTES_METRIC
-                    && m.labels.get(STATE_LABEL).map(String::as_str) == Some(STATE_GRANTED)
-            })
-            .expect("the size the storage side gave back is published");
-        assert_eq!(granted.value, (72 * GIB) as f64);
-
-        readings.observe_ceiling("cogneva-evolution-source-pvc", None);
-        let metrics = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(readings.collect_metrics(""))
-            .unwrap();
-        assert!(metrics.iter().all(|m| m.name != CEILING_METRIC));
-    }
-
-    #[test]
-    fn a_quota_without_used_storage_is_unreadable_not_completely_free() {
-        let json = r#"{"items":[{"status":{"hard":{"requests.storage":"480Gi"}}}]}"#;
-        let error =
-            quota_free_storage(json, 72 * GIB).expect_err("missing used must not read as zero");
-        assert!(error.contains("used requests.storage"), "{error}");
-    }
-
-    #[test]
-    fn a_limit_range_carries_its_pvc_maximum_and_ignores_other_types() {
-        let json = r#"{"items":[{"spec":{"limits":[
-            {"type":"Container","max":{"cpu":"2","memory":"4Gi"}},
-            {"type":"PersistentVolumeClaim","max":{"storage":"200Gi"}}]}}]}"#;
-        assert_eq!(limit_range_max_storage(json).unwrap(), Some(200 * GIB));
-        let none = r#"{"items":[{"spec":{"limits":[{"type":"Container","max":{"cpu":"2"}}]}}]}"#;
-        assert_eq!(limit_range_max_storage(none).unwrap(), None);
-    }
-
-    #[test]
-    fn quota_room_rejects_an_unrepresentable_sum() {
-        let json = r#"{"items":[{"status":{
-            "hard":{"requests.storage":"480Gi"},
-            "used":{"requests.storage":"0"}}}]}"#;
-        let error = quota_free_storage(json, u64::MAX).expect_err("overflow must be unreadable");
-        assert!(error.contains("representable"));
-    }
-
-    #[test]
-    fn quota_room_counts_this_claims_own_request_back_in() {
-        // 480Gi hard, 149Gi used of which this claim is 72Gi: it may ask for
-        // up to 480 - 149 + 72 = 403Gi.
-        let json = r#"{"items":[{"status":{
-            "hard":{"requests.storage":"480Gi"},
-            "used":{"requests.storage":"149Gi"}}}]}"#;
-        assert_eq!(quota_free_storage(json, 72 * GIB).unwrap(), Some(403 * GIB));
-    }
-
     #[test]
     fn every_outcome_has_its_own_slot_and_a_name() {
         for (i, outcome) in [
@@ -2877,32 +2541,6 @@ mod tests {
         assert_eq!(event.to_value, Some((GIB * 96) as i64));
         assert_eq!(event.actor, "pod-a");
         assert_eq!(event.detail["peak_bytes"], (GIB * 80) as i64);
-    }
-
-    /// A refusal has no "after": writing the size it wanted into `to_value`
-    /// would let a reader add up a bound that was never asked for.
-    #[test]
-    fn a_clamped_round_names_the_wall_and_claims_no_move() {
-        let event = capacity_event(
-            &target(),
-            "pod-a",
-            GIB * 180,
-            GIB * 64,
-            Some(GIB * 216),
-            Some(GIB * 200),
-            CapacityOutcome::Clamped,
-        )
-        .expect("a clamp is an event");
-        assert_eq!(event.kind, ResourceEventKind::AdmissionRefusal);
-        assert_eq!(event.outcome, ResourceEventOutcome::Refused);
-        assert!(
-            event.subject.ends_with("@admission_ceiling"),
-            "the subject must name the wall that answered: {}",
-            event.subject
-        );
-        assert_eq!(event.to_value, None, "a refusal claimed a move");
-        assert_eq!(event.detail["wanted_bytes"], (GIB * 216) as i64);
-        assert_eq!(event.detail["ceiling_bytes"], (GIB * 200) as i64);
     }
 
     /// The quiet conclusions are the absence of an event, and each has to say so

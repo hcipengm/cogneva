@@ -109,7 +109,6 @@ fn topology_reader(inputs: &Inputs) -> Vec<Value> {
                 {"apiGroups": [""], "resources": ["nodes"], "verbs": ["patch"]},
                 {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]},
                 {"apiGroups": ["metrics.k8s.io"], "resources": ["pods"], "verbs": ["get", "list"]},
-                {"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["get", "list"]},
                 {"apiGroups": ["apps"], "resources": ["deployments", "statefulsets", "daemonsets"], "verbs": ["get", "list"]},
                 {"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["get", "list"]},
                 {"apiGroups": [""], "resources": ["events", "persistentvolumeclaims"], "verbs": ["get", "list"]},
@@ -207,7 +206,7 @@ mod tests {
             .expect("cluster role");
         let rules = role["rules"].as_array().expect("rules");
         let text = serde_json::to_string(rules).unwrap();
-        for resource in ["nodes", "pods", "metrics.k8s.io", "resourcequotas"] {
+        for resource in ["nodes", "pods", "metrics.k8s.io"] {
             assert!(text.contains(resource), "topology reader misses {resource}");
         }
         assert!(

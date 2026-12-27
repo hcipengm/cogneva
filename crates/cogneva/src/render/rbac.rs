@@ -126,9 +126,6 @@ fn evolution_rules(profile: Profile) -> Value {
     }
     rules
         .push(json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}));
-    if profile != Profile::Standard {
-        rules.push(json!({"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["get", "list", "watch", "create", "patch", "update", "delete"]}));
-    }
     rules.push(
         json!({"apiGroups": ["apps"], "resources": ["replicasets"], "verbs": ["get", "list"]}),
     );
@@ -242,12 +239,7 @@ mod tests {
         let rules = role["rules"].as_array().expect("rules");
         assert_eq!(rules.len(), 8);
         let text = serde_json::to_string(role).unwrap();
-        for word in [
-            "horizontalpodautoscalers",
-            "middlewares",
-            "resourcequotas",
-            "limitranges",
-        ] {
+        for word in ["horizontalpodautoscalers", "middlewares"] {
             assert!(
                 !text.contains(word),
                 "standard evolution role must not grant {word}"
@@ -258,6 +250,6 @@ mod tests {
             .iter()
             .find(|doc| doc["kind"] == "Role" && doc["metadata"]["name"] == "cogneva-evolution")
             .expect("evolution role");
-        assert_eq!(role["rules"].as_array().expect("rules").len(), 11);
+        assert_eq!(role["rules"].as_array().expect("rules").len(), 10);
     }
 }

@@ -13058,7 +13058,6 @@ pub fn classify_doc(kind: &str) -> DocFate {
 ///
 /// `Secret` is absent on purpose, as are the role, claim and cluster-scoped
 /// kinds: they never travel through the loop, so no grant can be their answer.
-/// `ResourceQuota` and `LimitRange` are here because they do travel.
 ///
 /// The workload kinds are answered from [`WORKLOAD_KINDS`], where their group
 /// and plural are written down with the rest of what this crate knows about
@@ -13074,8 +13073,6 @@ pub fn api_resource_of(kind: &str) -> Option<(&'static str, &'static str)> {
         "ConfigMap" => ("", "configmaps"),
         "Service" => ("", "services"),
         "ServiceAccount" => ("", "serviceaccounts"),
-        "ResourceQuota" => ("", "resourcequotas"),
-        "LimitRange" => ("", "limitranges"),
         "NetworkPolicy" => ("networking.k8s.io", "networkpolicies"),
         "Ingress" => ("networking.k8s.io", "ingresses"),
         "ServiceMonitor" => ("monitoring.coreos.com", "servicemonitors"),
@@ -33742,15 +33739,7 @@ exit 0
         needed: &std::collections::BTreeSet<(String, String)>,
     ) -> Vec<String> {
         const READ_ONLY: &[&str] = &["get", "list", "watch"];
-        // Quota/LimitRange are no longer delivered, but a rollout still
-        // deletes the retired objects from the cluster before applying the
-        // release (see `mainline_rollout::prune_undeclared_admission_objects`).
-        const REASONED: &[(&str, &str)] = &[
-            ("", "persistentvolumeclaims"),
-            ("batch", "jobs"),
-            ("", "resourcequotas"),
-            ("", "limitranges"),
-        ];
+        const REASONED: &[(&str, &str)] = &[("", "persistentvolumeclaims"), ("batch", "jobs")];
         let mut extras = Vec::new();
         for (groups, resources, verbs) in grants {
             if verbs.iter().all(|v| READ_ONLY.contains(&v.as_str())) {
