@@ -328,7 +328,8 @@ impl GeneratorActor {
         first: GeneratorOutput,
         first_call_id: Option<String>,
     ) -> GeneratorOutput {
-        let repair = checkout_repair_request(base);
+        let mut repair = checkout_repair_request(base);
+        crate::actors::mark_sub_stage(&mut repair, "retry");
         let result = match self.agent.prompt_for_task(&task.id, repair).await {
             Ok(result) => result,
             Err(e) => {

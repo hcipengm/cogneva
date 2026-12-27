@@ -203,20 +203,6 @@ fn task_at_stage(task: &cog_core::Task, attempt: u32, repair: u32, stage: &str) 
     staged
 }
 
-async fn stage_call_value(
-    events: &std::sync::Arc<dyn cog_core::EventStore>,
-    marker: &str,
-) -> Option<serde_json::Value> {
-    match events.llm_call_for_stage(marker).await {
-        Ok(Some(call)) => cog_core::role_result_from_call(&call),
-        Ok(None) => None,
-        Err(e) => {
-            tracing::warn!(stage = %marker, error = %e, "could not look up the stage call by its marker");
-            None
-        }
-    }
-}
-
 /// 这一轮已经钉住的工作集：条目与任务事实一起交给完成判，不再让管线从
 /// 计划或任务输入反推批次。
 #[derive(Clone, Copy)]
@@ -321,22 +307,6 @@ impl PgePipeline {
             return;
         };
         let marker = stage_marker(task, attempt, repair_iteration, stage);
-        let needs_selection = match events.llm_call_id_for_stage(&marker).await {
-            Ok(Some(latest)) => latest != call_id,
-            Ok(None) => true,
-            Err(e) => {
-                tracing::warn!(
-                    task_id = %task.id,
-                    stage = %marker,
-                    error = %e,
-                    "could not check the latest stage call; recording the adopted call"
-                );
-                true
-            }
-        };
-        if !needs_selection && content_override.is_none() {
-            return;
-        }
         let mut output_oid = None;
         let mut output_sha256 = None;
         let mut output_bytes = None;
@@ -420,8 +390,68 @@ impl PgePipeline {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Whether the marker fallback cannot safely tell which call was adopted.
+    ///
+    /// A missing adoption fact is a crash between the model call and the fact
+    /// write. The newest marker call is right only when the stage had no
+    /// auxiliary path that could have adopted another call: a retry after an
+    /// untouched checkout carries a `;sub=retry` marker, and self-review calls
+    /// are stamped with the review actor after the role call. Seeing either
+    /// means the safe answer is "not adopted, run the stage again", never a
+    /// guess at the newest call.
+    async fn adoption_fallback_is_ambiguous(
+        &self,
+        events: &std::sync::Arc<dyn cog_core::EventStore>,
+        task: &cog_core::Task,
+        marker: &str,
+        stage: &str,
+        adopted_call_at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        if stage == "generated" {
+            let retry_marker = format!("{marker};sub=retry");
+            match events.llm_call_id_for_stage(&retry_marker).await {
+                Ok(Some(_)) => return true,
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        task_id = %task.id,
+                        stage = %retry_marker,
+                        error = %e,
+                        "could not check for a retry call; refusing to guess the adopted call"
+                    );
+                    return true;
+                }
+            }
+        }
+        let role = match stage {
+            "planned" => cog_core::roles::PLANNER,
+            "generated" => cog_core::roles::GENERATOR,
+            "evaluated" => cog_core::roles::EVALUATOR,
+            _ => return false,
+        };
+        let review_actor = format!("self_review:{role}");
+        match events
+            .latest_llm_call(&review_actor, Some(task.id.as_str()))
+            .await
+        {
+            Ok(Some(review)) => review.at >= adopted_call_at,
+            Ok(None) => false,
+            Err(e) => {
+                tracing::warn!(
+                    task_id = %task.id,
+                    stage = %marker,
+                    actor = %review_actor,
+                    error = %e,
+                    "could not check for a self-review call; refusing to guess the adopted call"
+                );
+                true
+            }
+        }
+    }
+
     /// Load one stage's output: the adoption fact when present, otherwise the
-    /// newest `llm_call` carrying the stage marker.
+    /// newest `llm_call` carrying the stage marker when no auxiliary call
+    /// could have been adopted instead.
     async fn stage_output_value(
         &self,
         task: &cog_core::Task,
@@ -432,34 +462,54 @@ impl PgePipeline {
         let events = self.events.as_ref()?;
         let marker = stage_marker(task, attempt, repair_iteration, stage);
         match events.pge_stage_fact(&marker).await {
-            Ok(Some(fact)) => match events.llm_call_by_id(&fact.call_id).await {
-                Ok(Some(call)) => {
-                    if let Some(mut value) = cog_core::role_result_from_call(&call) {
-                        if stage == "generated" {
-                            if let Some(oid) = fact.output_oid {
-                                if let Some(diff) = self.read_stage_body(&marker, &fact, oid).await
-                                {
-                                    value = serde_json::json!({ "content": diff });
-                                }
-                            }
-                        }
-                        return Some(value);
+            Ok(Some(fact)) => {
+                let call = match events.llm_call_by_id(&fact.call_id).await {
+                    Ok(Some(call)) => call,
+                    Ok(None) => {
+                        tracing::warn!(
+                            task_id = %task.id,
+                            stage = %marker,
+                            call_id = %fact.call_id,
+                            "stage adoption fact points at a missing llm_call; the stage must run again"
+                        );
+                        return None;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            task_id = %task.id,
+                            stage = %marker,
+                            call_id = %fact.call_id,
+                            error = %e,
+                            "could not load the adopted call; the stage must run again"
+                        );
+                        return None;
+                    }
+                };
+                let Some(mut value) = cog_core::role_result_from_call(&call) else {
+                    tracing::warn!(
+                        task_id = %task.id,
+                        stage = %marker,
+                        call_id = %fact.call_id,
+                        "adopted call carries no readable role result; the stage must run again"
+                    );
+                    return None;
+                };
+                if stage == "generated" {
+                    if let Some(oid) = fact.output_oid {
+                        let Some(diff) = self.read_stage_body(&marker, &fact, oid).await else {
+                            tracing::warn!(
+                                task_id = %task.id,
+                                stage = %marker,
+                                oid,
+                                "adopted harvest body is unavailable or corrupt; the stage must run again instead of falling back to the model answer"
+                            );
+                            return None;
+                        };
+                        value = serde_json::json!({ "content": diff });
                     }
                 }
-                Ok(None) => tracing::warn!(
-                    task_id = %task.id,
-                    stage = %marker,
-                    call_id = %fact.call_id,
-                    "stage adoption fact points at a missing llm_call; falling back to the marker"
-                ),
-                Err(e) => tracing::warn!(
-                    task_id = %task.id,
-                    stage = %marker,
-                    call_id = %fact.call_id,
-                    error = %e,
-                    "could not load the adopted call; falling back to the marker"
-                ),
-            },
+                return Some(value);
+            }
             Ok(None) => {}
             Err(e) => tracing::warn!(
                 task_id = %task.id,
@@ -468,7 +518,32 @@ impl PgePipeline {
                 "could not read the stage adoption fact; falling back to the marker"
             ),
         }
-        stage_call_value(events, &marker).await
+        let call = match events.llm_call_for_stage(&marker).await {
+            Ok(Some(call)) => call,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!(
+                    task_id = %task.id,
+                    stage = %marker,
+                    error = %e,
+                    "could not look up the stage call by its marker"
+                );
+                return None;
+            }
+        };
+        if self
+            .adoption_fallback_is_ambiguous(events, task, &marker, stage, call.at)
+            .await
+        {
+            tracing::warn!(
+                task_id = %task.id,
+                stage = %marker,
+                "stage adoption fact is missing and an auxiliary call may have been adopted; \
+                 not guessing, the stage will run again"
+            );
+            return None;
+        }
+        cog_core::role_result_from_call(&call)
     }
 
     /// What an earlier pass over this task already bought for this generation.
@@ -3171,6 +3246,7 @@ mod tests {
     struct RecordingEvents {
         calls: std::sync::Mutex<std::collections::HashMap<String, cog_core::LlmCall>>,
         stage_facts: std::sync::Mutex<Vec<cog_core::PgeStageFact>>,
+        review_calls: std::sync::Mutex<Vec<cog_core::LlmCall>>,
     }
 
     impl RecordingEvents {
@@ -3243,6 +3319,21 @@ mod tests {
                 .unwrap()
                 .get(stage)
                 .map(|call| call.call_id.clone()))
+        }
+
+        async fn latest_llm_call(
+            &self,
+            actor: &str,
+            _task_id: Option<&str>,
+        ) -> cog_core::SFResult<Option<cog_core::LlmCall>> {
+            Ok(self
+                .review_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|call| call.actor == actor)
+                .cloned())
         }
     }
 
@@ -3897,21 +3988,110 @@ mod tests {
         );
     }
 
-    /// 单调用阶段采纳的就是标记最新的那条：不写多余事实。
+    /// 每个采纳的阶段都留下采纳事实：它同时是「这个阶段已经定下来」的戳，
+    /// 续跑看到它就不用靠标记猜，也才能在崩在调用与事实之间时拒绝乱猜。
     #[tokio::test]
-    async fn a_single_call_stage_writes_no_adoption_fact() {
+    async fn a_single_call_stage_records_its_adopted_call() {
         let task = test_task("edit x.rs");
         let marker = stage_marker(&task, 1, 0, "planned");
         let call = stage_call_with_response(
             "same-call",
             serde_json::json!({"summary": "s", "plan": {"steps": ["edit"]}, "items": []}),
         );
-        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![(marker, call)]));
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![(marker.clone(), call)]));
         let pipeline = PgePipeline::new(config()).with_llm_events(events.clone());
         pipeline
             .record_stage_adoption(&task, 1, 0, "planned", Some("same-call"), None)
             .await;
-        assert!(events.stage_facts.lock().unwrap().is_empty());
+        let facts = events.stage_facts.lock().unwrap().clone();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].stage, marker);
+        assert_eq!(facts[0].call_id, "same-call");
+    }
+
+    /// 采纳事实缺失而同一阶段又有重试调用时，续跑不得猜最新一条，改让这一阶段重跑。
+    #[tokio::test]
+    async fn a_missing_adoption_fact_with_a_retry_call_is_not_guessed() {
+        let task = test_task("edit x.rs");
+        let plan_marker = stage_marker(&task, 1, 0, "planned");
+        let gen_marker = stage_marker(&task, 1, 0, "generated");
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            (
+                plan_marker,
+                stage_call_with_response(
+                    "plan-call",
+                    serde_json::json!({"summary": "s", "plan": {"steps": ["edit"]}, "items": []}),
+                ),
+            ),
+            (
+                gen_marker.clone(),
+                stage_call_with_response(
+                    "gen-first",
+                    serde_json::json!({"content": "diff --git a/x.rs b/x.rs\n"}),
+                ),
+            ),
+            (
+                format!("{gen_marker};sub=retry"),
+                stage_call_with_response(
+                    "gen-retry",
+                    serde_json::json!({"content": "diff --git a/x.rs b/x.rs\n"}),
+                ),
+            ),
+        ]));
+        let pipeline = PgePipeline::new(config()).with_llm_events(events);
+        let resumed = pipeline.archived_attempt(&task, 1).await;
+        let resumed = resumed.expect("the plan is still reusable");
+        assert!(resumed.plan.is_some());
+        assert!(
+            resumed.initial.generation.is_none(),
+            "an adoption fact missing beside a retry call must re-run the generation, not guess"
+        );
+    }
+
+    /// 采纳事实缺失而主调用之后有自审调用时，同样不猜标记最新一条。
+    #[tokio::test]
+    async fn a_missing_adoption_fact_with_a_self_review_call_is_not_guessed() {
+        let task = test_task("edit x.rs");
+        let plan_marker = stage_marker(&task, 1, 0, "planned");
+        let gen_marker = stage_marker(&task, 1, 0, "generated");
+        let events = std::sync::Arc::new(RecordingEvents::with_calls(vec![
+            (
+                plan_marker,
+                stage_call_with_response(
+                    "plan-call",
+                    serde_json::json!({"summary": "s", "plan": {"steps": ["edit"]}, "items": []}),
+                ),
+            ),
+            (
+                gen_marker,
+                stage_call_with_response(
+                    "gen-first",
+                    serde_json::json!({"content": "diff --git a/x.rs b/x.rs\n"}),
+                ),
+            ),
+        ]));
+        let main = events
+            .calls
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let mut review = stage_call_with_response(
+            "review-call",
+            serde_json::json!({"content": "diff --git a/x.rs b/x.rs\n"}),
+        );
+        review.actor = format!("self_review:{}", cog_core::roles::GENERATOR);
+        review.at = main.at + chrono::Duration::seconds(1);
+        events.review_calls.lock().unwrap().push(review);
+        let pipeline = PgePipeline::new(config()).with_llm_events(events);
+        let resumed = pipeline.archived_attempt(&task, 1).await;
+        let resumed = resumed.expect("the plan is still reusable");
+        assert!(
+            resumed.initial.generation.is_none(),
+            "an adoption fact missing beside a self-review call must re-run the generation, not guess"
+        );
     }
 
     /// 阶段输出直接按 `llm_call` 自带的 stage 标记查到，没有索引表可缺。

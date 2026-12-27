@@ -478,10 +478,19 @@ impl PlannerActor {
             }),
             contract,
         );
+        let mut fill_input = payload;
+        if let Some(marker) = task
+            .input
+            .get(cog_core::INPUT_CALL_STAGE)
+            .and_then(serde_json::Value::as_str)
+        {
+            fill_input[cog_core::INPUT_CALL_STAGE] =
+                serde_json::json!(format!("{marker};sub=readings"));
+        }
         let fill_task = Task::new(
             task.id.clone(),
             cog_core::TaskType::Custom("reading_fill".into()),
-            payload,
+            fill_input,
         );
         let answer = match self
             .agent

@@ -129,6 +129,32 @@ fn drop_repeated_goal(request: &mut serde_json::Value, context: &serde_json::Val
 /// What a requester authored is `input`, and the branches that read it also want
 /// the type. Both are the same for every round of one request, which is what
 /// makes them cacheable at all.
+/// Append a sub-call suffix to the hidden stage marker wherever it sits in a
+/// request payload, so an auxiliary call (a retry, a reading fill) does not
+/// share the canonical stage marker and cannot shadow the adopted call on a
+/// resume whose adoption fact is missing.
+pub(crate) fn mark_sub_stage(value: &mut serde_json::Value, sub: &str) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::String(marker)) = map.get_mut(cog_core::INPUT_CALL_STAGE)
+            {
+                marker.push_str(";sub=");
+                marker.push_str(sub);
+                return;
+            }
+            for child in map.values_mut() {
+                mark_sub_stage(child, sub);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                mark_sub_stage(child, sub);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn request_half(task: &cog_core::Task) -> serde_json::Value {
     let mut input = task.input.clone();
     if let Some(fields) = input.as_object_mut() {
