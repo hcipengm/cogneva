@@ -53,6 +53,18 @@ async fn stage_indexes_point_at_the_canonical_call() {
     assert_eq!(rows[0].stage, PgeStage::Generated);
     assert_eq!(rows[0].repair_iteration, 2);
 
+    let output = b"diff --git a/x.rs b/x.rs\n";
+    store.record_output(&record, output).await.unwrap();
+    let rows = store.generation(&task_id, 1).await.unwrap();
+    let oid = rows[0].output_oid.expect("output pointer stored");
+    assert_eq!(
+        store.output(&rows[0]).await.unwrap().as_deref(),
+        Some(output.as_slice())
+    );
+    cog_storage::postgres::large_object::unlink(&pool, oid)
+        .await
+        .unwrap();
+
     sqlx::query("DELETE FROM pge_stage_call WHERE task_id = $1")
         .bind(&task_id)
         .execute(&pool)
