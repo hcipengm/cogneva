@@ -155,7 +155,13 @@ async fn record_call_row(
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
     let request_text = ctx.request_body.clone();
-    let response_text = serde_json::to_string(response).ok();
+    let response_text = match serde_json::to_string(response) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not serialize a chat response for the call record");
+            None
+        }
+    };
     let mut call = cog_core::LlmCall {
         call_id: call_id.clone(),
         upstream: "-".to_string(),
