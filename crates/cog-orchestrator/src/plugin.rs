@@ -61,6 +61,8 @@ pub struct OrchestratorPlugin {
     outward_census: Option<Arc<crate::outward::OutwardCensus>>,
     /// 关停时手上在飞任务最多等多久；来自 `system.shutdown_timeout_ms`。
     drain_timeout_ms: std::sync::atomic::AtomicU64,
+    /// 停机信号：与内核排空共用同一份预算，后跑的那一段只花剩下的。
+    shutdown_signal: std::sync::Mutex<Option<cog_core::ShutdownSignal>>,
 }
 
 impl OrchestratorPlugin {
@@ -73,6 +75,7 @@ impl OrchestratorPlugin {
             action_planner: None,
             outward_census: None,
             drain_timeout_ms: std::sync::atomic::AtomicU64::new(0),
+            shutdown_signal: std::sync::Mutex::new(None),
         }
     }
 }
@@ -378,6 +381,12 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
     }
 
     async fn start(&self, ctx: &cog_core::PluginContext) -> cog_core::SFResult<()> {
+        if let Some(signal) = ctx.consume::<cog_core::ShutdownSignal>() {
+            *self
+                .shutdown_signal
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((*signal).clone());
+        }
         // 分解是一次 LLM 调用，所以它也要读池的判词。在 start 里挂而不是 init：
         // 发布方与本插件都在 init 发布，谁先谁后不由本 crate 决定。取不到就是一个
         // 没有池读面的进程——分解照旧，读不到不等于关窗。
@@ -1265,11 +1274,18 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
 
     async fn shutdown(&self) -> cog_core::SFResult<()> {
         if let Some(ref exec_loop) = self.exec_loop {
-            let limit = std::time::Duration::from_millis(
+            let total = std::time::Duration::from_millis(
                 self.drain_timeout_ms
                     .load(std::sync::atomic::Ordering::Relaxed),
             );
-            if limit.is_zero() {
+            let limit = self
+                .shutdown_signal
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|signal| signal.remaining_of(total))
+                .unwrap_or(total);
+            if total.is_zero() {
                 warn!(
                     in_flight = exec_loop.in_flight_count(),
                     "no shutdown timeout was declared; in-flight tasks are left to their journals"

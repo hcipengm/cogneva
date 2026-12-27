@@ -925,7 +925,7 @@ impl cog_core::SystemPlugin for AgentPlugin {
         // 等的是「走到回合边界」，不是「整件活做完」——内核在每轮模型调用之前
         // 看排空闸，走到那里就停，工具结果已经落盘，下一次派发原样接上。
         if crate::drain::requested() {
-            let limit = std::time::Duration::from_millis(
+            let total = std::time::Duration::from_millis(
                 self.drain_timeout_ms
                     .load(std::sync::atomic::Ordering::Relaxed),
             );
@@ -933,7 +933,7 @@ impl cog_core::SystemPlugin for AgentPlugin {
             // 分开放会让「界够不够」只能靠日志里那句话去猜——而两种结局写下的
             // 是同一句「等着让路」。
             let started = std::time::Instant::now();
-            if limit.is_zero() {
+            if total.is_zero() {
                 // 没有声明过预算就没有排空可量：这一跑**没有等**，而不是等了零秒。
                 // 把它记成一条 0 秒的观测量，会让「预算缺了」与「一次瞬间完成的排空」
                 // 在读面上同形，而这两件事要求的动作相反。
@@ -942,7 +942,10 @@ impl cog_core::SystemPlugin for AgentPlugin {
                     "no shutdown timeout was declared; in-flight runs are left to their journals"
                 );
                 self.record_drain_undeclared().await;
-            } else if crate::drain::wait_drained(limit).await {
+                // 没有声明过预算就没有可等的界，下面直接退出。
+            } else if crate::drain::wait_drained(crate::drain::remaining_of(total).unwrap_or(total))
+                .await
+            {
                 info!("every in-flight run reached a turn boundary before shutdown");
                 self.record_drain(started.elapsed().as_secs_f64() * 1000.0, DRAIN_DRAINED, 0)
                     .await;

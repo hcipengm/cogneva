@@ -58,6 +58,18 @@ pub fn requested() -> bool {
         .is_some_and(ShutdownSignal::is_triggered)
 }
 
+/// 离这次停机的排空预算还剩多久；信号没装就没有可算的基准。
+///
+/// 关停是多个阶段共用一个预算：先等执行器把手上任务的结果交回来，再等内核
+/// 回合走到边界。后一个阶段必须读已经花掉的那一段，不能把同一份预算再花一遍。
+pub fn remaining_of(budget: Duration) -> Option<Duration> {
+    slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|signal| signal.remaining_of(budget))
+}
+
 /// 一次正在跑的运行。落盘的对账（`leave`）在 `Drop` 里，panic 与提前返回都
 /// 会把它减回去——否则一次失败的运行会让排空永远等不到零。
 pub struct RunGuard;
