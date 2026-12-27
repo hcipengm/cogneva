@@ -60,20 +60,16 @@ impl cog_core::SystemPlugin for LlmPlugin {
         )?;
         // 每一发调用也写成事件流上的一行（正本）；进程内计数仍是旁路的读数。
         // 取不到那一条流不挡这一路：只留计数，装配时告警说清。
-        if let Some(sink) = ctx.consume_service::<dyn cog_core::EventStore>() {
-            crate::observable::global_observable().attach_call_events(sink);
-        } else {
-            tracing::warn!(
-                "no EventStore in this process: calls are counted in memory but leave no event row"
-            );
-        }
-        if let Some(store) = ctx.consume_service::<dyn cog_core::BodyStore>() {
-            crate::observable::global_observable().attach_body_store(store);
-        } else {
-            tracing::warn!(
-                "no BodyStore in this process: call facts land without their request/response bodies"
-            );
-        }
+        // storage 与 llm 同层并发初始化；在 init 里直接 consume 可能拿到 None，
+        // 早期调用就永久没有事件/正文。LateService 等到第一次真调用再解析，
+        // 那时所有插件的 init 都已结束。
+        let late_events = Arc::new(cog_core::LateService::<dyn cog_core::EventStore>::new(
+            ctx.clone(),
+        ));
+        let late_bodies = Arc::new(cog_core::LateService::<dyn cog_core::BodyStore>::new(
+            ctx.clone(),
+        ));
+        crate::observable::global_observable().attach_late_call_services(late_events, late_bodies);
         let hot_swap = Arc::new(crate::HotSwappableLlmClient::new(provider));
         ctx.publish(hot_swap.clone());
         info!("LlmPlugin LLM provider published");

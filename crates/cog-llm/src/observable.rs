@@ -63,8 +63,12 @@ pub struct LlmObservable {
     /// 每一笔调用落成事件流上的 `llm_call` 一行。没有装配时只留进程内计数——
     /// 「这一路没记账」与「记了零笔」是两件事。
     call_events: OnceLock<Arc<dyn cog_core::EventStore>>,
+    /// 插件初始化时 storage 可能还没发布（同层并发），用 LateService 在第一次
+    /// 真调用时再取；否则早期调用的事件会永久缺席。
+    late_call_events: OnceLock<Arc<cog_core::LateService<dyn cog_core::EventStore>>>,
     /// 正文载体（已有 PG 大对象存储）。事件只带指针与封口读数。
     body_store: OnceLock<Arc<dyn cog_core::BodyStore>>,
+    late_body_store: OnceLock<Arc<cog_core::LateService<dyn cog_core::BodyStore>>>,
     /// 最近一次落盘调用的身份，按 `actor\0task` 记：阶段产物只用它指向正本。
     last_calls: std::sync::Mutex<std::collections::HashMap<String, String>>,
     call_count: AtomicU64,
@@ -89,7 +93,19 @@ impl LlmObservable {
     }
 
     pub fn call_events(&self) -> Option<Arc<dyn cog_core::EventStore>> {
-        self.call_events.get().cloned()
+        self.call_events
+            .get()
+            .cloned()
+            .or_else(|| self.late_call_events.get().and_then(|late| late.get()))
+    }
+
+    pub fn attach_late_call_services(
+        &self,
+        events: Arc<cog_core::LateService<dyn cog_core::EventStore>>,
+        bodies: Arc<cog_core::LateService<dyn cog_core::BodyStore>>,
+    ) {
+        let _ = self.late_call_events.set(events);
+        let _ = self.late_body_store.set(bodies);
     }
 
     pub fn attach_body_store(&self, store: Arc<dyn cog_core::BodyStore>) {
@@ -97,7 +113,10 @@ impl LlmObservable {
     }
 
     pub fn body_store(&self) -> Option<Arc<dyn cog_core::BodyStore>> {
-        self.body_store.get().cloned()
+        self.body_store
+            .get()
+            .cloned()
+            .or_else(|| self.late_body_store.get().and_then(|late| late.get()))
     }
 
     fn last_key(actor: &str, task: Option<&str>) -> String {
