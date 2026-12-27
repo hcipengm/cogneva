@@ -354,7 +354,7 @@ pub enum RefusalPolicy {
 /// - Hooks allow customizing tool execution and context transformation
 ///
 /// Read the task identity out of a `start_task` receipt. Different entry
-/// paths return it as `task_id`, `task_ids[0]` or `goal_id`; all three name
+/// paths return it as `task_id`, `task_ids[0]` or `event_id`; all three name
 /// the same row the task graph just accepted.
 fn filed_task_id_from_receipt(value: &serde_json::Value) -> Option<String> {
     value
@@ -373,7 +373,7 @@ fn filed_task_id_from_receipt(value: &serde_json::Value) -> Option<String> {
         })
         .or_else(|| {
             value
-                .get("goal_id")
+                .get("event_id")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|id| !id.is_empty())

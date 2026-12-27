@@ -48,7 +48,7 @@ export function FlowView() {
     const query = goalQuery.trim().toLowerCase();
     const matches = (overview?.goals ?? []).filter((goal) => {
       if (!query) return true;
-      if (goal.goal_id.toLowerCase().includes(query)) return true;
+      if (goal.event_id.toLowerCase().includes(query)) return true;
       return goal.tasks.some(
         (task) =>
           task.id.toLowerCase().includes(query) ||
@@ -208,7 +208,7 @@ export function FlowView() {
             ) : (
               <>
                 {shownGoals.map((goal) => (
-                  <GoalBlock key={goal.goal_id} goal={goal} statusOf={statusOf} />
+                  <GoalBlock key={goal.event_id} goal={goal} statusOf={statusOf} />
                 ))}
                 {goals.length > shownGoals.length && (
                   <div className="border-t border-[var(--line)] px-4 py-2">
@@ -310,7 +310,7 @@ function GoalBlock({
   return (
     <div className="border-t border-[var(--line)] first:border-t-0">
       <div className="flex flex-wrap items-center gap-3 px-4 py-1.5">
-        <span className="mono text-[11px] text-[var(--paper-dim)]">{goal.goal_id}</span>
+        <span className="mono text-[11px] text-[var(--paper-dim)]">{goal.event_id}</span>
         <Meter percent={goal.progress_pct} label={`${goal.completed}/${goal.total}`} />
         <span className="text-[11px] text-[var(--muted)]">
           运行 {goal.running} · 待办 {goal.pending} · 失败 {goal.failed}

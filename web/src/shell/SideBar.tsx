@@ -411,7 +411,7 @@ function ActivityPanel({ activity }: { activity: ActivityId }) {
             <Row label="挣值" note="还没接入，接通前不给数字" />
           </Section>
           <Note>
-            一个项目就是一个 goal 根连同它的后代。没有 goal_id 的任务落在「未分组」这个具名桶里，
+            一个项目就是一个 goal 根连同它的后代。没有 event_id 的任务落在「未分组」这个具名桶里，
             不是被丢掉——丢掉会让所有项目加起来小于总数。
           </Note>
           <CrossLinks

@@ -106,11 +106,11 @@ impl PostgresChatTurnStore {
         .bind(owner)
         .bind(user);
         query = match (assistant, goal) {
-            (Some(reply), Some(goal_id)) => query
+            (Some(reply), Some(event_id)) => query
                 .bind(attachments)
                 .bind(model)
                 .bind(reply)
-                .bind(goal_id)
+                .bind(event_id)
                 .bind(tool_calls)
                 .bind(agent),
             (Some(reply), None) => query
@@ -159,7 +159,7 @@ VALUES ($1, $2, 'user', $3, $4, $5, NULL, NULL), ($1, $2, 'assistant', $6, NULL,
 /// goes on the assistant row only: the reply is where the platform said what it
 /// did with the message, and the question is not what carries a goal.
 const INSERT_DISPATCHED_TURN_SQL: &str = "\
-INSERT INTO chat_turns (session_id, owner, role, content, attachments, model_content, goal_id, tool_calls, agent_id) \
+INSERT INTO chat_turns (session_id, owner, role, content, attachments, model_content, event_id, tool_calls, agent_id) \
 VALUES ($1, $2, 'user', $3, $4, $5, NULL, NULL, NULL), ($1, $2, 'assistant', $6, NULL, NULL, $7, $8, $9)";
 
 /// The same pair for an exchange that never got an answer: the reply's content
@@ -205,8 +205,8 @@ ORDER BY id";
 /// of the `failure IS NULL` filter: the unanswered half is exactly what a
 /// reopened conversation has to show.
 const TRANSCRIPT_SQL: &str = "\
-SELECT id, role, content, failure, goal_id, attachments, tool_calls, agent_id, created_at FROM ( \
-    SELECT id, role, content, failure, goal_id, attachments, tool_calls, agent_id, created_at FROM chat_turns \
+SELECT id, role, content, failure, event_id, attachments, tool_calls, agent_id, created_at FROM ( \
+    SELECT id, role, content, failure, event_id, attachments, tool_calls, agent_id, created_at FROM chat_turns \
     WHERE session_id = $1 \
     ORDER BY id DESC LIMIT $2 \
 ) newest \
@@ -308,11 +308,11 @@ impl ChatTurnStore for PostgresChatTurnStore {
         model_content: Option<&str>,
         attachments: &[ChatAttachment],
         assistant: &str,
-        goal_id: &str,
+        event_id: &str,
         tool_calls: &[ChatToolCall],
         agent: Option<&str>,
     ) -> SFResult<()> {
-        if goal_id.trim().is_empty() {
+        if event_id.trim().is_empty() {
             return Err(SFError::Validation(
                 "a dispatched turn cannot be recorded without its goal: the row would say work \
                  was handed off without saying to what"
@@ -327,7 +327,7 @@ impl ChatTurnStore for PostgresChatTurnStore {
             attachments,
             Some(assistant),
             None,
-            Some(goal_id),
+            Some(event_id),
             tool_calls,
             agent,
         )

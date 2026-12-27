@@ -651,7 +651,7 @@ fn the_readers_see_the_shapes_this_tree_writes() {
         const b = hours === undefined ? '' : `?hours=${hours}`;\n\
         const c = source === 'workspace' ? '' : `&source=${source}`;\n\
         const d = 'https://github.com/settings/apps/new?manifest=' + m;\n\
-        const e = 'GET /api/v1/audit/events?goal_id=' + id;\n\
+        const e = 'GET /api/v1/audit/events?event_id=' + id;\n\
         // const f = `/api/v1/x?commented=1`;\n\
         const query = new URLSearchParams({ kind: k, scope: s, limit: String(n) });\n\
         api.get(`/api/v1/changes/events?${query}`);\n\

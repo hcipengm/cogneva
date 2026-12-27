@@ -249,7 +249,7 @@ export interface ChatFrame {
   /** 只有 `*_delta` 带着增量。 */
   delta: string | null;
   /** 只有 `goal` 帧带着：这句话被受理成的那道目标。 */
-  goalId: string | null;
+  eventId: string | null;
   /** 只有 `change` 帧带着：这一轮翻开的是变更账上的哪一条（`kind:scope:literal`）。 */
   changeId: string | null;
   /** 只有 `identity` 帧带着：这一轮在总线上叫什么（`employee:<指纹>` 形式）。 */
@@ -355,7 +355,7 @@ export interface TurnTaskRow {
   taskId: string;
   /** 派活时那句 goal 的第一行，读作活名。 */
   goal: string;
-  goalId: string | null;
+  eventId: string | null;
   venue: string | null;
   assignedTo: string | null;
   /** 这一行是哪一句意图交出来的；没有意图的入口为 `null`。 */
@@ -566,7 +566,7 @@ export function normalizeChatFrame(
     kind,
     role: role === 'user' || role === 'assistant' ? role : null,
     delta: typeof inner.delta === 'string' ? inner.delta : null,
-    goalId: typeof inner.goal_id === 'string' ? inner.goal_id : null,
+    eventId: typeof inner.event_id === 'string' ? inner.event_id : null,
     changeId: typeof inner.change_id === 'string' ? inner.change_id : null,
     agentId: typeof inner.agent_id === 'string' ? inner.agent_id : null,
     attachment: chatAttachment(inner.attachment),
@@ -657,7 +657,7 @@ export function normalizeChatFrame(
                 ? [{
                     taskId: row.task_id,
                     goal: typeof row.goal === 'string' ? row.goal : '',
-                    goalId: typeof row.goal_id === 'string' ? row.goal_id : null,
+                    eventId: typeof row.event_id === 'string' ? row.event_id : null,
                     venue: typeof row.venue === 'string' ? row.venue : null,
                     assignedTo:
                       typeof row.assigned_to === 'string' ? row.assigned_to : null,

@@ -291,7 +291,7 @@ function ProjectStrip({
               style={{ color: ungrouped ? 'var(--muted)' : 'var(--paper)' }}
               text={r.id}
             >
-              {ungrouped ? '未分组（没有 goal_id 的任务）' : r.id}
+              {ungrouped ? '未分组（没有 event_id 的任务）' : r.id}
             </Note>
             <span className="mono text-[11px] text-[var(--paper-dim)]">
               {r.tasks} 条
@@ -438,8 +438,8 @@ function ScopePanel({ project }: { project: ProjectRow }) {
   const allFoldRows = useMemo(() => taskRowsOf(fold), [fold]);
   const graph = useMemo(() => {
     const rows = ungrouped
-      ? allFoldRows.filter((row) => !row.goal_id)
-      : allFoldRows.filter((row) => row.goal_id === project.id);
+      ? allFoldRows.filter((row) => !row.event_id)
+      : allFoldRows.filter((row) => row.event_id === project.id);
     const ids = new Set(rows.map((row) => row.id));
     const edges: [string, string][] = [];
     for (const row of rows) {
@@ -462,9 +462,9 @@ function ScopePanel({ project }: { project: ProjectRow }) {
   const [composing, setComposing] = useState<string | null>(null);
 
   const nodes = useMemo(() => {
-    // 未分组桶只能整图拉回来再挑：这一桶的定义就是「没有 goal_id」，没有可过滤的键。
+    // 未分组桶只能整图拉回来再挑：这一桶的定义就是「没有 event_id」，没有可过滤的键。
     const all = graph.data?.nodes ?? [];
-    return ungrouped ? all.filter((n) => !n.goal_id) : all;
+    return ungrouped ? all.filter((n) => !n.event_id) : all;
   }, [graph.data, ungrouped]);
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);

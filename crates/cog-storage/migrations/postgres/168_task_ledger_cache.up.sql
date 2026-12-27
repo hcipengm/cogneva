@@ -10,7 +10,7 @@
 -- cached row with `task_ledger_cache_row(task_id)`.
 
 CREATE TABLE IF NOT EXISTS task_ledger_cache (
-    "workspace_id" TEXT, "task_id" TEXT, "kind" TEXT, "input" TEXT, "terminal" TEXT, "now" TEXT, "gap" TEXT, "design_docs" TEXT, "created_at" TIMESTAMPTZ, "priority" INTEGER, "max_retries" INTEGER, "declared_duration_seconds" BIGINT, "is_executable" BOOLEAN, "blocked_by" TEXT[], "agent_id" TEXT, "goal_id" TEXT, "parent_task_id" TEXT, "sink_task_id" TEXT, "face_id" TEXT, "venue" TEXT, "owner_unit" TEXT, "bound_by_handover_id" TEXT, "submitted_by" TEXT, "planner_verified" BOOLEAN, "planner_version" TEXT, "planner_note" TEXT, "planner_source" TEXT, "planner_confidence" DOUBLE PRECISION, "planner_at" TIMESTAMPTZ, "to_state" TEXT, "state_at" TIMESTAMPTZ, "not_before" TIMESTAMPTZ, "started_at" TIMESTAMPTZ, "lease_owner" TEXT, "lease_expires_at" TIMESTAMPTZ, "retry_count" INTEGER, "error_code" TEXT, "error_text" TEXT, "attempt_agent" TEXT, "attempt_result" TEXT, "failure_payer" TEXT,
+    "workspace_id" TEXT, "task_id" TEXT, "kind" TEXT, "input" TEXT, "terminal" TEXT, "now" TEXT, "gap" TEXT, "design_docs" TEXT, "created_at" TIMESTAMPTZ, "priority" INTEGER, "max_retries" INTEGER, "declared_duration_seconds" BIGINT, "is_executable" BOOLEAN, "blocked_by" TEXT[], "agent_id" TEXT, "event_id" TEXT, "parent_task_id" TEXT, "sink_task_id" TEXT, "face_id" TEXT, "venue" TEXT, "owner_unit" TEXT, "bound_by_handover_id" TEXT, "submitted_by" TEXT, "planner_verified" BOOLEAN, "planner_version" TEXT, "planner_note" TEXT, "planner_source" TEXT, "planner_confidence" DOUBLE PRECISION, "planner_at" TIMESTAMPTZ, "to_state" TEXT, "state_at" TIMESTAMPTZ, "not_before" TIMESTAMPTZ, "started_at" TIMESTAMPTZ, "lease_owner" TEXT, "lease_expires_at" TIMESTAMPTZ, "retry_count" INTEGER, "error_code" TEXT, "error_text" TEXT, "attempt_agent" TEXT, "attempt_result" TEXT, "failure_payer" TEXT,
     "rebuilt_from" TEXT NOT NULL DEFAULT 'cogneva_event',
     "watermark_seq" BIGINT NOT NULL DEFAULT 0,
     "rebuilt_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -28,10 +28,10 @@ CREATE INDEX IF NOT EXISTS "idx_task_ledger_cache_workspace_venue"
     WHERE "venue" IS NOT NULL AND btrim("venue") <> '';
 
 CREATE OR REPLACE FUNCTION "task_ledger_cache_row"(p_task_id TEXT)
-RETURNS TABLE ("workspace_id" TEXT, "task_id" TEXT, "kind" TEXT, "input" TEXT, "terminal" TEXT, "now" TEXT, "gap" TEXT, "design_docs" TEXT, "created_at" TIMESTAMPTZ, "priority" INTEGER, "max_retries" INTEGER, "declared_duration_seconds" BIGINT, "is_executable" BOOLEAN, "blocked_by" TEXT[], "agent_id" TEXT, "goal_id" TEXT, "parent_task_id" TEXT, "sink_task_id" TEXT, "face_id" TEXT, "venue" TEXT, "owner_unit" TEXT, "bound_by_handover_id" TEXT, "submitted_by" TEXT, "planner_verified" BOOLEAN, "planner_version" TEXT, "planner_note" TEXT, "planner_source" TEXT, "planner_confidence" DOUBLE PRECISION, "planner_at" TIMESTAMPTZ, "to_state" TEXT, "state_at" TIMESTAMPTZ, "not_before" TIMESTAMPTZ, "started_at" TIMESTAMPTZ, "lease_owner" TEXT, "lease_expires_at" TIMESTAMPTZ, "retry_count" INTEGER, "error_code" TEXT, "error_text" TEXT, "attempt_agent" TEXT, "attempt_result" TEXT, "failure_payer" TEXT)
+RETURNS TABLE ("workspace_id" TEXT, "task_id" TEXT, "kind" TEXT, "input" TEXT, "terminal" TEXT, "now" TEXT, "gap" TEXT, "design_docs" TEXT, "created_at" TIMESTAMPTZ, "priority" INTEGER, "max_retries" INTEGER, "declared_duration_seconds" BIGINT, "is_executable" BOOLEAN, "blocked_by" TEXT[], "agent_id" TEXT, "event_id" TEXT, "parent_task_id" TEXT, "sink_task_id" TEXT, "face_id" TEXT, "venue" TEXT, "owner_unit" TEXT, "bound_by_handover_id" TEXT, "submitted_by" TEXT, "planner_verified" BOOLEAN, "planner_version" TEXT, "planner_note" TEXT, "planner_source" TEXT, "planner_confidence" DOUBLE PRECISION, "planner_at" TIMESTAMPTZ, "to_state" TEXT, "state_at" TIMESTAMPTZ, "not_before" TIMESTAMPTZ, "started_at" TIMESTAMPTZ, "lease_owner" TEXT, "lease_expires_at" TIMESTAMPTZ, "retry_count" INTEGER, "error_code" TEXT, "error_text" TEXT, "attempt_agent" TEXT, "attempt_result" TEXT, "failure_payer" TEXT)
 LANGUAGE sql STABLE AS $$
     SELECT
-    d."workspace_id", d."task_id", d."kind", d."input", d."terminal", d."now", d."gap", d."design_docs", d."created_at", d."priority", d."max_retries", d."declared_duration_seconds", d."is_executable", d."blocked_by", d."agent_id", d."goal_id", d."parent_task_id", d."sink_task_id", d."face_id", d."venue", d."owner_unit", d."bound_by_handover_id", d."submitted_by", d."planner_verified", d."planner_version", d."planner_note", d."planner_source", d."planner_confidence", d."planner_at",
+    d."workspace_id", d."task_id", d."kind", d."input", d."terminal", d."now", d."gap", d."design_docs", d."created_at", d."priority", d."max_retries", d."declared_duration_seconds", d."is_executable", d."blocked_by", d."agent_id", d."event_id", d."parent_task_id", d."sink_task_id", d."face_id", d."venue", d."owner_unit", d."bound_by_handover_id", d."submitted_by", d."planner_verified", d."planner_version", d."planner_note", d."planner_source", d."planner_confidence", d."planner_at",
     t.to_state, t.at, t.not_before, a.started_at, l.lease_owner, l.lease_expires_at, GREATEST(COALESCE(a.attempt_no, 0) - 1, 0), a.error_code, a.error_text, a.agent_id, a.result, t.failure_payer
     FROM (
         SELECT * FROM task_definition_read d0
@@ -73,7 +73,7 @@ BEGIN
     SELECT COALESCE(MAX(e.seq), 0) INTO wm
       FROM cogneva_event e
      WHERE e.task_id = p_task_id;
-    INSERT INTO task_ledger_cache ("workspace_id", "task_id", "kind", "input", "terminal", "now", "gap", "design_docs", "created_at", "priority", "max_retries", "declared_duration_seconds", "is_executable", "blocked_by", "agent_id", "goal_id", "parent_task_id", "sink_task_id", "face_id", "venue", "owner_unit", "bound_by_handover_id", "submitted_by", "planner_verified", "planner_version", "planner_note", "planner_source", "planner_confidence", "planner_at", "to_state", "state_at", "not_before", "started_at", "lease_owner", "lease_expires_at", "retry_count", "error_code", "error_text", "attempt_agent", "attempt_result", "failure_payer", "rebuilt_from", "watermark_seq", "rebuilt_at")
+    INSERT INTO task_ledger_cache ("workspace_id", "task_id", "kind", "input", "terminal", "now", "gap", "design_docs", "created_at", "priority", "max_retries", "declared_duration_seconds", "is_executable", "blocked_by", "agent_id", "event_id", "parent_task_id", "sink_task_id", "face_id", "venue", "owner_unit", "bound_by_handover_id", "submitted_by", "planner_verified", "planner_version", "planner_note", "planner_source", "planner_confidence", "planner_at", "to_state", "state_at", "not_before", "started_at", "lease_owner", "lease_expires_at", "retry_count", "error_code", "error_text", "attempt_agent", "attempt_result", "failure_payer", "rebuilt_from", "watermark_seq", "rebuilt_at")
     SELECT r.*, 'cogneva_event', wm, NOW()
       FROM "task_ledger_cache_row"(p_task_id) r
     ON CONFLICT ("task_id") DO UPDATE SET
@@ -91,7 +91,7 @@ BEGIN
     "is_executable" = EXCLUDED."is_executable",
     "blocked_by" = EXCLUDED."blocked_by",
     "agent_id" = EXCLUDED."agent_id",
-    "goal_id" = EXCLUDED."goal_id",
+    "event_id" = EXCLUDED."event_id",
     "parent_task_id" = EXCLUDED."parent_task_id",
     "sink_task_id" = EXCLUDED."sink_task_id",
     "face_id" = EXCLUDED."face_id",
@@ -141,7 +141,7 @@ DECLARE
     n BIGINT;
 BEGIN
     DELETE FROM task_ledger_cache;
-    INSERT INTO task_ledger_cache ("workspace_id", "task_id", "kind", "input", "terminal", "now", "gap", "design_docs", "created_at", "priority", "max_retries", "declared_duration_seconds", "is_executable", "blocked_by", "agent_id", "goal_id", "parent_task_id", "sink_task_id", "face_id", "venue", "owner_unit", "bound_by_handover_id", "submitted_by", "planner_verified", "planner_version", "planner_note", "planner_source", "planner_confidence", "planner_at", "to_state", "state_at", "not_before", "started_at", "lease_owner", "lease_expires_at", "retry_count", "error_code", "error_text", "attempt_agent", "attempt_result", "failure_payer", "rebuilt_from", "watermark_seq", "rebuilt_at")
+    INSERT INTO task_ledger_cache ("workspace_id", "task_id", "kind", "input", "terminal", "now", "gap", "design_docs", "created_at", "priority", "max_retries", "declared_duration_seconds", "is_executable", "blocked_by", "agent_id", "event_id", "parent_task_id", "sink_task_id", "face_id", "venue", "owner_unit", "bound_by_handover_id", "submitted_by", "planner_verified", "planner_version", "planner_note", "planner_source", "planner_confidence", "planner_at", "to_state", "state_at", "not_before", "started_at", "lease_owner", "lease_expires_at", "retry_count", "error_code", "error_text", "attempt_agent", "attempt_result", "failure_payer", "rebuilt_from", "watermark_seq", "rebuilt_at")
     SELECT r.*, 'cogneva_event'::text,
            COALESCE((SELECT MAX(e.seq) FROM cogneva_event e WHERE e.task_id = ids.task_id), 0),
            NOW()

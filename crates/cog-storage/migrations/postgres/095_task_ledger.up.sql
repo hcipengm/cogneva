@@ -13,7 +13,7 @@
 --     recomputes it, so 388 tasks planned on 2026-11-08 still carried 3600
 --     when the export of that hour said 3463.
 --   * A key that is not there answers NULL instead of failing. The first query
---     of that day used `task->>'goal_id'`, returned zero rows without an error,
+--     of that day used `task->>'event_id'`, returned zero rows without an error,
 --     and was read as "nothing was completed today".
 --
 -- What replaces it: every state change is a row that is never updated, the
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS task_defined (
     acceptance           TEXT[]      NOT NULL DEFAULT '{}',
     blocked_by           TEXT[]      NOT NULL DEFAULT '{}',
     agent_id             TEXT,
-    goal_id              TEXT,
+    event_id              TEXT,
     parent_task_id       TEXT,
     sink_task_id         TEXT,
     face_id              TEXT,
@@ -234,7 +234,7 @@ BEGIN
     INSERT INTO task_defined (
         task_id, rev, at, workspace_id, kind, input, created_at, priority,
         max_retries, timeout_seconds, is_executable, acceptance, blocked_by,
-        agent_id, goal_id, parent_task_id, sink_task_id, face_id, venue,
+        agent_id, event_id, parent_task_id, sink_task_id, face_id, venue,
         owner_unit, bound_by_handover_id, submitted_by,
         planner_verified, planner_version, planner_note, planner_source,
         planner_confidence, planner_at
@@ -261,7 +261,7 @@ BEGIN
              THEN ARRAY(SELECT jsonb_array_elements_text(task -> 'blocked_by'))
              ELSE '{}'::text[] END,
         NULLIF(task ->> 'agent_id', ''),
-        NULLIF(task ->> 'goal_id', ''),
+        NULLIF(task ->> 'event_id', ''),
         NULLIF(task ->> 'parent_task_id', ''),
         NULLIF(task ->> 'sink_task_id', ''),
         NULLIF(task ->> 'face_id', ''),

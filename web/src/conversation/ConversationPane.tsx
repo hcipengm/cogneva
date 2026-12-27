@@ -990,7 +990,7 @@ export interface ConversationPaneProps {
    */
   historyEnabled?: boolean;
   /**
-   * 平台这一拍的流程总览折成的目标表（按 `goal_id`）。
+   * 平台这一拍的流程总览折成的目标表（按 `event_id`）。
    *
    * 这不是给对话面凑一列数字：它决定这一段对话是不是「常驻」，也决定工具调用该
    * 归到谁名下。没有它的时候两件事都只能猜，而猜出来的「守护中」比不显示更坏。

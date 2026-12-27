@@ -43,7 +43,7 @@ fn make_test_task(id: &str) -> Task {
         lease_owner: None,
         lease_expires_at: None,
         action_planner_meta: None,
-        goal_id: None,
+        event_id: None,
         parent_task_id: None,
         sink_task_id: None,
         face_id: None,

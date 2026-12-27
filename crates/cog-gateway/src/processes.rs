@@ -24,7 +24,7 @@ pub struct ProcessTask {
 
 #[derive(Debug, Serialize)]
 pub struct GoalGroup {
-    pub goal_id: String,
+    pub event_id: String,
     pub total: usize,
     pub completed: usize,
     pub failed: usize,
@@ -44,10 +44,10 @@ pub struct GoalGroup {
 /// 行不存在、或收口了没写答案，都读作没有：按任务条数推出来的「做完」会比
 /// DAG 写下的多。
 fn goal_row_answer(
-    goal_id: &str,
+    event_id: &str,
     rows_by_id: &HashMap<&str, &cog_core::Task>,
 ) -> (Option<String>, bool) {
-    match rows_by_id.get(goal_id) {
+    match rows_by_id.get(event_id) {
         Some(row) => (
             row.result
                 .as_ref()
@@ -150,7 +150,7 @@ pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiE
     let task_status: HashMap<&str, &cog_core::TaskStatus> =
         tasks.iter().map(|t| (t.id.as_str(), &t.status)).collect();
     // 原始行按 id 索引：`ProcessTask` 是给线上看的投影，丢掉了 `result`，
-    // 答案只能从这一层读；按 id 而不是按行的 `goal_id` 找，因为后者可能没填。
+    // 答案只能从这一层读；按 id 而不是按行的 `event_id` 找，因为后者可能没填。
     let rows_by_id: HashMap<&str, &cog_core::Task> =
         tasks.iter().map(|t| (t.id.as_str(), t)).collect();
 
@@ -158,7 +158,7 @@ pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiE
     let mut goals: HashMap<String, Vec<ProcessTask>> = HashMap::new();
     for t in &tasks {
         goals
-            .entry(t.goal_id.clone().unwrap_or_else(|| "(ungrouped)".into()))
+            .entry(t.event_id.clone().unwrap_or_else(|| "(ungrouped)".into()))
             .or_default()
             .push(ProcessTask {
                 id: t.id.clone(),
@@ -175,7 +175,7 @@ pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiE
     }
     let mut goal_groups: Vec<GoalGroup> = goals
         .into_iter()
-        .map(|(goal_id, tasks)| {
+        .map(|(event_id, tasks)| {
             let total = tasks.len();
             let completed = tasks.iter().filter(|t| t.status == "completed").count();
             let failed = tasks.iter().filter(|t| t.status == "failed").count();
@@ -186,9 +186,9 @@ pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiE
             } else {
                 0.0
             };
-            let (final_answer, finished) = goal_row_answer(&goal_id, &rows_by_id);
+            let (final_answer, finished) = goal_row_answer(&event_id, &rows_by_id);
             GoalGroup {
-                goal_id,
+                event_id,
                 total,
                 completed,
                 failed,
@@ -416,7 +416,7 @@ mod tests {
             cog_core::TaskType::Custom("change_ledger".into()),
             serde_json::json!({ "goal": "ship it" }),
         );
-        child.goal_id = Some("goal-c".into());
+        child.event_id = Some("goal-c".into());
         let tasks = vec![child];
         assert_eq!(goal_row_answer("goal-c", &index(&tasks)), (None, false));
     }

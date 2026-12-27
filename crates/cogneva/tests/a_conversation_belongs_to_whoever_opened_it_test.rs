@@ -119,7 +119,7 @@ impl ChatTurnStore for Transcript {
         _model_content: Option<&str>,
         _attachments: &[cog_core::ChatAttachment],
         _assistant: &str,
-        _goal_id: &str,
+        _event_id: &str,
         _tool_calls: &[cog_core::ChatToolCall],
         _agent: Option<&str>,
     ) -> SFResult<()> {

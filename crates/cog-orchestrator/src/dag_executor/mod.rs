@@ -2108,7 +2108,7 @@ impl DagExecutorRuntime {
                 };
 
                 tracing::info!(
-                    goal_id = %goal.message_id,
+                    event_id = %goal.message_id,
                     workspace = %goal.workspace_id,
                     task_count = goal.tasks.len(),
                     "Goal received from message queue"
@@ -2126,7 +2126,7 @@ impl DagExecutorRuntime {
                     match planner.process_goal(&goal.goal, tasks, &registry).await {
                         Ok(ids) => {
                             tracing::info!(
-                                goal_id = %goal.message_id,
+                                event_id = %goal.message_id,
                                 task_count = %ids.len(),
                                 "Goal processed via ActionPlanner"
                             );
@@ -2144,7 +2144,7 @@ impl DagExecutorRuntime {
                             // seconds and the pool's answer in thousands.
                             let named_wait = e.retry_after_secs();
                             tracing::warn!(
-                                goal_id = %goal.message_id,
+                                event_id = %goal.message_id,
                                 permanent = Self::permanent_refusal(&e),
                                 wait_secs = named_wait,
                                 "ActionPlanner processing failed: {e}"
@@ -2155,13 +2155,13 @@ impl DagExecutorRuntime {
                                     .ack(&goal_stream, &group, std::slice::from_ref(&msg_id))
                                     .await
                                 {
-                                    tracing::warn!(goal_id = %goal.message_id, msg_id = %msg_id, "Failed to ack refused goal message: {e}");
+                                    tracing::warn!(event_id = %goal.message_id, msg_id = %msg_id, "Failed to ack refused goal message: {e}");
                                 }
                             } else if let Some(secs) = named_wait {
                                 let hold = std::time::Duration::from_secs(secs)
                                     .min(GOAL_CONSUMER_MAX_HOLD);
                                 tracing::info!(
-                                    goal_id = %goal.message_id,
+                                    event_id = %goal.message_id,
                                     wait_secs = secs,
                                     hold_secs = hold.as_secs(),
                                     "goal intake holds for the wait the planner named"
@@ -2179,7 +2179,7 @@ impl DagExecutorRuntime {
                     // Fallback: direct DagExecutor submission when ActionPlanner unavailable.
                     if let Err(e) = this.submit_goal(&goal.goal, goal.tasks).await {
                         tracing::warn!(
-                            goal_id = %goal.message_id,
+                            event_id = %goal.message_id,
                             permanent = Self::permanent_refusal(&e),
                             "submit_goal failed: {e}"
                         );
@@ -2189,7 +2189,7 @@ impl DagExecutorRuntime {
                                 .ack(&goal_stream, &group, std::slice::from_ref(&msg_id))
                                 .await
                             {
-                                tracing::warn!(goal_id = %goal.message_id, msg_id = %msg_id, "Failed to ack refused goal message: {e}");
+                                tracing::warn!(event_id = %goal.message_id, msg_id = %msg_id, "Failed to ack refused goal message: {e}");
                             }
                         }
                         continue;
@@ -2197,7 +2197,7 @@ impl DagExecutorRuntime {
                 }
 
                 if let Err(e) = this.publish_ready_tasks().await {
-                    tracing::warn!(goal_id = %goal.message_id, "publish_ready_tasks after goal failed: {e}");
+                    tracing::warn!(event_id = %goal.message_id, "publish_ready_tasks after goal failed: {e}");
                     continue;
                 }
                 if let Err(e) = this
@@ -2205,7 +2205,7 @@ impl DagExecutorRuntime {
                     .ack(&goal_stream, &group, std::slice::from_ref(&msg_id))
                     .await
                 {
-                    tracing::warn!(goal_id = %goal.message_id, msg_id = %msg_id, "Failed to ack goal message: {e}");
+                    tracing::warn!(event_id = %goal.message_id, msg_id = %msg_id, "Failed to ack goal message: {e}");
                 }
             }
 
@@ -2320,7 +2320,7 @@ struct OrphanWatch {
     /// The goal the alert names, when it names one. Only `decomposition_wbs`
     /// is re-judged from it: the verdict is about a plan, and the rows the
     /// goal holds are what the current plan is.
-    goal_id: Option<String>,
+    event_id: Option<String>,
     resolve_after: chrono::DateTime<chrono::Utc>,
 }
 
@@ -2352,9 +2352,9 @@ async fn adopt_owned_alerts(
         else {
             continue;
         };
-        let goal_id = alert
+        let event_id = alert
             .labels
-            .get("goal_id")
+            .get("event_id")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty() && *s != "-")
             .map(str::to_string);
@@ -2362,7 +2362,7 @@ async fn adopt_owned_alerts(
             alert.dedup_key.clone(),
             OrphanWatch {
                 parent_id: parent.to_string(),
-                goal_id,
+                event_id,
                 resolve_after: alert.fired_at + *dwell,
             },
         );
@@ -2410,18 +2410,18 @@ async fn orphan_reconcile_tick(
         if is_project_anchor(&orphan) {
             continue;
         }
-        let goal_id = orphan.goal_id.as_deref().unwrap_or("-");
+        let event_id = orphan.event_id.as_deref().unwrap_or("-");
         let task_id = orphan.id.clone();
         let dedup_key = format!(
-            "{}:{goal_id}:{task_id}",
+            "{}:{event_id}:{task_id}",
             cog_core::ALERT_RULE_DECOMPOSITION_ORPHANED
         );
         let reason = "decomposition orphan: non-executable parent task has no children after the stall threshold";
         let message = format!(
-            "goal {goal_id} task {task_id}: {reason}; the placeholder is terminated and the work is re-driven via a new intent"
+            "goal {event_id} task {task_id}: {reason}; the placeholder is terminated and the work is re-driven via a new intent"
         );
         let labels = serde_json::json!({
-            "goal_id": goal_id,
+            "event_id": event_id,
             "parent_task_id": task_id,
             "source": "orphan_reconciler",
             "task_goal": cog_core::bounded_task_goal(
@@ -2447,7 +2447,7 @@ async fn orphan_reconcile_tick(
             dedup_key.clone(),
             OrphanWatch {
                 parent_id: task_id.clone(),
-                goal_id: (!goal_id.is_empty() && goal_id != "-").then(|| goal_id.to_string()),
+                event_id: (!event_id.is_empty() && event_id != "-").then(|| event_id.to_string()),
                 resolve_after: chrono::Utc::now() + *dwell,
             },
         );
@@ -2458,7 +2458,7 @@ async fn orphan_reconcile_tick(
         {
             tracing::warn!(task_id = %task_id, error = %e, "failed to terminate decomposition orphan");
         } else {
-            tracing::error!(task_id = %task_id, goal_id = %goal_id, "terminated stalled decomposition orphan");
+            tracing::error!(task_id = %task_id, event_id = %event_id, "terminated stalled decomposition orphan");
         }
     }
 
@@ -2512,7 +2512,7 @@ async fn orphan_reconcile_tick(
         // age -- the row is retired only when the thing it asserted is gone.
         let stale = !done
             && key.split(':').next() == Some(cog_core::ALERT_RULE_DECOMPOSITION_WBS)
-            && wbs_verdict_no_longer_holds(orchestrator, watch.goal_id.as_deref()).await;
+            && wbs_verdict_no_longer_holds(orchestrator, watch.event_id.as_deref()).await;
         if done || anchor || stale {
             resolved.push(key.clone());
         }
@@ -2554,9 +2554,9 @@ async fn orphan_reconcile_tick(
 /// so it answers no.
 async fn wbs_verdict_no_longer_holds(
     orchestrator: &Arc<DagExecutor>,
-    goal_id: Option<&str>,
+    event_id: Option<&str>,
 ) -> bool {
-    let Some(goal_id) = goal_id else {
+    let Some(event_id) = event_id else {
         return false;
     };
     // 行表读不出来时不能答「判词不再成立」：那会把一条仍然成立的告警撤掉，
@@ -2566,7 +2566,7 @@ async fn wbs_verdict_no_longer_holds(
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(
-                goal_id = %goal_id,
+                event_id = %event_id,
                 "cannot read the rows to re-check a WBS verdict; it stands this pass: {e}"
             );
             return false;
@@ -2574,7 +2574,7 @@ async fn wbs_verdict_no_longer_holds(
     };
     let plan: Vec<cog_core::AtomicTask> = rows
         .iter()
-        .filter(|task| task.goal_id.as_deref() == Some(goal_id))
+        .filter(|task| task.event_id.as_deref() == Some(event_id))
         .map(|task| cog_core::AtomicTask {
             id: task.id.clone(),
             name: task.id.clone(),
@@ -2910,7 +2910,7 @@ mod consumer_ack_tests {
             lease_owner: None,
             lease_expires_at: None,
             action_planner_meta: None,
-            goal_id: Some("goal-limit".into()),
+            event_id: Some("goal-limit".into()),
             parent_task_id: None,
             sink_task_id: None,
             is_executable: true,
@@ -3104,7 +3104,7 @@ mod consumer_ack_tests {
 
         let under = |id: &str| {
             let mut t = ready_task(id, serde_json::json!({}));
-            t.goal_id = Some("goal-wip".into());
+            t.event_id = Some("goal-wip".into());
             t
         };
         runtime
@@ -3870,7 +3870,7 @@ mod consumer_ack_tests {
             lease_owner: None,
             lease_expires_at: None,
             action_planner_meta: None,
-            goal_id: Some("goal-reclaimed".into()),
+            event_id: Some("goal-reclaimed".into()),
             parent_task_id: None,
             sink_task_id: None,
             is_executable: true,
@@ -4087,7 +4087,7 @@ mod consumer_ack_tests {
             message_id: "g1".into(),
             timestamp: chrono::Utc::now(),
             workspace_id: "ws-ack-test".into(),
-            goal_id: "goal-1".into(),
+            event_id: "goal-1".into(),
             goal: "noop goal".into(),
             tasks: vec![],
             priority: 0,
@@ -4135,7 +4135,7 @@ mod consumer_ack_tests {
             message_id: "g-refused".into(),
             timestamp: chrono::Utc::now(),
             workspace_id: "ws-ack-test".into(),
-            goal_id: "goal-refused".into(),
+            event_id: "goal-refused".into(),
             goal: "plan with reused ids".into(),
             tasks: vec![
                 cog_core::Task::new(
@@ -5389,11 +5389,11 @@ mod orphan_reconciler_tests {
     async fn plan_under(dag: &DagExecutor, goal: &str, child_acceptance: &[&str]) {
         let mut anchor = Task::new("anchor-1", TaskType::Generator, serde_json::json!({}));
         anchor.is_executable = false;
-        anchor.goal_id = Some(goal.into());
+        anchor.event_id = Some(goal.into());
         dag.add_task(anchor).await.unwrap();
 
         let mut child = Task::new("child-1", TaskType::Generator, serde_json::json!({}));
-        child.goal_id = Some(goal.into());
+        child.event_id = Some(goal.into());
         child.parent_task_id = Some("anchor-1".into());
         child.terminal = child_acceptance.join("\n");
         dag.add_task(child).await.unwrap();
@@ -5420,7 +5420,7 @@ mod orphan_reconciler_tests {
             key.clone(),
             OrphanWatch {
                 parent_id: "anchor-1".into(),
-                goal_id: Some("goal-wbs".into()),
+                event_id: Some("goal-wbs".into()),
                 resolve_after: chrono::Utc::now() - chrono::Duration::seconds(1),
             },
         );
@@ -5465,7 +5465,7 @@ mod orphan_reconciler_tests {
             key.clone(),
             OrphanWatch {
                 parent_id: "anchor-1".into(),
-                goal_id: Some("goal-wbs".into()),
+                event_id: Some("goal-wbs".into()),
                 resolve_after: chrono::Utc::now() - chrono::Duration::seconds(1),
             },
         );
@@ -5501,7 +5501,7 @@ mod orphan_reconciler_tests {
     async fn a_work_breakdown_verdict_with_no_rows_left_keeps_firing() {
         let dag = Arc::new(DagExecutor::new("ws-wbs-empty".into()));
         let mut parent = placeholder("anchor-moved", 1);
-        parent.goal_id = Some("somewhere-else".into());
+        parent.event_id = Some("somewhere-else".into());
         dag.add_task(parent).await.unwrap();
 
         let recording = Arc::new(RecordingAlertSink::default());
@@ -5515,7 +5515,7 @@ mod orphan_reconciler_tests {
             key.clone(),
             OrphanWatch {
                 parent_id: "anchor-moved".into(),
-                goal_id: Some("goal-empty".into()),
+                event_id: Some("goal-empty".into()),
                 resolve_after: chrono::Utc::now() - chrono::Duration::seconds(1),
             },
         );

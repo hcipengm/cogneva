@@ -58,7 +58,7 @@ export function normalizeTaskRow(raw: unknown, fallbackId?: string): TaskRow | n
     status: typeof source.status === 'string' ? source.status : 'pending',
     owner_unit: typeof source.owner_unit === 'string' ? source.owner_unit : null,
     agent_id: typeof source.agent_id === 'string' ? source.agent_id : null,
-    goal_id: typeof source.goal_id === 'string' ? source.goal_id : null,
+    event_id: typeof source.event_id === 'string' ? source.event_id : null,
     error: typeof source.error === 'string' ? source.error : null,
     created_at: typeof source.created_at === 'string' ? source.created_at : '',
     updated_at: typeof source.updated_at === 'string' ? source.updated_at : '',

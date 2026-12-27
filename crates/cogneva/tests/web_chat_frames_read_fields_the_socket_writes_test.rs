@@ -18,7 +18,7 @@
 //!
 //! 实测（2026-10-27）：写者一侧读到 7 个帧名（start / text_delta / end / goal /
 //! thinking_start / thinking_delta / thinking_end），键合并后 4 个（`message_id`、
-//! `role`、`delta`、`goal_id`）；两个客户端读的字段全部在这 4 个里。消融：把
+//! `role`、`delta`、`event_id`）；两个客户端读的字段全部在这 4 个里。消融：把
 //! `chat.rs` 七个 `emit` 载荷里的键 `message_id` 全改成 `mid`，本门红并同时点名
 //! `web/src/types/events.ts` 与 `crates/cog-gateway/src/takeover.html`；改回即绿。
 //! 只改其中一个帧不会红——那正是上面说的「钝」：`delta` 被两个帧写着，改掉一个

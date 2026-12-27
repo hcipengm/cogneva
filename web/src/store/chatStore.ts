@@ -899,11 +899,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
 
         case 'goal': {
-          if (!frame.goalId) break;
-          if (!session.goals.some((goal) => goal.id === frame.goalId)) {
+          if (!frame.eventId) break;
+          if (!session.goals.some((goal) => goal.id === frame.eventId)) {
             session = {
               ...session,
-              goals: [...session.goals, { id: frame.goalId, at: frame.timestamp }],
+              goals: [...session.goals, { id: frame.eventId, at: frame.timestamp }],
             };
           }
           break;
@@ -1129,9 +1129,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // 本地已经收到的那些排后面去重，同一道目标不重复记。
         const goals = [...session.goals];
         for (const line of lines) {
-          if (!line.goal_id) continue;
-          if (goals.some((goal) => goal.id === line.goal_id)) continue;
-          goals.push({ id: line.goal_id, at: line.created_at });
+          if (!line.event_id) continue;
+          if (goals.some((goal) => goal.id === line.event_id)) continue;
+          goals.push({ id: line.event_id, at: line.created_at });
         }
         return {
           ...session,

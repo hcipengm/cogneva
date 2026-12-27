@@ -739,7 +739,7 @@ impl ActionPlanOrchestrator {
     /// 按停摆阈值再看一遍是代价小得多的那一支。读不到占位的那一行同样跳过。
     async fn stranded_placeholders(
         dag: &dyn cog_core::DagExecutor,
-        goal_id: &str,
+        event_id: &str,
         child_ids: &[String],
         placeholder_ids: &[String],
         queued: &[String],
@@ -755,7 +755,7 @@ impl ActionPlanOrchestrator {
                 Ok(None) => {}
                 Err(e) => {
                     tracing::warn!(
-                        goal_id = %goal_id,
+                        event_id = %event_id,
                         task_id = %child_id,
                         error = %e,
                         "cannot read a child of this decomposition; no placeholder is judged stranded this pass"
@@ -773,7 +773,7 @@ impl ActionPlanOrchestrator {
                 Ok(Some(row)) => stranded.push(row),
                 Ok(None) => {}
                 Err(e) => tracing::warn!(
-                    goal_id = %goal_id,
+                    event_id = %event_id,
                     placeholder = %pid,
                     error = %e,
                     "cannot read a placeholder that may be stranded; it is left for the orphan reconciler"
@@ -817,13 +817,13 @@ impl ActionPlanOrchestrator {
                     .into(),
             ));
         }
-        let goal_id = batch
+        let event_id = batch
             .first()
-            .and_then(|t| t.goal_id.clone())
+            .and_then(|t| t.event_id.clone())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let now = Utc::now();
         for task in &mut batch {
-            task.goal_id = Some(goal_id.clone());
+            task.event_id = Some(event_id.clone());
             if task.action_planner_meta.is_none() {
                 task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
                     verified: true,
@@ -866,19 +866,19 @@ impl ActionPlanOrchestrator {
     async fn fire_decomposition_alert(
         &self,
         rule: &str,
-        goal_id: &str,
+        event_id: &str,
         row: Option<&Task>,
         attempts: u32,
         reason: &str,
     ) {
         let task_id = row.map(|t| t.id.as_str());
         let task_part = task_id.unwrap_or("-");
-        let dedup_key = format!("{rule}:{goal_id}:{task_part}");
+        let dedup_key = format!("{rule}:{event_id}:{task_part}");
         let message = format!(
-            "goal {goal_id} task {task_part}: {reason}; self-discovery will re-drive the work via a new intent"
+            "goal {event_id} task {task_part}: {reason}; self-discovery will re-drive the work via a new intent"
         );
         let mut labels = serde_json::json!({
-            "goal_id": goal_id,
+            "event_id": event_id,
             "parent_task_id": task_id,
             "attempts": attempts,
             "source": "action_planner",
@@ -924,7 +924,7 @@ impl ActionPlanOrchestrator {
     /// 三条判退规则共用这一个出口：当时写的是哪一条不重要，成立与否由同一件事回答
     /// ——这个目标这一次分解成了。只碰这一族：同一个目标名下还有别的规则在跑（重试
     /// 耗尽、执行失败），那些条件与分解成不成无关，替它们答「不成立了」就是撒谎。
-    async fn resolve_decomposition_alerts(&self, goal_id: &str) {
+    async fn resolve_decomposition_alerts(&self, event_id: &str) {
         let Some(sink) = self.alert_sink().await else {
             return;
         };
@@ -934,9 +934,9 @@ impl ActionPlanOrchestrator {
             cog_core::ALERT_RULE_DECOMPOSITION_WBS,
             cog_core::ALERT_RULE_DECOMPOSITION_ORPHANED,
         ] {
-            // dedup_key 是 `{rule}:{goal_id}:{task_id}`，三段都按原样拼出来再比前缀：
-            // 只比 `goal_id` 会连别的规则的行一起关掉，只比规则会把别的目标关掉。
-            let ours = format!("{rule}:{goal_id}:");
+            // dedup_key 是 `{rule}:{event_id}:{task_id}`，三段都按原样拼出来再比前缀：
+            // 只比 `event_id` 会连别的规则的行一起关掉，只比规则会把别的目标关掉。
+            let ours = format!("{rule}:{event_id}:");
             for row in sink.list_active_persistent_alerts(rule, 200).await {
                 if !row.dedup_key.starts_with(&ours) {
                     continue;
@@ -950,7 +950,7 @@ impl ActionPlanOrchestrator {
                 };
                 if let Err(e) = sink.set_persistent_alert(false, &draft).await {
                     tracing::warn!(
-                        goal_id,
+                        event_id,
                         dedup_key = %draft.dedup_key,
                         error = %e,
                         "failed to resolve a decomposition alert after a successful plan"
@@ -971,13 +971,13 @@ impl ActionPlanOrchestrator {
     async fn fail_submission(
         &self,
         rule: &str,
-        goal_id: &str,
+        event_id: &str,
         attempts: u32,
         tasks: Vec<Task>,
         reason: String,
     ) -> SFResult<Vec<String>> {
-        tracing::error!(rule = %rule, goal_id = %goal_id, "{reason}");
-        self.fire_decomposition_alert(rule, goal_id, tasks.first(), attempts, &reason)
+        tracing::error!(rule = %rule, event_id = %event_id, "{reason}");
+        self.fire_decomposition_alert(rule, event_id, tasks.first(), attempts, &reason)
             .await;
         let Some(ref dag) = self.dag_executor else {
             // No DagExecutor: the verdict was logged and alerted but recorded
@@ -988,7 +988,7 @@ impl ActionPlanOrchestrator {
         let mut failed_ids = Vec::new();
         let mut failed_rows = Vec::with_capacity(tasks.len());
         for mut original in tasks {
-            original.goal_id = Some(goal_id.to_string());
+            original.event_id = Some(event_id.to_string());
             original.is_executable = false;
             original.status = cog_core::TaskStatus::Failed;
             original.error = Some(reason.clone());

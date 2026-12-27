@@ -1146,7 +1146,7 @@ const SIGNAL_PROJECT_ROOT_PREFIX: &str = "signal-project:";
 
 /// The row that anchors one signal's project.
 ///
-/// A project is the group of rows under one `goal_id` whose root is the row with
+/// A project is the group of rows under one `event_id` whose root is the row with
 /// no parent, and the root is where replanning hangs new work. The watcher files
 /// one row per round for as long as a condition keeps firing, so without an
 /// anchor the group grows a new root every round — and replanning refuses a
@@ -1173,7 +1173,7 @@ fn signal_project_root(project: &str, face: Option<&str>) -> Task {
             (cog_core::INPUT_TASK_KIND): SIGNAL_PROJECT_ROOT_KIND,
         }),
     );
-    root.goal_id = Some(project.to_string());
+    root.event_id = Some(project.to_string());
     root.parent_task_id = None;
     root.face_id = face.map(str::to_string);
     // The anchor is where work hangs, not work: nothing ever runs it.
@@ -1275,7 +1275,7 @@ async fn settle_signal_parents(
     let mut projects: HashMap<&str, Vec<&Task>> = HashMap::new();
     for task in tasks {
         if let Some(project) = task
-            .goal_id
+            .event_id
             .as_deref()
             .filter(|project| project.starts_with(SIGNAL_PROJECT_PREFIX))
         {
@@ -1410,7 +1410,7 @@ async fn fill_signal_criteria(
             continue;
         }
         let detail = filled.input["signal"].clone();
-        filled.add_how_it_ends(signal_acceptance(&detail, filled.goal_id.as_deref()));
+        filled.add_how_it_ends(signal_acceptance(&detail, filled.event_id.as_deref()));
         match orch.replace_task(filled).await {
             Ok(()) => settled.criteria += 1,
             Err(e) => {
@@ -1707,7 +1707,7 @@ async fn submit_intent(
             // self-signal rows, 1314 distinct goal ids. Grouping them by the
             // condition that keeps asking is what turns "one thousand and
             // fourteen projects" into "the alert rules that are firing".
-            task.goal_id = project.clone();
+            task.event_id = project.clone();
             task.face_id = face.clone();
             task.add_how_it_ends(acceptance);
             // And the row hangs under the project's anchor rather than being a
@@ -3428,7 +3428,7 @@ mod tests {
         let filed = orch.get_all_tasks().await;
         let in_project: Vec<&Task> = filed
             .iter()
-            .filter(|t| t.goal_id.as_deref() == Some(project.as_str()))
+            .filter(|t| t.event_id.as_deref() == Some(project.as_str()))
             .collect();
         assert_eq!(in_project.len(), 3, "两轮信号 + 一个锚点");
 
@@ -3533,7 +3533,7 @@ mod tests {
             .get_all_tasks()
             .await
             .iter()
-            .filter(|t| t.goal_id.as_deref() == Some(project.as_str()))
+            .filter(|t| t.event_id.as_deref() == Some(project.as_str()))
         {
             assert_eq!(row.face_id, None, "{} 不该凭空长出一个面", row.id);
         }
@@ -3552,7 +3552,7 @@ mod tests {
                 TaskType::Custom("self_signal".into()),
                 serde_json::json!({"kind": "persisted_alert"}),
             );
-            task.goal_id = Some(project.to_string());
+            task.event_id = Some(project.to_string());
             task
         };
         let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![
@@ -3574,7 +3574,7 @@ mod tests {
         let anchor_id = signal_project_root_id(project);
         let mine: Vec<&Task> = after
             .iter()
-            .filter(|t| t.goal_id.as_deref() == Some(project))
+            .filter(|t| t.event_id.as_deref() == Some(project))
             .collect();
         assert_eq!(mine.len(), 3, "两行 + 一个锚点");
         assert_eq!(
@@ -3595,7 +3595,7 @@ mod tests {
         assert!(
             after
                 .iter()
-                .find(|t| t.goal_id.as_deref() == Some("3f0c1d2e-0000-4000-8000-000000000000"))
+                .find(|t| t.event_id.as_deref() == Some("3f0c1d2e-0000-4000-8000-000000000000"))
                 .is_some_and(|t| t.parent_task_id.is_none()),
             "非信号项目被动了"
         );
@@ -3620,7 +3620,7 @@ mod tests {
                 TaskType::Custom("self_signal".into()),
                 payload,
             );
-            task.goal_id = project.map(str::to_string);
+            task.event_id = project.map(str::to_string);
             task
         };
         let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![
@@ -3646,7 +3646,7 @@ mod tests {
                     TaskType::Custom("change_ledger".into()),
                     serde_json::json!({"goal": "g", "signal": detail}),
                 );
-                task.goal_id = Some("3f0c1d2e-0000-4000-8000-000000000000".into());
+                task.event_id = Some("3f0c1d2e-0000-4000-8000-000000000000".into());
                 task
             },
         ]));
@@ -3689,7 +3689,7 @@ mod tests {
     /// 早先那种「一次提交铸一个 uuid」的行，也在这趟回填的射程里。
     ///
     /// 这正是 2026-11-02 现网的形状：1066 条 `self_signal` 行里没有一条的
-    /// `goal_id` 以 `signal:` 开头——分组项目是后来才有的，之前每一次提交都自己
+    /// `event_id` 以 `signal:` 开头——分组项目是后来才有的，之前每一次提交都自己
     /// 铸一个 uuid。按项目前缀圈定「哪些行是这一路的」，圈中的恰好是缺陷没碰到的
     /// 那些、漏掉它碰到的全部，于是回填每五分钟跑一趟、跑了一整天，那一千多行的
     /// 判据一栏一直是空的，警报读作「没人来」。射程按类型认，正是为此。
@@ -3702,7 +3702,7 @@ mod tests {
             TaskType::Custom(SIGNAL_TASK_TYPE.into()),
             serde_json::json!({"goal": "g", "signal": detail}),
         );
-        legacy.goal_id = Some(legacy_goal.to_string());
+        legacy.event_id = Some(legacy_goal.to_string());
         let orch: Arc<dyn OrchestratorControl> =
             Arc::new(FilingOrchestrator::holding(vec![legacy]));
 
@@ -3736,7 +3736,7 @@ mod tests {
                     TaskType::Custom("self_signal".into()),
                     serde_json::json!({"goal": "g", "signal": detail}),
                 );
-                task.goal_id = Some(project);
+                task.event_id = Some(project);
                 task
             })
             .collect();
@@ -4114,7 +4114,7 @@ mod tests {
             TaskType::Custom("self_signal".into()),
             serde_json::json!({"kind": "queue_backlog"}),
         );
-        only.goal_id = Some("signal:queue_backlog".to_string());
+        only.event_id = Some("signal:queue_backlog".to_string());
         let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![only]));
 
         let tasks = orch.get_all_tasks().await;
@@ -4663,7 +4663,7 @@ mod tests {
         // then embeds, one nesting level deeper, for the same non-progress.
         let mut alert = firing("amp");
         alert.labels = serde_json::json!({
-            "goal_id": "g1",
+            "event_id": "g1",
             "original_input": {
                 "goal": "刷新接口未区分访问令牌".repeat(2000),
                 "nested": { "original_input": { "goal": "g".repeat(50_000) } },

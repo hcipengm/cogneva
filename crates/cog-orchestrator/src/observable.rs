@@ -964,7 +964,7 @@ impl TaskGraphObservable {
                     // `unowned_task_untouched_past_pickup` 就是被 75 条这样的登记行点亮的。
                     //
                     // 面节点是同一族里最容易被漏掉的一支：它不可执行，但它带着
-                    // `goal_id`——面节点是自己那个项目的根——所以只按「有没有目标」
+                    // `event_id`——面节点是自己那个项目的根——所以只按「有没有目标」
                     // 分不出来。它的寿命是无限的：面一直在那儿，没有任何东西会把它写回
                     // 终态。2026-11-03 实测：最老的一条「没人接的活」是 10-24 建的
                     // `写操作窗口`，两条工作区各一份（roster 里那份，加上发布到执行
@@ -974,7 +974,7 @@ impl TaskGraphObservable {
                     //
                     // 目标承载行留在这组里：它同样不可执行，但它会被收口任务写回终态，
                     // 所以「它一动不动」是真的异常，不是一条站着不动的声明。
-                    if !task.is_executable && task.goal_id.is_none() {
+                    if !task.is_executable && task.event_id.is_none() {
                         continue;
                     }
                     let agent = task.agent_id.clone().filter(|id| !id.is_empty());

@@ -126,7 +126,7 @@ export class MockEventStreamClient {
       kind,
       role: (fields.role as 'user' | 'assistant' | null) ?? null,
       delta: (fields.delta as string | null) ?? null,
-      goalId: (fields.goalId as string | null) ?? null,
+      eventId: (fields.eventId as string | null) ?? null,
       // 假流也不翻账：变更身份只从真服务的工具返回里来，这里没有就是没有。
       changeId: (fields.changeId as string | null) ?? null,
       // 假流不扮身份：没有人脸要报，就没有这一格。字段必填是为了让真流里

@@ -4713,8 +4713,8 @@ fn may_be_skipped(held: &Task, incoming: &Task) -> bool {
 /// this row -- and it is not made here.
 fn missing_enrichment(held: &Task, incoming: &Task) -> Vec<&'static str> {
     let mut missing = Vec::new();
-    if held.goal_id.is_none() && incoming.goal_id.is_some() {
-        missing.push("goal_id");
+    if held.event_id.is_none() && incoming.event_id.is_some() {
+        missing.push("event_id");
     }
     if held.parent_task_id.is_none() && incoming.parent_task_id.is_some() {
         missing.push("parent_task_id");
@@ -4816,8 +4816,8 @@ fn carry_stated_acceptance(row: &mut Task) -> Option<(String, String, usize)> {
 /// Fill what the held row lacks from the submission that carried it. Absences
 /// only -- see [`missing_enrichment`] for why this never overwrites.
 fn carry_enrichment(held: &mut Task, incoming: &Task) {
-    if held.goal_id.is_none() {
-        held.goal_id = incoming.goal_id.clone();
+    if held.event_id.is_none() {
+        held.event_id = incoming.event_id.clone();
     }
     if held.parent_task_id.is_none() {
         held.parent_task_id = incoming.parent_task_id.clone();
@@ -4856,9 +4856,9 @@ fn reused_id_note(held: &Task, incoming: &Task) -> String {
     format!(
         "'{}' is held by goal {} ({}) while this submission belongs to goal {}",
         incoming.id,
-        held.goal_id.as_deref().unwrap_or("unknown"),
+        held.event_id.as_deref().unwrap_or("unknown"),
         held.status.as_str(),
-        incoming.goal_id.as_deref().unwrap_or("unknown"),
+        incoming.event_id.as_deref().unwrap_or("unknown"),
     )
 }
 
@@ -6475,7 +6475,7 @@ mod tests {
             TaskType::Generator,
             serde_json::json!({"goal": "pay the invoices"}),
         );
-        promoted.goal_id = Some("g-1".into());
+        promoted.event_id = Some("g-1".into());
         promoted.sink_task_id = Some("sink-1".into());
         promoted.is_executable = false;
         let queued = dag.add_tasks_batch(vec![promoted]).await.unwrap();
@@ -6486,7 +6486,7 @@ mod tests {
             .await
             .expect("the row is still there");
         assert_eq!(
-            held.goal_id.as_deref(),
+            held.event_id.as_deref(),
             Some("g-1"),
             "the promotion's goal has to reach the row it was written for"
         );
@@ -6525,7 +6525,7 @@ mod tests {
             TaskType::Generator,
             serde_json::json!({"goal": "close the books"}),
         );
-        promoted.goal_id = Some("g-2".into());
+        promoted.event_id = Some("g-2".into());
         promoted.sink_task_id = Some("sink-2".into());
         dag.add_tasks_batch(vec![promoted]).await.unwrap();
 
@@ -6533,7 +6533,7 @@ mod tests {
             .get_task("goal-2")
             .await
             .expect("the row is still there");
-        assert_eq!(held.goal_id.as_deref(), Some("g-2"));
+        assert_eq!(held.event_id.as_deref(), Some("g-2"));
         assert_eq!(held.sink_task_id.as_deref(), Some("sink-2"));
         assert_eq!(dag.get_all_tasks().await.len(), 1, "no second row appears");
     }
@@ -6548,7 +6548,7 @@ mod tests {
             TaskType::Generator,
             serde_json::json!({"goal": "ship it"}),
         );
-        first.goal_id = Some("g-3".into());
+        first.event_id = Some("g-3".into());
         first.sink_task_id = Some("sink-first".into());
         dag.add_tasks_batch(vec![first]).await.unwrap();
 
@@ -6557,7 +6557,7 @@ mod tests {
             TaskType::Generator,
             serde_json::json!({"goal": "ship it"}),
         );
-        again.goal_id = Some("g-3".into());
+        again.event_id = Some("g-3".into());
         again.sink_task_id = Some("sink-second".into());
         dag.add_tasks_batch(vec![again]).await.unwrap();
 
@@ -6624,14 +6624,14 @@ mod tests {
     /// 目标行（不可执行、声明了汇点）+ 汇点一条，两条一起进图。
     async fn add_goal_and_sink(
         dag: &DagExecutor,
-        goal_id: &str,
+        event_id: &str,
         declared_sink: &str,
         sink_id: &str,
     ) {
-        let mut goal_row = Task::goal_row(goal_id, "a question");
+        let mut goal_row = Task::goal_row(event_id, "a question");
         goal_row.sink_task_id = Some(declared_sink.to_string());
         let mut sink = Task::new(sink_id, TaskType::Generator, serde_json::json!({}));
-        sink.parent_task_id = Some(goal_id.to_string());
+        sink.parent_task_id = Some(event_id.to_string());
         dag.add_tasks_batch(vec![goal_row, sink]).await.unwrap();
     }
 
@@ -8107,7 +8107,7 @@ mod tests {
             key.clone(),
             crate::dag_executor::OrphanWatch {
                 parent_id: "t-parent".into(),
-                goal_id: Some("goal-1".into()),
+                event_id: Some("goal-1".into()),
                 resolve_after: chrono::Utc::now() - chrono::Duration::minutes(1),
             },
         );

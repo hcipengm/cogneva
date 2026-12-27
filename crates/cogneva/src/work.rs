@@ -402,24 +402,24 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
                 endpoints.internal_port,
             )?;
             let accepted = submit(&door, &body).await?;
-            let goal_id = accepted
-                .get("goal_id")
+            let event_id = accepted
+                .get("event_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or("-");
             match await_row(&*backend, workspace, &task).await? {
                 Some(row) => println!(
-                    "{} filed (face={}, owner={}, status={:?}, goal_id={})",
+                    "{} filed (face={}, owner={}, status={:?}, event_id={})",
                     row.id,
                     face.as_deref().unwrap_or("-"),
                     unit,
                     row.status,
-                    goal_id
+                    event_id
                 ),
                 None => println!(
-                    "{} accepted by the submission door (goal_id={}) but not in the graph yet; \
+                    "{} accepted by the submission door (event_id={}) but not in the graph yet; \
                      it appears once the orchestrator injects it -- check with `cogneva work \
                      queue --unit {unit}`",
-                    task, goal_id
+                    task, event_id
                 ),
             }
         }

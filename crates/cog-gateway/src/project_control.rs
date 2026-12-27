@@ -403,7 +403,7 @@ mod tests {
 
     fn task(id: &str, goal: &str, status: TaskStatus) -> Task {
         let mut t = Task::new(id, cog_core::TaskType::Generator, serde_json::json!({}));
-        t.goal_id = Some(goal.to_string());
+        t.event_id = Some(goal.to_string());
         t.status = status;
         t
     }

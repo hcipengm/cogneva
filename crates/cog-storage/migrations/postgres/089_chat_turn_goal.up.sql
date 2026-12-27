@@ -18,4 +18,4 @@
 -- was done about the message, and the reply is where that is said. `failure`
 -- sits on both rows because either half may be the one a reader finds; a goal
 -- is not a property of the question.
-ALTER TABLE chat_turns ADD COLUMN IF NOT EXISTS goal_id TEXT;
+ALTER TABLE chat_turns ADD COLUMN IF NOT EXISTS event_id TEXT;

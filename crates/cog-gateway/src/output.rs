@@ -443,7 +443,7 @@ mod tests {
         let mut task = Task::new(id, TaskType::Custom("x".into()), serde_json::json!({}));
         task.status = status;
         task.updated_at = Utc::now() - Duration::minutes(minutes_ago);
-        task.goal_id = Some("proj".into());
+        task.event_id = Some("proj".into());
         if with_result {
             task.result = Some(serde_json::json!({"output": "done"}));
         }
@@ -665,9 +665,9 @@ mod tests {
     #[test]
     fn project_totals_keep_ungrouped_as_its_own_bucket() {
         let mut loose = task("loose", TaskStatus::Completed, 5, true);
-        loose.goal_id = None;
+        loose.event_id = None;
         let mut owned = task("owned", TaskStatus::Completed, 5, true);
-        owned.goal_id = Some("alpha".into());
+        owned.event_id = Some("alpha".into());
         let tasks = vec![loose, owned];
         let outputs = build_from(Some(&tasks));
         let names: Vec<&str> = outputs

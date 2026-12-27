@@ -1594,7 +1594,7 @@ async function loadProcess() {
     $('procGoals').innerHTML = p.goals.length === 0
       ? `<tr><td colspan="7" class="muted">${t('noGoals')}</td></tr>`
       : p.goals.map((g) => `<tr>
-          <td class="mono ellipsis" title="${g.goal_id}">${g.goal_id}</td>
+          <td class="mono ellipsis" title="${g.event_id}">${g.event_id}</td>
           <td>${bar(g.progress_pct)}</td>
           <td class="mono">${g.running}</td>
           <td class="mono">${g.pending}</td>
@@ -3126,7 +3126,7 @@ checkLlmStatus();
         if (!seen.has(id) && now - (a.lastEvent || 0) > 30000) liveAgents.delete(id);
       }
       liveGoals = (data.goals || []).slice(0, 5).map((g) => ({
-        label: shortLabel(g.goal_id, 16),
+        label: shortLabel(g.event_id, 16),
         status: g.running > 0 ? 'running'
           : g.failed > 0 ? 'error'
           : (g.total > 0 && g.completed === g.total) ? 'done' : 'pending',

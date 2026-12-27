@@ -648,14 +648,14 @@ mod tests {
         let nested = serde_json::json!({"original_input": {"goal": "x".repeat(500)}});
         let bounded = bound_alert_labels(
             &serde_json::json!({
-                "goal_id": "g1",
+                "event_id": "g1",
                 "attempts": 3,
                 "source": "orphan_reconciler",
                 "original_input": nested,
             }),
             64,
         );
-        assert_eq!(bounded["goal_id"], "g1");
+        assert_eq!(bounded["event_id"], "g1");
         assert_eq!(bounded["attempts"], 3);
         let flattened = bounded["original_input"]
             .as_str()

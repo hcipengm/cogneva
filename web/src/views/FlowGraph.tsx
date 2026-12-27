@@ -105,7 +105,7 @@ export function FlowGraph({
   return (
     <div className="flex flex-col divide-y divide-[var(--line)]">
       {goals.map((goal) => (
-        <GoalFlow key={goal.goal_id} goal={goal} statusOf={statusOf} />
+        <GoalFlow key={goal.event_id} goal={goal} statusOf={statusOf} />
       ))}
     </div>
   );
@@ -144,7 +144,7 @@ function GoalFlow({
     <div className="overflow-x-auto px-4 py-2">
       <svg
         role="img"
-        aria-label={`意图 ${goal.goal_id} 的任务流程图`}
+        aria-label={`意图 ${goal.event_id} 的任务流程图`}
         viewBox={`0 0 ${width} ${Math.max(height, NODE_H + PAD_Y * 2)}`}
         style={{ minWidth: width, height: Math.max(height, NODE_H + PAD_Y * 2) }}
       >
@@ -207,7 +207,7 @@ function GoalFlow({
             className="mono"
             style={{ fill: 'var(--paper)', fontSize: 10 }}
           >
-            {goal.goal_id.slice(0, 8)}
+            {goal.event_id.slice(0, 8)}
           </text>
           <text
             x={PAD_X + 10}

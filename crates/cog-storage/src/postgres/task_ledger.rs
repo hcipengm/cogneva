@@ -14,7 +14,7 @@
 //!     recomputed it, so tasks planned on 2026-11-08 still carried 3600 when
 //!     the export of that hour said 3463.
 //!   * A key that is not there answers NULL instead of failing. A query using
-//!     `task->>'goal_id'` returned zero rows without an error and was read as
+//!     `task->>'event_id'` returned zero rows without an error and was read as
 //!     "nothing was completed today".
 //!
 //! So: every state change is a row that is never updated, the definition is
@@ -142,7 +142,7 @@ pub(crate) struct LedgerRow {
     pub is_executable: bool,
     pub blocked_by: Vec<String>,
     pub agent_id: Option<String>,
-    pub goal_id: Option<String>,
+    pub event_id: Option<String>,
     pub parent_task_id: Option<String>,
     pub sink_task_id: Option<String>,
     pub face_id: Option<String>,
@@ -238,7 +238,7 @@ impl LedgerRow {
             lease_owner: self.lease_owner,
             lease_expires_at: self.lease_expires_at,
             action_planner_meta,
-            goal_id: self.goal_id,
+            event_id: self.event_id,
             parent_task_id: self.parent_task_id,
             sink_task_id: self.sink_task_id,
             is_executable: self.is_executable,
@@ -305,7 +305,7 @@ SELECT t.workspace_id       AS workspace_id,
        t.is_executable      AS is_executable,
        t.blocked_by         AS blocked_by,
        t.agent_id           AS agent_id,
-       t.goal_id            AS goal_id,
+       t.event_id            AS event_id,
        t.parent_task_id     AS parent_task_id,
        t.sink_task_id       AS sink_task_id,
        t.face_id            AS face_id,
@@ -422,7 +422,7 @@ pub(crate) async fn save_definition(
                    AND declared_duration_seconds = $8 AND is_executable = $9
                    AND blocked_by = $10
                    AND agent_id IS NOT DISTINCT FROM $11
-                   AND goal_id IS NOT DISTINCT FROM $12
+                   AND event_id IS NOT DISTINCT FROM $12
                    AND parent_task_id IS NOT DISTINCT FROM $13
                    AND sink_task_id IS NOT DISTINCT FROM $14
                    AND face_id IS NOT DISTINCT FROM $15
@@ -454,7 +454,7 @@ pub(crate) async fn save_definition(
     .bind(task.is_executable)
     .bind(&task.blocked_by)
     .bind(&task.agent_id)
-    .bind(&task.goal_id)
+    .bind(&task.event_id)
     .bind(&task.parent_task_id)
     .bind(&task.sink_task_id)
     .bind(&task.face_id)

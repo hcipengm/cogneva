@@ -446,7 +446,7 @@ function TaskDetail({
           )}
         </Field>
         <Field label="目标 / 父">
-          {task.goal_id ?? '—'}
+          {task.event_id ?? '—'}
           {task.parent_task_id ? ` · 父 ${task.parent_task_id.slice(0, 18)}` : ''}
           {task.sink_task_id ? ` · 收口 ${task.sink_task_id.slice(0, 18)}` : ''}
         </Field>

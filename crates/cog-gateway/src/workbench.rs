@@ -795,7 +795,7 @@ mod tests {
             TaskType::Custom("platform_agent_task".into()),
             serde_json::json!({}),
         );
-        task.goal_id = goal.map(str::to_string);
+        task.event_id = goal.map(str::to_string);
         task.status = status;
         task
     }

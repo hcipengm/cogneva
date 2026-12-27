@@ -4310,7 +4310,7 @@ pub mod builtins {
                           venue you give it, and its acceptance criteria are what the answer is \
                           judged by. The call returns as soon as the row is queued; the answer \
                           comes back in the task's result, not in this turn. Call it again with \
-                          the returned goal_id to add more items to the same goal. \
+                          the returned event_id to add more items to the same goal. \
                           For a request from the owner that asks for work, pass terminal, now \
                           and gap together: terminal is what the world looks like after this is \
                           done, now is what the tree shows at this moment, and gap is exactly \
@@ -4351,7 +4351,7 @@ pub mod builtins {
                                         in list_agents. Omit to leave it to rotation over the \
                                         standing employees."
                     },
-                    "goal_id": {
+                    "event_id": {
                         "type": "string",
                         "description": "Returned by an earlier call: add this item to that goal \
                                         instead of starting a new one."
@@ -4424,14 +4424,14 @@ pub mod builtins {
                             );
                             serde_json::Value::Null
                         });
-                    let goal_id = door_reply
-                        .get("goal_id")
+                    let event_id = door_reply
+                        .get("event_id")
                         .and_then(|value| value.as_str())
                         .map(str::to_string)
-                        .unwrap_or_else(|| filed.goal_id.clone());
+                        .unwrap_or_else(|| filed.event_id.clone());
                     tracing::info!(
                         caller = filed.filed_by.as_deref().unwrap_or("-"),
-                        goal_id = %goal_id,
+                        event_id = %event_id,
                         task_id = %filed.task_id,
                         assignee = filed.assignee().unwrap_or("-"),
                         venue = filed.venue.as_deref().unwrap_or("-"),
@@ -4440,7 +4440,7 @@ pub mod builtins {
                     let mut receipt = serde_json::json!({
                         "filed": true,
                         "task_id": filed.task_id,
-                        "goal_id": goal_id,
+                        "event_id": event_id,
                         "venue": filed.venue,
                         "assigned_to": filed.assignee(),
                         "filed_by": filed.filed_by,
@@ -4833,7 +4833,7 @@ pub mod builtins {
     /// be testable before anything is on a wire.
     struct StartTaskFiling {
         body: serde_json::Value,
-        goal_id: String,
+        event_id: String,
         task_id: String,
         venue: Option<String>,
         filed_by: Option<String>,
@@ -4875,7 +4875,7 @@ pub mod builtins {
         // 一次提交的根任务就是它的目标：没有第四个 id。续交时用调用方给的
         // 根任务 id；新交时根任务就是这一行自己的 id。
         let task_id = format!("work-{}", uuid::Uuid::new_v4());
-        let goal_id = optional_label(args, "goal_id").unwrap_or_else(|| task_id.clone());
+        let event_id = optional_label(args, "event_id").unwrap_or_else(|| task_id.clone());
         // Zero is refused rather than read as "no limit": the number is the
         // declaration a reader sizes its own patience from, so a zero would
         // hand every reader the smallest budget there is while the caller read
@@ -4958,7 +4958,7 @@ pub mod builtins {
         let body = cog_core::contract::task_door::task_door_body(&workspace, vec![task]);
         Ok(StartTaskFiling {
             body,
-            goal_id,
+            event_id,
             task_id,
             venue,
             filed_by: caller.map(str::to_string),
@@ -6754,9 +6754,9 @@ pub mod builtins {
                 DEFAULT_WORK_ITEM_DECLARED_SECS
             );
             assert_eq!(
-                filed.goal_id,
+                filed.event_id,
                 row["id"].as_str().unwrap_or_default(),
-                "一次提交的根任务就是它的目标：goal_id 不是第四个 id"
+                "一次提交的根任务就是它的目标：event_id 不是第四个 id"
             );
             assert!(
                 body["workspace_id"].as_str().is_some_and(|w| !w.is_empty()),
@@ -6793,10 +6793,10 @@ pub mod builtins {
                 "terminal": "the second slice is on the board under the first",
                 "now": "only the first slice is on the board",
                 "gap": "还差第二次提交",
-                "goal_id": "  7c1f0d  ",
+                "event_id": "  7c1f0d  ",
             }))
             .expect("a continuation is accepted");
-            assert_eq!(filed.goal_id, "7c1f0d");
+            assert_eq!(filed.event_id, "7c1f0d");
         }
 
         /// Zero would hand every reader that sizes its patience from the row

@@ -854,7 +854,7 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
     let app = create_router(state.clone());
     let token = router_state::admin_bearer(&state, "a2a-rpc-stream-frames").await;
     seed_goal(&state, "goal-stream-frames", "probe frames").await;
-    let goal_id = "goal-stream-frames".to_string();
+    let event_id = "goal-stream-frames".to_string();
 
     let request = Request::builder()
         .method("POST")
@@ -866,7 +866,7 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
                 "jsonrpc": "2.0",
                 "id": 11,
                 "method": "tasks/resubscribe",
-                "params": {"id": goal_id},
+                "params": {"id": event_id},
             })
             .to_string(),
         ))
@@ -895,7 +895,7 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
     assert_eq!(first["id"], 11, "the JSON-RPC id comes back in every frame");
     assert_eq!(first["result"]["kind"], "task");
     assert_eq!(first["result"]["status"]["state"], "submitted");
-    assert_eq!(first["result"]["id"], json!(goal_id));
+    assert_eq!(first["result"]["id"], json!(event_id));
     assert!(
         first["result"]["artifacts"]
             .as_array()
@@ -907,12 +907,12 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
     // 让这一行动起来，与别的写者读的是同一行。
     state
         .orchestrator
-        .schedule_task(&goal_id)
+        .schedule_task(&event_id)
         .await
         .expect("an accepted goal can be scheduled");
     state
         .orchestrator
-        .start_task(&goal_id)
+        .start_task(&event_id)
         .await
         .expect("a scheduled goal can be started");
 
@@ -920,13 +920,13 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
         .await
         .expect("a state change produces a frame");
     assert_eq!(working["result"]["kind"], "status-update");
-    assert_eq!(working["result"]["taskId"], json!(goal_id));
+    assert_eq!(working["result"]["taskId"], json!(event_id));
     assert_eq!(working["result"]["status"]["state"], "working");
     assert_eq!(working["result"]["final"], false);
 
     state
         .orchestrator
-        .complete_task(&goal_id, json!({"summary": "frames crossed the wire"}))
+        .complete_task(&event_id, json!({"summary": "frames crossed the wire"}))
         .await
         .expect("a running goal can be completed");
 
@@ -935,7 +935,7 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
         .await
         .expect("the outcome is a frame of its own");
     assert_eq!(artifact["result"]["kind"], "artifact-update");
-    assert_eq!(artifact["result"]["taskId"], json!(goal_id));
+    assert_eq!(artifact["result"]["taskId"], json!(event_id));
     assert_eq!(artifact["result"]["artifact"]["artifactId"], "result");
     assert_eq!(artifact["result"]["artifact"]["name"], "result");
 

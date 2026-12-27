@@ -419,13 +419,13 @@ fn max_stream() -> Duration {
 pub trait GoalReader: Send + Sync {
     /// `Ok(None)` 是「图里没有这一行」，`Err` 是「读不到」——对端据这个区别决定
     /// 换 id 还是重试，所以这一层不能把两者并成一个 `None`（CC20）。
-    async fn goal(&self, goal_id: &str) -> cog_core::SFResult<Option<Task>>;
+    async fn goal(&self, event_id: &str) -> cog_core::SFResult<Option<Task>>;
 }
 
 #[async_trait::async_trait]
 impl GoalReader for Arc<dyn OrchestratorControl> {
-    async fn goal(&self, goal_id: &str) -> cog_core::SFResult<Option<Task>> {
-        self.get_task_checked(goal_id).await
+    async fn goal(&self, event_id: &str) -> cog_core::SFResult<Option<Task>> {
+        self.get_task_checked(event_id).await
     }
 }
 
@@ -552,7 +552,7 @@ fn jsonrpc_result(rpc_id: &Value, result: Value) -> Value {
 
 struct StreamState {
     reader: Arc<dyn GoalReader>,
-    goal_id: String,
+    event_id: String,
     rpc_id: Value,
     /// 请求声明的协议版本：帧按它渲染。
     version: A2aVersion,
@@ -601,15 +601,15 @@ impl StreamState {
             // 终态由状态值本身表达，所以那一版不拼这个字段。
             A2aVersion::V03 => json!({
                 "kind": "status-update",
-                "taskId": self.goal_id,
-                "contextId": self.goal_id,
+                "taskId": self.event_id,
+                "contextId": self.event_id,
                 "status": status,
                 "final": is_terminal(state),
             }),
             A2aVersion::V10 => json!({
                 "statusUpdate": {
-                    "taskId": self.goal_id,
-                    "contextId": self.goal_id,
+                    "taskId": self.event_id,
+                    "contextId": self.event_id,
                     "status": status,
                 }
             }),
@@ -622,14 +622,14 @@ impl StreamState {
         match self.version {
             A2aVersion::V03 => json!({
                 "kind": "artifact-update",
-                "taskId": self.goal_id,
-                "contextId": self.goal_id,
+                "taskId": self.event_id,
+                "contextId": self.event_id,
                 "artifact": artifact.to_wire(A2aVersion::V03),
             }),
             A2aVersion::V10 => json!({
                 "artifactUpdate": {
-                    "taskId": self.goal_id,
-                    "contextId": self.goal_id,
+                    "taskId": self.event_id,
+                    "contextId": self.event_id,
                     "artifact": artifact.to_wire(A2aVersion::V10),
                 }
             }),
@@ -948,7 +948,7 @@ fn goal_stream(state: StreamState) -> impl Stream<Item = Result<Bytes, std::io::
                             "code": -32001,
                             "message": format!(
                                 "no goal row for '{}' appeared within {:?}",
-                                s.goal_id, s.interval
+                                s.event_id, s.interval
                             ),
                         },
                     }));
@@ -961,11 +961,11 @@ fn goal_stream(state: StreamState) -> impl Stream<Item = Result<Bytes, std::io::
             // 读不到不能在这里静默重试到截止：到点时它会答「这一行从没出现过」，
             // 而那是一句关于任务的断言——库读不出来时它完全可能一直在那里（CC20）。
             // 当场报一帧、收流，与上面那条「到点零帧」同一条理由。
-            let row = match reader.goal(&s.goal_id).await {
+            let row = match reader.goal(&s.event_id).await {
                 Ok(row) => row,
                 Err(e) => {
                     s.done = true;
-                    tracing::warn!(goal_id = %s.goal_id, error = %e,
+                    tracing::warn!(event_id = %s.event_id, error = %e,
                         "the goal row could not be read; the stream answers the read failure");
                     let frame = sse_frame(&json!({
                         "jsonrpc": "2.0",
@@ -973,7 +973,7 @@ fn goal_stream(state: StreamState) -> impl Stream<Item = Result<Bytes, std::io::
                         "error": {
                             "code": -32603,
                             "message": format!(
-                                "the goal '{}' could not be read: {e}", s.goal_id
+                                "the goal '{}' could not be read: {e}", s.event_id
                             ),
                         },
                     }));
@@ -1123,13 +1123,13 @@ fn arrival_frame(rpc_id: &Value, version: A2aVersion, arrival: &str) -> Value {
 /// 终态之后收流。
 fn goal_stream_response(
     state: &Arc<GatewayState>,
-    goal_id: String,
+    event_id: String,
     rpc_id: Value,
     version: A2aVersion,
 ) -> Response {
     let stream = goal_stream(StreamState {
         reader: Arc::new(state.orchestrator.clone()),
-        goal_id,
+        event_id,
         rpc_id,
         version,
         last: None,
@@ -1757,7 +1757,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl GoalReader for ScriptedReader {
-        async fn goal(&self, goal_id: &str) -> cog_core::SFResult<Option<Task>> {
+        async fn goal(&self, event_id: &str) -> cog_core::SFResult<Option<Task>> {
             let mut asks = self.asks.lock().unwrap();
             let nth = *asks;
             *asks += 1;
@@ -1765,7 +1765,7 @@ mod tests {
             let Some(step) = script.get(nth).or_else(|| script.last()).cloned().flatten() else {
                 return Ok(None);
             };
-            let mut row = Task::goal_row(goal_id.to_string(), "a goal");
+            let mut row = Task::goal_row(event_id.to_string(), "a goal");
             row.status = step;
             row.result = self.result.clone();
             row.error = self.error.clone();
@@ -1776,7 +1776,7 @@ mod tests {
     fn state_of(reader: Arc<dyn GoalReader>) -> StreamState {
         StreamState {
             reader,
-            goal_id: "g-1".into(),
+            event_id: "g-1".into(),
             rpc_id: json!(7),
             version: A2aVersion::V03,
             last: None,
@@ -2252,7 +2252,7 @@ mod tests {
             cog_core::TaskType::Planner,
             json!({"description": "a step"}),
         );
-        row.goal_id = Some(String::from("g-1"));
+        row.event_id = Some(String::from("g-1"));
         row.is_executable = true;
         row.updated_at = chrono::DateTime::parse_from_rfc3339("2026-10-23T10:00:00Z")
             .unwrap()

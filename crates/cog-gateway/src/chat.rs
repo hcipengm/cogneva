@@ -812,7 +812,7 @@ async fn pump_events(
     let mut journal = TurnJournal::default();
     let mut spoke = false;
     // 结局那一帧只有调用号，没有工具名：名字在开始那一帧上。对照表按调用号把它们
-    // 接起来——猜「是不是 dispatch_goal」只能看返回里有没有 goal_id，而别的工具也
+    // 接起来——猜「是不是 dispatch_goal」只能看返回里有没有 event_id，而别的工具也
     // 可以回一个目标号，那时界面会多出一条它并不负责的目标帧。
     let mut in_flight: HashMap<String, String> = HashMap::new();
     // 调用号 → 这一笔在 `journal.tool_calls` 里的位置。结束那一帧只带调用号，
@@ -927,14 +927,14 @@ async fn pump_events(
                 }
                 match in_flight.remove(&tool_call_id).as_deref() {
                     Some("dispatch_goal") => {
-                        if let Some(goal_id) = result.get("goal_id").and_then(|v| v.as_str()) {
-                            if !journal.goals.iter().any(|g| g == goal_id) {
-                                journal.goals.push(goal_id.to_string());
+                        if let Some(event_id) = result.get("event_id").and_then(|v| v.as_str()) {
+                            if !journal.goals.iter().any(|g| g == event_id) {
+                                journal.goals.push(event_id.to_string());
                                 emit(
                                 &out,
                                 &session_id,
                                 "message.goal",
-                                serde_json::json!({ "message_id": message_id, "goal_id": goal_id }),
+                                serde_json::json!({ "message_id": message_id, "event_id": event_id }),
                             )
                             .await;
                             }
@@ -1382,7 +1382,7 @@ async fn emit_turn_tasks(
             Some(serde_json::json!({
                 "task_id": task_id,
                 "goal": row.get("goal").cloned().unwrap_or(serde_json::Value::Null),
-                "goal_id": row.get("goal_id").cloned().unwrap_or(serde_json::Value::Null),
+                "event_id": row.get("event_id").cloned().unwrap_or(serde_json::Value::Null),
                 "venue": row.get("venue").cloned().unwrap_or(serde_json::Value::Null),
                 "assigned_to": row.get("assigned_to").cloned().unwrap_or(serde_json::Value::Null),
             }))
@@ -1799,7 +1799,7 @@ async fn record_dispatched_turn(
     model: Option<&str>,
     attachments: &[cog_core::ChatAttachment],
     assistant: &str,
-    goal_id: &str,
+    event_id: &str,
     tool_calls: &[cog_core::ChatToolCall],
     agent: Option<&str>,
 ) {
@@ -1818,7 +1818,7 @@ async fn record_dispatched_turn(
             model,
             attachments,
             assistant,
-            goal_id,
+            event_id,
             tool_calls,
             agent,
         )
@@ -2333,9 +2333,9 @@ pub async fn run_chat_turn(
     // 派了活但一个字都没说：气泡不能空着（界面把空回复画成失败），而且用户得知道
     // 目标号——那是他后面查进展时唯一要用的值。
     if failure.is_none() && reply.trim().is_empty() {
-        if let Some(goal_id) = journal.goals.first() {
+        if let Some(event_id) = journal.goals.first() {
             let line = format!(
-                "已作为目标 {goal_id} 交给编排器分解执行；分解完成或失败都会回报，\
+                "已作为目标 {event_id} 交给编排器分解执行；分解完成或失败都会回报，\
                  进度在这段对话标题那一行的「常驻 · 守护」徽章上。"
             );
             emit_delta(&out, &session_id, &assistant_mid, &line).await;
@@ -2396,7 +2396,7 @@ pub async fn run_chat_turn(
             .await;
         }
         (None, false) => match journal.goals.first() {
-            Some(goal_id) => {
+            Some(event_id) => {
                 record_dispatched_turn(
                     &state.chat_turns,
                     &session_id,
@@ -2405,7 +2405,7 @@ pub async fn run_chat_turn(
                     expansion.as_deref(),
                     &attachments,
                     &reply,
-                    goal_id,
+                    event_id,
                     &journal.tool_calls,
                     journal.agent.as_deref(),
                 )
@@ -2511,12 +2511,12 @@ mod tests {
         let raw = envelope(
             "s1",
             "message.goal",
-            &serde_json::json!({ "message_id": "m-1", "goal_id": "goal-9" }),
+            &serde_json::json!({ "message_id": "m-1", "event_id": "goal-9" }),
         );
         let value: serde_json::Value = serde_json::from_str(&raw).expect("frame is JSON");
         let event = &value["payload"];
         assert_eq!(event["type"], "message.goal");
-        assert_eq!(event["payload"]["goal_id"], "goal-9");
+        assert_eq!(event["payload"]["event_id"], "goal-9");
         assert_eq!(event["payload"]["message_id"], "m-1");
         // 会话身份在信封上，不在帧体里：界面按它把这一帧落回哪一段对话。
         assert_eq!(value["session_id"], "s1");
@@ -2726,18 +2726,18 @@ mod tests {
         for (i, goal) in ["goal-1", "goal-1", "goal-2"].into_iter().enumerate() {
             let id = format!("call-{i}");
             events_tx.send(started(&id, "dispatch_goal")).await.unwrap();
-            let result = serde_json::json!({ "goal_id": goal });
+            let result = serde_json::json!({ "event_id": goal });
             events_tx.send(ended(&id, result)).await.unwrap();
         }
         // 别的工具不产生目标帧：这条流上只认派活那一条——哪怕它的返回里也有一个
-        // 目标号（列表会带 goal_id），也不算它派的。
+        // 目标号（列表会带 event_id），也不算它派的。
         events_tx
             .send(started("call-other", "list_tasks"))
             .await
             .unwrap();
         let other = ended(
             "call-other",
-            serde_json::json!({ "goal_id": "goal-9", "total_matching": 1 }),
+            serde_json::json!({ "event_id": "goal-9", "total_matching": 1 }),
         );
         events_tx.send(other).await.unwrap();
         drop(events_tx);
@@ -3741,7 +3741,7 @@ mod tests {
         calls: tokio::sync::Mutex<Vec<(Vec<cog_core::ChatToolCall>, Option<String>)>>,
         /// 有问无答的那几轮：留在记录里，但不进上下文（`history` 不返回它们）。
         unanswered: tokio::sync::Mutex<Vec<(String, String)>>,
-        /// 交出去的那几轮与它们的目标：(问句, goal_id)。
+        /// 交出去的那几轮与它们的目标：(问句, event_id)。
         dispatched: tokio::sync::Mutex<Vec<(String, String)>>,
         /// 人打过的每一行原话。真实实现把它写进 `content`、把展开写进 `model_content`，
         /// 这里分成两格，测的才是「两者不是同一份」。
@@ -3805,7 +3805,7 @@ mod tests {
             model: Option<&str>,
             attachments: &[cog_core::ChatAttachment],
             assistant: &str,
-            goal_id: &str,
+            event_id: &str,
             tool_calls: &[cog_core::ChatToolCall],
             agent: Option<&str>,
         ) -> cog_core::SFResult<()> {
@@ -3838,7 +3838,7 @@ mod tests {
             self.dispatched
                 .lock()
                 .await
-                .push((user.to_string(), goal_id.to_string()));
+                .push((user.to_string(), event_id.to_string()));
             Ok(())
         }
 
@@ -4268,14 +4268,14 @@ mod tests {
             {
                 "task_id": "task-1",
                 "goal": "把上周的记忆写入读一遍",
-                "goal_id": "goal-9",
+                "event_id": "goal-9",
                 "venue": "memory",
                 "assigned_to": "mira"
             },
             {
                 "task_id": "task-2",
                 "goal": "补齐验收标准",
-                "goal_id": serde_json::Value::Null,
+                "event_id": serde_json::Value::Null,
                 "venue": serde_json::Value::Null,
                 "assigned_to": serde_json::Value::Null
             }

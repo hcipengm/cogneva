@@ -341,7 +341,7 @@ export interface ChatTranscriptLine {
    * 这一轮交出去的那道目标。有值＝这段对话是常驻的（活交给编排器了，关掉页面
    * 它还在跑）；空＝问答，回复只走当前这条连接。
    */
-  goal_id?: string | null;
+  event_id?: string | null;
   /**
    * 随这一句发上去的附件，只有认人的那几格：名字与类型。
    *
@@ -1357,7 +1357,7 @@ export interface ProcessTask {
 }
 
 export interface GoalGroup {
-  goal_id: string;
+  event_id: string;
   total: number;
   completed: number;
   failed: number;
@@ -1438,7 +1438,7 @@ export interface TaskRow {
   status: string;
   owner_unit: string | null;
   agent_id: string | null;
-  goal_id: string | null;
+  event_id: string | null;
   error: string | null;
   created_at: string;
   updated_at: string;
@@ -1858,7 +1858,7 @@ export async function downloadProjectCsv(
 }
 
 /**
- * 任务行。过滤条件：`goal_id`、`agent_id`、`status`，以及 `limit`。
+ * 任务行。过滤条件：`event_id`、`agent_id`、`status`，以及 `limit`。
  *
  * `limit` 发给服务端，由它截：最新的几行，新的在前。以前这一下截在收完之后
  * ——端点不认这个参数，整张表照发，九千多行、三十八兆收进来再切掉一段，省

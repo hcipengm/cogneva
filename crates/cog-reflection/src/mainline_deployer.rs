@@ -1693,7 +1693,7 @@ pub(crate) fn upstream_ci_no_verdict_signatures() -> [String; 2] {
 /// 图里却一行活的都没有。
 ///
 /// 换一天也换 id：一版红到第二天还没人动，那是另一个发现，不是同一张单子。
-pub(crate) fn ci_hold_goal_id(rev: &str, day: &str, since_unix: i64) -> String {
+pub(crate) fn ci_hold_event_id(rev: &str, day: &str, since_unix: i64) -> String {
     format!("ci-red-{}-{day}-h{since_unix}", rev12(rev))
 }
 
@@ -1707,11 +1707,11 @@ const CI_HOLD_FACE: &str = "CI/构建/部署";
 /// 分解不了时那条「改这棵树，让这些检查过」的行。
 ///
 /// 与目标行分开：目标行是不可执行的锚点，读面靠它认「一次提交」；这一行是活本身。
-/// id 同样由 rev、扣住起点与日期推出，理由与 [`ci_hold_goal_id`] 相同——扣住期间每
+/// id 同样由 rev、扣住起点与日期推出，理由与 [`ci_hold_event_id`] 相同——扣住期间每
 /// 一轮都会走到这里。这是**第一轮**的那个 id；它办完之后扣住还站着，下一轮从图里
 /// 读出来，见 `MainlineDeployer::live_ci_hold_fix_id`。
 pub(crate) fn ci_hold_fix_task_id(rev: &str, day: &str, since_unix: i64) -> String {
-    format!("{}-fix", ci_hold_goal_id(rev, day, since_unix))
+    format!("{}-fix", ci_hold_event_id(rev, day, since_unix))
 }
 
 /// 这一行交给的执行路径的拼写。
@@ -5954,14 +5954,14 @@ impl MainlineDeployer {
     /// 一轮就永远问不到注解了——空在这一层有两重意思，只有一种可以记。
     async fn ci_failure_evidence(
         &self,
-        goal_id: &str,
+        event_id: &str,
         rev: &str,
         failed_checks: &[String],
     ) -> Vec<CheckEvidence> {
         if failed_checks.is_empty() {
             return Vec::new();
         }
-        let memo_key = format!("{goal_id}@{}", rev12(rev));
+        let memo_key = format!("{event_id}@{}", rev12(rev));
         if let Ok(memo) = self.ci_evidence_memo.lock() {
             if let Some((key, evidence)) = memo.as_ref() {
                 if *key == memo_key {
@@ -6423,7 +6423,7 @@ impl MainlineDeployer {
         // record of how long this revision has been held, which is the reading
         // the alert rests on.
         // 行 id 从**按停这条线的那一版、那一刻**推，不是从此刻红着的这一版推：主线红着
-        // 的时候树还在动，按此刻那一版推就是每落一版换一张单子（见 [`ci_hold_goal_id`]）。
+        // 的时候树还在动，按此刻那一版推就是每落一版换一张单子（见 [`ci_hold_event_id`]）。
         // 这也保住了原来那条：「同一版当天被第二次扣住是另一次扣住，行得是另一行」——
         // 第二次扣住有自己的 `opened_unix`。
         let (finding_rev, finding_unix) = state
@@ -6504,7 +6504,7 @@ impl MainlineDeployer {
             );
             return (CiHoldOwner::NoOrchestrator, Vec::new());
         };
-        let id = ci_hold_goal_id(
+        let id = ci_hold_event_id(
             finding_rev,
             &Utc::now().format(cog_core::DAY_KEY_FORMAT).to_string(),
             since_unix,

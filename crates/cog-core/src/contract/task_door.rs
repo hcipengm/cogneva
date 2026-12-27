@@ -9,7 +9,7 @@ use crate::Task;
 
 /// 一份交活的请求体：工作区、它是什么、以及那几行 `Task`。
 ///
-/// `goal_id` 不是第四个身份：一次提交的根任务就是它的目标，根任务的 `id`
+/// `event_id` 不是第四个身份：一次提交的根任务就是它的目标，根任务的 `id`
 /// 由提交方给；门按 `tasks.first()` 找它。
 pub fn task_door_body(workspace_id: &str, tasks: Vec<Task>) -> serde_json::Value {
     serde_json::json!({

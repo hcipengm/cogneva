@@ -161,7 +161,7 @@ pub fn compile(face_source: &TaskFaceSource, sop_md: &str) -> Result<Vec<Task>, 
     }
 
     let sop_hash = blake3::hash(sop_md.as_bytes()).to_hex().to_string();
-    let goal_id = format!("face:{}", doc.face);
+    let event_id = format!("face:{}", doc.face);
     let now = Utc::now();
     let mut out = Vec::with_capacity(doc.tasks.len());
     for task in &doc.tasks {
@@ -183,7 +183,7 @@ pub fn compile(face_source: &TaskFaceSource, sop_md: &str) -> Result<Vec<Task>, 
             .map(|dep| format!("{}:{}", doc.face, dep))
             .collect();
         compiled.is_executable = true;
-        compiled.goal_id = Some(goal_id.clone());
+        compiled.event_id = Some(event_id.clone());
         compiled.action_planner_meta = Some(ActionPlannerMeta {
             verified: true,
             version: Some(sop_hash.clone()),
@@ -260,7 +260,7 @@ tasks:
         assert_eq!(a1.task_type, TaskType::Custom("fact.verify".into()));
         assert!(a1.is_executable);
         assert_eq!(a1.status, TaskStatus::Pending);
-        assert_eq!(a1.goal_id.as_deref(), Some("face:example-face"));
+        assert_eq!(a1.event_id.as_deref(), Some("face:example-face"));
         assert!(a1.blocked_by.is_empty());
         let meta = a1.action_planner_meta.as_ref().expect("verified meta");
         assert!(meta.verified);

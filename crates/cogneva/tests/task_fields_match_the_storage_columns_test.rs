@@ -60,7 +60,7 @@ const PLACES: &[(&str, Where)] = &[
     ("lease_owner", Current("lease_owner")),
     ("lease_expires_at", Current("lease_expires_at")),
     ("action_planner_meta", Definition("planner_verified")),
-    ("goal_id", Definition("goal_id")),
+    ("event_id", Definition("event_id")),
     ("parent_task_id", Definition("parent_task_id")),
     ("sink_task_id", Definition("sink_task_id")),
     ("is_executable", Definition("is_executable")),

@@ -38,7 +38,7 @@ SELECT
         ELSE '{}'::text[]
     END AS blocked_by,
     NULLIF(a.body->'task'->>'agent_id', '') AS agent_id,
-    NULLIF(a.body->'task'->>'goal_id', '') AS goal_id,
+    NULLIF(a.body->'task'->>'event_id', '') AS event_id,
     NULLIF(a.body->'task'->>'parent_task_id', '') AS parent_task_id,
     NULLIF(a.body->'task'->>'sink_task_id', '') AS sink_task_id,
     NULLIF(a.body->'task'->>'face_id', '') AS face_id,

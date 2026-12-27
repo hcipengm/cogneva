@@ -166,7 +166,7 @@ async fn a_chat_turn_must_file_a_task_before_it_writes_the_tree() {
         serde_json::json!({
             "filed": true,
             "task_id": "work-1",
-            "goal_id": "work-1",
+            "event_id": "work-1",
             "queued": true
         }),
         task_runs.clone(),

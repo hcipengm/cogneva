@@ -179,7 +179,7 @@ pub struct CreateTaskResponse {
     pub goal: String,
     pub task_count: usize,
     pub task_ids: Vec<String>,
-    pub goal_id: Option<String>,
+    pub event_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -207,9 +207,9 @@ pub struct FailTaskRequest {
 #[derive(Debug, Deserialize, Default)]
 #[cfg(test)]
 pub struct TaskQuery {
-    /// 只看这一个 goal 下的任务。值就是提交响应里的 `goal_id`；占位任务与它分解出的
+    /// 只看这一个 goal 下的任务。值就是提交响应里的 `event_id`；占位任务与它分解出的
     /// 子任务带同一个值，所以按它过滤能拿到一次提交的全貌。
-    pub goal_id: Option<String>,
+    pub event_id: Option<String>,
     /// 只看这个执行者手上的（或声明给它的）任务。
     pub agent_id: Option<String>,
     /// 只看这几行，逗号分隔的 id。对话里那份任务列表带的就是这一轮挂上去的几个 id：
@@ -238,8 +238,8 @@ pub struct TaskQuery {
 /// 一条任务是否属于被查询的 goal。没有 goal 条件时一律留下（既有行为不变）。
 #[cfg(test)]
 fn in_goal(query: &TaskQuery, task: &Task) -> bool {
-    match &query.goal_id {
-        Some(want) => task.goal_id.as_deref() == Some(want.as_str()),
+    match &query.event_id {
+        Some(want) => task.event_id.as_deref() == Some(want.as_str()),
         None => true,
     }
 }
@@ -467,15 +467,15 @@ pub fn estimated_goal_tokens(goal: &str, payload_chars: usize) -> u64 {
 
 /// 把一次提交展开成进 DAG 的初始任务。
 ///
-/// 显式给出的任务带着客户端的 `goal_id` 原样下去。**裸 goal（没有任何可执行行）也必须
-/// 有一条承载 `goal_id` 的行**：分解在协调器里是从 `tasks.first()` 取 goal_id 的，一个空的
-/// `tasks` 会让它当场另生成一个 uuid，客户端拿到的 goal_id 就永远匹配不到任何行——
-/// `?goal_id=` 恒空，那条「按下发的 goal 找回它派生的那批任务」的路等于没建。
+/// 显式给出的任务带着客户端的 `event_id` 原样下去。**裸 goal（没有任何可执行行）也必须
+/// 有一条承载 `event_id` 的行**：分解在协调器里是从 `tasks.first()` 取 event_id 的，一个空的
+/// `tasks` 会让它当场另生成一个 uuid，客户端拿到的 event_id 就永远匹配不到任何行——
+/// `?event_id=` 恒空，那条「按下发的 goal 找回它派生的那批任务」的路等于没建。
 ///
 /// 判据是「展开后一条可执行行都没有」，**不是**「`tasks` 字段缺席」：显式 `tasks: []` 与
 /// 缺省一样落到这里——两者都表示「这是一次要平台自己规划的裸 goal」，不能一条行都不给。
 ///
-/// 合成的这条 goal 行（id 与 goal_id 都取客户端那一个）交下去后，由协调器存成占位行
+/// 合成的这条 goal 行（id 与 event_id 都取客户端那一个）交下去后，由协调器存成占位行
 /// （分解成功）或 Failed 行（分解没产出），返回值本身因此就是可寻址的那一行。
 /// 它设 `is_executable=false`：它是这次目标的标记，不是活——不接 planner 的回退路径
 /// 也不该把它当任务调度出去（协调器组 hints 时按这个键把它排除在规划输入之外）。
@@ -523,18 +523,18 @@ fn row_with_zero_duration(req: &CreateTaskRequest) -> Option<&str> {
 /// 交上来的就是事件流里的那份 `Task`：门的请求体只补三件提交者不拥有的东西——
 /// 工作区、目标号、以及从令牌里来的提交人。没有 `TaskItem`，也没有第二套字段名。
 ///
-/// 裸 goal（没有任何可执行行）仍要有一条承载 `goal_id` 的行：分解在协调器里是从
+/// 裸 goal（没有任何可执行行）仍要有一条承载 `event_id` 的行：分解在协调器里是从
 ///
 fn submitted_tasks(
     req: &CreateTaskRequest,
-    goal_id: &str,
+    event_id: &str,
     submitted_by: Option<&str>,
 ) -> Result<Vec<Task>, ApiError> {
     let mut rows: Vec<Task> = Vec::new();
     for task in req.tasks.clone().unwrap_or_default() {
         let mut task = task.seal_for_submission().map_err(ApiError::bad_request)?;
         task.workspace_id = Some(req.workspace_id.clone());
-        task.goal_id = Some(goal_id.to_string());
+        task.event_id = Some(event_id.to_string());
         task.submitted_by = submitted_by.map(str::to_string);
         // Blank is absent rather than a venue whose name is the empty string.
         task.venue = task
@@ -619,7 +619,7 @@ pub async fn create_task_handler(
     claims: Option<axum::Extension<cog_core::Claims>>,
     Json(req): Json<CreateTaskRequest>,
 ) -> Result<(StatusCode, Json<CreateTaskResponse>), ApiError> {
-    let goal_id = uuid::Uuid::new_v4().to_string();
+    let event_id = uuid::Uuid::new_v4().to_string();
 
     // 审计 3.4：workspace 级资源隔离 —— 认证用户只能向自己所属的 workspace 提交。
     if let Some(axum::Extension(c)) = claims.as_ref() {
@@ -634,7 +634,7 @@ pub async fn create_task_handler(
                     &c.sub,
                     &req.workspace_id,
                     "authz.workspace_denied",
-                    serde_json::json!({ "goal_id": goal_id }),
+                    serde_json::json!({ "event_id": event_id }),
                 )
                 .await;
             }
@@ -714,7 +714,7 @@ pub async fn create_task_handler(
                     stream,
                     cog_core::AuditKind::QuotaEnforcement,
                     quota_ctx.user_id.as_deref().unwrap_or("anonymous"),
-                    &goal_id,
+                    &event_id,
                     "quota.task_rejected",
                     serde_json::json!({
                         "estimated_tokens": estimated,
@@ -735,7 +735,7 @@ pub async fn create_task_handler(
     // 一处记在账上，两处要是各读各的，会出现「按 A 判了权限、记到 B 头上」。
     // 没有令牌的提交（平台自己的零凭证面）不编一个名字。
     let submitted_by = claims.as_ref().map(|axum::Extension(c)| c.sub.clone());
-    let mut tasks = submitted_tasks(&req, &goal_id, submitted_by.as_deref())?;
+    let mut tasks = submitted_tasks(&req, &event_id, submitted_by.as_deref())?;
     // Every task-door submission is an arrival first: record the raw goal
     // text as `intent_received`, let the deterministic triage classify it as a
     // task, and carry the arrival id on the submitted rows as their cause.
@@ -758,7 +758,7 @@ pub async fn create_task_handler(
             state.intent_events.as_ref(),
             &text,
             submitted_by.as_deref().unwrap_or(""),
-            &goal_id,
+            &event_id,
         )
         .await
         {
@@ -771,26 +771,26 @@ pub async fn create_task_handler(
     // 异步受理：goal 分解需要多轮 LLM 调用（实测 50-90s），远超网关超时层。
     // 同步等待会在超时后丢弃 future，分解结果永远注入不了 DAG（2026-08-06
     // 双副本验证时两次裸 goal 提交均 408 丢任务）。改为立即 202 受理、
-    // 后台 spawn 完成分解+注入，客户端按 goal_id 轮询任务图。
+    // 后台 spawn 完成分解+注入，客户端按 event_id 轮询任务图。
     let orchestrator = state.orchestrator.clone();
     // 目标就是根任务：第一条任务的终态就是那句话。
     let goal = tasks
         .first()
         .map(|task| task.terminal.clone())
         .unwrap_or_default();
-    let spawn_goal_id = goal_id.clone();
+    let spawn_event_id = event_id.clone();
     let spawn_goal = goal.clone();
     tokio::spawn(async move {
         match cog_core::submit_to_graph(orchestrator.as_ref(), &spawn_goal, tasks).await {
             Ok(ids) => {
                 tracing::info!(
-                    goal_id = %spawn_goal_id,
+                    event_id = %spawn_event_id,
                     task_count = ids.len(),
                     "goal decomposed and injected"
                 );
             }
             Err(e) => {
-                tracing::error!(goal_id = %spawn_goal_id, "submit_goal_auto failed: {}", e);
+                tracing::error!(event_id = %spawn_event_id, "submit_goal_auto failed: {}", e);
             }
         }
     });
@@ -802,7 +802,7 @@ pub async fn create_task_handler(
             goal,
             task_count: 0,
             task_ids: Vec::new(),
-            goal_id: Some(goal_id),
+            event_id: Some(event_id),
         }),
     ))
 }
@@ -1660,7 +1660,7 @@ pub(crate) async fn update_task_fields(
     }
 
     if let Some(parent) = req.parent_task_id.as_ref() {
-        let is_project_root = task.goal_id.as_deref() == Some(task.id.as_str());
+        let is_project_root = task.event_id.as_deref() == Some(task.id.as_str());
         match parent.as_deref() {
             None => {
                 if is_project_root {
@@ -2875,11 +2875,11 @@ mod tests {
     #[test]
     fn the_task_view_carries_the_goal_link_the_write_side_records() {
         let mut t = task("child", cog_core::TaskStatus::Completed, "custom_thing", 0);
-        t.goal_id = Some("goal-1".into());
+        t.event_id = Some("goal-1".into());
         t.parent_task_id = Some("orig".into());
         t.is_executable = false;
 
-        assert_eq!(t.goal_id.as_deref(), Some("goal-1"));
+        assert_eq!(t.event_id.as_deref(), Some("goal-1"));
         assert_eq!(t.parent_task_id.as_deref(), Some("orig"));
         assert!(
             !t.is_executable,
@@ -2917,9 +2917,9 @@ mod tests {
     #[test]
     fn a_goal_filter_keeps_only_that_goals_tasks() {
         let mut in_g1 = task("a", cog_core::TaskStatus::Pending, "t", 0);
-        in_g1.goal_id = Some("g1".into());
+        in_g1.event_id = Some("g1".into());
         let mut in_g2 = task("b", cog_core::TaskStatus::Pending, "t", 0);
-        in_g2.goal_id = Some("g2".into());
+        in_g2.event_id = Some("g2".into());
         let goal_less = task("c", cog_core::TaskStatus::Pending, "t", 0);
 
         let unfiltered = TaskQuery::default();
@@ -2931,7 +2931,7 @@ mod tests {
         );
 
         let only_g1 = TaskQuery {
-            goal_id: Some("g1".into()),
+            event_id: Some("g1".into()),
             ..Default::default()
         };
         assert!(in_goal(&only_g1, &in_g1));
@@ -3018,7 +3018,7 @@ mod tests {
         assert!(newest_page(vec![at("a", 1), at("b", 2)], 0).is_empty());
     }
 
-    /// 裸 goal：客户端拿到的 goal_id 必须落在一条行上，否则 `?goal_id=` 恒空，
+    /// 裸 goal：客户端拿到的 event_id 必须落在一条行上，否则 `?event_id=` 恒空，
     /// 「按下发的 goal 找回它派生的那批任务」这条路就还是断的。
     #[test]
     fn a_bare_goal_carries_its_id_onto_a_row_so_the_client_can_poll_it() {
@@ -3034,10 +3034,10 @@ mod tests {
         );
     }
 
-    /// 显式任务：各自保留自己的 id，同时都带同一个 goal_id（这是分解用的载体，
-    /// 也是 `?goal_id=` 的连接键）。
+    /// 显式任务：各自保留自己的 id，同时都带同一个 event_id（这是分解用的载体，
+    /// 也是 `?event_id=` 的连接键）。
     #[test]
-    fn explicit_tasks_keep_their_ids_and_carry_the_goal_id() {
+    fn explicit_tasks_keep_their_ids_and_carry_the_event_id() {
         let req = CreateTaskRequest {
             tasks: Some(vec![task_item("case-1", None)]),
             workspace_id: "ws".into(),
@@ -3046,7 +3046,7 @@ mod tests {
         let tasks = submitted_tasks(&req, "goal-9", None).expect("submission");
         assert_eq!(tasks.len(), 1, "no synthetic goal row is appended");
         assert_eq!(tasks[0].id, "case-1");
-        assert_eq!(tasks[0].goal_id.as_deref(), Some("goal-9"));
+        assert_eq!(tasks[0].event_id.as_deref(), Some("goal-9"));
     }
 
     /// 门交上来的三格落在任务的一等字段上，不留在 `input` 的开集载荷里。
@@ -3105,7 +3105,7 @@ mod tests {
     }
 
     /// 显式空数组 `tasks: []` 与字段缺省是同一件事：没有可执行行 ⇒ 裸 goal，
-    /// 同样要有一条承载 id 的 goal 行。按「字段缺席」判就会漏掉这一条，`?goal_id=` 又变恒空。
+    /// 同样要有一条承载 id 的 goal 行。按「字段缺席」判就会漏掉这一条，`?event_id=` 又变恒空。
     #[test]
     fn an_explicit_empty_task_list_is_the_same_bare_goal() {
         let req = CreateTaskRequest {

@@ -18,7 +18,7 @@ pub struct GoalMessage {
     pub message_id: String,
     pub timestamp: DateTime<Utc>,
     pub workspace_id: String,
-    pub goal_id: String,
+    pub event_id: String,
     pub goal: String,
     pub tasks: Vec<Task>,
     pub priority: i32,
@@ -291,7 +291,7 @@ pub struct Task {
     pub action_planner_meta: Option<ActionPlannerMeta>,
     /// 所属 goal 的全局唯一标识。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub goal_id: Option<String>,
+    pub event_id: Option<String>,
     /// 父任务 ID。原子任务指向其所属的整体任务。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_task_id: Option<String>,
@@ -866,7 +866,7 @@ impl Task {
     /// path that set the field to `""` was not submitted under a project either,
     /// and treating it as one would invent a project named after nothing.
     pub fn project_key(&self) -> &str {
-        match self.goal_id.as_deref() {
+        match self.event_id.as_deref() {
             Some(goal) if !goal.is_empty() => goal,
             _ => UNGROUPED_PROJECT,
         }
@@ -1253,7 +1253,7 @@ impl Task {
             lease_owner: None,
             lease_expires_at: None,
             action_planner_meta: None,
-            goal_id: None,
+            event_id: None,
             parent_task_id: None,
             sink_task_id: None,
             is_executable: true,
@@ -1301,7 +1301,7 @@ impl Task {
 
     /// 一次目标提交里承载这道目标的那一行：不可执行，只做层级与查询。
     ///
-    /// 这道目标的答案落在这里。分解出的子任务从这一行取 `goal_id`，用 `parent_task_id`
+    /// 这道目标的答案落在这里。分解出的子任务从这一行取 `event_id`，用 `parent_task_id`
     /// 指回它；分解点出的唯一收口任务写在它的 `sink_task_id` 上；它自己不执行，终态与
     /// 结果是收口任务跑完后抄回来的。判退也一样落在这行上（判成 Failed 并带着原因）——
     /// 没有这一行，一次提交无论成败在读面上都不存在。
@@ -1317,7 +1317,7 @@ impl Task {
             TaskType::Custom(GOAL_ROW_TASK_TYPE.to_string()),
             serde_json::json!({ "goal": goal }),
         );
-        task.goal_id = Some(id);
+        task.event_id = Some(id);
         task.is_executable = false;
         task
     }
@@ -2505,7 +2505,7 @@ mod tests {
     fn the_goal_row_carries_its_identity_and_is_not_work() {
         let row = Task::goal_row("goal-1", "刷新接口未区分访问令牌");
         assert_eq!(row.id, "goal-1");
-        assert_eq!(row.goal_id.as_deref(), Some("goal-1"));
+        assert_eq!(row.event_id.as_deref(), Some("goal-1"));
         assert_eq!(row.task_type, TaskType::Custom("goal".to_string()));
         assert_eq!(
             row.input["goal"],

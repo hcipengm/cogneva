@@ -57,7 +57,7 @@ BEGIN
                'timeout_seconds', d.timeout_seconds,
                'lease_owner', c.lease_owner,
                'lease_expires_at', c.lease_expires_at,
-               'goal_id', d.goal_id,
+               'event_id', d.event_id,
                'parent_task_id', d.parent_task_id,
                'sink_task_id', d.sink_task_id,
                'is_executable', d.is_executable,

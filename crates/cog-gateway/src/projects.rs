@@ -28,7 +28,7 @@ use crate::error::ApiError;
 use crate::tasks::visible_to_claims;
 use crate::GatewayState;
 
-/// 没有 `goal_id` 的任务归到这里。它是一个**具名**的桶，不是被丢掉的那些：
+/// 没有 `event_id` 的任务归到这里。它是一个**具名**的桶，不是被丢掉的那些：
 /// 把无归属的任务悄悄排除，全部项目加起来会小于总数，而那个差没有任何地方会说。
 pub const UNGROUPED: &str = cog_core::UNGROUPED_PROJECT;
 
@@ -1970,7 +1970,7 @@ pub(crate) fn build_project_task(
         cog_core::TaskType::DagNode,
         serde_json::json!({ "name": req.title.trim() }),
     );
-    task.goal_id = Some(project_id.to_string());
+    task.event_id = Some(project_id.to_string());
     task.parent_task_id = req.parent_task_id.clone();
     task.workspace_id = Some(workspace.to_string());
     task.terminal = req.acceptance.clone().join("；");
@@ -2114,7 +2114,7 @@ mod tests {
 
     fn task(id: &str, goal: Option<&str>) -> Task {
         let mut t = Task::new(id, TaskType::Generator, serde_json::json!({}));
-        t.goal_id = goal.map(|g| g.to_string());
+        t.event_id = goal.map(|g| g.to_string());
         t
     }
 
@@ -2140,9 +2140,9 @@ mod tests {
         let ungrouped = rows
             .iter()
             .find(|r| r.id == UNGROUPED)
-            .expect("没有 goal_id 的任务要有一个具名桶");
+            .expect("没有 event_id 的任务要有一个具名桶");
         assert_eq!(ungrouped.kind, "ungrouped");
-        assert_eq!(ungrouped.tasks, 2, "空字符串的 goal_id 与缺失同义");
+        assert_eq!(ungrouped.tasks, 2, "空字符串的 event_id 与缺失同义");
     }
 
     /// 可执行数与总数必须分开报：把两者混成一个数，读者会把「都是占位行、
@@ -2150,7 +2150,7 @@ mod tests {
     #[test]
     fn executables_are_counted_apart_from_the_row_total() {
         let mut goal_row = Task::goal_row("g1", "做一个东西");
-        goal_row.goal_id = Some("g1".into());
+        goal_row.event_id = Some("g1".into());
         let mut child = task("c1", Some("g1"));
         child.is_executable = true;
         let mut placeholder = task("c2", Some("g1"));
@@ -3028,7 +3028,7 @@ mod tests {
         };
         let t = build_project_task("new".into(), "g1", "default", &req);
         assert_eq!(t.id, "new");
-        assert_eq!(t.goal_id.as_deref(), Some("g1"));
+        assert_eq!(t.event_id.as_deref(), Some("g1"));
         assert_eq!(t.parent_task_id.as_deref(), Some("p"));
         assert_eq!(t.workspace_id.as_deref(), Some("default"));
         assert_eq!(t.how_it_ends(), vec!["跑通门测试".to_string()]);

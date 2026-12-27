@@ -2238,7 +2238,7 @@ fn task_list(
     let mut row = serde_json::json!({
         "task_id": task_id,
         "goal": title,
-        "goal_id": receipt.get("goal_id").cloned(),
+        "event_id": receipt.get("event_id").cloned(),
         "venue": receipt.get("venue").cloned(),
         "assigned_to": receipt.get("assigned_to").cloned(),
         // 这一类是什么、怎样算做完：随派活的那一次交给判据审，而不是让它只就事论事。
@@ -2317,7 +2317,7 @@ impl ControlPlaneOp {
                         "type": "string",
                         "description": "这一类是什么、这一类里怎样算做完——判据审按它判断，不要写成步骤清单"
                     },
-                    "goal_id": {
+                    "event_id": {
                         "type": "string",
                         "description": "续在已有的目标下：交同一个 id，条目就挂到那一道目标上；不给就新开一个"
                     },
@@ -2362,7 +2362,7 @@ impl ControlPlaneOp {
                         "type": "string",
                         "description": "只看这一种状态（pending / scheduled / running / completed / failed / cancelled）"
                     },
-                    "goal_id": {
+                    "event_id": {
                         "type": "string",
                         "description": "只看这一道目标下的任务"
                     },
@@ -3969,8 +3969,8 @@ fn dispatch_handler(
                 }));
             }
             // 续在已有目标下还是新开一道：与 `start_task` 同一个语义，同一个参数名。
-            let goal_id = args
-                .get("goal_id")
+            let event_id = args
+                .get("event_id")
                 .and_then(|value| value.as_str())
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
@@ -3996,7 +3996,7 @@ fn dispatch_handler(
                         .get("id")
                         .and_then(|value| value.as_str())
                         .map(str::to_string)
-                        .unwrap_or_else(|| format!("{goal_id}-{}", index + 1));
+                        .unwrap_or_else(|| format!("{event_id}-{}", index + 1));
                     let text = |key: &str| {
                         item.get(key)
                             .and_then(|value| value.as_str())
@@ -4076,25 +4076,25 @@ fn dispatch_handler(
                             text.trim()
                         )));
                     }
-                    // 根行由门落：`goal_id` 就是它铸的根任务 id，回执里带回来。
+                    // 根行由门落：`event_id` 就是它铸的根任务 id，回执里带回来。
                     let accepted: serde_json::Value =
                         serde_json::from_slice(&response.body).unwrap_or_default();
-                    let goal_id = accepted
-                        .get("goal_id")
+                    let event_id = accepted
+                        .get("event_id")
                         .and_then(|value| value.as_str())
                         .map(str::to_string)
-                        .unwrap_or(goal_id);
+                        .unwrap_or(event_id);
                     return Ok(serde_json::json!({
-                        "goal_id": goal_id,
+                        "event_id": event_id,
                         "task_ids": ids,
                         "status": "submitted",
-                        "note": "已按给定的拆法经任务门直接建任务，没有走分解。要查进展用 list_tasks；goal_id 与 task_ids 照抄"
+                        "note": "已按给定的拆法经任务门直接建任务，没有走分解。要查进展用 list_tasks；event_id 与 task_ids 照抄"
                     }));
                 }
                 let submitter = orchestrator.clone();
                 let goal_for_submit = goal.clone();
-                let goal_for_warn = goal_id.clone();
-                let triage_task_id = ids.first().cloned().unwrap_or_else(|| goal_id.clone());
+                let goal_for_warn = event_id.clone();
+                let triage_task_id = ids.first().cloned().unwrap_or_else(|| event_id.clone());
                 let triage_id = ensure_owner_triage(
                     &owner_triage,
                     events.as_ref(),
@@ -4117,16 +4117,16 @@ fn dispatch_handler(
                     }
                 });
                 return Ok(serde_json::json!({
-                    "goal_id": goal_id,
+                    "event_id": event_id,
                     "task_ids": ids,
                     "status": "submitted",
-                    "note": "已按给定的拆法直接建任务，没有走分解。要查进展用 list_tasks；goal_id 与 task_ids 照抄"
+                    "note": "已按给定的拆法直接建任务，没有走分解。要查进展用 list_tasks；event_id 与 task_ids 照抄"
                 }));
             }
-            let row = cog_core::Task::goal_row(goal_id.clone(), &goal);
+            let row = cog_core::Task::goal_row(event_id.clone(), &goal);
             // 分解是异步的（规划要几十秒），所以这一条不在工具调用里等：把目标号交
             // 回去，分解在后台跑，进展由台账回答。判退也是 Ok——成败读目标行本身。
-            let id_for_submit = goal_id.clone();
+            let id_for_submit = event_id.clone();
             let submitter = orchestrator.clone();
             let goal_for_submit = goal.clone();
             let triage_id = ensure_owner_triage(
@@ -4151,9 +4151,9 @@ fn dispatch_handler(
                 }
             });
             Ok(serde_json::json!({
-                "goal_id": goal_id,
+                "event_id": event_id,
                 "status": "submitted",
-                "note": "已交给编排器分解。要查进展用 list_tasks，goal_id 就用这个值；\
+                "note": "已交给编排器分解。要查进展用 list_tasks，event_id 就用这个值；\
                          这个 id 是唯一权威，回复里引用时照抄它"
             }))
         }
@@ -4169,7 +4169,7 @@ fn list_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_ascii_lowercase());
             let goal = args
-                .get("goal_id")
+                .get("event_id")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             let limit = args
@@ -4194,7 +4194,7 @@ fn list_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
                 rows.retain(|task| task.status.as_str() == status);
             }
             if let Some(goal) = goal {
-                rows.retain(|task| task.goal_id.as_deref() == Some(goal.as_str()));
+                rows.retain(|task| task.event_id.as_deref() == Some(goal.as_str()));
             }
             // 新的在前：问「进展」时关心的是正在动的那几行。
             rows.sort_by_key(|task| std::cmp::Reverse(task.updated_at));
@@ -4278,7 +4278,7 @@ fn task_summary(task: &cog_core::Task) -> serde_json::Value {
         "id": task.id,
         "kind": task.task_type,
         "status": task.status,
-        "goal_id": task.goal_id,
+        "event_id": task.event_id,
         "parent_task_id": task.parent_task_id,
         "agent_id": task.agent_id,
         "retry_count": task.retry_count,
@@ -4353,7 +4353,7 @@ mod tests {
         };
         let answer = handler(serde_json::json!({
             "goal": "把三处收进一处",
-            "goal_id": "goal-known",
+            "event_id": "goal-known",
             "definition": "这一类：把三处收进一处；做完＝只剩一处。",
             "items": [
                 {"terminal": "a 收好了", "now": "还没", "gap": "缺 a"},
@@ -4364,8 +4364,8 @@ mod tests {
         .expect("这批 items 应当被受理");
         assert_eq!(answer["status"], "submitted", "{answer}");
         assert_eq!(
-            answer["goal_id"], "goal-known",
-            "给了 goal_id 就要续在那一道目标上"
+            answer["event_id"], "goal-known",
+            "给了 event_id 就要续在那一道目标上"
         );
         let ids: Vec<&str> = answer["task_ids"]
             .as_array()
@@ -4462,7 +4462,7 @@ mod tests {
         };
         let answer = handler(serde_json::json!({
             "goal": "把三处收进一处",
-            "goal_id": "goal-known",
+            "event_id": "goal-known",
             "definition": "这一类：把三处收进一处；做完＝只剩一处。",
             "items": [
                 {"terminal": "a 收好了", "now": "还没", "gap": "缺 a"},
@@ -4492,8 +4492,8 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_slice(posts[0].body.as_ref().expect("请求体")).expect("请求体是 JSON");
         assert!(
-            body.get("goal_id").is_none(),
-            "goal_id 由门铸的根行回答，请求体不带第四个 id"
+            body.get("event_id").is_none(),
+            "event_id 由门铸的根行回答，请求体不带第四个 id"
         );
         assert_eq!(body["intent_kind"], "task");
         let tasks = body["tasks"].as_array().expect("请求体里要有任务行");
@@ -4605,7 +4605,7 @@ mod tests {
                 lease_owner: None,
                 lease_expires_at: None,
                 action_planner_meta: None,
-                goal_id: Some("goal-1".into()),
+                event_id: Some("goal-1".into()),
                 parent_task_id: None,
                 sink_task_id: None,
                 is_executable: true,
@@ -4902,7 +4902,7 @@ mod tests {
             &Ok(serde_json::json!({
                 "filed": true,
                 "task_id": "task-1",
-                "goal_id": "goal-9",
+                "event_id": "goal-9",
                 "venue": "memory",
                 "assigned_to": "mira",
             })),
@@ -4913,7 +4913,7 @@ mod tests {
             row["goal"], "把上周的记忆写入读一遍",
             "活名取的是 goal 的第一行：整段说明挤不进列表的一行"
         );
-        assert_eq!(row["goal_id"], "goal-9");
+        assert_eq!(row["event_id"], "goal-9");
         assert_eq!(row["venue"], "memory");
         assert_eq!(row["assigned_to"], "mira");
         assert!(

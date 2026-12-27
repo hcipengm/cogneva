@@ -255,7 +255,7 @@ pub trait ChatTurnStore: Send + Sync {
         model_content: Option<&str>,
         attachments: &[ChatAttachment],
         assistant: &str,
-        goal_id: &str,
+        event_id: &str,
         tool_calls: &[ChatToolCall],
         agent: Option<&str>,
     ) -> SFResult<()>;

@@ -127,7 +127,7 @@ payload AS (
                    'declared_duration_seconds', m.declared_duration_seconds,
                    'is_executable', m.is_executable,
                    'agent_id', m.agent_id,
-                   'goal_id', m.goal_id,
+                   'event_id', m.event_id,
                    'parent_task_id', m.parent_task_id,
                    'sink_task_id', m.sink_task_id,
                    'face_id', m.face_id,

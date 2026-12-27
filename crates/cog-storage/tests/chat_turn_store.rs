@@ -413,7 +413,7 @@ async fn a_dispatched_turn_keeps_its_goal_on_the_row_the_history_reads() {
         .expect("record an answered turn");
 
     let rows: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT role, goal_id FROM chat_turns WHERE session_id = $1 ORDER BY id")
+        sqlx::query_as("SELECT role, event_id FROM chat_turns WHERE session_id = $1 ORDER BY id")
             .bind(&probe.session)
             .fetch_all(&probe.pool)
             .await

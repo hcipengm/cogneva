@@ -29,7 +29,7 @@ async fn a_task_definition_reads_from_the_event_stream() {
         }),
     );
     task.terminal = "那一处不再出现".into();
-    task.goal_id = Some("goal-1".into());
+    task.event_id = Some("goal-1".into());
     task.submitted_by = Some("employee:1".into());
     task.agent_id = Some("employee:7".into());
     let sha = "a".repeat(64);
@@ -60,7 +60,7 @@ async fn a_task_definition_reads_from_the_event_stream() {
     assert_eq!(written, 1, "一版定义应当从事件流读出一行");
 
     let row: (String, i64, String, String, String, String, Option<String>) = sqlx::query_as(
-        "SELECT task_id, rev, workspace_id, kind, input, terminal, goal_id \
+        "SELECT task_id, rev, workspace_id, kind, input, terminal, event_id \
            FROM task_definition_read",
     )
     .fetch_one(&pool)
