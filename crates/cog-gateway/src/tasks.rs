@@ -480,7 +480,7 @@ pub fn estimated_goal_tokens(goal: &str, payload_chars: usize) -> u64 {
 /// 它设 `is_executable=false`：它是这次目标的标记，不是活——不接 planner 的回退路径
 /// 也不该把它当任务调度出去（协调器组 hints 时按这个键把它排除在规划输入之外）。
 ///
-/// 行本身由 [`Task::goal_row`] 一处构造：接口这条路要带客户端的 id，所以在这里合成；
+///
 /// 一条行都不带的调用方（例如聊天入口）由分解侧补出同样的行。
 /// What a submitted row asked to be bound to, or why the two claims cannot
 /// both be true.
@@ -619,18 +619,12 @@ fn row_with_zero_duration(req: &CreateTaskRequest) -> Option<&str> {
 /// 工作区、目标号、以及从令牌里来的提交人。没有 `TaskItem`，也没有第二套字段名。
 ///
 /// 裸 goal（没有任何可执行行）仍要有一条承载 `goal_id` 的行：分解在协调器里是从
-/// `tasks.first()` 取 goal_id 的。合成的这条 goal 行由 [`Task::goal_row`] 一处构造。
+///
 fn submitted_tasks(
     req: &CreateTaskRequest,
     goal_id: &str,
     submitted_by: Option<&str>,
 ) -> Result<Vec<Task>, ApiError> {
-    let goal_text = req
-        .tasks
-        .as_ref()
-        .and_then(|items| items.first())
-        .map(|task| task.terminal.clone())
-        .unwrap_or_default();
     let mut rows: Vec<Task> = Vec::new();
     for task in req.tasks.clone().unwrap_or_default() {
         let mut task = task.seal_for_submission().map_err(ApiError::bad_request)?;
@@ -669,12 +663,6 @@ fn submitted_tasks(
         // is only visible as a reading.
         rows.push(task);
     }
-    // 门每组都落一条根行：`goal_id` 就是它的 `task_id`，不是第四个 id。
-    // 放在末尾，提交的行保持提交者给的顺序。
-    let mut goal_row = Task::goal_row(goal_id, &goal_text);
-    goal_row.workspace_id = Some(req.workspace_id.clone());
-    goal_row.submitted_by = submitted_by.map(str::to_string);
-    rows.push(goal_row);
     Ok(rows)
 }
 
@@ -770,11 +758,9 @@ pub async fn create_task_handler(
 
     // "Here is a task" with no rows is a goal stated in the wrong field; it
     // would be decomposed anyway, and the caller would read a 202 as its task.
-    if req.intent_kind == IntentKind::Task
-        && req.tasks.as_ref().is_none_or(|items| items.is_empty())
-    {
+    if req.tasks.as_ref().is_none_or(|items| items.is_empty()) {
         return Err(ApiError::bad_request(
-            "intent_kind=task needs at least one task; a submission with no rows is a goal",
+            "a submission needs at least one executable task; there is no decomposition meta-task",
         ));
     }
 
@@ -2382,7 +2368,7 @@ mod tests {
         };
         let accepted = submitted_tasks(&req, "goal-1", Some("u1"))
             .expect("missing design_docs is not an admission gate");
-        assert_eq!(accepted.len(), 2);
+        assert_eq!(accepted.len(), 1);
         assert!(accepted[0].design_docs.is_empty());
         task.design_docs = vec![cog_core::DesignDocRef {
             doc_path: "internal-docs/design.md".into(),
@@ -2392,7 +2378,7 @@ mod tests {
         req.tasks = Some(vec![task]);
         let accepted = submitted_tasks(&req, "goal-1", Some("u1"))
             .expect("a cited design document still passes the submission door");
-        assert_eq!(accepted.len(), 2);
+        assert_eq!(accepted.len(), 1);
         assert_eq!(accepted[0].design_docs.len(), 1);
     }
 
@@ -3137,15 +3123,9 @@ mod tests {
             intent_kind: IntentKind::Goal,
         };
         let tasks = submitted_tasks(&req, "goal-1", None).expect("submission");
-        assert_eq!(tasks.len(), 1, "a bare goal must still be addressable");
-        assert_eq!(
-            tasks[0].id, "goal-1",
-            "the row id is the id the client was handed, so its own response id polls back"
-        );
-        assert_eq!(tasks[0].goal_id.as_deref(), Some("goal-1"));
         assert!(
-            !tasks[0].is_executable,
-            "the goal row is a marker for the goal, not schedulable work"
+            tasks.is_empty(),
+            "a bare goal has no synthetic meta-task row"
         );
     }
 
@@ -3159,11 +3139,9 @@ mod tests {
             intent_kind: IntentKind::Goal,
         };
         let tasks = submitted_tasks(&req, "goal-9", None).expect("submission");
-        assert_eq!(tasks.len(), 2, "一行提交加一条承载 goal_id 的根行");
+        assert_eq!(tasks.len(), 1, "no synthetic goal row is appended");
         assert_eq!(tasks[0].id, "case-1");
         assert_eq!(tasks[0].goal_id.as_deref(), Some("goal-9"));
-        assert_eq!(tasks[1].id, "goal-9", "goal_id 就是根行的 task_id");
-        assert!(!tasks[1].is_executable, "根行不调度，只做查询与层级");
     }
 
     /// 门交上来的三格落在任务的一等字段上，不留在 `input` 的开集载荷里。
@@ -3231,10 +3209,7 @@ mod tests {
             intent_kind: IntentKind::Goal,
         };
         let tasks = submitted_tasks(&req, "goal-empty", None).expect("submission");
-        assert_eq!(tasks.len(), 1, "an empty array is still a bare goal");
-        assert_eq!(tasks[0].id, "goal-empty");
-        assert_eq!(tasks[0].goal_id.as_deref(), Some("goal-empty"));
-        assert!(!tasks[0].is_executable);
+        assert!(tasks.is_empty());
     }
 
     fn task_item(id: &str, verified: Option<bool>) -> Task {
@@ -3369,8 +3344,8 @@ mod tests {
             intent_kind: IntentKind::Task,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
-        assert_eq!(tasks.len(), 3, "两行提交加一条根行");
-        for t in &tasks[..2] {
+        assert_eq!(tasks.len(), 2, "no synthetic goal row is appended");
+        for t in &tasks[..] {
             let meta = t
                 .action_planner_meta
                 .as_ref()
