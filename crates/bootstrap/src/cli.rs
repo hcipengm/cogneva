@@ -230,7 +230,6 @@ mod tests {
             "COGNEVA_REGISTRY_MIRROR_ENDPOINT",
             "COGNEVA_IMAGE_URL",
             "COGNEVA_REPO_ROOT",
-            "COGNEVA_GOVERNANCE_PROFILE",
             "COGNEVA_NODE_IO_WRITE_BYTES_PER_SEC",
             "COGNEVA_NODE_IO_DEVICE",
             "COGNEVA_NODE_IO_WINDOW",
