@@ -554,6 +554,10 @@ $EVOLUTION_AFFINITY
             # 自己说「我知道，装吧」，而不是默认滑过去。
             - name: COGNEVA_RESTORE_ACCEPT_REV_MISMATCH
               value: "${COGNEVA_RESTORE_ACCEPT_REV_MISMATCH:-0}"
+            # 默认 0：缺权威面（对象/wiki、etcd、渲染清单等）的包拒绝恢复；
+            # 只有属主显式接受有损时才允许继续，并会在恢复日志里点名缺了什么。
+            - name: COGNEVA_RESTORE_ALLOW_LOSSY
+              value: "${COGNEVA_RESTORE_ALLOW_LOSSY:-0}"
 $ANCESTRY_ENV
 $GIT_ENV
 $EVOLUTION_ENV
@@ -610,5 +614,23 @@ if [ "$STANDBY_CRON_SUSPENDED" = 1 ]; then
         -p '{"spec":{"suspend":false}}' >/dev/null
     STANDBY_CRON_SUSPENDED=0
 fi
+# rebuildable-surfaces: start
+# Every self-rebuilding surface (NATS/Redis/Meilisearch/registry, ...) is not in
+# the package: after writers resume, their workloads must actually be ready, and
+# any failure to roll out is a failed restore rather than a silent "complete".
+wait_rebuildable_workloads() {
+    local kind name replicas
+    for kind in deployment statefulset; do
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            replicas="$(kubectl -n "$NS" get "$kind" "$name" -o jsonpath='{.spec.replicas}' 2>/dev/null || true)"
+            [ "${replicas:-1}" = "0" ] && continue
+            kubectl -n "$NS" rollout status "$kind/$name" --timeout="${WAIT_WORKLOAD_SECS}s"
+        done < <(kubectl -n "$NS" get "$kind" -o name 2>/dev/null | sed -e "s#^${kind}\.apps/##" -e "s#^${kind}/##")
+    done
+}
+wait_rebuildable_workloads
+echo "    rebuildable workloads ready"
+# rebuildable-surfaces: end
 echo "==> 恢复完成"
 echo "==> 凭证未随包恢复：内部密钥由安装路径重新生成；带外凭证（LLM 上游、平台 token、git 私钥等）请经向导或外部密钥系统重新注入。"

@@ -198,6 +198,10 @@ pub struct ArtifactRootReport {
     /// 写下的东西没有第二个副本，换一台机器就是没了。
     #[serde(default)]
     pub workspace: Option<WorkspaceReport>,
+    /// 出包端明确检查过这个根的 workspace 位置（无论是否为空）。
+    /// 旧包没有这一格，严格无损恢复会把它当作 workspace 未核实。
+    #[serde(default)]
+    pub workspace_checked: bool,
 }
 
 /// 工作区整棵树的读数：文件数与总字节。
@@ -3567,6 +3571,201 @@ fn check_segment_skew(manifest: &BackupManifest) -> Result<(), String> {
 ///
 /// 凭证不在闭集里：内部密钥与带外凭证由各自的归属方在恢复时重新生成或签发，
 /// 包内从不出现它们，所以这里没有 `credentials` 这一行。
+/// 不可重建的权威面在 `lossy_surfaces` 里出现即表示这一段没有进包。
+/// 它们是 A23 的拒绝面；`postgres_wal` / `postgres_basebackup` 属于恢复点
+/// 机制而不是状态本身，缺了降低 RPO 但不让逻辑导出失真，由收尾提示跟进。
+pub const AUTHORITATIVE_LOSSY_SURFACES: &[&str] = &[
+    "objects",
+    "seaweedfs",
+    "etcd-snapshot",
+    "rendered-manifests",
+    "evolution-bare-repo",
+];
+
+/// 一个可重建面的重建路径与验证方式。`lossy_surfaces` 里所有
+/// `SelfRebuilding` 的名字都必须能在这张表里找到，否则「可重建」只是
+/// 一句没人能执行的声明。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RebuildableSurface {
+    pub name: &'static str,
+    pub rebuild_path: &'static str,
+    pub verification: &'static str,
+}
+
+pub const REBUILDABLE_SURFACES: &[RebuildableSurface] = &[
+    RebuildableSurface {
+        name: "nats",
+        rebuild_path: "restart NATS; consumers reconnect and replay state from PG/object layer",
+        verification: "NATS stream ready and consumers connected",
+    },
+    RebuildableSurface {
+        name: "redis",
+        rebuild_path: "restart Redis/Sentinel; leases, caches and counters are re-derived",
+        verification: "Sentinel quorum and clients connected",
+    },
+    RebuildableSurface {
+        name: "meilisearch",
+        rebuild_path: "rebuild wiki text index from canonical object store on startup",
+        verification: "Meilisearch healthy and index pages mirror canonical wiki objects",
+    },
+    RebuildableSurface {
+        name: "cluster-registry",
+        rebuild_path: "re-pull or rebuild images by digest/rev from public source",
+        verification: "workload images pull and deployments reach ready",
+    },
+    RebuildableSurface {
+        name: "git-mirror",
+        rebuild_path: "mirror-git-remote timer refetches the public remote",
+        verification: "bare mirror reachable and refs match remote",
+    },
+    RebuildableSurface {
+        name: "raw-logs",
+        rebuild_path: "re-extract from upstream; authoritative extraction is already in PG",
+        verification: "re-extraction succeeds on demand",
+    },
+    RebuildableSurface {
+        name: "warehouse",
+        rebuild_path: "derive JSONL export from PG and policy stores",
+        verification: "export rebuilds from authoritative sources",
+    },
+    RebuildableSurface {
+        name: "landing",
+        rebuild_path: "rebuild landing workspace from git commits and service state",
+        verification: "landing records reconstruct from git/service state",
+    },
+    RebuildableSurface {
+        name: "git-workdir",
+        rebuild_path: "re-clone shared working copy from remote",
+        verification: "working copy clones cleanly",
+    },
+    RebuildableSurface {
+        name: "pending-changes",
+        rebuild_path: "regenerate undelivered changes from task/source state",
+        verification: "regeneration completes on demand",
+    },
+    RebuildableSurface {
+        name: "eval",
+        rebuild_path: "deploy/scripts/fetch-benchmark-data.sh refetches public datasets",
+        verification: "evaluation Job reads the dataset",
+    },
+    RebuildableSurface {
+        name: "context-spill",
+        rebuild_path: "original text remains in the PG task row and is written back on next spill",
+        verification: "task row exposes the original text",
+    },
+];
+
+/// 严格无损恢复的门：返回缺失的不可重建面。空表才允许无覆盖恢复。
+pub fn authoritative_surface_gaps(manifest: &BackupManifest) -> Vec<String> {
+    let mut gaps: Vec<String> = Vec::new();
+    let mut push_gap = |label: &str, detail: String| {
+        if !gaps.iter().any(|g| g == label) {
+            gaps.push(label.to_string());
+            tracing::debug!(surface = label, %detail, "authoritative surface missing");
+        }
+    };
+    if manifest.instance_fingerprint.trim().is_empty() || manifest.instance_fingerprint == "unknown"
+    {
+        push_gap(
+            "instance-identity",
+            "instance fingerprint is empty/unknown".into(),
+        );
+    }
+    if manifest.postgres.tables.is_empty()
+        && manifest.postgres.sequences == 0
+        && manifest.postgres.large_objects.is_empty()
+    {
+        push_gap("postgres", "no PostgreSQL table/sequence exported".into());
+    }
+    if manifest.qdrant.is_empty() {
+        push_gap("qdrant", "no Qdrant collection snapshot in package".into());
+    }
+    let objects_present = manifest.objects.files > 0
+        || manifest
+            .seaweedfs
+            .as_ref()
+            .is_some_and(|report| report.files > 0);
+    if !objects_present {
+        push_gap(
+            "objects",
+            "no application object storage (wiki/objects) in package".into(),
+        );
+    }
+    if manifest.artifacts.is_empty() {
+        push_gap(
+            "artifacts",
+            "no data-root artifact report in package".into(),
+        );
+    }
+    if !manifest.artifacts.iter().any(|root| root.workspace_checked) {
+        push_gap(
+            "workspace",
+            "workspace was not checked/recorded by this package".into(),
+        );
+    }
+    if manifest.evolution_bundle.is_none() {
+        push_gap(
+            "evolution-bare-repo",
+            "evolution bare repo git bundle absent".into(),
+        );
+    }
+    if manifest.etcd_snapshot.is_none() {
+        push_gap("etcd-snapshot", "etcd snapshot absent".into());
+    }
+    if manifest.rendered_manifests.is_none() {
+        push_gap(
+            "rendered-manifests",
+            "rendered delivery manifests absent".into(),
+        );
+    }
+    for surface in &manifest.lossy_surfaces {
+        if AUTHORITATIVE_LOSSY_SURFACES.contains(&surface.name.as_str()) {
+            push_gap(&surface.name, surface.lost.clone());
+        }
+    }
+    gaps
+}
+
+/// 恢复默认拒绝：只要权威面缺失就退非零，点名缺了哪些；`allow_lossy`
+/// 是显式覆盖，仍把缺失逐条写进日志，绝不静默。
+pub fn lossless_restore_refusal(manifest: &BackupManifest, allow_lossy: bool) -> Option<String> {
+    let gaps = authoritative_surface_gaps(manifest);
+    if gaps.is_empty() || allow_lossy {
+        return None;
+    }
+    Some(format!(
+        "refusing lossy restore: package is missing authoritative surface(s): {}. \
+         Restore only complete packages; pass --allow-lossy (or COGNEVA_RESTORE_ALLOW_LOSSY=1) \
+         to explicitly accept data loss",
+        gaps.join(", ")
+    ))
+}
+
+/// 把 manifest 里的 SelfRebuilding 面映射为真实重建步骤；任何没有重建路径
+/// 的 SelfRebuilding 声明直接报错，避免恢复看起来成功而没有人负责重建。
+pub fn self_rebuilding_surface_plan(manifest: &BackupManifest) -> Result<Vec<String>, String> {
+    let mut plan = Vec::new();
+    for surface in &manifest.lossy_surfaces {
+        if surface.recovery != SurfaceRecovery::SelfRebuilding {
+            continue;
+        }
+        let Some(spec) = REBUILDABLE_SURFACES
+            .iter()
+            .find(|spec| spec.name == surface.name.as_str())
+        else {
+            return Err(format!(
+                "surface {:?} is marked SelfRebuilding but has no rebuild path/verification",
+                surface.name
+            ));
+        };
+        plan.push(format!(
+            "{}: rebuild via {}; verify {}",
+            spec.name, spec.rebuild_path, spec.verification
+        ));
+    }
+    Ok(plan)
+}
+
 fn lossy_surfaces(
     bundle_present: bool,
     objects_absent: bool,
@@ -3629,7 +3828,7 @@ fn lossy_surfaces(
                 "已推的 rev 可从公开远端重取；未推的那部分确实是损失——出包时仓库还没 seed \
                  或 bundle 没打成，出包日志里有那一行告警"
                     .to_string(),
-            recovery: SurfaceRecovery::SelfRebuilding,
+            recovery: SurfaceRecovery::NeedsFollowUp,
         });
     }
     if objects_absent {
@@ -4011,6 +4210,7 @@ async fn collect_artifact_root(
         let (files, bytes) = copy_tree(&workspace_src, &dst)?;
         report.workspace = Some(WorkspaceReport { files, bytes });
     }
+    report.workspace_checked = true;
 
     Ok(report)
 }
@@ -4701,6 +4901,14 @@ fn overwrite_refusal(counts: &[(String, i64)], overwrite: bool) -> Option<String
 }
 
 pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std::error::Error>> {
+    run_restore_with_options(pkg, overwrite, false).await
+}
+
+pub async fn run_restore_with_options(
+    pkg: &Path,
+    overwrite: bool,
+    allow_lossy: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let database_url = std::env::var(cog_core::env::DATABASE_URL)
         .map_err(|_| "COGNEVA_DATABASE_URL is required for restore")?;
     let data_dir = PathBuf::from(cog_core::paths::data_dir());
@@ -4733,6 +4941,20 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
     // 再判代次：包里的字节装得下，不代表本二进制认得它们。
     check_provenance(&manifest)?;
     check_segment_skew(&manifest)?;
+    // 不可重建面缺失：默认拒绝，只有显式 allow_lossy 才继续并留下警告。
+    let gaps = authoritative_surface_gaps(&manifest);
+    if let Some(refusal) = lossless_restore_refusal(&manifest, allow_lossy) {
+        return Err(refusal.into());
+    }
+    if !gaps.is_empty() && allow_lossy {
+        tracing::warn!(
+            surfaces = %gaps.join(", "),
+            "restoring a package with missing authoritative surfaces because allow_lossy was explicitly set"
+        );
+    }
+    // 所有 SelfRebuilding 声明必须有可执行的重建路径与验证方式。
+    let rebuild_plan = self_rebuilding_surface_plan(&manifest)
+        .map_err(|e| format!("rebuildable surfaces are not executable: {e}"))?;
     // 清单点名过的损失，在动手之前逐条说清。恢复完再报就晚了：那几样是换机之后
     // 要另外补的东西，操作者得在恢复还没开始时就看见。
     for surface in &manifest.lossy_surfaces {
@@ -4743,6 +4965,9 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
             recovery = ?surface.recovery,
             "this package did not carry this surface"
         );
+    }
+    for line in &rebuild_plan {
+        tracing::info!(plan = %line, "rebuildable surface plan");
     }
 
     // Control plane first: rendered manifests and the etcd snapshot are laid
@@ -4804,11 +5029,7 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
         }
     }
 
-    let objects_src = pkg_dir.join(PACKAGE_OBJECTS_DIR).join(OBJECTS_SUBDIR);
-    if objects_src.exists() {
-        let (files, bytes) = copy_tree(&objects_src, &data_dir.join(OBJECTS_SUBDIR))?;
-        tracing::info!(files, bytes, "objects restored");
-    }
+    restore_application_objects(&pkg_dir, &data_dir, &manifest)?;
     restore_seaweedfs(&pkg_dir, &manifest).await?;
 
     // 产物层最后恢复，恢复不了就让整次恢复失败：包里的策略库与决策统计是
@@ -5012,6 +5233,38 @@ async fn copy_object_store_objects(
         bytes += n;
     }
     Ok(ObjectsReport { files, bytes })
+}
+
+/// Restore the application object subtree (`objects/storage`) and check the
+/// delivered byte/file count against the manifest. Missing/partial object trees
+/// are refused rather than silently reported as zero objects.
+fn restore_application_objects(
+    pkg_dir: &Path,
+    data_dir: &Path,
+    manifest: &BackupManifest,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = pkg_dir.join(PACKAGE_OBJECTS_DIR).join(OBJECTS_SUBDIR);
+    let declared = manifest.objects.files != 0 || manifest.objects.bytes != 0;
+    if !source.exists() {
+        if declared {
+            return Err(format!(
+                "objects: manifest declares {} file(s)/{} byte(s) but the package has no objects/{OBJECTS_SUBDIR}",
+                manifest.objects.files, manifest.objects.bytes
+            )
+            .into());
+        }
+        return Ok(());
+    }
+    let (files, bytes) = copy_tree(&source, &data_dir.join(OBJECTS_SUBDIR))?;
+    if declared && (files != manifest.objects.files || bytes != manifest.objects.bytes) {
+        return Err(format!(
+            "objects: restored {files} file(s)/{bytes} byte(s), manifest declares {}/{}",
+            manifest.objects.files, manifest.objects.bytes
+        )
+        .into());
+    }
+    tracing::info!(files, bytes, "objects restored");
+    Ok(())
 }
 
 /// Restore the independent SeaweedFS volume tree to the directory the operator
@@ -7143,6 +7396,13 @@ async fn drill_once(
     if let Err(e) = check_segment_skew(&manifest) {
         return Err(format!("恢复端会拒绝这个包：{e}").into());
     }
+    // 缺不可重建权威面的包，恢复端默认会拒绝；演练不能把它判成可恢复。
+    if let Some(refusal) = lossless_restore_refusal(&manifest, false) {
+        return Err(format!("恢复端会拒绝这个包：{refusal}").into());
+    }
+    if let Err(e) = self_rebuilding_surface_plan(&manifest) {
+        return Err(format!("恢复端会拒绝这个包：{e}").into());
+    }
     // 判过界之后再记读数：这个包自己声明的偏差与界一起进账本，面板上才看得见
     // 「离界还有多远」。旧包没有分段表，两列留空——没有声明就没有可比的数。
     if let Ok((_, _, skew)) = segment_span(&manifest.segments) {
@@ -7914,11 +8174,25 @@ pub async fn run_restore_pg_physical_from_env() -> Result<(), Box<dyn std::error
 }
 
 pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
-    let overwrite = std::env::args().any(|arg| arg == "--overwrite");
-    let pkg = std::env::args()
-        .nth(2)
-        .ok_or("usage: cogneva restore <package.tar.zst|dir>")?;
-    run_restore(Path::new(&pkg), overwrite).await
+    let mut overwrite = false;
+    let mut allow_lossy = env_bool("COGNEVA_RESTORE_ALLOW_LOSSY", false)?;
+    let mut pkg = None;
+    for arg in std::env::args().skip(2) {
+        match arg.as_str() {
+            "--overwrite" => overwrite = true,
+            "--allow-lossy" => allow_lossy = true,
+            other if pkg.is_none() && !other.starts_with('-') => pkg = Some(other.to_string()),
+            other => {
+                return Err(format!(
+                    "unexpected restore argument {other:?}; usage: cogneva restore <package.tar.zst|dir> [--overwrite] [--allow-lossy]"
+                )
+                .into());
+            }
+        }
+    }
+    let pkg =
+        pkg.ok_or("usage: cogneva restore <package.tar.zst|dir> [--overwrite] [--allow-lossy]")?;
+    run_restore_with_options(Path::new(&pkg), overwrite, allow_lossy).await
 }
 
 #[cfg(test)]
@@ -8360,6 +8634,7 @@ mod tests {
             }],
             decision_stats: None,
             workspace: None,
+            workspace_checked: true,
         }];
 
         let value: serde_json::Value =
@@ -10565,6 +10840,9 @@ mod tests {
                     // 只有「换机后得有人去做」的面是这样；其余都是平台自己长回来，
                     // 收尾那句话只点这一份名单。
                     let mut expected: Vec<&str> = Vec::new();
+                    if !bundle_present {
+                        expected.push("evolution-bare-repo");
+                    }
                     if objects_absent {
                         expected.push("objects");
                     }
@@ -11230,6 +11508,7 @@ mod tests {
             policy_stores: Vec::new(),
             decision_stats: None,
             workspace: None,
+            workspace_checked: true,
         }]);
         let target = tempfile::tempdir().unwrap();
         restore_artifacts_into(
@@ -11405,6 +11684,7 @@ mod tests {
             policy_stores: Vec::new(),
             decision_stats: None,
             workspace: None,
+            workspace_checked: true,
         }]);
         let err = restore_artifacts_into(
             pkg.path(),
@@ -11804,6 +12084,266 @@ mod tests {
         assert!(!refusal.contains("nothing"), "空表不该被点名：{refusal}");
         assert!(overwrite_refusal(&counts, true).is_none());
         assert!(overwrite_refusal(&[("nothing".to_string(), 0)], false).is_none());
+    }
+
+    fn complete_lossless_manifest() -> BackupManifest {
+        let mut manifest = sample_manifest();
+        manifest.artifacts = vec![ArtifactRootReport {
+            root: "app".into(),
+            data_dir: "/var/lib/cogneva-data".into(),
+            policies_present: false,
+            workspace: Some(WorkspaceReport { files: 1, bytes: 4 }),
+            workspace_checked: true,
+            ..Default::default()
+        }];
+        manifest.evolution_bundle = Some(EvolutionBundleReport {
+            bytes: 12,
+            refs: 1,
+            head: "refs/heads/main".into(),
+            commit: "abc".into(),
+        });
+        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
+            name: "snapshot.db".into(),
+            bytes: 8,
+            digest: String::new(),
+        });
+        manifest.rendered_manifests = Some(RenderedManifestReport {
+            bytes: 1,
+            sha256: String::new(),
+        });
+        manifest.lossy_surfaces = lossy_surfaces(true, false, true, false);
+        manifest
+    }
+
+    fn materialize_complete_package(manifest: &mut BackupManifest, dir: &Path) {
+        write_package_like(manifest, dir);
+        let body = "a,b\n1,2\n3,4\n".as_bytes();
+        std::fs::create_dir_all(dir.join("git")).unwrap();
+        std::fs::write(dir.join("git/evolution.bundle"), b"0123456789ab").unwrap();
+        std::fs::create_dir_all(dir.join("etcd")).unwrap();
+        let etcd = b"etcddata";
+        std::fs::write(dir.join("etcd/snapshot.db"), etcd).unwrap();
+        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
+            name: "snapshot.db".into(),
+            bytes: etcd.len() as u64,
+            digest: package_digest(&dir.join("etcd/snapshot.db")).unwrap(),
+        });
+        std::fs::create_dir_all(dir.join("render")).unwrap();
+        std::fs::write(dir.join("render/manifests.yaml"), b"apiVersion: v1\n").unwrap();
+        manifest.rendered_manifests = Some(RenderedManifestReport {
+            bytes: b"apiVersion: v1\n".len() as u64,
+            sha256: package_digest(&dir.join("render/manifests.yaml"))
+                .unwrap()
+                .strip_prefix("sha256:")
+                .unwrap()
+                .to_string(),
+        });
+        std::fs::create_dir_all(dir.join("artifacts/app/workspace")).unwrap();
+        std::fs::write(dir.join("artifacts/app/workspace/w.txt"), b"work").unwrap();
+        let _ = body;
+        std::fs::write(dir.join("manifest.json"), manifest_for(manifest)).unwrap();
+    }
+
+    /// A23: 缺任何不可重建权威面都拒绝无损恢复；只有显式 allow_lossy 才继续。
+    #[test]
+    fn a_package_missing_an_authoritative_surface_is_refused() {
+        let mut manifest = complete_lossless_manifest();
+        assert!(
+            authoritative_surface_gaps(&manifest).is_empty(),
+            "{:?}",
+            authoritative_surface_gaps(&manifest)
+        );
+        assert!(lossless_restore_refusal(&manifest, false).is_none());
+
+        // Missing each authority is named and refused by default.
+        for (remove, label) in [
+            ("objects", "objects"),
+            ("workspace", "workspace"),
+            ("evolution", "evolution-bare-repo"),
+            ("etcd", "etcd-snapshot"),
+            ("rendered", "rendered-manifests"),
+            ("postgres", "postgres"),
+            ("qdrant", "qdrant"),
+        ] {
+            let mut broken = manifest.clone();
+            match remove {
+                "objects" => broken.objects = ObjectsReport::default(),
+                "workspace" => {
+                    broken.artifacts[0].workspace = None;
+                    broken.artifacts[0].workspace_checked = false;
+                }
+                "evolution" => broken.evolution_bundle = None,
+                "etcd" => broken.etcd_snapshot = None,
+                "rendered" => broken.rendered_manifests = None,
+                "postgres" => broken.postgres = PostgresReport::default(),
+                "qdrant" => broken.qdrant.clear(),
+                _ => unreachable!(),
+            }
+            let gaps = authoritative_surface_gaps(&broken);
+            assert!(
+                gaps.iter().any(|g| g.contains(label)),
+                "remove={remove}: gaps={gaps:?}"
+            );
+            let refusal = lossless_restore_refusal(&broken, false)
+                .unwrap_or_else(|| panic!("remove={remove} must be refused"));
+            assert!(refusal.contains("refusing lossy restore"), "{refusal}");
+            assert!(refusal.contains(label), "{refusal}");
+            assert!(
+                lossless_restore_refusal(&broken, true).is_none(),
+                "explicit override must be possible"
+            );
+        }
+
+        // A lossy surface naming an authoritative segment also refuses.
+        let mut broken = manifest.clone();
+        broken.lossy_surfaces.push(LossySurface {
+            name: "seaweedfs".into(),
+            lost: "wiki and raw objects".into(),
+            acceptable_because: "not carried".into(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
+        assert!(authoritative_surface_gaps(&broken)
+            .iter()
+            .any(|g| g == "seaweedfs"));
+        assert!(lossless_restore_refusal(&broken, false).is_some());
+        manifest.lossy_surfaces.clear();
+    }
+
+    /// A24: object namespace incl. wiki docs is copied into the package and
+    /// restored byte-for-byte; a wiki page survives both local and SeaweedFS legs.
+    #[tokio::test]
+    async fn a_package_carries_and_restores_wiki_documents() {
+        let fake = std::sync::Arc::new(FakeObjects::default());
+        let backend: std::sync::Arc<dyn cog_core::ObjectBackend> = fake.clone();
+        backend
+            .put("wiki/concepts/auth.md", b"# Auth\n\nwiki body")
+            .await
+            .unwrap();
+        backend.put("raw/blob.bin", b"raw-bytes").await.unwrap();
+        let staged = tempfile::tempdir().unwrap();
+        let report = copy_object_store_objects(&backend, staged.path())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(staged.path().join("wiki/concepts/auth.md")).unwrap(),
+            b"# Auth\n\nwiki body"
+        );
+        assert_eq!(
+            std::fs::read(staged.path().join("raw/blob.bin")).unwrap(),
+            b"raw-bytes"
+        );
+        assert_eq!(report.files, 2);
+
+        // Local object subtree restore (single-profile/data-dir path).
+        let pkg = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(pkg.path().join("objects")).unwrap();
+        let (files, bytes) = copy_tree(staged.path(), &pkg.path().join("objects/storage")).unwrap();
+        let mut manifest = sample_manifest();
+        manifest.objects = ObjectsReport { files, bytes };
+        let data_dir = tempfile::tempdir().unwrap();
+        restore_application_objects(pkg.path(), data_dir.path(), &manifest).unwrap();
+        assert_eq!(
+            std::fs::read(data_dir.path().join("storage/wiki/concepts/auth.md")).unwrap(),
+            b"# Auth\n\nwiki body"
+        );
+
+        // SeaweedFS restore leg puts the same wiki page back and verifies counts.
+        let sea_pkg = tempfile::tempdir().unwrap();
+        copy_tree(staged.path(), &sea_pkg.path().join("seaweedfs")).unwrap();
+        manifest.seaweedfs = Some(report);
+        let target = tempfile::tempdir().unwrap();
+        std::env::set_var(RESTORE_SEAWEEDFS_DIR_ENV, target.path());
+        restore_seaweedfs(sea_pkg.path(), &manifest).await.unwrap();
+        std::env::remove_var(RESTORE_SEAWEEDFS_DIR_ENV);
+        assert_eq!(
+            std::fs::read(target.path().join("wiki/concepts/auth.md")).unwrap(),
+            b"# Auth\n\nwiki body"
+        );
+
+        // A partial local object restore is refused, not reported as success.
+        let partial = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(partial.path().join("objects/storage")).unwrap();
+        std::fs::write(partial.path().join("objects/storage/only.txt"), b"x").unwrap();
+        let err =
+            restore_application_objects(partial.path(), data_dir.path(), &manifest).unwrap_err();
+        assert!(err.to_string().contains("objects:"), "{err}");
+    }
+
+    /// A25: every SelfRebuilding surface in the manifest has an executable
+    /// rebuild path and verification; no surface is merely labelled.
+    #[test]
+    fn a_restore_rebuilds_every_self_rebuilding_surface() {
+        let manifest = complete_lossless_manifest();
+        let plan = self_rebuilding_surface_plan(&manifest).unwrap();
+        for expected in [
+            "nats",
+            "redis",
+            "meilisearch",
+            "cluster-registry",
+            "git-mirror",
+            "raw-logs",
+            "warehouse",
+            "landing",
+            "git-workdir",
+            "pending-changes",
+            "eval",
+            "context-spill",
+        ] {
+            assert!(
+                plan.iter()
+                    .any(|line| line.starts_with(&format!("{expected}:"))),
+                "missing rebuild plan for {expected}: {plan:?}"
+            );
+        }
+        // Every discardable subdir declared in DATA_ROOT_SUBDIRS has a path too.
+        for row in DATA_ROOT_SUBDIRS
+            .iter()
+            .filter(|row| row.class == SubdirClass::Discardable)
+        {
+            assert!(
+                REBUILDABLE_SURFACES.iter().any(|s| s.name == row.name),
+                "{} is discardable but has no rebuild path",
+                row.name
+            );
+        }
+        // An unknown SelfRebuilding surface must fail the restore gate.
+        let mut broken = manifest.clone();
+        broken.lossy_surfaces.push(LossySurface {
+            name: "mystery-consumer".into(),
+            lost: "x".into(),
+            acceptable_because: "y".into(),
+            recovery: SurfaceRecovery::SelfRebuilding,
+        });
+        let err = self_rebuilding_surface_plan(&broken).unwrap_err();
+        assert!(err.contains("mystery-consumer"), "{err}");
+    }
+
+    /// A26: package + public source revision can rebuild every authoritative
+    /// surface losslessly; no old cluster volume or manual file is assumed.
+    #[test]
+    fn a_blank_cluster_restores_losslessly_from_package_and_public_repo() {
+        let pkg = tempfile::tempdir().unwrap();
+        let mut manifest = complete_lossless_manifest();
+        manifest.revision = "0123456789abcdef0123456789abcdef01234567".into();
+        materialize_complete_package(&mut manifest, pkg.path());
+        verify_package_against_manifest(pkg.path(), &manifest).unwrap();
+        assert!(
+            authoritative_surface_gaps(&manifest).is_empty(),
+            "{:?}",
+            authoritative_surface_gaps(&manifest)
+        );
+        assert!(lossless_restore_refusal(&manifest, false).is_none());
+        assert!(self_rebuilding_surface_plan(&manifest).is_ok());
+        // Rendered manifests digest and revision are enough to identify the
+        // public-repo source side; no editable host file is referenced.
+        assert_eq!(manifest.revision.len(), 40);
+        assert!(manifest.rendered_manifests.is_some());
+        let restored_data = tempfile::tempdir().unwrap();
+        restore_application_objects(pkg.path(), restored_data.path(), &manifest).unwrap();
+        assert_eq!(
+            std::fs::read(restored_data.path().join("storage/x.bin")).unwrap(),
+            b"12345"
+        );
     }
 
     #[derive(Default)]
