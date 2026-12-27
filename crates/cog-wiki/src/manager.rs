@@ -298,29 +298,33 @@ impl WikiManager {
     }
 
     /// Rebuild the derived text index from the canonical object store when it
-    /// is missing, stale or partial (for example after a lossless restore on a
-    /// blank cluster where Meilisearch was not carried in the backup package).
-    /// Returns the number of canonical pages indexed; 0 means it was already in
-    /// sync.
+    /// is missing or partial (for example after a lossless restore on a blank
+    /// cluster where Meilisearch was not carried in the backup package). The
+    /// startup check reads only key names and the Meilisearch document count;
+    /// contents are fetched only when a rebuild is actually needed.
     pub async fn reconcile_text_index(&self) -> SFResult<usize> {
         let Some(index) = self.text_index.as_ref() else {
             return Ok(0);
         };
-        let canonical = self.list_documents().await?;
-        let expected: std::collections::HashMap<&str, &str> = canonical
+        let prefix = if self.key_prefix.is_empty() {
+            None
+        } else {
+            Some(format!("{}/", self.key_prefix))
+        };
+        let keys = self.object_backend.list(prefix.as_deref()).await?;
+        let canonical_count = keys
             .iter()
-            .map(|doc| (doc.path.as_str(), doc.content.as_str()))
-            .collect();
-        let indexed = index.list_pages().await?;
-        let in_sync = indexed.len() == canonical.len()
-            && indexed
-                .iter()
-                .all(|doc| expected.get(doc.path.as_str()) == Some(&doc.content.as_str()));
-        if in_sync {
+            .filter(|key| key.ends_with(".md") && !key.ends_with("index.md"))
+            .count();
+        if index.document_count().await? == canonical_count {
             return Ok(0);
         }
+        let canonical = self.list_documents().await?;
+        let expected: std::collections::HashSet<&str> =
+            canonical.iter().map(|doc| doc.path.as_str()).collect();
+        let indexed = index.list_pages().await?;
         for doc in &indexed {
-            if !expected.contains_key(doc.path.as_str()) {
+            if !expected.contains(doc.path.as_str()) {
                 index.delete_page(&doc.path).await?;
             }
         }
