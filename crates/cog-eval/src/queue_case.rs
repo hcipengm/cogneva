@@ -58,9 +58,9 @@ mod tests {
         }
     }
 
-    /// 不可信题的 Job 带着四样东西：工作树卷与工作目录、资源上限、这道题的墙（
-    /// `activeDeadlineSeconds`）、重试次数（`backoffLimit`）。少一样，这道题就跑在
-    /// 「别人替它说的机器、时长、次数」上。
+    /// 不可信题的 Job 带着三样东西：工作树卷与工作目录、这道题的墙（
+    /// `activeDeadlineSeconds`）、重试次数（`backoffLimit`）。临时 Job 不声明资源上限，
+    /// 只由节点物理容量约束。
     #[test]
     fn an_untrusted_case_becomes_a_job_that_carries_its_tree_limits_wall_and_retries() {
         let mut case = case(Isolation::Untrusted);
@@ -108,10 +108,9 @@ mod tests {
             pod["volumes"][0]["persistentVolumeClaim"]["claimName"],
             "eval-workspace-1"
         );
-        assert_eq!(container["resources"]["limits"]["cpu"], "2000m");
-        assert_eq!(
-            container["resources"]["limits"]["ephemeral-storage"],
-            format!("{}Mi", default_limits().max_disk_mb)
+        assert!(
+            container.get("resources").is_none(),
+            "transient eval jobs declare no resource caps; only node capacity bounds them"
         );
         // 同一道题重跑两次是两个 Job：名字里带任务那一段。
         let again = untrusted_job(&case, &spec, "task-78").expect("second run builds its own Job");
