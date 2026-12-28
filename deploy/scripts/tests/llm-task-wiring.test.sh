@@ -18,11 +18,11 @@ fail() {
 }
 ok() { echo "ok   - $1"; }
 
-mk_tree() { # <dir> — 四份文件各摆成门认的形状
+mk_tree() { # <dir> — 门读的每份文件各摆成它认的形状
     local dir="$1"
     mkdir -p "${dir}/crates/cog-core/src/contract" \
         "${dir}/crates/cog-gateway/src" \
-        "${dir}/crates/cog-observability/src" \
+        "${dir}/crates/cog-storage/src/postgres" \
         "${dir}/crates/cog-agent/src/agent_kernel"
     cat >"${dir}/crates/cog-core/src/contract/llm.rs" <<'RS'
 pub const LLM_TASK_HEADER: &str = "x-cogneva-task";
@@ -32,10 +32,28 @@ fn task_header(headers: &Headers) -> Option<String> {
     headers.get(cog_core::LLM_TASK_HEADER).cloned()
 }
 RS
-    cat >"${dir}/crates/cog-observability/src/usage_store.rs" <<'RS'
-const MIGRATE: &str = "ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS task_id TEXT";
-const INSERT: &str =
-    "INSERT INTO gateway_llm_usage (ts, task_id) VALUES ($1, $2)";
+    cat >"${dir}/crates/cog-core/src/contract/llm_call_event.rs" <<'RS'
+pub struct LlmCall {
+    pub task_id: Option<String>,
+}
+RS
+    cat >"${dir}/crates/cog-core/src/contract/usage_ledger.rs" <<'RS'
+fn as_call(&self) -> LlmCall {
+    LlmCall {
+        task_id: self.task.clone(),
+    }
+}
+RS
+    cat >"${dir}/crates/cog-core/src/contract/event_fact.rs" <<'RS'
+fn task_id(&self) -> Option<String> {
+    match self {
+        EventPayload::LlmCall(call) => call.task_id.clone(),
+        _ => None,
+    }
+}
+RS
+    cat >"${dir}/crates/cog-storage/src/postgres/event_log.rs" <<'RS'
+const INSERT: &str = "INSERT INTO cogneva_event (event_id, task_id) VALUES ($1, $2)";
 RS
     cat >"${dir}/crates/cog-agent/src/agent_kernel/runtime.rs" <<'RS'
 async fn a(&self) {
@@ -95,17 +113,29 @@ out="$(run_gate "${tree}")" && rc=0 || rc=$?
     ok "网关不读 ⇒ 红并点名" ||
     fail "网关不读没有判红或没点名（rc=${rc}）：${out}"
 
-# 4) 台账缺加列迁移 ⇒ 红。
-tree="${work}/no-column"
+# 4) 调用事实缺 task_id 字段 ⇒ 红。
+tree="${work}/no-field"
 mk_tree "${tree}"
-cat >"${tree}/crates/cog-observability/src/usage_store.rs" <<'RS'
-const INSERT: &str =
-    "INSERT INTO gateway_llm_usage (ts, task_id) VALUES ($1, $2)";
+cat >"${tree}/crates/cog-core/src/contract/llm_call_event.rs" <<'RS'
+pub struct LlmCall {
+    pub model: String,
+}
 RS
 out="$(run_gate "${tree}")" && rc=0 || rc=$?
-[ "${rc}" = 1 ] && grep -q '没有 task_id 的加列迁移' <<<"${out}" &&
-    ok "缺加列 ⇒ 红并点名" ||
-    fail "缺加列没有判红或没点名（rc=${rc}）：${out}"
+[ "${rc}" = 1 ] && grep -q '没有 task_id 字段' <<<"${out}" &&
+    ok "调用事实缺 task_id 字段 ⇒ 红并点名" ||
+    fail "缺 task_id 字段没有判红或没点名（rc=${rc}）：${out}"
+
+# 4b) 事件表 INSERT 缺 task_id 列 ⇒ 红。
+tree="${work}/no-event-column"
+mk_tree "${tree}"
+cat >"${tree}/crates/cog-storage/src/postgres/event_log.rs" <<'RS'
+const INSERT: &str = "INSERT INTO cogneva_event (event_id, writer) VALUES ($1, $2)";
+RS
+out="$(run_gate "${tree}")" && rc=0 || rc=$?
+[ "${rc}" = 1 ] && grep -q '列清单里没有 task_id' <<<"${out}" &&
+    ok "事件表列清单缺 task_id ⇒ 红并点名" ||
+    fail "事件表列清单缺 task_id 没有判红或没点名（rc=${rc}）：${out}"
 
 # 5) 运行时漏盖一处 ⇒ 红（2 处构造、1 处 stamp）。
 tree="${work}/unstamped"
