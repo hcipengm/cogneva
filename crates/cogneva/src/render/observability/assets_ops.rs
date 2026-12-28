@@ -44,26 +44,6 @@ pub(super) const FILES: &[ObservabilityFile] = &[
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && while [ "$(pwd)" != "/" ] && [ ! -d "$(pwd)/deploy/scripts" ]; do cd ..; done; pwd)"
-# 环境探测与下载选源只由元启动定义：叠层自愈需要的 apt/cargo 镜像从
-# bootstrap.sh 的同一组函数取，不在脚本里另写镜像地址。
-layer_cn_mirror=0
-layer_apt_host=""
-layer_cargo_sparse=""
-if [ -r "$REPO_ROOT/bootstrap.sh" ]; then
-  layer_mirror_env="$(
-    set -eu
-    COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . "$REPO_ROOT/bootstrap.sh" >/dev/null 2>&1
-    detect_restricted_net >&2
-    [ "$CN_MIRROR" = "1" ] || exit 0
-    echo "layer_cn_mirror=1"
-    apt_base="$(pick_cn_apt_mirror 2>/dev/null || true)"
-    case "$apt_base" in
-      https://*|http://*) h="${apt_base#*://}"; h="${h%%/*}"; echo "layer_apt_host=$h" ;;
-    esac
-    echo "layer_cargo_sparse=$(pick_cn_crates_mirror)"
-  )" || layer_mirror_env=""
-  eval "$layer_mirror_env"
-fi
 NS=cogneva
 IMAGE=localhost/cogneva
 # 等集群就绪的上限，秒。两个数分开给：registry Pod 起来与单个工作负载滚完不是
@@ -116,6 +96,26 @@ if [ "$LIST_WORKLOADS" = 1 ]; then
   exit 0
 fi
 
+# 环境探测与下载选源只由元启动定义：叠层自愈需要的 apt/cargo 镜像从
+# bootstrap.sh 的同一组函数取，不在脚本里另写镜像地址。
+layer_cn_mirror=0
+layer_apt_host=""
+layer_cargo_sparse=""
+if [ -r "$REPO_ROOT/bootstrap.sh" ]; then
+  layer_mirror_env="$(
+    set -eu
+    COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . "$REPO_ROOT/bootstrap.sh" >/dev/null 2>&1
+    detect_restricted_net >&2
+    [ "$CN_MIRROR" = "1" ] || exit 0
+    echo "layer_cn_mirror=1"
+    apt_base="$(pick_cn_apt_mirror 2>/dev/null || true)"
+    case "$apt_base" in
+      https://*|http://*) h="${apt_base#*://}"; h="${h%%/*}"; echo "layer_apt_host=$h" ;;
+    esac
+    echo "layer_cargo_sparse=$(pick_cn_crates_mirror)"
+  )" || layer_mirror_env=""
+  eval "$layer_mirror_env"
+fi
 # One source for the version: Cargo.toml's workspace.package.version, read only
 # through declared-version.sh
 WORKSPACE_VERSION="$(bash "$REPO_ROOT/deploy/scripts/declared-version.sh")"
