@@ -132,7 +132,7 @@ async fn the_money_read_splits_by_price_book_and_keeps_unpriced_calls_countable(
     assert!(empty.covered_until.is_none());
 
     sqlx::query(
-        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes->>'upstream' = $1",
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes::jsonb->>'upstream' = $1",
     )
     .bind(&upstream)
     .execute(&pool)
@@ -251,7 +251,7 @@ async fn the_session_read_folds_only_that_conversation() {
     );
 
     sqlx::query(
-        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes->>'upstream' = $1",
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes::jsonb->>'upstream' = $1",
     )
     .bind(&upstream)
     .execute(&pool)

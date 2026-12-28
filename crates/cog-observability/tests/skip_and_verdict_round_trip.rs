@@ -171,11 +171,13 @@ async fn skip_fact(pool: &PgPool, stage: &str, reason: &str, at: DateTime<Utc>) 
 /// production table wherever it exists, and a test that deletes by window would
 /// delete the account.
 async fn clear_probe_rows(pool: &PgPool) {
-    sqlx::query("DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes->>'model' = $1")
-        .bind(PROBE_MODEL)
-        .execute(pool)
-        .await
-        .expect("clearing the probe's own rows");
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes::jsonb->>'model' = $1",
+    )
+    .bind(PROBE_MODEL)
+    .execute(pool)
+    .await
+    .expect("clearing the probe's own rows");
 }
 
 /// The verdicts of one window, as `(actor, verdict, skip_reason)`.
