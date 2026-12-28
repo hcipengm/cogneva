@@ -47,7 +47,7 @@ use std::path::Path;
 
 use crate::common;
 
-use common::routes::{read_repo, repo_root};
+use common::routes::{read_repo, rendered_root, repo_root};
 use common::yaml::docs;
 
 use common::rust_production::{production_sources, production_text, relative_name};
@@ -98,6 +98,9 @@ const SCANNED: &[&str] = &[
     // Same process and ServiceAccount: it reads node site labels and the
     // endpoint ConfigMap, then applies and deletes the per-site cache objects.
     "crates/cog-reflection/src/registry_sites.rs",
+    // Same process and ServiceAccount: it reads the cluster snapshot and retires
+    // marked legacy HPAs through the evolution role.
+    "crates/cog-reflection/src/placement_runtime.rs",
 ];
 
 /// Crate sources that do talk to the cluster under a **different** principal.
@@ -212,6 +215,7 @@ impl RoleFile {
 }
 
 fn roles_in(relative: &str) -> RoleFile {
+    let _ = rendered_root();
     let mut text = read_repo(relative);
     // Rendered delivery splits a role and its binding into separate files; read
     // the companion binding so the same judgement sees the whole grant.
@@ -650,6 +654,7 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("pod", "", "pods"),
     ("node", "", "nodes"),
     ("pvc", "", "persistentvolumeclaims"),
+    ("pv", "", "persistentvolumes"),
     ("resourcequota", "", "resourcequotas"),
     ("limitrange", "", "limitranges"),
     ("event", "", "events"),
@@ -657,6 +662,7 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("job", "batch", "jobs"),
     ("cronjob", "batch", "cronjobs"),
     ("replicaset", "apps", "replicasets"),
+    ("hpa", "autoscaling", "horizontalpodautoscalers"),
     ("networkpolicy", "networking.k8s.io", "networkpolicies"),
     ("ingress", "networking.k8s.io", "ingresses"),
     ("endpoint", "", "endpoints"),
@@ -1345,6 +1351,7 @@ fn the_job_specs_and_the_role_name_the_same_principal() {
 /// Keeps the walk honest about what it read, not about where files happen to be.
 #[test]
 fn the_role_file_is_the_one_the_parity_gate_holds() {
+    let _ = rendered_root();
     let gates = read_repo("deploy/scripts/check-deploy-parity.sh");
     assert!(
         gates.contains("sync-static-manifests.sh"),
@@ -1435,6 +1442,7 @@ fn quoted(src: &str, needle: &str) -> Option<String> {
 /// ——「拿不到授权」与「集群里确实还是浮动 tag」在判决里同形。
 #[test]
 fn every_identity_that_can_publish_can_read_the_canary_base_names() {
+    let _ = rendered_root();
     let revision = read_repo("crates/cog-reflection/src/live_revision.rs");
     // 名单是一串 `(资源词, 名字)`：执行器是 StatefulSet，其余是 Deployment。
     // 从这里读而不是从源码里抠字面量，是因为名字是拓扑常量而不是字符串——抠字面量

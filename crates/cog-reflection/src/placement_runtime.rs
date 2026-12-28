@@ -500,7 +500,7 @@ pub fn collect_facts(
         let Some(replicas) = workload.pointer("/spec/replicas").and_then(Value::as_u64) else {
             continue;
         };
-        let pod_spec = workload.pointer("/spec/template/spec");
+        let pod_spec = workload.pointer(cog_core::contract::env_supersede::POD_TEMPLATE);
         let required_labels: BTreeMap<String, String> = pod_spec
             .and_then(|p| p.get("nodeSelector"))
             .and_then(Value::as_object)
@@ -797,6 +797,7 @@ pub fn spawn_placement_runtime_loop(
                 loop {
                     beat.beat();
                     tokio::select! {
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {}
                         _ = shutdown.wait() => break,
                     }

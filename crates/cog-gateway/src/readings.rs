@@ -1329,7 +1329,43 @@ pub const EVENT_UNDECODABLE: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-storage/src/postgres/change_candidate_store.rs",
 };
 
-pub const READINGS: [&ReadingSpec; 65] = [
+/// Whether the placement runtime's last solve left bindings unresolved.
+///
+/// The loop keeps the previous proven binding when a solve cannot be proven, so
+/// a stale binding and a fresh one look the same on the workload itself. This
+/// row makes the unresolved decision visible; an absent series is a loop that
+/// has not reported yet, not a solved placement.
+pub const PLACEMENT_UNRESOLVED: ReadingSpec = ReadingSpec {
+    id: "placement_unresolved",
+    title: "放置求解未收敛",
+    group: ReadingGroup::Delivery,
+    query: "max(cogneva_placement_unresolved)",
+    unit: "状态",
+    warn: None,
+    crit: Some(1.0),
+    higher_is_worse: true,
+    series: "cogneva_placement_unresolved",
+    produced_by: "crates/cog-reflection/src/placement_runtime.rs",
+};
+
+/// How many cages one sandbox executor replica can carry, as measured by the
+/// executor from its own limits and task cost. It is drawn without a threshold:
+/// the number is capacity evidence, while the alerts on queueing read the
+/// workload lane readings that consume it.
+pub const SANDBOX_CAGES_PER_REPLICA: ReadingSpec = ReadingSpec {
+    id: "sandbox_cages_per_replica",
+    title: "沙盒每副本可承载笼数",
+    group: ReadingGroup::Delivery,
+    query: "max(cogneva_cages_per_replica)",
+    unit: "笼/副本",
+    warn: None,
+    crit: None,
+    higher_is_worse: false,
+    series: "cogneva_cages_per_replica",
+    produced_by: "crates/cog-extension/src/command_server.rs",
+};
+
+pub const READINGS: [&ReadingSpec; 67] = [
     &DISK_FREE,
     &EVENT_STREAM_VOLUME,
     &EVENT_UNDECODABLE,
@@ -1395,6 +1431,8 @@ pub const READINGS: [&ReadingSpec; 65] = [
     &OUTWARD_PASSES,
     &BUILD_QUEUE_DEPTH,
     &BUILD_GATE_WAIT_MAX,
+    &PLACEMENT_UNRESOLVED,
+    &SANDBOX_CAGES_PER_REPLICA,
 ];
 
 /// The word a reading carries about its own value.
