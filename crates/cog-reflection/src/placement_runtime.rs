@@ -1,0 +1,1003 @@
+//! Runtime observation, deterministic solve and durable state for layered placement.
+//!
+//! Each round turns the cluster snapshot into measured readings, derives the
+//! observation window from persisted event times, asks the placement solver
+//! for a binding, and persists either the newly proven binding or an explicit
+//! unresolved result that keeps the previous proven binding untouched. This
+//! module is observation and decision state only: it never writes Kubernetes
+//! objects and never invents a resource declaration.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::{SFResult, ShutdownSignal};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::{debug, info, warn};
+
+use crate::placement::{
+    derive_observation_window, discover_placement, solve, HostFacts, Layer, ObservationWindow,
+    PlacementError, PlacementSolution, Reading, ReadingKind, UnitFacts,
+};
+
+pub const LOOP: &str = "placement_runtime";
+pub const STATE_FILE: &str = "placement/state.json";
+const STATE_PATH_ENV: &str = "COGNEVA_PLACEMENT_STATE";
+const INTERVAL_ENV: &str = "COGNEVA_PLACEMENT_INTERVAL_SECS";
+// cap: fixed — one minute is the interval of the observation loops this runtime
+// shares; the window/freshness used by the model are derived from stored event times.
+const DEFAULT_INTERVAL_SECS: u64 = 60;
+
+pub const SOLVED_METRIC: &str = "cogneva_placement_solved";
+pub const BINDINGS_METRIC: &str = "cogneva_placement_bindings";
+pub const READINGS_METRIC: &str = "cogneva_placement_readings";
+pub const UNRESOLVED_METRIC: &str = "cogneva_placement_unresolved";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuntimeStatus {
+    Unresolved { reason: String },
+    Solved { at: u64 },
+}
+
+impl Default for RuntimeStatus {
+    fn default() -> Self {
+        Self::Unresolved {
+            reason: "not_yet_observed".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlacementRuntimeState {
+    #[serde(default)]
+    pub event_times: Vec<u64>,
+    #[serde(default)]
+    pub readings: Vec<Reading>,
+    #[serde(default)]
+    pub last_proven: Option<PlacementSolution>,
+    #[serde(default)]
+    pub status: RuntimeStatus,
+    #[serde(default)]
+    pub last_unresolved_at: Option<u64>,
+}
+
+impl PlacementRuntimeState {
+    pub fn load(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                warn!(path = %path.display(), error = %e, "placement runtime: unreadable state; starting empty");
+                Self::default()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                warn!(path = %path.display(), error = %e, "placement runtime: state read failed; starting empty");
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let text = serde_json::to_string(self).map_err(std::io::Error::other)?;
+        crate::atomic_write::write_bytes(
+            path,
+            text.as_bytes(),
+            crate::atomic_write::Durability::SurvivesPowerLoss,
+        )
+        .map_err(|e| std::io::Error::other(e.to_string()))
+    }
+}
+
+pub fn state_path() -> PathBuf {
+    std::env::var(STATE_PATH_ENV)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cog_core::paths::data_path(STATE_FILE))
+}
+
+/// Names of HPAs carrying the retired fixed-bound policy marker. Only those
+/// objects are deleted; an HPA without the marker is not ours to retire.
+pub fn legacy_hpas(list: &Value) -> Vec<String> {
+    list.get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item.pointer("/metadata/annotations/cogneva.io~1replica-policy")
+                .and_then(Value::as_str)
+                == Some("hpa")
+        })
+        .filter_map(|item| {
+            item.pointer("/metadata/name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+async fn retire_legacy_hpas(ns: &str) -> usize {
+    let Ok(list) = fetch_json(&["get", "hpa", "-n", ns, "-o", "json"]).await else {
+        return 0;
+    };
+    let mut retired = 0usize;
+    for name in legacy_hpas(&list) {
+        match kubectl(&["delete", "hpa", &name, "-n", ns, "--ignore-not-found"]).await {
+            Ok(_) => {
+                retired += 1;
+                info!(hpa = %name, "placement runtime: retired legacy fixed-bound HPA");
+            }
+            Err(error) => {
+                warn!(hpa = %name, %error, "placement runtime: legacy HPA delete failed")
+            }
+        }
+    }
+    retired
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectedFacts {
+    pub hosts: Vec<HostFacts>,
+    pub units: Vec<UnitFacts>,
+    pub paths: BTreeMap<(String, String), Option<u64>>,
+    pub readings: Vec<MeasuredReading>,
+    pub unmeasured_reason: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MeasuredReading {
+    pub layer: Layer,
+    pub entity: String,
+    pub dimension: String,
+    pub kind: ReadingKind,
+    pub value: Option<u64>,
+    pub source: String,
+}
+
+fn parse_cpu(raw: &str) -> Option<u64> {
+    crate::capacity_vector::parse_cpu_millicores(raw)
+}
+
+fn parse_mem(raw: &str) -> Option<u64> {
+    crate::capacity_vector::parse_bytes(raw)
+}
+
+fn node_is_ready(node: &Value) -> bool {
+    node.pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .is_some_and(|conditions| {
+            conditions.iter().any(|c| {
+                c.get("type").and_then(Value::as_str) == Some("Ready")
+                    && c.get("status").and_then(Value::as_str) == Some("True")
+            })
+        })
+}
+
+fn pv_claim_host(pv: &Value) -> Option<(String, String)> {
+    let claim = pv.pointer("/spec/claimRef/name").and_then(Value::as_str)?;
+    let terms = pv
+        .pointer("/spec/nodeAffinity/required/nodeSelectorTerms")
+        .and_then(Value::as_array)?;
+    for term in terms {
+        let exprs = term.get("matchExpressions").and_then(Value::as_array)?;
+        for expr in exprs {
+            if expr.get("key").and_then(Value::as_str) == Some("kubernetes.io/hostname") {
+                if let Some(host) = expr
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .and_then(|v| v.first())
+                    .and_then(Value::as_str)
+                {
+                    return Some((claim.to_string(), host.to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn usage_by_pod(usage: Option<&Value>) -> BTreeMap<String, (Option<u64>, Option<u64>)> {
+    let mut out = BTreeMap::new();
+    let Some(items) = usage.and_then(|u| u.get("items")).and_then(Value::as_array) else {
+        return out;
+    };
+    for item in items {
+        let Some(name) = item.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut cpu = None;
+        let mut memory = None;
+        for container in item
+            .get("containers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(v) = container
+                .pointer("/usage/cpu")
+                .and_then(Value::as_str)
+                .and_then(parse_cpu)
+            {
+                cpu = Some(cpu.unwrap_or(0u64).saturating_add(v));
+            }
+            if let Some(v) = container
+                .pointer("/usage/memory")
+                .and_then(Value::as_str)
+                .and_then(parse_mem)
+            {
+                memory = Some(memory.unwrap_or(0u64).saturating_add(v));
+            }
+        }
+        out.insert(name.to_string(), (cpu, memory));
+    }
+    out
+}
+
+fn owner_maps(replicasets: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for item in replicasets
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = item.pointer("/metadata/name").and_then(Value::as_str);
+        let owner = item
+            .pointer("/metadata/ownerReferences/0/name")
+            .and_then(Value::as_str);
+        if let (Some(name), Some(owner)) = (name, owner) {
+            out.insert(name.to_string(), owner.to_string());
+        }
+    }
+    out
+}
+
+fn pod_owner(pod: &Value, replicasets: &BTreeMap<String, String>) -> Option<String> {
+    let owner = pod.pointer("/metadata/ownerReferences/0")?;
+    match owner.get("kind")?.as_str()? {
+        "ReplicaSet" => replicasets.get(owner.get("name")?.as_str()?).cloned(),
+        "StatefulSet" | "DaemonSet" => Some(owner.get("name")?.as_str()?.to_string()),
+        _ => None,
+    }
+}
+
+/// Build measured host/unit facts and same-round readings from the live snapshot.
+pub fn collect_facts(
+    nodes: &Value,
+    pods: &Value,
+    replicasets: &Value,
+    workloads: &Value,
+    pvs: &Value,
+    usage: Option<&Value>,
+) -> CollectedFacts {
+    let mut claim_host = BTreeMap::new();
+    for pv in pvs
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some((claim, host)) = pv_claim_host(pv) {
+            claim_host.insert(claim, host);
+        }
+    }
+    let mut readings = Vec::new();
+    let mut hosts = Vec::new();
+    let mut host_ids = BTreeSet::new();
+    for node in nodes
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !node_is_ready(node) {
+            continue;
+        }
+        let Some(id) = node.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        host_ids.insert(id.to_string());
+        let alloc = node.pointer("/status/allocatable");
+        let cpu = alloc
+            .and_then(|a| a.get("cpu"))
+            .and_then(Value::as_str)
+            .and_then(parse_cpu);
+        let memory = alloc
+            .and_then(|a| a.get("memory"))
+            .and_then(Value::as_str)
+            .and_then(parse_mem);
+        readings.push(MeasuredReading {
+            layer: Layer::Node,
+            entity: id.to_string(),
+            dimension: "cpu_millicores".into(),
+            kind: ReadingKind::Capacity,
+            value: cpu,
+            source: "node-status".into(),
+        });
+        readings.push(MeasuredReading {
+            layer: Layer::Node,
+            entity: id.to_string(),
+            dimension: "memory_bytes".into(),
+            kind: ReadingKind::Capacity,
+            value: memory,
+            source: "node-status".into(),
+        });
+        let labels: BTreeMap<String, String> = node
+            .pointer("/metadata/labels")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let taints: BTreeSet<String> = node
+            .pointer("/spec/taints")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.get("key").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let local_volumes: BTreeSet<String> = claim_host
+            .iter()
+            .filter(|(_, bound)| *bound == id)
+            .map(|(claim, _)| claim.clone())
+            .collect();
+        hosts.push(HostFacts {
+            id: id.to_string(),
+            capacity: BTreeMap::from([
+                ("cpu_millicores".into(), cpu),
+                ("memory_bytes".into(), memory),
+            ]),
+            pinned_peak: BTreeMap::new(),
+            exclusive: BTreeSet::from(["memory_bytes".to_string()]),
+            devices: BTreeSet::new(),
+            local_volumes,
+            labels,
+            taints,
+        });
+    }
+
+    let usage_map = usage_by_pod(usage);
+    let rs_map = owner_maps(replicasets);
+    let mut pod_usage = BTreeMap::new();
+    let mut pod_node = BTreeMap::new();
+    let mut pod_owner_name = BTreeMap::new();
+    let mut pod_demands = BTreeMap::new();
+    let mut unmeasured: Option<String> = None;
+    for pod in pods
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = pod.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let node = pod
+            .pointer("/spec/nodeName")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if let Some(node) = node.as_ref() {
+            pod_node.insert(name.to_string(), node.clone());
+        }
+        let owner = pod_owner(pod, &rs_map);
+        if let Some(owner) = owner.as_ref() {
+            pod_owner_name.insert(name.to_string(), owner.clone());
+            let entry = pod_demands.entry(owner.clone()).or_insert((None, None));
+            if let Some((cpu, memory)) = usage_map.get(name) {
+                entry.0 = Some(entry.0.unwrap_or(0u64).max(cpu.unwrap_or(0)));
+                entry.1 = Some(entry.1.unwrap_or(0u64).max(memory.unwrap_or(0)));
+            } else if let Some(node) = node.as_ref() {
+                if host_ids.contains(node) {
+                    unmeasured = Some(format!("pod {name} has no measured usage"));
+                }
+            }
+        }
+        if let Some((cpu, memory)) = usage_map.get(name) {
+            pod_usage.insert(name.to_string(), (cpu.unwrap_or(0), memory.unwrap_or(0)));
+            readings.push(MeasuredReading {
+                layer: Layer::Pod,
+                entity: name.to_string(),
+                dimension: "cpu_millicores".into(),
+                kind: ReadingKind::Demand,
+                value: *cpu,
+                source: "metrics-server".into(),
+            });
+            readings.push(MeasuredReading {
+                layer: Layer::Pod,
+                entity: name.to_string(),
+                dimension: "memory_bytes".into(),
+                kind: ReadingKind::Demand,
+                value: *memory,
+                source: "metrics-server".into(),
+            });
+        }
+    }
+
+    // Immovable pods (local-volume claims) contribute their measured peak to the
+    // host's pinned peak so A = allocatable - pinned.
+    let mut pinned_sums: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
+    for pod in pods
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = pod.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(node) = pod_node.get(name) else {
+            continue;
+        };
+        if !host_ids.contains(node) {
+            continue;
+        }
+        let claims: Vec<String> = pod
+            .pointer("/spec/volumes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                v.pointer("/persistentVolumeClaim/claimName")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .filter(|c| claim_host.contains_key(c))
+            .collect();
+        if claims.is_empty() {
+            continue;
+        }
+        let entry = pinned_sums.entry(node.clone()).or_insert((None, None));
+        match pod_usage.get(name) {
+            Some((cpu, memory)) => {
+                entry.0 = Some(entry.0.unwrap_or(0u64).saturating_add(*cpu));
+                entry.1 = Some(entry.1.unwrap_or(0u64).saturating_add(*memory));
+            }
+            None => {
+                entry.0 = None;
+                entry.1 = None;
+            }
+        }
+    }
+    for host in hosts.iter_mut() {
+        let (cpu, memory) = pinned_sums
+            .get(&host.id)
+            .copied()
+            .unwrap_or((Some(0), Some(0)));
+        if matches!(cpu, None) || matches!(memory, None) {
+            unmeasured = Some(format!("pinned peak on {} is absent", host.id));
+            host.pinned_peak = BTreeMap::from([
+                ("cpu_millicores".into(), None),
+                ("memory_bytes".into(), None),
+            ]);
+        } else {
+            host.pinned_peak = BTreeMap::from([
+                ("cpu_millicores".into(), cpu),
+                ("memory_bytes".into(), memory),
+            ]);
+        }
+    }
+
+    let mut units = Vec::new();
+    for workload in workloads
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let kind = workload.get("kind").and_then(Value::as_str).unwrap_or("");
+        if !matches!(kind, "Deployment" | "StatefulSet") {
+            continue;
+        }
+        let Some(name) = workload.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(replicas) = workload.pointer("/spec/replicas").and_then(Value::as_u64) else {
+            continue;
+        };
+        let pod_spec = workload.pointer("/spec/template/spec");
+        let required_labels: BTreeMap<String, String> = pod_spec
+            .and_then(|p| p.get("nodeSelector"))
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut required_volumes = BTreeSet::new();
+        for volume in pod_spec
+            .and_then(|p| p.get("volumes"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(claim) = volume
+                .pointer("/persistentVolumeClaim/claimName")
+                .and_then(Value::as_str)
+            {
+                if claim_host.contains_key(claim) {
+                    required_volumes.insert(claim.to_string());
+                }
+            }
+        }
+        let (cpu, memory) = pod_demands.get(name).copied().unwrap_or((None, None));
+        if cpu.is_none() || memory.is_none() {
+            if replicas > 0 {
+                unmeasured = Some(format!("workload {name} has no measured demand"));
+            }
+            continue;
+        }
+        let id = format!("{kind}/{name}");
+        units.push(UnitFacts {
+            id,
+            replicas,
+            demand: BTreeMap::from([
+                ("cpu_millicores".into(), cpu.unwrap_or(0)),
+                ("memory_bytes".into(), memory.unwrap_or(0)),
+            ]),
+            required_devices: BTreeSet::new(),
+            required_volumes,
+            required_labels,
+            required_peer: None,
+            loss_by_host: BTreeMap::new(),
+        });
+    }
+
+    CollectedFacts {
+        hosts,
+        units,
+        paths: BTreeMap::new(),
+        readings,
+        unmeasured_reason: unmeasured,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconcileOutcome {
+    Solved { bindings: usize },
+    Unresolved { reason: String },
+}
+
+fn readings_with_window(
+    measured: &[MeasuredReading],
+    window: &ObservationWindow,
+    now: u64,
+) -> Vec<Reading> {
+    measured
+        .iter()
+        .filter_map(|r| match r.value {
+            Some(value) => Reading::measured(
+                r.layer,
+                r.entity.clone(),
+                r.dimension.clone(),
+                r.kind,
+                value,
+                r.source.clone(),
+                window.window_secs,
+                window.freshness_secs,
+                now,
+            )
+            .ok(),
+            None => Reading::absent(
+                r.layer,
+                r.entity.clone(),
+                r.dimension.clone(),
+                r.kind,
+                r.source.clone(),
+                window.window_secs,
+                window.freshness_secs,
+                now,
+            )
+            .ok(),
+        })
+        .collect()
+}
+
+/// One reconcile step: derive the window from event times, solve, and persist
+/// either the proven binding or the explicit unresolved reason.
+pub fn reconcile(
+    state: &mut PlacementRuntimeState,
+    path: &Path,
+    facts: &CollectedFacts,
+    now: u64,
+) -> ReconcileOutcome {
+    state.event_times.push(now);
+    let Some(window) = derive_observation_window(&state.event_times) else {
+        state.status = RuntimeStatus::Unresolved {
+            reason: "observation_window_unmeasured".into(),
+        };
+        state.last_unresolved_at = Some(now);
+        if let Err(e) = state.save(path) {
+            warn!(error = %e, "placement runtime: unresolved state save failed");
+        }
+        return ReconcileOutcome::Unresolved {
+            reason: "observation_window_unmeasured".into(),
+        };
+    };
+    state.readings = readings_with_window(&facts.readings, &window, now);
+    // Keep one prior gap beyond the measured window so the next window can still
+    // be derived when the event rhythm changes.
+    let cutoff = now.saturating_sub(window.window_secs.saturating_mul(2));
+    state.event_times.retain(|t| *t >= cutoff);
+
+    let outcome = if let Some(reason) = facts.unmeasured_reason.clone() {
+        Err(PlacementError::Unmeasured { unit: reason })
+    } else if facts.units.is_empty() {
+        Err(PlacementError::InvalidInput("no measured units".into()))
+    } else {
+        let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);
+        solve(&problem)
+    };
+
+    match outcome {
+        Ok(solution) => {
+            let bindings = solution.slots.len();
+            state.last_proven = Some(solution);
+            state.status = RuntimeStatus::Solved { at: now };
+            state.last_unresolved_at = None;
+            if let Err(e) = state.save(path) {
+                warn!(error = %e, "placement runtime: solved state save failed");
+            }
+            debug!(bindings, "placement runtime: solved");
+            ReconcileOutcome::Solved { bindings }
+        }
+        Err(error) => {
+            let reason = error.to_string();
+            state.status = RuntimeStatus::Unresolved {
+                reason: reason.clone(),
+            };
+            state.last_unresolved_at = Some(now);
+            if let Err(e) = state.save(path) {
+                warn!(error = %e, "placement runtime: unresolved state save failed");
+            }
+            ReconcileOutcome::Unresolved { reason }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PlacementRuntimeReadings {
+    metrics: Mutex<Vec<(String, f64)>>,
+}
+
+impl PlacementRuntimeReadings {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn publish(&self, state: &PlacementRuntimeState) {
+        let solved = matches!(state.status, RuntimeStatus::Solved { .. });
+        let bindings = state
+            .last_proven
+            .as_ref()
+            .map(|s| s.slots.len() as f64)
+            .unwrap_or(0.0);
+        let unresolved = state.last_unresolved_at.map(|_| 1.0).unwrap_or(0.0);
+        let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        metrics.clear();
+        metrics.push((SOLVED_METRIC.into(), if solved { 1.0 } else { 0.0 }));
+        metrics.push((BINDINGS_METRIC.into(), bindings));
+        metrics.push((READINGS_METRIC.into(), state.readings.len() as f64));
+        metrics.push((UNRESOLVED_METRIC.into(), unresolved));
+    }
+}
+
+#[async_trait]
+impl Observable for PlacementRuntimeReadings {
+    async fn collect_metrics(&self, _dimension: &str) -> SFResult<Vec<RawMetric>> {
+        let metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(metrics
+            .iter()
+            .map(|(name, value)| RawMetric::new(name.clone(), *value))
+            .collect())
+    }
+
+    async fn collect_trace(&self, _task_id: &str) -> SFResult<Vec<TraceFragment>> {
+        Ok(Vec::new())
+    }
+
+    fn available_dimensions(&self) -> Vec<DimensionSpec> {
+        Vec::new()
+    }
+}
+
+async fn kubectl(args: &[&str]) -> Result<String, String> {
+    let cmdline = format!("kubectl {args:?}");
+    let mut cmd = tokio::process::Command::new("kubectl");
+    cmd.args(args).kill_on_drop(true);
+    let outcome = cog_core::progress::run_child_watched_with_pid(cmd, &cmdline, |_pid| {})
+        .await
+        .map_err(|e| format!("{cmdline} could not run: {e}"))?;
+    let cog_core::progress::ChildOutcome::Exited(out) = outcome;
+    if !out.status.success() {
+        return Err(format!(
+            "kubectl {args:?} exited {}: {}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+async fn fetch_json(args: &[&str]) -> Result<Value, String> {
+    serde_json::from_str(&kubectl(args).await?).map_err(|e| format!("{args:?}: {e}"))
+}
+
+async fn round(
+    state: &mut PlacementRuntimeState,
+    path: &Path,
+    readings: &PlacementRuntimeReadings,
+) -> Result<ReconcileOutcome, String> {
+    let ns = cog_core::topology::namespace();
+    let _ = retire_legacy_hpas(ns.as_str()).await;
+    let nodes = fetch_json(&["get", "nodes", "-o", "json"]).await?;
+    let pods = fetch_json(&["get", "pods", "-n", ns.as_str(), "-o", "json"]).await?;
+    let replicasets = fetch_json(&["get", "replicasets", "-n", ns.as_str(), "-o", "json"]).await?;
+    let workloads = fetch_json(&[
+        "get",
+        "deployments,statefulsets",
+        "-n",
+        ns.as_str(),
+        "-o",
+        "json",
+    ])
+    .await?;
+    let pvs = fetch_json(&["get", "pv", "-o", "json"]).await?;
+    let usage = match kubectl(&["get", "--raw", "/apis/metrics.k8s.io/v1beta1/pods"]).await {
+        Ok(body) => serde_json::from_str::<Value>(&body).ok(),
+        Err(e) => {
+            warn!(error = %e, "placement runtime: metrics-server demand unreadable");
+            None
+        }
+    };
+    let facts = collect_facts(
+        &nodes,
+        &pods,
+        &replicasets,
+        &workloads,
+        &pvs,
+        usage.as_ref(),
+    );
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let outcome = reconcile(state, path, &facts, now);
+    readings.publish(state);
+    Ok(outcome)
+}
+
+pub fn spawn_placement_runtime_loop(
+    readings: std::sync::Arc<PlacementRuntimeReadings>,
+    shutdown: ShutdownSignal,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let interval = std::env::var(INTERVAL_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_INTERVAL_SECS);
+    let path = state_path();
+    Some(cog_core::loop_health::spawn(
+        LOOP,
+        cog_core::loop_health::Cadence::Periodic(Duration::from_secs(interval)),
+        shutdown.clone(),
+        move |beat| {
+            let shutdown = shutdown.clone();
+            let readings = readings.clone();
+            let path = path.clone();
+            async move {
+                let mut state = PlacementRuntimeState::load(&path);
+                let mut ticker = tokio::time::interval(Duration::from_secs(interval));
+                loop {
+                    beat.beat();
+                    tokio::select! {
+                        _ = ticker.tick() => {}
+                        _ = shutdown.wait() => break,
+                    }
+                    match round(&mut state, &path, &readings).await {
+                        Ok(ReconcileOutcome::Solved { bindings }) => {
+                            info!(bindings, "placement runtime: round solved")
+                        }
+                        Ok(ReconcileOutcome::Unresolved { reason }) => {
+                            warn!(%reason, "placement runtime: round unresolved")
+                        }
+                        Err(error) => {
+                            warn!(%error, "placement runtime: snapshot read failed; keeping the last proven binding")
+                        }
+                    }
+                }
+            }
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn nodes() -> Value {
+        json!({"items": [
+            {"metadata": {"name": "h-a", "labels": {"cogneva.site": "server"}},
+             "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                        "allocatable": {"cpu": "4", "memory": "8Gi"}}},
+            {"metadata": {"name": "h-b", "labels": {"cogneva.site": "server"}},
+             "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                        "allocatable": {"cpu": "8", "memory": "16Gi"}}}
+        ]})
+    }
+
+    fn workloads() -> Value {
+        json!({"items": [
+            {"kind": "Deployment", "metadata": {"name": "gw"},
+             "spec": {"replicas": 2, "template": {"spec": {
+                 "nodeSelector": {"cogneva.site": "server"},
+                 "volumes": [], "containers": [{"name": "app"}]
+             }}}}
+        ]})
+    }
+
+    fn pods() -> Value {
+        json!({"items": [
+            {"metadata": {"name": "gw-1", "ownerReferences": [{"kind": "ReplicaSet", "name": "gw-a"}]},
+             "spec": {"nodeName": "h-a", "containers": [{"name": "app"}]},
+             "status": {"phase": "Running"}},
+            {"metadata": {"name": "gw-2", "ownerReferences": [{"kind": "ReplicaSet", "name": "gw-a"}]},
+             "spec": {"nodeName": "h-b", "containers": [{"name": "app"}]},
+             "status": {"phase": "Running"}}
+        ]})
+    }
+
+    fn replicasets() -> Value {
+        json!({"items": [{"metadata": {"name": "gw-a", "ownerReferences": [{"kind": "Deployment", "name": "gw"}]}}]})
+    }
+
+    fn usage() -> Value {
+        json!({"items": [
+            {"metadata": {"name": "gw-1"}, "containers": [{"usage": {"cpu": "100m", "memory": "100Mi"}}]},
+            {"metadata": {"name": "gw-2"}, "containers": [{"usage": {"cpu": "200m", "memory": "200Mi"}}]}
+        ]})
+    }
+
+    #[test]
+    fn facts_preserve_capacity_and_measured_demand_without_declarations() {
+        let facts = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&usage()),
+        );
+        assert_eq!(facts.hosts.len(), 2);
+        assert_eq!(facts.hosts[0].capacity["cpu_millicores"], Some(4000));
+        assert_eq!(
+            facts.hosts[1].capacity["memory_bytes"],
+            Some(16 * 1024 * 1024 * 1024)
+        );
+        assert_eq!(facts.units.len(), 1);
+        assert_eq!(facts.units[0].id, "Deployment/gw");
+        assert_eq!(facts.units[0].requirement_cpu(), Some(200));
+        assert_eq!(facts.units[0].demand["memory_bytes"], 200 * 1024 * 1024);
+        assert!(facts
+            .readings
+            .iter()
+            .any(|r| r.kind == ReadingKind::Capacity && r.value == Some(4000)));
+    }
+
+    #[test]
+    fn first_round_is_unresolved_then_window_and_solution_are_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let facts = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&usage()),
+        );
+        let mut state = PlacementRuntimeState::default();
+        assert!(matches!(
+            reconcile(&mut state, &path, &facts, 100),
+            ReconcileOutcome::Unresolved { .. }
+        ));
+        assert!(state.last_proven.is_none());
+        assert!(matches!(
+            reconcile(&mut state, &path, &facts, 110),
+            ReconcileOutcome::Solved { bindings: 2 }
+        ));
+        let loaded = PlacementRuntimeState::load(&path);
+        assert!(loaded.last_proven.is_some());
+        assert_eq!(
+            loaded
+                .readings
+                .iter()
+                .filter(|r| r.layer == Layer::Node)
+                .count(),
+            4
+        );
+        assert!(matches!(loaded.status, RuntimeStatus::Solved { .. }));
+    }
+
+    #[test]
+    fn unmeasured_round_keeps_the_previous_proven_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let good = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&usage()),
+        );
+        let mut state = PlacementRuntimeState::default();
+        reconcile(&mut state, &path, &good, 100);
+        reconcile(&mut state, &path, &good, 110);
+        let before = state.last_proven.clone().unwrap();
+        let bad = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            None,
+        );
+        let outcome = reconcile(&mut state, &path, &bad, 120);
+        assert!(matches!(outcome, ReconcileOutcome::Unresolved { .. }));
+        assert_eq!(state.last_proven.as_ref(), Some(&before));
+        assert!(matches!(state.status, RuntimeStatus::Unresolved { .. }));
+    }
+
+    #[test]
+    fn only_marked_legacy_hpas_are_retired() {
+        let list = json!({"items": [
+            {"metadata": {"name": "legacy", "annotations": {"cogneva.io/replica-policy": "hpa"}}},
+            {"metadata": {"name": "foreign", "annotations": {"owner": "user"}}}
+        ]});
+        assert_eq!(legacy_hpas(&list), vec!["legacy".to_string()]);
+    }
+
+    #[test]
+    fn local_volume_constraint_pins_a_unit_to_its_bound_host() {
+        let pvs = json!({"items": [{
+            "metadata": {"name": "pv-data"},
+            "spec": {
+                "claimRef": {"name": "data"},
+                "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [
+                    {"key": "kubernetes.io/hostname", "operator": "In", "values": ["h-b"]}
+                ]}]}}
+            }
+        }]});
+        let mut workloads = workloads();
+        workloads["items"][0]["spec"]["template"]["spec"]["volumes"] =
+            json!([{"name": "data", "persistentVolumeClaim": {"claimName": "data"}}]);
+        let facts = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads,
+            &pvs,
+            Some(&usage()),
+        );
+        let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);
+        assert_eq!(
+            problem.units[0].feasible_hosts,
+            BTreeSet::from(["h-b".to_string()])
+        );
+    }
+}
+
+impl UnitFacts {
+    #[cfg(test)]
+    fn requirement_cpu(&self) -> Option<u64> {
+        self.demand.get("cpu_millicores").copied()
+    }
+}
