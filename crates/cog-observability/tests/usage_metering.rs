@@ -138,7 +138,7 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
     // cell, which is how "never got a body" stays out of the denominator.
     let failed_cells = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM cogneva_event WHERE kind = 'llm_call' \
-           AND agent_id = $1 AND attributes->>'result' = 'ok'",
+           AND agent_id = $1 AND attributes::jsonb->>'result' = 'ok'",
     )
     .bind(&failed)
     .fetch_one(&pool)
@@ -148,7 +148,7 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
 
     // And the three readings survive the round trip as three distinct values.
     let stored = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT attributes->>'usage_outcome' FROM cogneva_event \
+        "SELECT attributes::jsonb->>'usage_outcome' FROM cogneva_event \
           WHERE kind = 'llm_call' AND agent_id = $1",
     )
     .bind(&silent)
@@ -161,7 +161,7 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
         "the word travels on the row, so a later reader can tell this zero from a measured one"
     );
     let missing = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT attributes->>'usage_outcome' FROM cogneva_event \
+        "SELECT attributes::jsonb->>'usage_outcome' FROM cogneva_event \
           WHERE kind = 'llm_call' AND agent_id = $1",
     )
     .bind(&legacy)
