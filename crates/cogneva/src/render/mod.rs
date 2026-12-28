@@ -59,7 +59,6 @@ pub mod crawl4ai;
 pub mod defaults;
 pub mod evolution;
 pub mod export;
-pub mod gateway_failover;
 pub mod ingress;
 pub mod meilisearch;
 pub mod network_policies;
@@ -709,7 +708,6 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(app::render(inputs)?);
     out.push(evolution::render(inputs)?);
     out.extend(evolution::standby_objects(inputs)?);
-    out.extend(gateway_failover::objects(inputs));
     out.extend(batch::render(inputs)?);
     out.extend(registry_backup::render(inputs)?);
     out.extend(services::render(inputs));

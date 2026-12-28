@@ -89,7 +89,6 @@ pub enum Command {
     EvalTable,
     EvalCaseSubset,
     EvolutionStandbyReconcile,
-    GatewayFailoverReconcile,
     WalArchiveServer,
     PgBasebackupShip,
     RestorePgPhysical,
@@ -109,7 +108,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 61] = [
+const SUBCOMMANDS: [(&str, Command); 60] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -139,10 +138,6 @@ const SUBCOMMANDS: [(&str, Command); 61] = [
     (
         "evolution-standby-reconcile",
         Command::EvolutionStandbyReconcile,
-    ),
-    (
-        "gateway-failover-reconcile",
-        Command::GatewayFailoverReconcile,
     ),
     ("wal-archive-server", Command::WalArchiveServer),
     ("pg-basebackup-ship", Command::PgBasebackupShip),
@@ -275,9 +270,6 @@ COMMANDS:
     evolution-standby-reconcile
                            Scale the evolution standby Deployment against the Postgres
                            active-role advisory lock (in-cluster CronJob)
-    gateway-failover-reconcile
-                           Point the gateway Service selector at the edge replica while
-                           no server-side gateway Pod is ready (in-cluster CronJob)
     wal-archive-server     Receive PostgreSQL WAL archive files from Patroni on loopback
                            and store them under the shared WAL object prefix
     pg-basebackup-ship     Take one physical PostgreSQL base backup and stream it to the

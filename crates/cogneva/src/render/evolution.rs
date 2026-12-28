@@ -15,7 +15,7 @@ const RECONCILE_NAME: &str = "evolution-standby-reconcile";
 const RECONCILE_SCHEDULE: &str = "* * * * *";
 // cap: fixed — retain one completed and one failed reconcile Job so the last
 // attempt's logs remain inspectable; completed reconcile Jobs are not state.
-pub(crate) const RECONCILE_HISTORY_LIMIT: i64 = 1;
+const RECONCILE_HISTORY_LIMIT: i64 = 1;
 // cap: fixed — the reconcile tick runs one advisory-lock query and one scale
 // PATCH; it uses the shared helper seeds in render/mod.rs so every-minute
 // CronJob pods do not inherit the namespace's dynamic default CPU limit.
