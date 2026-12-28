@@ -319,6 +319,10 @@ jobs:
             sudo apt-get install -y --no-install-recommends postgresql-client
           }
           psql --version
+      # 库普查读渲染产物（渲染产物由渲染器现场生成）；不先建渲染器二进制，
+      # 这一格会红在「找不到渲染器」而不是它要判的界上。
+      - name: Build the renderer binary
+        run: cargo build --bin cogneva
       - name: Run the live service checks
         if: ${{ !cancelled() }}
         run: bash deploy/scripts/check-live-services.sh
