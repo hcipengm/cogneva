@@ -174,6 +174,10 @@ RUN cargo build --release --locked --bin cogneva
 
 # Strip the binary to reduce size
 RUN strip target/release/cogneva
+# The site source build bind-mounts the node's cargo target at /build/target.
+# A bind mount is not part of this stage's layer, so stage the stripped binary
+# outside /build/target for the runtime stage's COPY --from=builder.
+RUN install -m 0755 target/release/cogneva /cogneva
 
 # ------------------------------------------------------------------------------
 # Stage 1b: 钉版本的 helm
@@ -348,7 +352,7 @@ RUN groupadd -r cogneva -g 1001 && \
     useradd -r -g cogneva -u 1001 -d /opt/cogneva -s /sbin/nologin cogneva
 
 # Copy the built binary
-COPY --from=builder /build/target/release/cogneva /opt/cogneva/cogneva
+COPY --from=builder /cogneva /opt/cogneva/cogneva
 
 # Copy SQL migrations so the storage plugin can apply them at runtime
 COPY --from=builder /build/crates/cog-storage/migrations /opt/cogneva/crates/cog-storage/migrations

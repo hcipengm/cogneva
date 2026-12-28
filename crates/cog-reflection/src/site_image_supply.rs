@@ -1075,6 +1075,22 @@ mod tests {
     }
 
     #[test]
+    fn the_runtime_stage_does_not_copy_from_the_bind_mounted_cargo_target() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Dockerfile");
+        let dockerfile = std::fs::read_to_string(path).expect("read Dockerfile");
+        for line in dockerfile.lines() {
+            let line = line.trim();
+            if line.starts_with("COPY") && line.contains("--from=builder") {
+                assert!(
+                    !line.contains("/build/target"),
+                    "runtime stage copies {line:?} out of /build/target, but the site source \
+                     build bind-mounts that path and a bind mount is not in the builder layer"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_job_path_is_readable_from_its_termination_message() {
         let message = "site-image-supply path=source-build remote=https://gitee.com/hcipengm/cogneva.git\npath=source-build\n";
         assert_eq!(path_from_termination_message(message), Some("source-build"));
