@@ -4,19 +4,6 @@ use cog_core::{Agent, Task};
 
 use crate::squad::pge::types::PlannerOutput;
 
-/// 把一句随数据走的说明接到契约上：已经有了就接在后面，没有就自成一段。
-///
-/// 接而不是替，是因为这段说明与 operator 的 schema、prompt skill 各自独立：
-/// 它们说的是答案的形状，这一句说的是这一份数据是什么。
-// prompt: not-an-instruction — 本体只是拼接：文字全部由调用方给，这里没有一个字是写给模型的
-fn append_instruction(contract: &mut serde_json::Value, note: &str) {
-    let text = match contract["instructions"].as_str() {
-        Some(existing) => format!("{existing} {note}"),
-        None => note.to_string(),
-    };
-    contract["instructions"] = serde_json::json!(text);
-}
-
 /// 内置的计划契约：答案长什么样。
 ///
 /// `items` 是每条待办的三格——终态、现在、差距。写这三格的人就是分解出这几片的
@@ -153,57 +140,6 @@ pub(crate) fn merge_readings(
             item
         })
         .collect()
-}
-
-/// The files a rework hand-off named, and which way the next attempt has to read
-/// them.
-///
-/// Read from the payload of the task the submit flow queues when it hands a
-/// refused change back: `hand_off_change_rework` (in `cog-reflection`) builds a
-/// `change_rework` task and writes `named_files` — the paths that gate's verdict
-/// carried — and `rejection_cause` into it. Read here because this is the actor
-/// that turns a request into the paths the change is held to. An empty list and
-/// an absent field are the same case — a hand-off that named nothing has not
-/// told the planner anything it did not already know, and a `required_targets`
-/// of zero entries would ask the model to name nothing.
-fn rework_named_files(task: &Task) -> Option<RefusedFiles> {
-    let files: Vec<String> = task
-        .input
-        .get("named_files")?
-        .as_array()?
-        .iter()
-        .filter_map(|f| f.as_str())
-        .filter(|f| !f.trim().is_empty())
-        .map(|f| f.to_string())
-        .collect();
-    if files.is_empty() {
-        return None;
-    }
-    Some(
-        match task.input.get("rejection_cause").and_then(|c| c.as_str()) {
-            Some(cause) if cause == cog_core::RejectionCause::ForbiddenPath.as_str() => {
-                RefusedFiles::OutOfReach(files)
-            }
-            _ => RefusedFiles::Targets(files),
-        },
-    )
-}
-
-/// What the refusing gate's file list is to the plan that follows.
-///
-/// Almost every refusal names where the defect is, and the plan is held to
-/// those files. A path refusal is the one that inverts: it names the files
-/// *because this instance may not write to them*, so a plan that touches any of
-/// them is refused again before it is ever compiled. The hand-off that builds
-/// this task already words its goal that way; without this split the planner
-/// undid that wording one step later, telling the generator that every refused
-/// path had to appear in its targets — which is how a rework of a path refusal
-/// spends its whole budget re-deriving a verdict that was already in hand.
-enum RefusedFiles {
-    /// The defect is in these files, so the change has to touch them.
-    Targets(Vec<String>),
-    /// These are the files this instance may not contribute to at all.
-    OutOfReach(Vec<String>),
 }
 
 /// 上一轮尝试的记录，Planner 在重试时照原样读回。
@@ -665,46 +601,6 @@ impl PlannerActor {
             crate::actors::apply_prompt_skill(&mut contract, skill, self.output_schema.as_ref());
         }
 
-        // 上一次尝试被门禁拒绝时，判词已经点名了它反对的文件，而这条再生成任务把它
-        // 带在载荷里（`named_files`，由 `hand_off_change_rework` 写入）。此前没有任何
-        // 读者：plan 又从检出里重新找了一遍文件，而答案就在请求里。把它交给 plan，
-        // targets 就是那张表——生成侧的契约已经写着「你点名的路径而 diff 没碰，判退」，
-        // 所以这一条不需要新判据，只是把已有的那一条接上。这一句说明是随数据走的
-        // 插头：字段名自己说不出「必须碰它」，而这条要求是这道门唯一会判的东西。
-        //
-        // 路径判退要反过来读：它点名的正是这一实例碰不得的路径（见 [`RefusedFiles`]）。
-        // 那里的清单不进 `required_targets`，而是写成一段禁令——照着原样交给 plan，
-        // 等于要求一次注定被同一道门拒掉的尝试。
-        //
-        // 这份清单整条任务不变，所以它进稳定半边，与其余答案契约一起被缓存；
-        // 没有这个字段的任务（每一个不是回流的自进化任务）字节不变。
-        match rework_named_files(task) {
-            Some(RefusedFiles::Targets(files)) => {
-                contract["required_targets"] = serde_json::json!(files);
-                let note = "required_targets names the repository-relative paths the check that \
-                            refused the previous attempt objected to. Every one of them must \
-                            appear in your targets: the defect is in those files, so the change \
-                            has to touch them. Do not re-derive the list by searching the \
-                            checkout -- it is given.";
-                append_instruction(&mut contract, note);
-            }
-            Some(RefusedFiles::OutOfReach(files)) => {
-                append_instruction(
-                    &mut contract,
-                    &format!(
-                        "The check that refused the previous attempt named {named}. Those paths \
-                         are outside the surface this instance may contribute to at all \
-                         ({surfaces}), so a change that touches any of them is refused before it \
-                         is compiled. Meet the goal from inside that surface, and leave those \
-                         paths out of your targets entirely.",
-                        named = files.join(", "),
-                        surfaces = cog_core::CONTRIBUTABLE_SURFACES,
-                    ),
-                );
-            }
-            None => {}
-        }
-
         // 四个定义是 planner 的输入合同，所有形状（内置、自进化、算子 schema）
         // 都逐字带着同一段话：缺了它「现在」与「差距」各人各写一版。
         contract["definitions"] = cell_definitions();
@@ -888,94 +784,6 @@ mod tests {
         );
     }
 
-    /// A task shaped the way the submit flow queues one: an id, the rework task
-    /// kind, and the fields the gate's verdict left behind.
-    fn rework_task(input: serde_json::Value) -> Task {
-        Task::new(
-            "rework-change-1",
-            cog_core::TaskType::Custom("change_rework".into()),
-            input,
-        )
-    }
-
-    /// A hand-off that named nothing has told the planner nothing: an absent
-    /// field and a list with no paths in it are the same case, and a
-    /// `required_targets` of zero entries would ask the model to name nothing.
-    #[test]
-    fn a_hand_off_that_named_no_files_reads_as_nothing() {
-        assert!(
-            rework_named_files(&rework_task(serde_json::json!({}))).is_none(),
-            "a task with no `named_files` was read as a file list"
-        );
-        assert!(
-            rework_named_files(&rework_task(serde_json::json!({"named_files": []}))).is_none(),
-            "an empty file list was read as a file list"
-        );
-        assert!(
-            rework_named_files(&rework_task(
-                serde_json::json!({"named_files": ["", "   "], "rejection_cause": "apply_failed"})
-            ))
-            .is_none(),
-            "entries that hold no path were read as paths"
-        );
-    }
-
-    /// Every cause but a path refusal names where the defect is, so the plan is
-    /// held to those files.
-    #[test]
-    fn a_defect_refusal_reads_as_targets() {
-        let named = rework_named_files(&rework_task(serde_json::json!({
-            "named_files": ["crates/cogneva/src/main.rs", "", "crates/cog-core/src/lib.rs"],
-            "rejection_cause": cog_core::RejectionCause::LintIntroduced.as_str(),
-        })))
-        .expect("a hand-off that named files was read as naming nothing");
-        match named {
-            RefusedFiles::Targets(files) => assert_eq!(
-                files,
-                vec![
-                    "crates/cogneva/src/main.rs".to_string(),
-                    "crates/cog-core/src/lib.rs".to_string()
-                ],
-                "the named files were not read as the paths the change has to touch"
-            ),
-            RefusedFiles::OutOfReach(files) => {
-                panic!("a defect refusal was read as paths to stay out of: {files:?}")
-            }
-        }
-
-        // The cause is not what makes a list a target list: a hand-off that
-        // carries no cause at all is still a defect refusal.
-        let without_cause =
-            rework_named_files(&rework_task(serde_json::json!({"named_files": ["a/b.rs"]})))
-                .expect("a hand-off that named files was read as naming nothing");
-        match without_cause {
-            RefusedFiles::Targets(files) => assert_eq!(files, vec!["a/b.rs".to_string()]),
-            RefusedFiles::OutOfReach(files) => {
-                panic!("a refusal with no cause was read as a path refusal: {files:?}")
-            }
-        }
-    }
-
-    /// A path refusal inverts its list: those paths are the ones this instance
-    /// may not write, so they must never become `required_targets`.
-    #[test]
-    fn a_path_refusal_reads_as_out_of_reach() {
-        let named = rework_named_files(&rework_task(serde_json::json!({
-            "named_files": ["crates/change_ledger/tests/principle_ledger.rs"],
-            "rejection_cause": cog_core::RejectionCause::ForbiddenPath.as_str(),
-        })))
-        .expect("a hand-off that named files was read as naming nothing");
-        match named {
-            RefusedFiles::OutOfReach(files) => assert_eq!(
-                files,
-                vec!["crates/change_ledger/tests/principle_ledger.rs".to_string()],
-                "the refused paths were not read as the ones to stay out of"
-            ),
-            RefusedFiles::Targets(files) => panic!(
-                "a path this instance may not write was read as a required target: {files:?}"
-            ),
-        }
-    }
     /// 三格齐时补读不该再发生；缺任一格才补。
     #[test]
     fn a_full_three_cell_answer_skips_the_extra_reading_call() {

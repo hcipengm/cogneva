@@ -3730,23 +3730,22 @@ async fn merge_verification_inputs(
         } else {
             match landing.check_contribution_allowed(diff) {
                 Ok(()) => None,
-                // `refusal_error` has already classified this over the channel
-                // boundary: `Validation` means the landing rules will refuse
-                // this change again, while `Internal` means the check could not
-                // judge the diff at all. Leave the unjudged case to the
-                // pipeline's `MalformedDiff` verdict instead of inventing a
-                // path criterion for it.
-                Err(cog_core::SFError::Validation(reason)) => {
-                    Some((reason, cog_core::RejectionCause::PromotionGateRefused))
-                }
-                Err(e) => {
-                    warn!(
-                        change_id = %change.artifact_id,
-                        error = %e,
-                        "Contribution check could not read this change's diff; leaving the verdict to the pipeline"
-                    );
-                    None
-                }
+                // The channel carries the LandingCategory it decided; its
+                // refusal_cause names the terminal cause, and an unjudged diff
+                // has none. Leave the unjudged case to the pipeline's
+                // MalformedDiff verdict instead of inventing a path criterion.
+                Err((category, reason)) => match category.refusal_cause() {
+                    Some(cause) => Some((reason, cause)),
+                    None => {
+                        warn!(
+                            change_id = %change.artifact_id,
+                            category = category.as_str(),
+                            error = %reason,
+                            "Contribution check could not judge this change's diff; leaving the verdict to the pipeline"
+                        );
+                        None
+                    }
+                },
             }
         };
         match refusal {
@@ -4716,57 +4715,30 @@ async fn consume_executed_change(
                 retire_landed_change(pipeline, engine.evolution.as_ref(), &artifact.change_id)
                     .await;
             }
-            Err(e) => {
+            Err((category, message)) => {
                 warn!(
                     change_id = %artifact.change_id,
-                    error = %e,
+                    category = category.as_str(),
+                    error = %message,
                     "Landing on the base branch failed; change left undeployed"
                 );
                 let _ = engine
                     .record_change_outcome(
                         &artifact.change_id,
                         false,
-                        &format!("Landing failed: {}", e),
+                        &format!("Landing failed: {message}"),
                     )
                     .await;
                 if let Some(m) = evolution_metrics {
                     m.record_event(true).await;
                     m.record_change_failed().await;
                 }
-                // The channel classified this failure as one the change's
-                // own content caused -- a property of the change, not of
-                // the world around it -- so running the change again
-                // repeats the same refusal. Retire it rather than leaving
-                // it in the queue: an entry left there is rebuilt from
-                // scratch on the next cycle -- apply, the whole-workspace
-                // test, the release build -- and that build takes the
-                // single build slot the deployer needs to advance. On
-                // 2026-09-27 one change the whitelist had already refused
-                // was rebuilt and refused seven times in under two hours;
-                // on 2026-10-04 a size refusal was re-driven the same way
-                // at 22:17 and 22:30, off two rounds of test plus release
-                // build.
-                //
-                // A category whose verdict says nothing about the change
-                // keeps the behaviour it had and stays in the queue -- an
-                // unreadable diff, which may yet be re-serialised into
-                // one the gate can read, and a base that moved under the
-                // change or a race it lost, which another attempt can
-                // win. Those arrive as `Internal`, and a category this
-                // side has never heard of keeps the same retryable
-                // default rather than being retired unread. That default
-                // is what keeps the unreadable case bounded: nothing else
-                // reclaims it, so the queue re-offering it is the only
-                // thing that brings it back for another look.
-                if matches!(&e, cog_core::SFError::Validation(_)) {
-                    // Retiring the entry must not drop the requirement. A
-                    // refusal the channel carries as `Validation` is one the
-                    // change's own content caused, so the defect is still
-                    // there; recording the refusal is what hands it to the
-                    // rework path, which regenerates it as a change that
-                    // passes the gate. Both owner-side landing gates arrive
-                    // here -- `forbidden_paths` and the size cap -- and that
-                    // pair is what `PromotionGateRefused` names.
+                // The category is the channel's verdict: a category with a
+                // refusal cause is a property of the change that re-driving
+                // would only repeat, so retire it and hand the raw facts back
+                // through the rework path. Every other category keeps its
+                // retryable queue entry because another attempt may land.
+                if let Some(cause) = category.refusal_cause() {
                     let refused_files: Vec<std::path::PathBuf> = landed
                         .affected_files
                         .iter()
@@ -4775,9 +4747,9 @@ async fn consume_executed_change(
                     let _ = engine
                         .record_change_refusal(
                             &artifact.change_id,
-                            cog_core::RejectionCause::PromotionGateRefused,
+                            cause,
                             &refused_files,
-                            &e.to_string(),
+                            &message,
                             landed
                                 .unit_of_work
                                 .as_deref()
@@ -4790,7 +4762,7 @@ async fn consume_executed_change(
                         engine.evolution.as_ref(),
                         Some(landing.as_ref()),
                         &artifact.change_id,
-                        &format!("landing refused the change itself: {e}"),
+                        &format!("landing refused the change itself: {message}"),
                     )
                     .await;
                 }
@@ -5212,8 +5184,8 @@ mod tests {
         /// 通道对"这条变更能不能被贡献"的回答。汇合这一步会问它，所以这个替身不能
         /// 像别的方法那样炸掉：判在沙箱之前正是这一轮要钉住的行为。
         contributable: bool,
-        /// 通道读不出这份 diff 的路径——真实通道把这一态交成 `Internal`，与
-        /// 路径拒绝（`Validation`）分开。
+        /// 通道读不出这份 diff 的路径——真实通道把这一态交成
+        /// `UnreadableDiff`，与路径拒绝（`Path`）分开。
         unreadable_diff: bool,
     }
 
@@ -5223,7 +5195,7 @@ mod tests {
             &self,
             _change: &cog_core::GeneratedChange,
             _source: Option<&cog_core::LandedSource>,
-        ) -> cog_core::SFResult<String> {
+        ) -> std::result::Result<String, (cog_core::LandingCategory, String)> {
             unreachable!("input merging never lands a change")
         }
 
@@ -5241,10 +5213,14 @@ mod tests {
             Ok(self.unverified.clone())
         }
 
-        fn check_contribution_allowed(&self, _diff: &str) -> cog_core::SFResult<()> {
+        fn check_contribution_allowed(
+            &self,
+            _diff: &str,
+        ) -> std::result::Result<(), (cog_core::LandingCategory, String)> {
             if self.unreadable_diff {
-                return Err(cog_core::SFError::Internal(
-                    "diff could not be read: Validation error: No file paths found in change \
+                return Err((
+                    cog_core::LandingCategory::UnreadableDiff,
+                    "diff could not be read: No file paths found in change \
                      (expected '--- a/<path>' or '+++ b/<path>' lines)"
                         .into(),
                 ));
@@ -5252,7 +5228,8 @@ mod tests {
             if self.contributable {
                 Ok(())
             } else {
-                Err(cog_core::SFError::Validation(
+                Err((
+                    cog_core::LandingCategory::Path,
                     "change touches non-contributable paths: crates/x/tests/y.rs".into(),
                 ))
             }
@@ -5264,10 +5241,12 @@ mod tests {
         fn contribution_refusal_paths(
             &self,
             _diff: &str,
-        ) -> cog_core::SFResult<Vec<std::path::PathBuf>> {
+        ) -> std::result::Result<Vec<std::path::PathBuf>, (cog_core::LandingCategory, String)>
+        {
             if self.unreadable_diff {
-                return Err(cog_core::SFError::Internal(
-                    "diff could not be read: Validation error: No file paths found in change \
+                return Err((
+                    cog_core::LandingCategory::UnreadableDiff,
+                    "diff could not be read: No file paths found in change \
                      (expected '--- a/<path>' or '+++ b/<path>' lines)"
                         .into(),
                 ));
@@ -5450,9 +5429,8 @@ mod tests {
         );
         assert_eq!(
             refused[0].3,
-            cog_core::RejectionCause::PromotionGateRefused,
-            "the terminal refusal comes from the channel's Validation classification; \
-             the caller must not relabel it as a path criterion"
+            cog_core::RejectionCause::ForbiddenPath,
+            "the terminal refusal cause comes directly from the channel's Path category"
         );
         assert_eq!(refused[0].4.as_deref(), Some("origin-9"));
         assert_eq!(refused[0].5.as_deref(), Some("alice-0fca56bd"));
@@ -5554,9 +5532,9 @@ mod tests {
 
     /// 读不出路径的 diff 不是一次路径拒绝。
     ///
-    /// 真实通道把这一态交成 `Internal`（`redriving_repeats_the_refusal` 里
-    /// `UnreadableDiff` 明写着重跑可能变好），只有终局拒绝才交成
-    /// `Validation`。汇合这一步若把两者一并当成终局拒绝，一份读不懂的 diff
+    /// 真实通道把这一态交成 `LandingCategory::UnreadableDiff`（重跑可能变好），
+    /// 只有 `Path` / `Oversized` 才有终局拒绝原因。汇合这一步若把两者一并
+    /// 当成终局拒绝，一份读不懂的 diff
     /// 就会被提前退休，而下一轮生成既不知道瞄准哪个文件，也读不出真正坏的
     /// 是 diff。这里钉的是：读不懂的 diff 不进拒绝清单、不被提前收口，留给
     /// 流水线按 `MalformedDiff` 判它。
@@ -5673,7 +5651,7 @@ mod tests {
             &self,
             _change: &cog_core::GeneratedChange,
             _source: Option<&cog_core::LandedSource>,
-        ) -> cog_core::SFResult<String> {
+        ) -> std::result::Result<String, (cog_core::LandingCategory, String)> {
             unreachable!("retiring a change never lands one")
         }
 
@@ -5691,14 +5669,18 @@ mod tests {
         /// 这些测试钉的是"一条变更要从两份载体里一起退休"，不是贡献面的判定本身
         /// （那一条在 `FakeLanding` 侧有自己的用例），所以这里一律放行——放行也
         /// 是让下面那些断言仍然只测它要测的那件事。
-        fn check_contribution_allowed(&self, _diff: &str) -> cog_core::SFResult<()> {
+        fn check_contribution_allowed(
+            &self,
+            _diff: &str,
+        ) -> std::result::Result<(), (cog_core::LandingCategory, String)> {
             Ok(())
         }
 
         fn contribution_refusal_paths(
             &self,
             _diff: &str,
-        ) -> cog_core::SFResult<Vec<std::path::PathBuf>> {
+        ) -> std::result::Result<Vec<std::path::PathBuf>, (cog_core::LandingCategory, String)>
+        {
             Ok(Vec::new())
         }
 

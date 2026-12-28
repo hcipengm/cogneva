@@ -22,6 +22,8 @@ use tracing::warn;
 
 use cog_core::{GeneratedChange, LandedSource, SFError, SFResult};
 
+pub use cog_core::LandingCategory;
+
 use crate::ci_attribution::{attribute, Attribution};
 use crate::config::{BotIdentityConfig, GitHubIntegrationConfig, GiteeIntegrationConfig};
 use crate::contribution::ContributionController;
@@ -70,64 +72,6 @@ pub use cog_core::metric_names::LANDING_CI_FAILURE_INHERITED_TOTAL as LANDING_CI
 /// counts is a state nobody would otherwise see — the same repository on
 /// another host, behind by every commit since the refusal.
 pub use cog_core::metric_names::MIRROR_PUSH_FAILURES_TOTAL as MIRROR_PUSH_FAILURES_METRIC;
-
-/// Why a landing call failed, as a closed set the metric labels.
-///
-/// Decided where the failure happens — which step failed names the category —
-/// and never recovered from the error text afterwards. The categories ask for
-/// different answers: a conflict is the base branch having moved under the
-/// change, which re-driving generation can address; a path or size refusal is
-/// a property of the change that re-driving would only repeat; an environment
-/// failure says nothing about the change at all; and a diff that could not be
-/// read says nothing about the change either, only about the attempt to read
-/// it, which is why it is not filed with the path refusals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LandingCategory {
-    /// The verified delta no longer replays onto the base tip. The ordinary
-    /// cause is another commit reaching the branch first and moving the code
-    /// the change was generated against.
-    Conflict,
-    /// Every attempt lost the push race for the branch.
-    Raced,
-    /// The push was refused for a reason re-applying cannot fix.
-    Rejected,
-    /// The path policy refuses the change: it touches paths outside the
-    /// contribution whitelist, or a forbidden path. Both name paths that were
-    /// read and are not acceptable, which is what makes this a verdict on the
-    /// change and not on the machinery around it.
-    Path,
-    /// Which paths the change touches could not be read from its diff.
-    ///
-    /// The gate is the same one and it still fails closed — nothing is pushed
-    /// on a diff it cannot read — but the answer is not a verdict on the
-    /// change. Keeping this apart from [`Self::Path`] is what lets the caller
-    /// retry a change whose diff came out malformed instead of retiring it as a
-    /// whitelist violation it never committed.
-    UnreadableDiff,
-    /// The change exceeds the landing policy's size cap.
-    Oversized,
-    /// The landing machinery could not run: git, fetch, worktree, commit.
-    Environment,
-}
-
-impl LandingCategory {
-    /// The metric label. Stable: alert rules and dashboards read these, so a
-    /// value keeps its spelling once published. `path` kept its name as its
-    /// meaning narrowed to the refusals that name paths, because renaming a
-    /// value that a live rule matches would break the series rather than
-    /// re-describe it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Conflict => "conflict",
-            Self::Raced => "raced",
-            Self::Rejected => "rejected",
-            Self::Path => "path",
-            Self::UnreadableDiff => "unreadable_diff",
-            Self::Oversized => "oversized",
-            Self::Environment => "environment",
-        }
-    }
-}
 
 /// A landing failure carrying its category up to whoever records it.
 ///
@@ -179,70 +123,6 @@ fn contribution_refusal_category(error: &CogGitHubError) -> LandingCategory {
     match error {
         CogGitHubError::DiffUnreadable(_) => LandingCategory::UnreadableDiff,
         _ => LandingCategory::Path,
-    }
-}
-
-/// Carry a refusal the caller may act on across the trait boundary.
-///
-/// It leaves as [`SFError::Validation`], the type for an input that cannot
-/// pass, and every other category stays the internal error an unclassified
-/// failure has always been. One flattened variant leaves the caller unable to
-/// tell "re-driving repeats this refusal" from "try again once the host is
-/// free" -- on 2026-09-27 that flattening cost a change the whitelist had
-/// already refused seven release builds in just under two hours.
-fn refusal_error(error: LandingError) -> SFError {
-    if redriving_repeats_the_refusal(error.category) {
-        SFError::Validation(error.to_string())
-    } else {
-        SFError::Internal(error.to_string())
-    }
-}
-
-/// Whether re-driving a change the channel refused would reach the same answer.
-///
-/// The question is not whether the refusal is final but whether re-driving the
-/// change would reach it again, because re-driving is not free. The queue keeps
-/// no verdicts: a `.diff` left in it is read back next cycle as a change nobody
-/// has looked at yet and rebuilt from scratch -- apply, the whole-workspace
-/// test, the release build -- and each of those holds the single build slot the
-/// deployer needs to advance.
-///
-/// An unreadable diff stays retryable: nothing was refused about the change,
-/// because nothing about it could be read. Filing it as a path refusal would
-/// buy a malformed diff the same terminal treatment as a whitelist violation,
-/// and the queue is where a re-serialised diff would be offered again from.
-///
-/// A size refusal is on that side, and for the same reason a path refusal is:
-/// the cap is computed from the change's own content, which does not change
-/// between cycles, so the verdict cannot move. It used to be kept retryable
-/// because owner approval waives the cap, and an entry left in the queue was
-/// meant to be where that approval would find it -- but approval does not read
-/// the queue, nothing carries the entry to it, and all the entry bought was
-/// another rebuild. On 2026-10-04 a change at 211 lines against the 200-line
-/// cap was refused at 22:17 and again at 22:30, off two rounds of test plus
-/// release build, with the deployer and every other pending change behind it.
-///
-/// Terminal and retry-worthy are two questions, not one. The cap is still the
-/// one gate approval lifts, and the record keeps the change after it leaves the
-/// queue, so the owner's door can still be built on the record; what the queue
-/// must not do is re-drive a change it has already answered for.
-///
-/// An exhaustive match, so a category added to [`LandingCategory`] cannot reach
-/// a caller without being answered for here first.
-fn redriving_repeats_the_refusal(category: LandingCategory) -> bool {
-    match category {
-        // The rules owner approval does not lift, and the cap, which approval
-        // lifts but which nothing carries back to the queue.
-        LandingCategory::Path | LandingCategory::Oversized => true,
-        // The verdict says nothing about the change, so a later attempt at the
-        // same content could still be read, applied against a base that has
-        // moved back, or pushed into a race it wins.
-        LandingCategory::UnreadableDiff
-        | LandingCategory::Conflict
-        | LandingCategory::Raced
-        | LandingCategory::Rejected
-        // git, fetch, worktree, commit: the host, not the change.
-        | LandingCategory::Environment => false,
     }
 }
 
@@ -1792,30 +1672,36 @@ impl cog_core::ChangeLanding for MainChannel {
         &self,
         change: &GeneratedChange,
         source: Option<&LandedSource>,
-    ) -> SFResult<String> {
+    ) -> std::result::Result<String, (LandingCategory, String)> {
         self.land_inner(change, source, false)
             .await
-            .map_err(refusal_error)
+            .map_err(|failure| (failure.category, failure.error.to_string()))
     }
 
-    fn check_contribution_allowed(&self, diff: &str) -> SFResult<()> {
+    fn check_contribution_allowed(
+        &self,
+        diff: &str,
+    ) -> std::result::Result<(), (LandingCategory, String)> {
         // The first thing `check_policy` does, on the same text: one function
         // holds the rule and this is a second caller of it rather than a second
         // copy of it, so the answer here and the answer `land` gives cannot
         // drift apart.
         ensure_contribution_allowed(diff)
-            .map_err(|e| refusal_error(LandingError::of(contribution_refusal_category(&e), e)))
+            .map_err(|e| (contribution_refusal_category(&e), e.to_string()))
     }
 
-    /// The same rule, asked for the paths rather than the verdict, and mapped
-    /// across the boundary the identical way: a diff that cannot be read has to
-    /// arrive as the same refusal whichever of the two questions was asked, or
-    /// asking the second one would turn a refusal the caller can act on into an
-    /// internal error it can only retry.
-    fn contribution_refusal_paths(&self, diff: &str) -> SFResult<Vec<PathBuf>> {
+    /// The same rule, asked for the paths rather than the verdict, and carrying
+    /// the same category: a diff that cannot be read has to arrive as the same
+    /// refusal whichever of the two questions was asked, or asking the second
+    /// one would turn a refusal the caller can act on into an error it can only
+    /// retry.
+    fn contribution_refusal_paths(
+        &self,
+        diff: &str,
+    ) -> std::result::Result<Vec<PathBuf>, (LandingCategory, String)> {
         non_contributable_paths(diff)
             .map(|paths| paths.into_iter().map(PathBuf::from).collect())
-            .map_err(|e| refusal_error(LandingError::of(contribution_refusal_category(&e), e)))
+            .map_err(|e| (contribution_refusal_category(&e), e.to_string()))
     }
 
     async fn record_unverified(&self, change: &GeneratedChange) -> SFResult<()> {
@@ -3504,28 +3390,30 @@ mod tests {
         let early = chan
             .check_contribution_allowed(&denied.content)
             .unwrap_err();
-        assert!(
-            matches!(early, SFError::Validation(_)),
-            "提前判的拒绝要走终局那一支，否则调用方会把它当成环境问题再跑一遍：{early:?}"
+        assert_eq!(
+            early.0,
+            LandingCategory::Path,
+            "提前判的拒绝要带终局类别，否则调用方会把它当成环境问题再跑一遍：{early:?}"
         );
         assert!(
             early
-                .to_string()
+                .1
                 .contains("crates/cog-github/tests/fixtures/payload.json"),
-            "点名要落在被拒的路径上：{early}"
+            "点名要落在被拒的路径上：{early:?}"
         );
 
         // 走 trait 那一面，因为调用方读到的就是它：`MainChannel` 自己的 `land`
         // 返回本 crate 的错误类型（类别在那一层被丢掉），两种类型不比为凭。
         let late = ChangeLanding::land(&chan, &denied, None).await.unwrap_err();
-        assert!(
-            matches!(late, SFError::Validation(_)),
-            "提前判与落地判要落在同一个出口上，否则调用方对同一个拒绝会用两种做法：{late:?}"
+        assert_eq!(
+            late.0,
+            LandingCategory::Path,
+            "提前判与落地判要给出同一个类别，否则调用方对同一个拒绝会用两种做法：{late:?}"
         );
         assert!(
-            late.to_string()
+            late.1
                 .contains("crates/cog-github/tests/fixtures/payload.json"),
-            "落地给的读数必须点同一条路径：{late}"
+            "落地给的读数必须点同一条路径：{late:?}"
         );
 
         let allowed = change("c2", &diff_touching(&["crates/cog-github/src/lib.rs"]));
@@ -3537,7 +3425,7 @@ mod tests {
     /// 落地那一侧。上限是业主批准就能豁免的那一档，提前把它算成终局，等于替业主做掉
     /// 那个判决——一条他本可放行的变更会在沙箱之前消失。
     ///
-    /// 但落地那一侧的出口是 `Validation`：上限算的是变更自己的正文，换个周期重跑一遍
+    /// 但落地那一侧要交回 `Oversized` 类别：上限算的是变更自己的正文，换个周期重跑一遍
     /// 得到同一句话，所以调用方该做的是把它拿出队列，而不是留着让下一轮再整仓测一遍。
     /// 业主那一档没有消失——记录里留着这条变更，业主的门要建也是建在记录上。
     #[tokio::test]
@@ -3558,8 +3446,9 @@ mod tests {
             .expect("行数上限不归提前判管");
 
         let late = ChangeLanding::land(&chan, &big, None).await.unwrap_err();
-        assert!(
-            matches!(late, SFError::Validation(_)),
+        assert_eq!(
+            late.0,
+            LandingCategory::Oversized,
             "上限是变更自己正文的属性，重跑一次得到同一句话：出口要让调用方把这条变更拿出队列，\
              否则它每一轮都被整仓测试与 release 构建重跑一遍，占死唯一的构建槽：{late:?}"
         );
@@ -3576,10 +3465,10 @@ mod tests {
     }
 
     /// A diff the gate could not read must not cross the boundary looking like
-    /// a path refusal. The caller retires on `Validation`, so the two arriving
-    /// as one type is what took a malformed diff out of the queue -- and the
-    /// queue is the only place a re-serialised diff would have been offered
-    /// from again.
+    /// a path refusal. The caller retires on the terminal categories, so the
+    /// two arriving as one category is what took a malformed diff out of the
+    /// queue -- and the queue is the only place a re-serialised diff would have
+    /// been offered from again.
     ///
     /// Both halves are needed: the unreadable one has to stay retryable, and a
     /// real whitelist violation has to keep leaving as terminal, or the gate
@@ -3595,10 +3484,12 @@ mod tests {
         let early = chan
             .check_contribution_allowed(&unreadable.content)
             .unwrap_err();
-        assert!(
-            matches!(early, SFError::Internal(_)),
+        assert_eq!(
+            early.0,
+            LandingCategory::UnreadableDiff,
             "an unreadable diff has to stay retryable: {early:?}"
         );
+        assert!(early.0.refusal_cause().is_none());
 
         // A path the whitelist does not carry. `deploy/**` used to be the
         // example here, but deploy changes now reach their admission gate
@@ -3610,9 +3501,14 @@ mod tests {
             LandingCategory::Path
         );
         let refused = ChangeLanding::land(&chan, &denied, None).await.unwrap_err();
-        assert!(
-            matches!(refused, SFError::Validation(_)),
+        assert_eq!(
+            refused.0,
+            LandingCategory::Path,
             "a path the whitelist read and refused is still terminal: {refused:?}"
+        );
+        assert_eq!(
+            refused.0.refusal_cause(),
+            Some(cog_core::RejectionCause::ForbiddenPath)
         );
     }
 
@@ -3659,8 +3555,8 @@ mod tests {
     }
 
     /// Every category, so the loop below covers the whole set. Kept in step
-    /// with `redriving_repeats_the_refusal`, whose match is the half that fails
-    /// to compile when the enum grows.
+    /// with `LandingCategory::refusal_cause`, whose match is the half that
+    /// fails to compile when the enum grows.
     const ALL_CATEGORIES: [LandingCategory; 7] = [
         LandingCategory::Conflict,
         LandingCategory::Raced,
@@ -3769,34 +3665,29 @@ mod tests {
         );
     }
 
-    /// A refusal the change's own content caused has to leave the channel as
-    /// its own kind. The caller is the only layer that can take the change out
-    /// of the queue, and it can only tell "re-driving repeats this" from "the
-    /// host was busy" if the kind survives the boundary -- it reads that off
-    /// the type alone, so exactly the categories re-driving cannot move may
-    /// arrive as `Validation` and everything else has to stay `Internal`.
-    ///
-    /// The set is pinned rather than derived, so widening it is a decision
-    /// somebody makes here and not a side effect of a mapping change.
+    /// The refusal cause is read directly off the [category] the gate decided:
+    /// only the two categories re-driving cannot move name a cause, and each
+    /// names its own existing [`RejectionCause`] rather than one flattened label.
     #[test]
-    fn only_a_refusal_re_driving_cannot_move_crosses_as_validation() {
+    fn only_a_terminal_category_names_a_refusal_cause() {
         let mut stuck = Vec::new();
         for category in ALL_CATEGORIES {
-            let e = LandingError::of(category, CogGitHubError::PrivacyRejected("refused".into()));
-            let mapped = refusal_error(e);
-            if redriving_repeats_the_refusal(category) {
-                assert!(matches!(mapped, SFError::Validation(_)), "{category:?}");
-                stuck.push(category);
-            } else {
-                assert!(matches!(mapped, SFError::Internal(_)), "{category:?}");
+            if let Some(cause) = category.refusal_cause() {
+                stuck.push((category, cause));
             }
         }
         assert_eq!(
             stuck,
-            vec![LandingCategory::Path, LandingCategory::Oversized],
-            "the paths approval does not lift, and the cap approval does -- which \
-             the queue cannot carry back to the owner anyway, so re-driving it buys \
-             a rebuild and nothing else"
+            vec![
+                (
+                    LandingCategory::Path,
+                    cog_core::RejectionCause::ForbiddenPath
+                ),
+                (
+                    LandingCategory::Oversized,
+                    cog_core::RejectionCause::PromotionGateRefused
+                ),
+            ],
         );
     }
 

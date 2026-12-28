@@ -372,6 +372,81 @@ pub struct LandedSource {
     pub rev: String,
 }
 
+/// Why a landing call failed, as a closed set the metric labels.
+///
+/// Decided where the failure happens — which step failed names the category —
+/// and never recovered from the error text afterwards. The categories ask for
+/// different answers: a conflict is the base branch having moved under the
+/// change, which re-driving generation can address; a path or size refusal is
+/// a property of the change that re-driving would only repeat; an environment
+/// failure says nothing about the change at all; and a diff that could not be
+/// read says nothing about the change either, only about the attempt to read
+/// it, which is why it is not filed with the path refusals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandingCategory {
+    /// The verified delta no longer replays onto the base tip. The ordinary
+    /// cause is another commit reaching the branch first and moving the code
+    /// the change was generated against.
+    Conflict,
+    /// Every attempt lost the push race for the branch.
+    Raced,
+    /// The push was refused for a reason re-applying cannot fix.
+    Rejected,
+    /// The path policy refuses the change: it touches paths outside the
+    /// contribution whitelist, or a forbidden path. Both name paths that were
+    /// read and are not acceptable, which is what makes this a verdict on the
+    /// change and not on the machinery around it.
+    Path,
+    /// Which paths the change touches could not be read from its diff.
+    ///
+    /// The gate is the same one and it still fails closed — nothing is pushed
+    /// on a diff it cannot read — but the answer is not a verdict on the
+    /// change. Keeping this apart from [`Self::Path`] is what lets the caller
+    /// retry a change whose diff came out malformed instead of retiring it as a
+    /// whitelist violation it never committed.
+    UnreadableDiff,
+    /// The change exceeds the landing policy's size cap.
+    Oversized,
+    /// The landing machinery could not run: git, fetch, worktree, commit.
+    Environment,
+}
+
+impl LandingCategory {
+    /// The metric label. Stable: alert rules and dashboards read these, so a
+    /// value keeps its spelling once published. `path` kept its name as its
+    /// meaning narrowed to the refusals that name paths, because renaming a
+    /// value that a live rule matches would break the series rather than
+    /// re-describe it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Conflict => "conflict",
+            Self::Raced => "raced",
+            Self::Rejected => "rejected",
+            Self::Path => "path",
+            Self::UnreadableDiff => "unreadable_diff",
+            Self::Oversized => "oversized",
+            Self::Environment => "environment",
+        }
+    }
+    /// The refusal cause this category names for the rework path.
+    ///
+    /// `Path` and `Oversized` are the categories re-driving the same change
+    /// would refuse again, and each names an existing [`RejectionCause`]; every
+    /// other category is a property of the world or of an unreadable attempt,
+    /// so it has no refusal cause and the change stays in the queue.
+    pub fn refusal_cause(self) -> Option<RejectionCause> {
+        match self {
+            Self::Path => Some(RejectionCause::ForbiddenPath),
+            Self::Oversized => Some(RejectionCause::PromotionGateRefused),
+            Self::Conflict
+            | Self::Raced
+            | Self::Rejected
+            | Self::UnreadableDiff
+            | Self::Environment => None,
+        }
+    }
+}
+
 /// Flows a change the sandbox has verified onto the upstream base branch.
 ///
 /// Implemented by the platform integration, which owns the git egress and the
@@ -391,7 +466,7 @@ pub trait ChangeLanding: Send + Sync + std::fmt::Debug {
         &self,
         change: &GeneratedChange,
         source: Option<&LandedSource>,
-    ) -> crate::SFResult<String>;
+    ) -> std::result::Result<String, (LandingCategory, String)>;
 
     /// Record a generated change that no sandbox has verified yet, so the
     /// channel reports it rather than dropping it silently. Such a change is
@@ -431,14 +506,18 @@ pub trait ChangeLanding: Send + Sync + std::fmt::Debug {
     /// and is not `async` for the same reason: an answer that needs no I/O is
     /// what makes asking it up front reasonable.
     ///
-    /// A refusal crosses as [`crate::SFError::Validation`] -- the type a path
-    /// refusal from `land` already crosses as -- so a caller that sees one
-    /// settles the change instead of running it again. What is deliberately
-    /// *not* part of this answer: the owner's `forbidden_paths` and the
-    /// changed-line cap. Those are policy, re-read on every landing, and the
-    /// cap is the one gate owner approval waives; settling a change early on
-    /// them would take a decision the owner still holds.
-    fn check_contribution_allowed(&self, diff: &str) -> crate::SFResult<()>;
+    /// A refusal carries the [`LandingCategory`] decided where the gate read
+    /// the diff: [`LandingCategory::Path`] is the terminal refusal a caller
+    /// settles, while [`LandingCategory::UnreadableDiff`] says the diff was not
+    /// judged and belongs to the pipeline. What is deliberately *not* part of
+    /// this answer: the owner's `forbidden_paths` and the changed-line cap.
+    /// Those are policy, re-read on every landing, and the cap is the one gate
+    /// owner approval waives; settling a change early on them would take a
+    /// decision the owner still holds.
+    fn check_contribution_allowed(
+        &self,
+        diff: &str,
+    ) -> std::result::Result<(), (LandingCategory, String)>;
 
     /// Which of the paths that diff names the surface refuses, in the order the
     /// diff names them. Empty for a diff that may flow upstream.
@@ -450,7 +529,10 @@ pub trait ChangeLanding: Send + Sync + std::fmt::Debug {
     /// from and what a next attempt is aimed at — and reading them back out of
     /// the message would make a second parser of the one rule, judging the
     /// patch a second time. An implementor answers both from one predicate.
-    fn contribution_refusal_paths(&self, diff: &str) -> crate::SFResult<Vec<std::path::PathBuf>>;
+    fn contribution_refusal_paths(
+        &self,
+        diff: &str,
+    ) -> std::result::Result<Vec<std::path::PathBuf>, (LandingCategory, String)>;
 }
 
 /// Owner policy for flowing evolved changes back upstream as PRs.
