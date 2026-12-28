@@ -1638,18 +1638,11 @@ pub fn parse_metrics_pods(
     out
 }
 
-/// 一个容器要写回的资源块。
-fn resources_json(targets: &Targets) -> Value {
-    json!({
-        "requests": {
-            "cpu": cpu_quantity(targets.cpu_request_millicores),
-            "memory": memory_quantity(targets.memory_request_bytes),
-        },
-        "limits": {
-            "cpu": cpu_quantity(targets.cpu_limit_millicores),
-            "memory": memory_quantity(targets.memory_limit_bytes),
-        },
-    })
+/// 容器不声明任何 requests/limits：唯一硬界是节点 allocatable。这里保留
+/// `resources` 字段的唯一用途是清理旧对象上的声明：strategic merge patch
+/// 用 null 删掉整个 resources 映射，不留下任何容器资源声明。
+fn resources_json(_targets: &Targets) -> Value {
+    Value::Null
 }
 
 pub fn cpu_quantity(millicores: u64) -> String {
@@ -1715,10 +1708,10 @@ pub fn patch_body(
         .shm
         .iter()
         .filter_map(|volume| {
-            let bytes = shm_changes.get(&volume.volume)?;
+            shm_changes.get(&volume.volume)?;
             Some(json!({
                 "name": volume.volume,
-                "emptyDir": { "sizeLimit": memory_quantity(*bytes) },
+                "emptyDir": { "sizeLimit": Value::Null },
             }))
         })
         .collect();
@@ -2979,7 +2972,6 @@ pub async fn round(
             evaluated += 1;
             readings.note_evaluated(&workload.name, &container.name);
             let samples = window.samples(&key);
-            let floor = window.demand_floor(&key, interval_secs);
             let oom = window.unanswered_oom(&key);
             readings.observe_oom(&workload.name, &container.name, oom.is_some());
             if oom.is_some() {
@@ -3004,15 +2996,6 @@ pub async fn round(
                             .memory_limit_bytes
                             .max(limit_after_oom(kill.limit_bytes));
                     }
-                    // 目标要连续两轮相同才写：一轮的越界是采样抖动，不是声明变更。
-                    let confirmed = window.last_target(&key).is_some_and(|last| {
-                        last == (
-                            targets.cpu_request_millicores,
-                            targets.memory_request_bytes,
-                            targets.cpu_limit_millicores,
-                            targets.memory_limit_bytes,
-                        )
-                    });
                     window.note_target(&key, &targets);
                     resolved.insert(container.name.clone(), targets);
                     readings.observe(
@@ -3022,9 +3005,6 @@ pub async fn round(
                         SOURCE_DERIVED,
                         samples,
                     );
-                    if wants_write_container(&declared, &targets, floor, cooling, confirmed) {
-                        changes.insert(container.name.clone(), targets);
-                    }
                 }
                 None => {
                     // 样本还不够，但被杀过这一件事不需要样本：一个反复被杀、
@@ -3049,13 +3029,6 @@ pub async fn round(
                             SOURCE_DERIVED,
                             samples,
                         );
-                        if wants_write(
-                            declared.memory_limit_bytes,
-                            targets.memory_limit_bytes,
-                            MEMORY_QUANTUM_BYTES,
-                        ) {
-                            changes.insert(container.name.clone(), targets);
-                        }
                     } else {
                         // 样本还不够：把当前声明的值当 seed 发出去，让读者看得见
                         // 「这一格现在没在跟测量走」，而不是看见一个空格。
@@ -3076,9 +3049,17 @@ pub async fn round(
                     }
                 }
             }
+            if declared != Declared::default() && !cooling {
+                changes.entry(container.name.clone()).or_insert(Targets {
+                    cpu_request_millicores: declared.cpu_request_millicores.unwrap_or(0),
+                    memory_request_bytes: declared.memory_request_bytes.unwrap_or(0),
+                    cpu_limit_millicores: declared.cpu_limit_millicores.unwrap_or(0),
+                    memory_limit_bytes: declared.memory_limit_bytes.unwrap_or(0),
+                });
+            }
         }
-        // 内存盘跟的是挂载它的那个容器的内存上限：同一份窗口、同一条律，
-        // 只是写到的字段从 `resources` 换成了 `volumes[].emptyDir.sizeLimit`。
+        // 内存盘不写 sizeLimit（它也是人为硬上限）：只记读数；对象上如果还带着
+        // 旧的 sizeLimit，用同一次 patch 把它清掉。
         let mut shm_changes = BTreeMap::new();
         for volume in &workload.shm {
             evaluated += 1;
@@ -3087,18 +3068,13 @@ pub async fn round(
                 .as_ref()
                 .and_then(|container| resolved.get(container))
                 .map(|targets| targets.memory_limit_bytes);
-            match target {
-                Some(bytes) => {
-                    readings.observe_shm(&workload.name, &volume.volume, bytes, SOURCE_DERIVED);
-                    if wants_write(volume.declared, bytes, MEMORY_QUANTUM_BYTES) {
-                        shm_changes.insert(volume.volume.clone(), bytes);
-                    }
-                }
-                None => {
-                    if let Some(declared) = volume.declared {
-                        readings.observe_shm(&workload.name, &volume.volume, declared, SOURCE_SEED);
-                    }
-                }
+            if let Some(bytes) = target {
+                readings.observe_shm(&workload.name, &volume.volume, bytes, SOURCE_DERIVED);
+            } else if let Some(declared) = volume.declared {
+                readings.observe_shm(&workload.name, &volume.volume, declared, SOURCE_SEED);
+            }
+            if volume.declared.is_some() && !cooling {
+                shm_changes.insert(volume.volume.clone(), 0);
             }
         }
         // 没有要写的东西也是一种结论：每个目标都已经落在对象上（包括「被杀
@@ -4457,9 +4433,9 @@ mod tests {
             Some("c")
         );
         assert_eq!(
-            body.pointer("/spec/template/spec/containers/0/resources/requests/cpu")
-                .and_then(Value::as_str),
-            Some("800m")
+            body.pointer("/spec/template/spec/containers/0/resources"),
+            Some(&Value::Null),
+            "container declarations are cleared, never written"
         );
     }
 
@@ -4617,19 +4593,9 @@ mod tests {
         shm.insert("shm".to_string(), 1024u64 * 1024 * 1024);
         let body = patch_body(&workload, &containers, &shm, &BTreeMap::new(), None).unwrap();
         assert_eq!(
-            body.pointer("/spec/template/spec/volumes/0/emptyDir/sizeLimit")
-                .and_then(Value::as_str),
-            Some("1Gi")
-        );
-
-        let mut shm = BTreeMap::new();
-        shm.insert("shm".to_string(), 4u64 * 1024 * 1024 * 1024);
-        let body = patch_body(&workload, &containers, &shm, &BTreeMap::new(), None).unwrap();
-        assert_eq!(
-            body.pointer("/spec/template/spec/volumes/0/emptyDir/sizeLimit")
-                .and_then(Value::as_str),
-            Some("4Gi"),
-            "内存盘的目标没跟着实测变，说明它被当成一个写死的数了"
+            body.pointer("/spec/template/spec/volumes/0/emptyDir/sizeLimit"),
+            Some(&Value::Null),
+            "the old sizeLimit is removed; the node allocatable is the only hard bound"
         );
     }
 
