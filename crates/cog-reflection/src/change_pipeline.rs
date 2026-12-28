@@ -1303,7 +1303,7 @@ impl ChangePipeline {
             web: self
                 .web_admission
                 .as_ref()
-                .is_some_and(|c| c.is_executable()),
+                .is_some_and(|c| c.has_runnable_conditions()),
         }
     }
 
@@ -3489,7 +3489,11 @@ impl ChangePipeline {
             return Ok(None);
         }
 
-        let Some(config) = self.web_admission.as_ref().filter(|c| c.is_executable()) else {
+        let Some(config) = self
+            .web_admission
+            .as_ref()
+            .filter(|c| c.has_runnable_conditions())
+        else {
             return Ok(Some(format!(
                 "触及 WebUI 源码（{}），而这一族没有声明可执行的准入条件。\
                  在 self_evolution.web_admission 里声明前端构建（装依赖、类型检查、打包）；\
@@ -3653,7 +3657,11 @@ impl ChangePipeline {
             return Ok(None);
         }
 
-        let Some(config) = self.deploy_admission.as_ref().filter(|c| c.is_executable()) else {
+        let Some(config) = self
+            .deploy_admission
+            .as_ref()
+            .filter(|c| c.has_runnable_conditions())
+        else {
             return Ok(Some(format!(
                 "触及部署拓扑（{}），而这一族没有声明可执行的准入条件。\
                  在 self_evolution.deploy_admission 里声明渲染 / parity / 服务端 dry-run；\

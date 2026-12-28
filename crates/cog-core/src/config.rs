@@ -2119,7 +2119,7 @@ impl DeployAdmissionConfig {
     ///
     /// An empty list, or a list holding an empty argv, is not a condition: it
     /// would admit every change while reading as "conditions declared".
-    pub fn is_executable(&self) -> bool {
+    pub fn has_runnable_conditions(&self) -> bool {
         let commands_ok = !self.commands.is_empty()
             && self.commands.iter().all(|c| !c.is_empty())
             && self.commands.iter().all(|c| !c[0].is_empty());
@@ -2150,8 +2150,8 @@ pub struct WebAdmissionConfig {
 
 impl WebAdmissionConfig {
     /// Whether this declaration names anything that can actually run, on the
-    /// same terms as [`DeployAdmissionConfig::is_executable`].
-    pub fn is_executable(&self) -> bool {
+    /// same terms as [`DeployAdmissionConfig::has_runnable_conditions`].
+    pub fn has_runnable_conditions(&self) -> bool {
         !self.commands.is_empty()
             && self.commands.iter().all(|c| !c.is_empty())
             && self.commands.iter().all(|c| !c[0].is_empty())

@@ -1080,7 +1080,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                                 web: self_evolution
                                     .web_admission
                                     .as_ref()
-                                    .is_some_and(|c| c.is_executable()),
+                                    .is_some_and(|c| c.has_runnable_conditions()),
                             })
                             .with_eval_slot(self.promotion_eval_slot.clone()),
                         )
