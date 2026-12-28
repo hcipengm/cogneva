@@ -730,13 +730,6 @@ spec:
           name: data
       nodeSelector:
         cogneva.site: server
-      topologySpreadConstraints:
-      - labelSelector:
-          matchLabels:
-            app: redis-sentinel
-        maxSkew: 1
-        topologyKey: kubernetes.io/hostname
-        whenUnsatisfiable: DoNotSchedule
       volumes:
       - emptyDir: {}
         name: data
@@ -3002,7 +2995,6 @@ rules:
   resources:
   - events
   - persistentvolumeclaims
-  - persistentvolumes
   verbs:
   - get
   - list
@@ -3147,6 +3139,9 @@ spec:
           value: /var/lib/cogneva-git-mirror
         - name: COGNEVA_GATEWAY_GIT_MIRROR_ENABLED
           value: 'true'
+        - name: COGNEVA_DATA_VOLUME_MOUNTS
+          value: |
+            cogneva-git-mirror-pvc=/var/lib/cogneva-git-mirror
         - name: COGNEVA_GATEWAY_GIT_SSH_KEY
           value: /etc/cogneva/git-ssh/id_ed25519
         - name: COGNEVA_GATEWAY_GIT_IDENTITY_REPO
@@ -3313,17 +3308,10 @@ spec:
         runAsNonRoot: true
         runAsUser: 1001
       serviceAccountName: cogneva-security-gateway
-      topologySpreadConstraints:
-      - labelSelector:
-          matchLabels:
-            app.kubernetes.io/component: security-gateway
-            app.kubernetes.io/name: cogneva
-        maxSkew: 1
-        topologyKey: kubernetes.io/hostname
-        whenUnsatisfiable: DoNotSchedule
       volumes:
-      - emptyDir: {}
-        name: git-mirror
+      - name: git-mirror
+        persistentVolumeClaim:
+          claimName: cogneva-git-mirror-pvc
       - name: git-ssh-key
         secret:
           defaultMode: 256

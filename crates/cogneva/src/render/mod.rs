@@ -614,55 +614,6 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
     }
 }
 
-/// Keep replicas of the multi-replica stateless request face and the Redis
-/// sentinels spread across nodes. A preferred anti-affinity lets every replica
-/// land on one node (observed for the two security-gateway Pods on node2);
-/// a hard topology spread with maxSkew 1 keeps one node failure from taking
-/// every replica with it while still allowing all replicas on one node when
-/// only one eligible node remains.
-fn add_replica_spread(docs: &mut [Value], profile: Profile) {
-    for doc in docs.iter_mut() {
-        if doc["kind"] != "Deployment" {
-            continue;
-        }
-        let name = doc["metadata"]["name"].as_str().unwrap_or_default();
-        // The single-node gateway carries a node-pinned local-path claim;
-        // adding a hostname spread there would demand domains its volume
-        // cannot reach. The sentinels have no claim and are the quorum that
-        // must survive one node. In the multi-site profile the security
-        // gateway's repo mirror is ephemeral too, so its HPA replicas can
-        // spread across the server nodes instead of sharing one node's pin.
-        let selector = match (name, profile) {
-            ("redis-sentinel", _) => json!({"app": "redis-sentinel"}),
-            (cog_core::topology::SECURITY_GATEWAY, Profile::Multi) => {
-                doc["spec"]["selector"]["matchLabels"].clone()
-            }
-            _ => continue,
-        };
-        let Some(pod) = doc
-            .pointer_mut(cog_core::contract::env_supersede::POD_TEMPLATE)
-            .and_then(Value::as_object_mut)
-        else {
-            continue;
-        };
-        let mut constraints = pod
-            .get("topologySpreadConstraints")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        constraints.push(json!({
-            "maxSkew": 1,
-            "topologyKey": "kubernetes.io/hostname",
-            "whenUnsatisfiable": "DoNotSchedule",
-            "labelSelector": {"matchLabels": selector},
-        }));
-        pod.insert(
-            "topologySpreadConstraints".to_string(),
-            Value::Array(constraints),
-        );
-    }
-}
-
 /// Strip every container-level resource declaration from the rendered set.
 ///
 /// Workloads start with no requests/limits; the measured resource loop owns
@@ -766,7 +717,6 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(pvcs::render(inputs));
     out.extend(configmaps::render(inputs)?);
     out.extend(sandbox::render(inputs)?);
-    add_replica_spread(&mut out, inputs.profile);
     strip_container_resource_declarations(&mut out);
     Ok(out)
 }

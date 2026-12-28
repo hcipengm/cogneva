@@ -111,7 +111,7 @@ fn topology_reader(inputs: &Inputs) -> Vec<Value> {
                 {"apiGroups": ["metrics.k8s.io"], "resources": ["pods"], "verbs": ["get", "list"]},
                 {"apiGroups": ["apps"], "resources": ["deployments", "statefulsets", "daemonsets"], "verbs": ["get", "list"]},
                 {"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["get", "list"]},
-                {"apiGroups": [""], "resources": ["events", "persistentvolumeclaims", "persistentvolumes"], "verbs": ["get", "list"]},
+                {"apiGroups": [""], "resources": ["events", "persistentvolumeclaims"], "verbs": ["get", "list"]},
                 {"apiGroups": [""], "resources": ["services", "endpoints"], "verbs": ["get", "list"]}
             ]
         }),
