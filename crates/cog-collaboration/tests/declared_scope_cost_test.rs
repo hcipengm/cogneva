@@ -273,8 +273,7 @@ impl AgentManager for StubAgentManager {
     ) -> cog_core::SFResult<Arc<dyn Agent>> {
         let response = match role {
             "generator" => serde_json::json!({
-                "content": { "summary": "wording fix" },
-                "artifacts": [{ "name": "change.diff", "content": CHANGE_DIFF, "artifact_type": "change" }],
+                "content": CHANGE_DIFF,
             }),
             // A pass that judged no declared criterion is downgraded to a fail,
             // and the repair loop then buys another generation -- so the call
