@@ -61,7 +61,6 @@ elif [ -z "$PKG" ] || [ ! -f "$PKG" ]; then
     echo "      或: $0 --from-restic [命名空间，默认 cogneva]（需 RESTIC_REPOSITORY）" >&2
     exit 2
 fi
-command -v kubectl >/dev/null || { echo "缺少 kubectl" >&2; exit 2; }
 command -v tar >/dev/null || { echo "缺少 tar" >&2; exit 2; }
 # 口令若已经在环境里，说明它在这台宿主上是常驻的——那正是这条腿不想有的东西：
 # 只读整库的钥匙留在宿主机上，任何拿到宿主的人都有。这条腿要的是当场输入。
@@ -192,7 +191,8 @@ print(int(bundle.get("bytes") or 0))
 step_engine() {
     # 判据是现网的部署在不在，不是回执说过没有：集群被人拆掉后重跑，回执照样
     # 写着「装过」，而部署已经不在了。
-    if kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1; then
+    if command -v kubectl >/dev/null 2>&1 &&
+        kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1; then
         echo "    引擎已就位（deployment/cogneva 存在），不重装"
         record engine "deployment/cogneva present"
         return 0
@@ -204,6 +204,8 @@ step_engine() {
     }
     echo "    跑元启动：$cmd"
     ( cd "$ROOT" && COGNEVA_NAMESPACE="$NS" sh "$cmd" )
+    # K3s 与 kubectl 都由元启动安装；在这之前检查会把真正的空白机挡死。
+    command -v kubectl >/dev/null || { echo "元启动后仍缺少 kubectl" >&2; exit 2; }
     kubectl -n "$NS" rollout status deployment/cogneva --timeout="${WAIT_BOOTSTRAP_SECS}s"
     record engine "bootstrap via $cmd"
 }

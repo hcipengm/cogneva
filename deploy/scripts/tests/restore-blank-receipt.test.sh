@@ -21,7 +21,7 @@ fail() {
 }
 
 mkdir -p "$TMP/bin"
-cat >"$TMP/bin/kubectl" <<'SH'
+cat >"$TMP/kubectl-stub" <<'SH'
 #!/usr/bin/env bash
 # 只认脚本用到的那几种调用；别的一律失败，免得「假集群」比真集群还宽容。
 args="$*"
@@ -40,7 +40,8 @@ case "$args" in
     *) echo "fake kubectl: 不认识的调用: $args" >&2; exit 1 ;;
 esac
 SH
-chmod +x "$TMP/bin/kubectl"
+chmod +x "$TMP/kubectl-stub"
+cp "$TMP/kubectl-stub" "$TMP/bin/kubectl"
 
 cat >"$TMP/restore.sh" <<'SH'
 #!/usr/bin/env bash
@@ -55,6 +56,8 @@ cat >"$TMP/bootstrap.sh" <<'SH'
     echo "fake bootstrap: namespace=$COGNEVA_NAMESPACE" >&2
     exit 1
 }
+cp "$FAKE_KUBECTL_STUB" "$(dirname "$0")/bin/kubectl"
+chmod +x "$(dirname "$0")/bin/kubectl"
 touch "$FAKE_ALT_BOOTSTRAPPED"
 SH
 chmod +x "$TMP/bootstrap.sh"
@@ -80,6 +83,7 @@ export COGNEVA_RESTORE_RECEIPT="$TMP/receipt"
 export FAKE_RESTORE_CALLS="$TMP/calls"
 export FAKE_JOB_LOG="$TMP/job.log"
 export FAKE_ALT_BOOTSTRAPPED="$TMP/alt-bootstrapped"
+export FAKE_KUBECTL_STUB="$TMP/kubectl-stub"
 : >"$FAKE_RESTORE_CALLS"
 
 make_pkg good 1 1 # 1 个库 + 1 份统计 = 2 项
@@ -132,8 +136,19 @@ fi
 
 # 6. 非默认命名空间：bootstrap、restore、verify 必须沿同一条 namespace 走，
 #    不能 bootstrap 落回默认 cogneva 而后续步骤却去别的 namespace 找部署。
+#    同时把 kubectl 从 PATH 摘掉，由 bootstrap 装回来：真空白机在元启动前没有它。
 export COGNEVA_RESTORE_RECEIPT="$TMP/receipt-alt"
 export COGNEVA_BOOTSTRAP_CMD="$TMP/bootstrap.sh"
+rm -f "$TMP/bin/kubectl"
+mkdir -p "$TMP/clean-bin"
+for tool in sh bash tar zstd python3 sha256sum awk date grep cut mkdir sed cat rm find sort tail wc tr cp chmod dirname touch; do
+    resolved="$(command -v "$tool" || true)"
+    [ -n "$resolved" ] && ln -sf "$resolved" "$TMP/clean-bin/$tool"
+done
+export PATH="$TMP/clean-bin:$TMP/bin"
+if command -v kubectl >/dev/null 2>&1; then
+    fail "隔离 PATH 里仍能找到 kubectl，空白机前置条件没造出来"
+fi
 printf '%s\n' "artifact restored" "artifact restored" >"$FAKE_JOB_LOG"
 bash "$SCRIPT" "$TMP/good.tar.zst" alt >/dev/null || fail "非默认命名空间恢复没跑通"
 [ -f "$FAKE_ALT_BOOTSTRAPPED" ] || fail "bootstrap 没收到目标命名空间"
