@@ -38,6 +38,7 @@ pub mod eval_toolathlon;
 pub mod eval_toolathlon_local;
 pub mod evolution_standby;
 pub mod export_change_diff;
+pub mod gateway_failover;
 pub mod gateway_observability;
 pub mod health_check;
 pub mod host_ledger;

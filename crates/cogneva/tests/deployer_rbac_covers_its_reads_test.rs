@@ -650,6 +650,7 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("pod", "", "pods"),
     ("node", "", "nodes"),
     ("pvc", "", "persistentvolumeclaims"),
+    ("pv", "", "persistentvolumes"),
     ("resourcequota", "", "resourcequotas"),
     ("limitrange", "", "limitranges"),
     ("event", "", "events"),

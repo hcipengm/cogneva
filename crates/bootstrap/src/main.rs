@@ -631,29 +631,49 @@ const K3S_REGISTRIES_PATH: &str = "/etc/rancher/k3s/registries.yaml";
 /// default, never the operator's own setting.
 const K3S_KUBELET_DROPIN_DIR: &str = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d";
 
-/// Write the node's memory QoS settings where K3s will read them.
+/// Write a drop-in this binary owns.
 ///
-/// Never overwrites: a config file on the node is an operator's decision, and
-/// this one file holds every kubelet argument -- taking it over would silently
-/// discard whatever else is in it. The reservation and the eviction threshold
-/// are derived from this node's own readings, so the same code produces the
-/// right numbers on a small node and a large one.
-fn write_k3s_qos_config(mem_total_mb: u64, cpu_cores: usize) -> Result<()> {
-    let path = Path::new(K3S_CONFIG_PATH);
-    if path.exists() {
-        warn!(
-            "{K3S_CONFIG_PATH} 已存在，保留不覆盖：请自行确认其中含节点内存预留与 \
-             memory.available 驱逐阈值（本次未按 {mem_total_mb}MiB / {cpu_cores} 核推导的值写入）"
-        );
-        return Ok(());
+/// An existing file at our path without our marker belongs to an operator and
+/// is left alone; a file carrying the marker is ours and is updated when the
+/// derived values move (a node replaced or resized). Returns whether the file
+/// was written.
+fn write_managed_dropin(path: &Path, content: &str) -> Result<bool> {
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if !existing.contains(cogneva_bootstrap::K3S_QOS_DROPIN_MARKER) {
+            warn!("{} 已存在且不是本程序写的，保留不覆盖", path.display());
+            return Ok(false);
+        }
+        if existing == content {
+            return Ok(false);
+        }
     }
-    std::fs::create_dir_all("/etc/rancher/k3s")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, content)?;
+    Ok(true)
+}
+
+/// Write the node's memory QoS settings as a KubeletConfiguration drop-in.
+///
+/// This used to write `kubelet-arg` into `/etc/rancher/k3s/config.yaml` and
+/// skip when that file already existed. Every node installed before this
+/// setting existed already had that file, so all of them came up with
+/// `allocatable == capacity` and no memory eviction signal -- the scheduler
+/// was free to fill the node and starve the kubelet. The drop-in is a file
+/// this binary owns, so it lands without touching the operator's config and
+/// is picked up on the next kubelet start.
+fn write_k3s_qos_config(mem_total_mb: u64, cpu_cores: usize) -> Result<()> {
+    let path = Path::new(K3S_KUBELET_DROPIN_DIR).join(cogneva_bootstrap::K3S_QOS_DROPIN_FILE);
     let qos = cogneva_bootstrap::node_qos(mem_total_mb, cpu_cores as u32);
-    std::fs::write(path, cogneva_bootstrap::k3s_qos_config_yaml(&qos))?;
-    info!(
-        "已预置节点内存 QoS（非 Pod 预留 cpu={}m / memory={}MiB，memory.available<{}MiB 触发驱逐）→ {K3S_CONFIG_PATH}",
-        qos.reserved_cpu_milli, qos.reserved_memory_mb, qos.eviction_memory_mb
-    );
+    let content = cogneva_bootstrap::k3s_qos_dropin_yaml(&qos);
+    if write_managed_dropin(&path, &content)? {
+        info!(
+            "已写入节点内存 QoS 落点（非 Pod 预留 cpu={}m / memory={}MiB，memory.available<{}MiB 触发驱逐）→ {}",
+            qos.reserved_cpu_milli, qos.reserved_memory_mb, qos.eviction_memory_mb,
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -5257,6 +5277,7 @@ mod cn_image_tests {
 
 #[cfg(test)]
 mod node_qos_wiring_tests {
+    use crate::write_managed_dropin;
     /// K3s reads `/etc/rancher/k3s/config.yaml` once, when the service first
     /// starts, so writing it after the install script is the same as never
     /// writing it: the node would come up with no reservation and no memory
@@ -5293,6 +5314,36 @@ mod node_qos_wiring_tests {
                 "{path} 里 {write} 必须排在 {start} 之前（配置只在首启时被读一次）"
             );
         }
+    }
+
+    /// 节点 QoS 现在落在 kubelet 自己的 drop-in 目录里：已有节点上
+    /// `/etc/rancher/k3s/config.yaml` 本来就在，旧实现因此每次都跳过，节点于是
+    /// 带着 `allocatable == capacity` 跑。这里验证落点与写入口：我们的文件会写、会随
+    /// 推导值更新，不认识的既有文件不能被覆盖。
+    #[test]
+    fn the_qos_dropin_is_ours_and_preserves_a_foreign_file() {
+        let base =
+            std::env::temp_dir().join(format!("cogneva-qos-dropin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let path = base.join(cogneva_bootstrap::K3S_QOS_DROPIN_FILE);
+        let content =
+            cogneva_bootstrap::k3s_qos_dropin_yaml(&cogneva_bootstrap::node_qos(31775, 20));
+        assert!(write_managed_dropin(&path, &content).expect("write"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+
+        // Same derived values again: no rewrite.
+        assert!(!write_managed_dropin(&path, &content).expect("no-op"));
+
+        // A different derived value on our managed file updates it.
+        let moved = cogneva_bootstrap::k3s_qos_dropin_yaml(&cogneva_bootstrap::node_qos(31775, 20));
+        let path2 = base.join("05-cogneva-qos-other.conf");
+        std::fs::write(&path2, "kind: KubeletConfiguration\n# operator's own\n").unwrap();
+        assert!(!write_managed_dropin(&path2, &moved).expect("preserved"));
+        assert_eq!(
+            std::fs::read_to_string(&path2).unwrap(),
+            "kind: KubeletConfiguration\n# operator's own\n"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// 脏页水位的写入在**已经有集群的宿主**上也必须够得着：安装路径一见到可用集群就

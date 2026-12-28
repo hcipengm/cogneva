@@ -357,16 +357,33 @@ pub fn node_qos(mem_total_mb: u64, cpu_cores: u32) -> NodeQos {
     }
 }
 
-/// Render the K3s config file that carries the node's QoS settings.
+/// The K3s drop-in that carries the node's QoS settings.
+///
+/// A drop-in rather than a `kubelet-arg` in `/etc/rancher/k3s/config.yaml`:
+/// that file is an operator's and already exists on every node installed
+/// before these settings were added, so refusing to overwrite it left every
+/// existing node with `allocatable == capacity`. Kubelet merges
+/// `kubelet.conf.d/*.conf` in lexical order; `05-` lands after K3s's own
+/// `00-k3s-defaults.conf` (which sets only filesystem eviction signals) and
+/// before the operator's `10-cli-config.conf`, so an explicit operator setting
+/// can still win.
+pub const K3S_QOS_DROPIN_FILE: &str = "05-cogneva-qos.conf";
+
+/// The marker every file this binary owns carries. A drop-in with this exact
+/// path but without the marker belongs to someone else and is preserved.
+pub const K3S_QOS_DROPIN_MARKER: &str = "# Managed by cogneva bootstrap (node QoS).";
+
+/// Render the kubelet configuration drop-in carrying the node's reservations
+/// and eviction thresholds.
 ///
 /// Every eviction signal is written out together, including the two K3s
-/// already sets and the two inode signals: changing the flag replaces the
-/// default set rather than extending it, and a signal left out is silently
-/// zero -- an `imagefs` with no threshold is a disk that fills up without the
-/// kubelet noticing.
-pub fn k3s_qos_config_yaml(qos: &NodeQos) -> String {
+/// already sets and the two inode signals: Kubelet replaces its default map
+/// with the one in the config, and a signal left out is silently zero -- an
+/// `imagefs` with no threshold is a disk that fills up without the kubelet
+/// noticing.
+pub fn k3s_qos_dropin_yaml(qos: &NodeQos) -> String {
     format!(
-        "kubelet-arg:\n  - \"system-reserved=cpu={}m,memory={}Mi\"\n  - \"eviction-hard=memory.available<{}Mi,nodefs.available<5%,imagefs.available<5%,nodefs.inodesFree<5%,imagefs.inodesFree<5%\"\n",
+        "{K3S_QOS_DROPIN_MARKER}\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nsystemReserved:\n  cpu: \"{}m\"\n  memory: \"{}Mi\"\nevictionHard:\n  memory.available: \"{}Mi\"\n  nodefs.available: \"5%\"\n  imagefs.available: \"5%\"\n  nodefs.inodesFree: \"5%\"\n  imagefs.inodesFree: \"5%\"\n",
         qos.reserved_cpu_milli, qos.reserved_memory_mb, qos.eviction_memory_mb
     )
 }
@@ -1307,21 +1324,48 @@ mod tests {
 
     #[test]
     fn every_eviction_signal_is_written_out() {
-        let yaml = k3s_qos_config_yaml(&node_qos(64199, 24));
+        let yaml = k3s_qos_dropin_yaml(&node_qos(64199, 24));
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid kubelet config");
+        assert_eq!(
+            parsed["kind"],
+            serde_yaml::Value::String("KubeletConfiguration".into())
+        );
+        assert_eq!(
+            parsed["systemReserved"]["cpu"],
+            serde_yaml::Value::String("140m".into())
+        );
+        assert_eq!(
+            parsed["systemReserved"]["memory"],
+            serde_yaml::Value::String("6500Mi".into())
+        );
         for signal in [
-            "memory.available<3300Mi",
-            "nodefs.available<5%",
-            "imagefs.available<5%",
-            "nodefs.inodesFree<5%",
-            "imagefs.inodesFree<5%",
+            "memory.available",
+            "nodefs.available",
+            "imagefs.available",
+            "nodefs.inodesFree",
+            "imagefs.inodesFree",
         ] {
-            assert!(yaml.contains(signal), "missing {signal} in {yaml}");
+            assert!(
+                parsed["evictionHard"].get(signal).is_some(),
+                "missing {signal} in {yaml}"
+            );
         }
-        assert!(yaml.contains("system-reserved=cpu=140m,memory=6500Mi"));
-        // The file is a kubelet-arg list and nothing else: K3s reads it before
-        // the first start, so a stray key here is a node that never comes up.
-        assert_eq!(yaml.lines().filter(|l| !l.starts_with("  - ")).count(), 1);
-        assert!(yaml.starts_with("kubelet-arg:\n"));
+        assert_eq!(
+            parsed["evictionHard"]["memory.available"],
+            serde_yaml::Value::String("3300Mi".into())
+        );
+        assert!(yaml.contains(K3S_QOS_DROPIN_MARKER));
+        assert!(
+            !yaml.contains("kubelet-arg"),
+            "a drop-in is a KubeletConfiguration, not a CLI argument list"
+        );
+    }
+
+    #[test]
+    fn the_qos_dropin_file_sorts_between_k3s_defaults_and_operator_config() {
+        let file = K3S_QOS_DROPIN_FILE;
+        assert!(file > "00-k3s-defaults.conf", "{file}");
+        assert!(file < "10-cli-config.conf", "{file}");
     }
 
     #[test]
@@ -1604,7 +1648,7 @@ mod tests {
             "只有这三个键：KubeletConfiguration 的字段名拼错或多余都会让 kubelet 起不来"
         );
         assert!(
-            !k3s_qos_config_yaml(&node_qos(64199, 24)).contains("gc-age"),
+            !k3s_qos_dropin_yaml(&node_qos(64199, 24)).contains("gc-age"),
             "the age must not be written as a kubelet-arg: there is no flag for it"
         );
     }

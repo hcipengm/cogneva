@@ -4199,10 +4199,6 @@ pub fn shape(
                         "value": "true",
                       },
                       {
-                        "name": cog_core::claim_footprint::MOUNTS_ENV,
-                        "value": format!("cogneva-git-mirror-pvc={}\n", cog_core::paths::GIT_MIRROR_ROOT),
-                      },
-                      {
                         "name": cog_core::env::ENV_GATEWAY_GIT_SSH_KEY,
                         "value": format!("{}/git-ssh/id_ed25519", cog_core::paths::CONFIG_DIR),
                       },
@@ -4436,9 +4432,7 @@ pub fn shape(
                 "volumes": [
                   {
                     "name": "git-mirror",
-                    "persistentVolumeClaim": {
-                      "claimName": "cogneva-git-mirror-pvc",
-                    },
+                    "emptyDir": {},
                   },
                   {
                     "name": "git-ssh-key",

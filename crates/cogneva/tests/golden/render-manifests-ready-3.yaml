@@ -730,6 +730,13 @@ spec:
           name: data
       nodeSelector:
         cogneva.site: server
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app: redis-sentinel
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
       volumes:
       - emptyDir: {}
         name: data
@@ -2995,6 +3002,7 @@ rules:
   resources:
   - events
   - persistentvolumeclaims
+  - persistentvolumes
   verbs:
   - get
   - list
@@ -3139,9 +3147,6 @@ spec:
           value: /var/lib/cogneva-git-mirror
         - name: COGNEVA_GATEWAY_GIT_MIRROR_ENABLED
           value: 'true'
-        - name: COGNEVA_DATA_VOLUME_MOUNTS
-          value: |
-            cogneva-git-mirror-pvc=/var/lib/cogneva-git-mirror
         - name: COGNEVA_GATEWAY_GIT_SSH_KEY
           value: /etc/cogneva/git-ssh/id_ed25519
         - name: COGNEVA_GATEWAY_GIT_IDENTITY_REPO
@@ -3308,10 +3313,17 @@ spec:
         runAsNonRoot: true
         runAsUser: 1001
       serviceAccountName: cogneva-security-gateway
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/component: security-gateway
+            app.kubernetes.io/name: cogneva
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
       volumes:
-      - name: git-mirror
-        persistentVolumeClaim:
-          claimName: cogneva-git-mirror-pvc
+      - emptyDir: {}
+        name: git-mirror
       - name: git-ssh-key
         secret:
           defaultMode: 256
@@ -4552,6 +4564,131 @@ spec:
             runAsNonRoot: true
             runAsUser: 1001
           serviceAccountName: evolution-standby-reconcile
+  schedule: '* * * * *'
+  successfulJobsHistoryLimit: 1
+  timeZone: Asia/Shanghai
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: failover
+    app.kubernetes.io/name: cogneva-gateway-failover
+  name: cogneva-gateway-failover
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: failover
+    app.kubernetes.io/name: cogneva-gateway-failover
+  name: cogneva-gateway-failover
+  namespace: cogneva
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resourceNames:
+  - cogneva
+  resources:
+  - services
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: failover
+    app.kubernetes.io/name: cogneva-gateway-failover
+  name: cogneva-gateway-failover
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cogneva-gateway-failover
+subjects:
+- kind: ServiceAccount
+  name: cogneva-gateway-failover
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/component: failover
+    app.kubernetes.io/name: cogneva-gateway-failover
+  name: cogneva-gateway-failover
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: failover
+    app.kubernetes.io/name: cogneva-gateway-failover
+  name: cogneva-gateway-failover
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cogneva-gateway-failover
+subjects:
+- kind: ServiceAccount
+  name: cogneva-gateway-failover
+  namespace: cogneva
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/component: failover
+    app.kubernetes.io/name: cogneva-gateway-failover
+  name: cogneva-gateway-failover
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: failover
+            app.kubernetes.io/name: cogneva-gateway-failover
+        spec:
+          containers:
+          - args:
+            - gateway-failover-reconcile
+            env:
+            - name: TZ
+              value: Asia/Shanghai
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            name: reconcile
+          nodeSelector:
+            cogneva.site: worker
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          serviceAccountName: cogneva-gateway-failover
   schedule: '* * * * *'
   successfulJobsHistoryLimit: 1
   timeZone: Asia/Shanghai

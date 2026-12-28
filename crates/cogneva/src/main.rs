@@ -279,6 +279,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::EvolutionStandbyReconcile => cogneva::evolution_standby::reconcile_from_env()
             .await
             .map_err(|e| e.into()),
+        Command::GatewayFailoverReconcile => cogneva::gateway_failover::reconcile_from_env()
+            .await
+            .map_err(|e| e.into()),
         Command::WalArchiveServer => cogneva::pg_wal_archive::run_from_env().await,
         Command::PgBasebackupShip => cogneva::pg_wal_archive::ship_basebackup_from_env().await,
         Command::RestorePgPhysical => cogneva::backup::run_restore_pg_physical_from_env().await,
