@@ -68,7 +68,6 @@ pub mod profile_shapes;
 pub mod pvcs;
 pub mod rbac;
 pub mod redis;
-pub mod registry_backup;
 pub mod sandbox;
 mod workload_shapes;
 pub use configmaps::ConfigInputs;
@@ -88,8 +87,6 @@ pub const HA_TARGET: usize = 3;
 
 /// Node label written when a node joins; the placement reading asks for its
 /// `server` value.
-/// Environment key carrying base64 render inputs into backup Jobs.
-pub(crate) const RENDER_INPUTS_JSON_ENV: &str = "COGNEVA_RENDER_INPUTS_JSON";
 pub const PLACEMENT_LABEL: &str = "cogneva.site";
 /// Node label naming one concrete site (for example the worker site or a named
 /// remote site). The class label above matches every worker node; stateful
@@ -692,7 +689,6 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(evolution::render(inputs)?);
     out.extend(evolution::standby_objects(inputs)?);
     out.extend(batch::render(inputs)?);
-    out.extend(registry_backup::render(inputs)?);
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));
     out.extend(pvcs::render(inputs));

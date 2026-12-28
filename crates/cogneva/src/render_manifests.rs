@@ -117,52 +117,6 @@ fn inputs_from_env() -> Result<Inputs, String> {
     })
 }
 
-/// Render the delivery stream from the same render inputs the delivery path
-/// used, for callers that ship the rendered manifests as a recoverable object
-/// (the backup package). The backup Job carries the serialized [`Inputs`] in
-/// `COGNEVA_RENDER_INPUTS_JSON` (base64 JSON); older callers fall back to the
-/// environment. It stays the single renderer rather than a second template
-/// path.
-fn inputs_from_serialized(raw: &str) -> Result<Inputs, String> {
-    use base64::Engine;
-    let compact: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(compact.as_bytes())
-        .map_err(|e| format!("COGNEVA_RENDER_INPUTS_JSON 不是 base64：{e}"))?;
-    serde_json::from_slice::<Inputs>(&bytes)
-        .map_err(|e| format!("COGNEVA_RENDER_INPUTS_JSON 读不懂：{e}"))
-}
-
-/// The backup CronJob carries [`Inputs`] in an env var but leaves the large
-/// `cogneva.json` document out of it: the pod mounts the `cogneva-json`
-/// ConfigMap at `CONFIG_DIR/cogneva.json`. Refill it from that file (the
-/// configured `CONFIG_PATH_ENV`, default `CONFIG_DIR/cogneva.json`) before
-/// rendering, or the backup's rendered manifests would carry an empty config.
-fn fill_carried_cogneva_json(inputs: &mut Inputs, path: &std::path::Path) -> Result<(), String> {
-    if !inputs.config.cogneva_json.trim().is_empty() {
-        return Ok(());
-    }
-    let body = std::fs::read_to_string(path)
-        .map_err(|e| format!("读取挂载的配置文档 {} 失败：{e}", path.display()))?;
-    if body.trim().is_empty() {
-        return Err(format!("挂载的配置文档 {} 是空文件", path.display()));
-    }
-    inputs.config.cogneva_json = body;
-    Ok(())
-}
-
-pub(crate) fn render_yaml_for_backup() -> Result<String, String> {
-    let mut inputs = match std::env::var(crate::render::RENDER_INPUTS_JSON_ENV) {
-        Ok(raw) if !raw.trim().is_empty() => inputs_from_serialized(&raw)?,
-        _ => inputs_from_env()?,
-    };
-    fill_carried_cogneva_json(
-        &mut inputs,
-        std::path::Path::new(&cog_core::paths::config_file()),
-    )?;
-    crate::render::render_yaml(&inputs).map_err(|e| e.to_string())
-}
-
 /// `--name=value` 或 `--name value`，只看子命令之后的参数。
 fn arg_value(args: &[String], name: &str) -> Option<String> {
     let start = args.iter().position(|a| a == "render-manifests")? + 1;
@@ -333,79 +287,6 @@ pub(crate) async fn run_with_args<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_backup_inputs_round_trip_through_the_carried_encoding() {
-        use base64::Engine;
-        let inputs = crate::render::fixture_inputs_delivery(Profile::Multi);
-        let bytes = serde_json::to_vec(&inputs).expect("serialize render inputs");
-        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let wrapped = format!("  {encoded}\n");
-        let decoded = inputs_from_serialized(&wrapped).expect("decode render inputs");
-        let folded: String = encoded
-            .as_bytes()
-            .chunks(76)
-            .map(|chunk| format!("{}\n", String::from_utf8_lossy(chunk)))
-            .collect();
-        assert_eq!(
-            inputs_from_serialized(&folded)
-                .expect("decode wrapped base64")
-                .profile,
-            inputs.profile
-        );
-        assert_eq!(decoded.profile, inputs.profile);
-        assert_eq!(decoded.ready_servers, inputs.ready_servers);
-        assert_eq!(decoded.namespace, inputs.namespace);
-        assert_eq!(decoded.secrets_create, inputs.secrets_create);
-        assert_eq!(decoded.image, inputs.image);
-        assert_eq!(decoded.config.cogneva_json, inputs.config.cogneva_json);
-        assert_eq!(
-            decoded.config.db_role_bootstrap,
-            inputs.config.db_role_bootstrap
-        );
-        assert_eq!(
-            decoded.config.evolution_config,
-            inputs.config.evolution_config
-        );
-        assert_eq!(decoded.config.registry_sites, inputs.config.registry_sites);
-        assert_eq!(
-            decoded.config.prompts.get("default.yaml"),
-            inputs.config.prompts.get("default.yaml")
-        );
-        assert_eq!(decoded.config.prompts.len(), inputs.config.prompts.len());
-        assert_eq!(
-            decoded.topology.backup_rpo_seconds,
-            inputs.topology.backup_rpo_seconds
-        );
-        assert_eq!(decoded.topology.total_nodes, inputs.topology.total_nodes);
-        assert_eq!(
-            decoded.topology.cluster_disk_capacity_bytes,
-            inputs.topology.cluster_disk_capacity_bytes
-        );
-        assert!(inputs_from_serialized("not base64!!").is_err());
-        assert!(inputs_from_serialized("   ").is_err());
-        let garbage = base64::engine::general_purpose::STANDARD.encode(b"not json");
-        assert!(inputs_from_serialized(&garbage).is_err());
-    }
-
-    #[test]
-    fn backup_refills_cogneva_json_from_the_mounted_config_file() {
-        let mut inputs = crate::render::fixture_inputs_delivery(Profile::Multi);
-        let expected = inputs.config.cogneva_json.clone();
-        inputs.config.cogneva_json.clear();
-        let path =
-            std::env::temp_dir().join(format!("cogneva-backup-config-{}.json", std::process::id()));
-        std::fs::write(&path, &expected).unwrap();
-        fill_carried_cogneva_json(&mut inputs, &path).expect("refill from file");
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(inputs.config.cogneva_json, expected);
-        // A carried value that is already present is not overwritten by the file.
-        let mut full = crate::render::fixture_inputs_delivery(Profile::Multi);
-        let before = full.config.cogneva_json.clone();
-        fill_carried_cogneva_json(&mut full, std::path::Path::new("/nonexistent"))
-            .expect("non-empty config needs no file");
-        assert_eq!(full.config.cogneva_json, before);
-    }
 
     /// The delivery stream is the **only** thing on stdout. A consumer pipes it
     /// into `kubectl apply -f -`; one log line among the documents makes the

@@ -3720,7 +3720,6 @@ export interface BackupPackages {
 
 export interface BackupExportStarted {
   job: string;
-  encrypted: boolean;
   publish_dir: string;
 }
 
@@ -3731,15 +3730,10 @@ export async function listBackupPackages(): Promise<BackupPackages> {
 /**
  * 让服务端起一趟导出。
  *
- * `passphrase` 为空串是**不加密**：包里不带凭证，剩下的是整库数据本身。这个选择
- * 交给调用方明说，不给「留空就自动加密」这种默认——默认加密会让没有口令的人拿到
- * 一份打不开的包，而默认不加密至少是打开着的。
+ * 包里不带凭证（凭证只在安全网关），剩下的是整库数据本身。
  */
-export async function startBackupExport(passphrase: string): Promise<BackupExportStarted> {
-  const trimmed = passphrase.trim();
-  return api.post<BackupExportStarted>('/api/v1/admin/backup/export', {
-    passphrase: trimmed ? trimmed : null,
-  });
+export async function startBackupExport(): Promise<BackupExportStarted> {
+  return api.post<BackupExportStarted>('/api/v1/admin/backup/export', {});
 }
 
 export async function deleteBackupPackage(name: string): Promise<void> {

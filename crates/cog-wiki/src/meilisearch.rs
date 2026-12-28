@@ -334,6 +334,14 @@ impl WikiTextIndex for MeilisearchTextIndex {
             .collect())
     }
 
+    async fn document_count(&self) -> SFResult<usize> {
+        self.index()
+            .get_stats()
+            .await
+            .map(|stats| stats.number_of_documents)
+            .map_err(|e| SFError::IO(format!("meilisearch stats failed: {e}")))
+    }
+
     async fn reconcile_schema(&self) -> SFResult<()> {
         MeilisearchTextIndex::reconcile_schema(self).await
     }

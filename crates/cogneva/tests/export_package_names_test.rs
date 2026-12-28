@@ -29,14 +29,3 @@ fn the_export_page_lists_the_names_the_backup_run_writes() {
         "a name the writer produces has to be one the page accepts"
     );
 }
-
-#[test]
-fn the_export_job_sets_the_passphrase_variable_the_writer_reads() {
-    assert_eq!(
-        cog_gateway::backup_admin::PACKAGE_KEY_ENV,
-        cogneva::backup_crypto::KEY_ENV,
-        "the page puts the user's passphrase in one env var and the backup run reads \
-         another: the run sees no passphrase, writes a plaintext package, and the page \
-         reports the export as encrypted"
-    );
-}

@@ -33,7 +33,6 @@ const POSTGRES_IMAGE: &str = "postgres:16-alpine";
 const BUILDAH_IMAGE: &str = "quay.io/buildah/stable:latest";
 const K3S_CONTAINERD_PATH: &str = "/run/k3s/containerd";
 const KUBE_CONTAINERD_PATH: &str = "/run/containerd";
-const K3S_SNAPSHOT_DIR: &str = "/var/lib/rancher/k3s/server/db/snapshots";
 const OFFSITE_DIR: &str = "/var/lib/cogneva-offsite";
 const OFFSITE_STATE_DIR: &str = "/var/lib/cogneva-backup-offsite";
 const GIT_REMOTE_CLAIM: &str = "cogneva-git-remote-pvc";
@@ -386,10 +385,9 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
     (EVOLUTION_CLAIM, "discardable"),
     (EVOLUTION_SOURCE_CLAIM, "discardable"),
     ("cogneva-git-mirror-pvc", "discardable"),
-    // Owner ruling: the writer's build is not reproducible, so its claim is
-    // persistent and its service-level export (registry-backup CronJob) is the
-    // backup path, not discardable.
-    (REGISTRY_CLAIM, "serviceExport"),
+    // The registry is a delivery cache: the current image is rebuilt from the
+    // public repository and seeded back into the cluster registry on install.
+    (REGISTRY_CLAIM, "discardable"),
     ("meilisearch-pvc", "discardable"),
     // StatefulSet volumeClaimTemplates are named by template + set (the actual
     // claim appends the ordinal): data-<set> is the template's claim family.
@@ -466,17 +464,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     };
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
     let evolution_data_dir = format!("/var/lib/{EVOLUTION}-data");
-    let render_inputs_b64 = {
-        use base64::Engine;
-        // The pod mounts cogneva.json at CONFIG_DIR from the cogneva-json
-        // ConfigMap; carrying that large document in an env var duplicates it
-        // into every Pod spec and pushes the rendered CronJob past the API's
-        // annotation limit. Backup refills it from the mounted file.
-        let mut carried = inputs.clone();
-        carried.config.cogneva_json.clear();
-        base64::engine::general_purpose::STANDARD
-            .encode(serde_json::to_vec(&carried).unwrap_or_default())
-    };
     let backup_env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
         value_env(cog_core::env::LOKI_ENABLED_ENV, "true"),
@@ -488,11 +475,9 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
         {"name": cog_core::env::NAMESPACE, "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
         value_env(IMAGE_REF, &inputs.image),
-        value_env(crate::render::RENDER_INPUTS_JSON_ENV, &render_inputs_b64),
         value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &format!("evolution={evolution_data_dir}")),
         value_env(cog_core::env::BACKUP_GIT_REMOTE_DIR, "/git-remote"),
         value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
-        value_env(cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR, "/etcd-snapshots"),
         value_env(cog_core::env::BACKUP_SEAWEEDFS_DIR, "/seaweedfs"),
         value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
         value_env(
@@ -507,8 +492,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
             crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV,
             crate::pg_wal_archive::BACKUP_OBJECT_PREFIX,
         ),
-        // 包加密是可选的：没有这个键时包写明文，备份照样成立。
-        secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", true),
         secret_env("S3_ACCESS_KEY", "s3-access-key", false),
         secret_env("S3_SECRET_KEY", "s3-secret-key", false),
     ]);
@@ -533,7 +516,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         {"name": "git-remote", "mountPath": "/git-remote", "readOnly": true},
         {"name": "backup", "mountPath": "/backups"},
         {"name": "offsite", "mountPath": "/offsite"},
-        {"name": "etcd-snapshots", "mountPath": "/etcd-snapshots", "readOnly": true},
         {"name": "seaweedfs", "mountPath": "/seaweedfs", "readOnly": true},
         {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
         {"name": "progress", "mountPath": PROGRESS_DIR},
@@ -551,7 +533,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         git_remote_volume,
         {"name": "backup", "persistentVolumeClaim": {"claimName": BACKUP_CLAIM}},
         {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
-        {"name": "etcd-snapshots", "hostPath": {"path": K3S_SNAPSHOT_DIR, "type": "DirectoryOrCreate"}},
         {"name": "seaweedfs", "persistentVolumeClaim": {"claimName": "seaweedfs-pvc"}},
         {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
     ]);
@@ -634,8 +615,6 @@ fn backup_drill_job(inputs: &Inputs, config_checksum: &str) -> Value {
         ),
         value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
         secret_env("BACKUP_PASSWORD", "backup-password", false),
-        // 与备份写端同一档：没有口令时演练按明文包验证，不把缺键判成故障。
-        secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", true),
         value_env(
             DATABASE_URL,
             &format!(
@@ -1040,15 +1019,15 @@ mod tests {
     fn the_coverage_hash_is_the_same_bytes_the_chart_hashed() {
         assert_eq!(
             coverage_hash(Profile::Single),
-            "83e4ab3dd9900544e8636e4b78a776a337ef510013b6d107acceb5c5b9163dde"
+            "439e99159bed20e61eec8d3c6e802ce4e19f70ee73b085911b9cda927391c254"
         );
         assert_eq!(
             coverage_hash(Profile::Standard),
-            "83e4ab3dd9900544e8636e4b78a776a337ef510013b6d107acceb5c5b9163dde"
+            "439e99159bed20e61eec8d3c6e802ce4e19f70ee73b085911b9cda927391c254"
         );
         assert_eq!(
             coverage_hash(Profile::Multi),
-            "1aa9e7c93314281bebbd635e21ff1323184b8c110e1eb3f576cc985b12ce63f8"
+            "776f900bbfe6f8eafe73f6768ccd081be13d49cb8142a511439102d3a92aca8e"
         );
     }
 
@@ -1117,7 +1096,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_and_drill_never_mount_a_credential_volume_and_the_package_key_is_optional() {
+    fn backup_and_drill_never_mount_a_credential_volume() {
         for profile in [Profile::Single, Profile::Standard, Profile::Multi] {
             let docs = render(&inputs(profile)).unwrap();
             for name in ["cogneva-backup", "cogneva-backup-drill"] {
@@ -1135,15 +1114,6 @@ mod tests {
                         .unwrap_or("")
                         .starts_with("/secrets")),
                     "{name}/{profile:?} must not mount a credential directory"
-                );
-                let env = pod["containers"][0]["env"].as_array().unwrap();
-                let key = env
-                    .iter()
-                    .find(|e| e["name"] == crate::backup_crypto::KEY_ENV)
-                    .unwrap_or_else(|| panic!("{name}/{profile:?} missing package key ref"));
-                assert_eq!(
-                    key["valueFrom"]["secretKeyRef"]["optional"], true,
-                    "{name}/{profile:?} must treat the package key as optional"
                 );
                 assert!(
                     pod["initContainers"][0].get("resources").is_none(),
@@ -1326,47 +1296,6 @@ mod tests {
         assert!(!standard
             .iter()
             .any(|d| d["metadata"]["name"] == "cogneva-object-replicator"));
-    }
-
-    #[test]
-    fn the_backup_job_carries_the_rpo_reading_and_derived_schedule() {
-        let mut i = inputs(Profile::Single);
-        i.topology.backup_rpo_seconds = 900;
-        let job = backup_job(&i, "checksum");
-        assert_eq!(job["spec"]["schedule"], "*/15 * * * *");
-        let env = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["env"]
-            .as_array()
-            .unwrap();
-        assert!(env
-            .iter()
-            .any(|e| { e["name"] == cog_core::env::BACKUP_RPO_SECONDS && e["value"] == "900" }));
-        let rendered_env = env
-            .iter()
-            .find(|e| e["name"] == crate::render::RENDER_INPUTS_JSON_ENV)
-            .and_then(|e| e["value"].as_str())
-            .expect("the backup Job carries the render inputs");
-        let decoded = {
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD
-                .decode(rendered_env)
-                .expect("render inputs are base64")
-        };
-        let carried: super::Inputs =
-            serde_json::from_slice(&decoded).expect("render inputs decode to Inputs");
-        assert_eq!(carried.profile, Profile::Single);
-        assert_eq!(carried.ready_servers, i.ready_servers);
-        assert_eq!(carried.image, i.image);
-        assert_eq!(carried.namespace, i.namespace);
-        assert_eq!(carried.secrets_create, i.secrets_create);
-        assert_eq!(carried.topology.backup_rpo_seconds, 900);
-        assert!(
-            carried.config.cogneva_json.is_empty(),
-            "the backup env must not carry cogneva.json; the pod reads the mounted ConfigMap file"
-        );
-        assert_eq!(
-            carried.config.prompts, i.config.prompts,
-            "prompts are small and still travel with the carried inputs"
-        );
     }
 
     #[test]

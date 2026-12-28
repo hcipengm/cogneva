@@ -82,23 +82,12 @@ pub const NODE_NAME: &str = "COGNEVA_NODE_NAME";
 
 /// The image the process is running, injected into every workload.
 ///
-/// Backup and registry-backup record it in their manifests so a restore can say
-/// which revision produced the archive. Both commands and the renderer that
-/// schedules them read this one name.
+/// Backup records it in its manifest so a restore can say which revision
+/// produced the archive. The command and the renderer that schedules it read
+/// this one name.
 pub const IMAGE_REF: &str = "COGNEVA_IMAGE_REF";
 /// The single delivery image reference input (all cogneva containers share it).
 pub const DELIVERY_IMAGE: &str = "COGNEVA_IMAGE";
-
-/// The writer registry's backup job: the root it archives, the claim it mounts,
-/// the id its object key comes from, and the object-store prefix.
-///
-/// The renderer sets these and the `registry-backup` command reads them; a
-/// second spelling on either side is a backup that writes to one key and a
-/// restore that looks under another.
-pub const REGISTRY_BACKUP_ROOT: &str = "COGNEVA_REGISTRY_BACKUP_ROOT";
-pub const REGISTRY_BACKUP_CLAIM: &str = "COGNEVA_REGISTRY_BACKUP_CLAIM";
-pub const REGISTRY_BACKUP_ID: &str = "COGNEVA_REGISTRY_BACKUP_ID";
-pub const REGISTRY_BACKUP_PREFIX: &str = "COGNEVA_REGISTRY_BACKUP_PREFIX";
 
 /// The fingerprint the installer injects. Agent naming and repository identity
 /// both read it; absent, each falls back to something that only holds until the
@@ -131,15 +120,6 @@ pub const DEPLOYMENT_NAME_ENV: &str = "COGNEVA_DEPLOYMENT_NAME";
 /// would mean the Job writes where nobody looks -- and "no packages to
 /// download" is exactly what a directory nobody writes looks like.
 pub const BACKUP_PUBLISH_DIR: &str = "COGNEVA_BACKUP_PUBLISH_DIR";
-
-/// The passphrase a backup package is encrypted under.
-///
-/// Set by whoever schedules the run and read by two crates: the binary that
-/// encrypts the package, and the gateway that starts an export with it. A second
-/// spelling would leave one side looking for a variable nobody sets, and both
-/// sides report that as "no passphrase given" — which is also how a run that
-/// should be encrypted but is not would look.
-pub const BACKUP_PACKAGE_KEY: &str = "COGNEVA_BACKUP_PACKAGE_KEY";
 
 /// The Redis the gateway keeps sessions and rate limits in.
 ///
@@ -239,7 +219,6 @@ pub const ALERTMANAGER_SLACK_WEBHOOK_URL: &str = "COGNEVA_ALERTMANAGER_SLACK_WEB
 pub const ALERTMANAGER_SLACK_CHANNEL: &str = "COGNEVA_ALERTMANAGER_SLACK_CHANNEL";
 pub const APP_NAME: &str = "COGNEVA_APP_NAME";
 pub const APP_VERSION: &str = "COGNEVA_APP_VERSION";
-pub const BACKUP_ETCD_SNAPSHOT_DIR: &str = "COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR";
 pub const BACKUP_EXTRA_DATA_ROOTS: &str = "COGNEVA_BACKUP_EXTRA_DATA_ROOTS";
 pub const BACKUP_GIT_REMOTE_DIR: &str = "COGNEVA_BACKUP_GIT_REMOTE_DIR";
 pub const BACKUP_OFFSITE_DIR: &str = "COGNEVA_BACKUP_OFFSITE_DIR";

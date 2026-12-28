@@ -124,16 +124,14 @@ function formatStamp(seconds: number): string {
 /**
  * 备份包的导出与下载。
  *
- * 三个事实摆在一起：口令是可选的（不填就是不加密）、导出是**异步**的（起一个 Job，
- * 跑完包才会出现在列表里）、包住在这台机器的数据卷上而不是浏览器里。所以按钮按下去
- * 之后这一页说的是「已经起了」，不是「导出好了」——判据是列表里真的多出一份。
+ * 三个事实摆在一起：导出是**异步**的（起一个 Job，跑完包才会出现在列表里）、包住在
+ * 这台机器的数据卷上而不是浏览器里、包里没有凭证但装着整库数据。所以按钮按下去之后
+ * 这一页说的是「已经起了」，不是「导出好了」——判据是列表里真的多出一份。
  *
- * 不加密那句话直接印在输入框下面：包里有整库数据，而「凭证不在包里」不等于「包里
- * 没有敏感内容」。
+ * 「没有凭证但装着整库数据」直接印在导出按钮旁边，不能让用户以为包可以随便传。
  */
 function BackupExportSection() {
   const packages = useResource('备份包', listBackupPackages, 30_000);
-  const [passphrase, setPassphrase] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   // 三种状态，不是两种：`null` 是「问不到集群」。把它折成 false，一趟真在跑的
@@ -158,12 +156,11 @@ function BackupExportSection() {
     setBusy(true);
     setMessage(null);
     try {
-      const r = await startBackupExport(passphrase);
+      const r = await startBackupExport();
       setMessage({
         ok: true,
-        text: `已起 ${r.job}（${r.encrypted ? '加密' : '不加密'}）。跑完之前下面还看不到它——包写完才会出现在列表里。`,
+        text: `已起 ${r.job}。跑完之前下面还看不到它——包写完才会出现在列表里。`,
       });
-      setPassphrase('');
       packages.refresh();
     } catch (e) {
       const err = e as { status?: number; message?: string };
@@ -216,21 +213,11 @@ function BackupExportSection() {
       </header>
 
       <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] px-4 py-2">
-        <input
-          type="password"
-          value={passphrase}
-          onChange={(event) => setPassphrase(event.target.value)}
-          placeholder="口令（可空；填了就是加密包，至少 12 个字符）"
-          autoComplete="new-password"
-          className="mono w-80 border border-[var(--line)] bg-[var(--ink-900)] px-2 py-1 text-[11px] outline-none focus:border-[var(--brass)]"
-          style={{ color: 'var(--paper)' }}
-        />
         <Button onClick={start} disabled={busy || running}>
           {running ? '正在导出…' : '导出'}
         </Button>
         <span className="text-[11px] text-[var(--muted)]">
-          不填口令 = 不加密：包里没有凭证（凭证只在安全网关），但装着整库数据。只在你能控制的
-          介质上传它。
+          包里没有凭证（凭证只在安全网关），但装着整库数据。只在你能控制的介质上保存和传输它。
         </span>
       </div>
 
@@ -273,8 +260,8 @@ function BackupExportSection() {
         />
       )}
       <p className="px-4 pb-2 text-[11px] text-[var(--muted)]">
-        这里的包不受备份卷的保留策略管：它们会一直躺着，直到你点删除。加密包的口令不在任何地方
-        保存——丢了就解不开，所以下载之后先确认打得开，再删掉这一份。
+        这里的包不受备份卷的保留策略管：它们会一直躺着，直到你点删除。包内含整库数据，下载后
+        请放在受控介质上。
       </p>
     </section>
   );

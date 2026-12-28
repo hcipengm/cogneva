@@ -1,23 +1,18 @@
 //! 导出备份包：页面上点一次，跑一趟 `cogneva backup`，包落在页面上能下载的地方。
 //!
 //! 为什么不是「页面自己打包」：包的权威写法在 `cogneva backup` 里——它知道该按什么
-//! 顺序导出哪些面、清单怎么写、口令怎么决定凭证进不进包。页面这边只做三件事：起一个
+//! 顺序导出哪些面、清单怎么写、凭证永不进包。页面这边只做三件事：起一个
 //! 跑那趟命令的 Job、把跑出来的包列出来、把选中的那份流回去。重写一遍打包逻辑就是
 //! 第二份规格，而两份规格的第一处分歧会出现在「包里到底有没有凭证」这种没人看得见
 //! 的地方。
 //!
 //! Job 的形状不在这里另写一份：它从**每日备份那个 CronJob 的 jobTemplate 克隆**。
-//! 镜像、env、卷、亲和都由那一份承载；克隆时只改三处——名字、发布目录、以及（当调用
-//! 方给了口令时）那把口令。另写一份 Pod 模板意味着今天加一个卷要记得改两处，而漏改
-//! 的那一处表现是「手动导出的包缺一段数据」。
+//! 镜像、env、卷、亲和都由那一份承载；克隆时只改名字、发布目录与进度探针。另写一份
+//! Pod 模板意味着今天加一个卷要记得改两处，而漏改的那一处表现是「手动导出的包缺一段
+//! 数据」。
 //!
-//! 口令写在 Job 的 env 里，这一条写明白：它能被任何能读这个命名空间 Job 的人看到。
-//! 它是**用户为这一份包选的口令**，不是平台凭证——平台凭证仍然只在安全网关。选这条
-//! 路的代价是这份口令在 Job 被 TTL 清掉之前留在 etcd 里；换来的是导出这条路不需要
-//! 新建 Secret、不需要清理孤儿，也不会有「口令还在、Job 没了」的半截状态。
-//!
-//! 默认不加密：包里不带凭证（凭证只在安全网关，且只有密文包才导出那两片），剩下的
-//! 是整库数据本身。页面把这句话印在密码框旁边，而不是让用户猜。
+//! 包里不带凭证（凭证只在安全网关），剩下的是整库数据本身。页面把这件事写明，
+//! 不让用户猜。
 
 use axum::{
     extract::Path,
@@ -34,14 +29,6 @@ use crate::llm_admin::KubeClient;
 /// 页面就不会把它列出来，而「一个包也没有」正是第一次备份还没跑完时的读数。
 pub const PACKAGE_PREFIX: &str = cog_core::BACKUP_PACKAGE_PREFIX;
 pub const PACKAGE_SUFFIX: &str = cog_core::BACKUP_PACKAGE_SUFFIX;
-
-/// 页面上要的口令最短长度。
-///
-/// 下限不是安全强度，是「别让 `123456` 变成一份密文包的钥匙」：密文包里有整库数据，
-/// 而它会被复制到别处、被邮件带走。口令太短时整单拒绝，页面照原话显示这条下限。
-// cap: fixed — 备份口令太短时整单拒绝，页面照原话显示这条下限
-// keep: 删掉后太短的口令也整单接受，备份的最后一层保护被去掉；由「页面照原话显示这条下限」兜住
-pub const MIN_PASSPHRASE_CHARS: usize = 12;
 
 /// 下载时一次读多少字节。
 ///
@@ -65,11 +52,6 @@ pub const EXPORT_LABEL_VALUE: &str = "manual";
 /// `kubectl apply` 这一份，所以必须与树里的文件名是同一个字符串（有测试按它去读文件）。
 pub const EXPORT_RBAC_MANIFEST: &str =
     "deploy/rendered/k3s-single/16-role-cogneva-backup-export.yaml";
-
-/// 出包那一侧读的口令变量的名字。声明在 cog-core，写端读的是同一份：两处各写
-/// 一遍时改一处不会报错，写端会去找一个再没人设置的名字，而「没给口令」正是它
-/// 读不到时给出的说法——结果是「看起来没要求加密」，而不是「口令的变量名换了」。
-pub const PACKAGE_KEY_ENV: &str = cog_core::env::BACKUP_PACKAGE_KEY;
 
 /// 每日备份那个 CronJob 的名字。它由 chart 渲染，是三份 profile 共用的一份事实。
 const CRONJOB_ENV: &str = "COGNEVA_BACKUP_CRONJOB";
@@ -111,18 +93,11 @@ pub fn is_package_name(name: &str) -> bool {
         && name.len() > PACKAGE_PREFIX.len() + PACKAGE_SUFFIX.len()
 }
 
-#[derive(Debug, serde::Deserialize)]
-pub struct ExportRequest {
-    /// 给这一份包用的口令。缺席 = 不加密：包里是明文数据，不含凭证。
-    #[serde(default)]
-    pub passphrase: Option<String>,
-}
-
 /// 从 CronJob 克隆出这一趟要跑的 Job。
 ///
-/// 纯函数：给进 CronJob 的 JSON、这次的名字与口令，出 Job 的 JSON。三处改动各自
+/// 纯函数：给进 CronJob 的 JSON、这次的名字，出 Job 的 JSON。三处改动各自
 /// 都能单独说清为什么，所以它们各自留一句话在代码里，而不是一句「调整一下模板」。
-fn export_job(cronjob: &Value, name: &str, passphrase: Option<&str>) -> Result<Value, String> {
+fn export_job(cronjob: &Value, name: &str) -> Result<Value, String> {
     let mut spec = cronjob
         .pointer("/spec/jobTemplate/spec")
         .cloned()
@@ -146,7 +121,7 @@ fn export_job(cronjob: &Value, name: &str, passphrase: Option<&str>) -> Result<V
     };
     data_mount["readOnly"] = Value::Bool(false);
 
-    // 2. 发布目录 + 口令。发布目录无条件写：不给它，这一趟的包就只落在备份卷上，
+    // 2. 发布目录。发布目录无条件写：不给它，这一趟的包就只落在备份卷上，
     //    页面永远列不出来，而「导出成功」会是假的。
     let env = spec
         .pointer_mut("/template/spec/containers/0/env")
@@ -155,7 +130,6 @@ fn export_job(cronjob: &Value, name: &str, passphrase: Option<&str>) -> Result<V
     env.retain(|entry| {
         let name = entry.get("name").and_then(Value::as_str);
         name != Some(cog_core::env::BACKUP_PUBLISH_DIR)
-            && name != Some(PACKAGE_KEY_ENV)
             && name != Some(cog_core::progress::PROGRESS_FILE_ENV)
     });
     env.push(json!({
@@ -166,13 +140,6 @@ fn export_job(cronjob: &Value, name: &str, passphrase: Option<&str>) -> Result<V
         "name": cog_core::progress::PROGRESS_FILE_ENV,
         "value": PROGRESS_FILE,
     }));
-    if let Some(passphrase) = passphrase {
-        env.push(json!({
-            "name": PACKAGE_KEY_ENV,
-            "value": passphrase,
-        }));
-    }
-
     // 3. 判停面由这一趟自己带，不从模板继承。
     //
     //    集群里那个 CronJob 可能是**拆掉期限之前**的那一版：它还带着
@@ -212,8 +179,8 @@ fn export_job(cronjob: &Value, name: &str, passphrase: Option<&str>) -> Result<V
         },
         "spec": {
             "backoffLimit": spec.get("backoffLimit").cloned().unwrap_or(json!(0)),
-            // 这一趟是一次性的、有人等着的翻页动作：一小时之后把 Job 连同它的
-            // env（含口令）一起从 etcd 里清掉。包在卷上，不受这条影响。
+            // 这一趟是一次性的、有人等着的翻页动作：一小时之后把 Job 一起从 etcd
+            // 里清掉。包在卷上，不受这条影响。
             "ttlSecondsAfterFinished": 3600,
             "template": {
                 "metadata": { "labels": labels },
@@ -224,27 +191,7 @@ fn export_job(cronjob: &Value, name: &str, passphrase: Option<&str>) -> Result<V
 }
 
 /// POST /api/v1/admin/backup/export — 起一趟导出。
-pub async fn export_handler(Json(request): Json<ExportRequest>) -> Response {
-    let passphrase = request
-        .passphrase
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    if let Some(passphrase) = &passphrase {
-        if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "code": "passphrase_too_short",
-                    "message": format!(
-                        "口令至少 {MIN_PASSPHRASE_CHARS} 个字符。这份包里是整库数据，\
-                         它会被复制到别处；短口令让加密只剩一个仪式。"
-                    ),
-                })),
-            )
-                .into_response();
-        }
-    }
-
+pub async fn export_handler() -> Response {
     let client = match KubeClient::in_cluster() {
         Ok(client) => client,
         Err(e) => {
@@ -259,12 +206,11 @@ pub async fn export_handler(Json(request): Json<ExportRequest>) -> Response {
         }
     };
 
-    match start_export(&client, passphrase.as_deref()).await {
-        Ok((job, encrypted)) => (
+    match start_export(&client).await {
+        Ok(job) => (
             StatusCode::ACCEPTED,
             Json(json!({
                 "job": job,
-                "encrypted": encrypted,
                 "publish_dir": publish_dir().to_string_lossy(),
             })),
         )
@@ -346,10 +292,7 @@ enum StartRefusal {
     Failed(String),
 }
 
-async fn start_export(
-    client: &KubeClient,
-    passphrase: Option<&str>,
-) -> Result<(String, bool), StartRefusal> {
+async fn start_export(client: &KubeClient) -> Result<String, StartRefusal> {
     let namespace = client.namespace();
     // 一次只跑一趟。两趟同时跑时它们会各自对备份卷做保留裁剪，先跑完的那趟会把
     // 后跑完那趟刚写下的包当成「超出保留数」删掉——包没了，而两趟都自报成功。
@@ -382,7 +325,7 @@ async fn start_export(
         "cogneva-backup-export-{}",
         chrono::Utc::now().timestamp_millis()
     );
-    let job = export_job(&cronjob, &name, passphrase).map_err(StartRefusal::Failed)?;
+    let job = export_job(&cronjob, &name).map_err(StartRefusal::Failed)?;
     client
         .post_json(&format!("/apis/batch/v1/namespaces/{namespace}/jobs"), job)
         .await
@@ -393,7 +336,7 @@ async fn start_export(
                     .unwrap_or_else(|| format!("起不来这一趟导出：{text}")),
             )
         })?;
-    Ok((name, passphrase.is_some()))
+    Ok(name)
 }
 
 /// GET /api/v1/admin/backup/packages — 已经导出的包，以及现在有没有在跑一趟。
@@ -630,8 +573,8 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_export_carries_the_publish_dir_and_no_passphrase() {
-        let job = export_job(&cronjob(), "cogneva-backup-export-1", None).unwrap();
+    fn an_export_carries_the_publish_dir() {
+        let job = export_job(&cronjob(), "cogneva-backup-export-1").unwrap();
         let env = job.pointer("/spec/template/spec/containers/0/env").unwrap();
         let names: Vec<&str> = env
             .as_array()
@@ -641,36 +584,14 @@ mod tests {
             .collect();
         assert!(names.contains(&cog_core::env::BACKUP_PUBLISH_DIR));
         assert!(
-            !names.contains(&PACKAGE_KEY_ENV),
-            "没给口令就不该有口令那一格：加密由它自己的存在与否决定"
-        );
-        assert!(
             names.contains(&"COGNEVA_BACKUP_KEEP"),
             "模板其余 env 原样保留"
         );
     }
 
     #[test]
-    fn an_encrypted_export_passes_the_passphrase_through() {
-        let job = export_job(
-            &cronjob(),
-            "cogneva-backup-export-2",
-            Some("a long enough passphrase"),
-        )
-        .unwrap();
-        let env = job.pointer("/spec/template/spec/containers/0/env").unwrap();
-        let key = env
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["name"] == PACKAGE_KEY_ENV)
-            .expect("给了口令就要有那一格");
-        assert_eq!(key["value"], "a long enough passphrase");
-    }
-
-    #[test]
     fn the_data_volume_is_writable_so_the_package_can_be_published() {
-        let job = export_job(&cronjob(), "cogneva-backup-export-3", None).unwrap();
+        let job = export_job(&cronjob(), "cogneva-backup-export-3").unwrap();
         let mount = job
             .pointer("/spec/template/spec/containers/0/volumeMounts")
             .unwrap()
@@ -698,7 +619,7 @@ mod tests {
     /// 就再没有人收尾，而它占着数据卷与一块 Job 额度。
     #[test]
     fn an_old_template_cannot_smuggle_a_deadline_into_the_export() {
-        let job = export_job(&cronjob(), "cogneva-backup-export-6", None).unwrap();
+        let job = export_job(&cronjob(), "cogneva-backup-export-6").unwrap();
         assert!(
             job.pointer("/spec/activeDeadlineSeconds")
                 .map(|value| value.is_null())
@@ -741,7 +662,7 @@ mod tests {
 
     #[test]
     fn the_job_is_labelled_so_a_second_export_can_see_the_first() {
-        let job = export_job(&cronjob(), "cogneva-backup-export-4", None).unwrap();
+        let job = export_job(&cronjob(), "cogneva-backup-export-4").unwrap();
         assert_eq!(
             job["metadata"]["labels"][EXPORT_LABEL_KEY],
             EXPORT_LABEL_VALUE
@@ -774,7 +695,7 @@ mod tests {
     #[tokio::test]
     async fn a_start_that_cannot_read_the_job_list_refuses_instead_of_starting() {
         let client = KubeClient::unreachable();
-        let started = start_export(&client, None).await;
+        let started = start_export(&client).await;
         assert!(
             matches!(started, Err(StartRefusal::StateUnreadable(_))),
             "问不到有没有一趟在跑时就起了一趟：{started:?}"
@@ -794,7 +715,7 @@ mod tests {
         let mut cronjob = cronjob();
         cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
             ["volumeMounts"] = json!([{"name": "backup", "mountPath": "/backups"}]);
-        let err = export_job(&cronjob, "cogneva-backup-export-5", None).unwrap_err();
+        let err = export_job(&cronjob, "cogneva-backup-export-5").unwrap_err();
         assert!(err.contains(cog_core::paths::DATA_DIR), "{err}");
     }
 
@@ -901,13 +822,5 @@ mod tests {
             serde_yaml::from_str::<serde_yaml::Value>(doc).expect("清单里每一段都应当是合法 YAML"),
         )
         .expect("YAML 应当能转成 JSON 形状")
-    }
-
-    #[test]
-    fn a_short_passphrase_is_refused_before_anything_is_created() {
-        // 判据在 handler 里，之所以也在这里写一条：长度下限是这一面的约定，
-        // 调短它的时候应该有一条测试红，而不是悄悄放宽。条件全是常量，所以写成
-        // 常量块——编译期就能红，不必等到有人跑这条测试。
-        const { assert!(MIN_PASSPHRASE_CHARS >= 12) };
     }
 }

@@ -173,12 +173,6 @@ const EXEMPT: &[Exemption] = &[
          它由 apiserver 收下，没有第二个读者去按这个名字找东西",
     ),
     Exemption::new(
-        "crates/cogneva/src/backup_crypto.rs",
-        "cogneva-backup-",
-        "HKDF 的 info 域分隔串，已经烤进盘上每一个包的密钥派生里；\
-         它不是包名，跟着包名一起改会让已有的包再也解不开",
-    ),
-    Exemption::new(
         "crates/cogneva/src/work.rs",
         "external-worker",
         "`HOSTNAME` 读不到时给单元起的显示名，不是注册用的角色字段；\
