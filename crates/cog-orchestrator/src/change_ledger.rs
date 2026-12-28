@@ -1567,11 +1567,15 @@ fn reopen_unverified_completed_task(task: &mut cog_core::Task) -> bool {
     true
 }
 
-/// Retire a row left by the removed change-ledger dispatch trigger. The ledger
-/// is now a projection of task gaps and measurements; these old rows must not
-/// keep re-entering the ready queue as per-row generation work.
-fn retire_legacy_change_ledger_task(task: &mut cog_core::Task) -> bool {
-    if task.task_type.kind_key() != "change_ledger" {
+/// Retire a row left by a previous ledger/dispatch model before it reaches the
+/// ready queue: old change-ledger dispatch rows and imported Markdown-ledger
+/// rows are offline history now, not executable work. Their definition stays
+/// in the event stream for offline review; useful facts can be re-filed as
+/// structured tasks with explicit touches.
+fn retire_legacy_ledger_task(task: &mut cog_core::Task) -> bool {
+    let is_legacy_dispatch = task.task_type.kind_key() == "change_ledger";
+    let is_imported_ledger = task.input.get("imported_from").is_some();
+    if !is_legacy_dispatch && !is_imported_ledger {
         return false;
     }
     if !matches!(
@@ -1581,8 +1585,12 @@ fn retire_legacy_change_ledger_task(task: &mut cog_core::Task) -> bool {
         return false;
     }
     task.status = cog_core::TaskStatus::Cancelled;
-    task.gap = "legacy change-ledger dispatch task retired: the change ledger is a projection, not a work queue"
-        .to_string();
+    task.gap = if is_legacy_dispatch {
+        "legacy change-ledger dispatch task retired: the change ledger is a projection, not a work queue"
+    } else {
+        "imported ledger row retired for offline review: re-file a useful item as a structured task with explicit touches"
+    }
+    .to_string();
     true
 }
 
@@ -1614,8 +1622,8 @@ async fn task_projection_pass(
         cog_core::contract::change_ledger::ChangeMeasurement,
     )> = Vec::new();
     for mut task in tasks {
-        let mut dirty = reopen_unverified_completed_task(&mut task)
-            || retire_legacy_change_ledger_task(&mut task);
+        let mut dirty =
+            reopen_unverified_completed_task(&mut task) || retire_legacy_ledger_task(&mut task);
         if invalidate_verdict_for_baseline_move(&mut task, changed_paths) {
             dirty = true;
         }
@@ -9995,10 +10003,20 @@ diff --git a/x.rs b/x.rs
             serde_json::json!({"goal": "old"}),
         )
         .with_cells("ledger row is landed", "owed", "wait for landing");
-        assert!(retire_legacy_change_ledger_task(&mut legacy));
+        assert!(retire_legacy_ledger_task(&mut legacy));
         assert_eq!(legacy.status, cog_core::TaskStatus::Cancelled);
         assert!(legacy.gap.contains("not a work queue"));
-        assert!(!retire_legacy_change_ledger_task(&mut legacy));
+        assert!(!retire_legacy_ledger_task(&mut legacy));
+
+        let mut imported_pending = cog_core::Task::new(
+            "work-ledger-pending",
+            cog_core::TaskType::Custom("work".into()),
+            serde_json::json!({"imported_from": "specs/work-ledger-old.md"}),
+        )
+        .with_cells("done", "not done", "missing");
+        assert!(retire_legacy_ledger_task(&mut imported_pending));
+        assert_eq!(imported_pending.status, cog_core::TaskStatus::Cancelled);
+        assert!(imported_pending.gap.contains("offline review"));
     }
 
     #[test]
