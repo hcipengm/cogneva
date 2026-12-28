@@ -1406,7 +1406,7 @@ fn declared_strings(input: &serde_json::Value, key: &str) -> Vec<String> {
 /// 范围/主题都没有时只问跨面流程原则，并明确记录。
 fn planner_principle_queries(task: &Task) -> (Vec<String>, Vec<String>) {
     let mut paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for key in ["scope", "named_files"] {
+    for key in ["scope", "named_files", "touches"] {
         for raw in declared_strings(&task.input, key) {
             if let Some(path) = path_token(&raw).or_else(|| scope_path(&raw)) {
                 paths.insert(path.to_string());
@@ -2103,6 +2103,9 @@ mod named_paths_tests {
         let (planner_paths, planner_themes) = planner_principle_queries(&task);
         assert!(planner_paths.contains(&"internal-docs/design.md".to_string()));
         assert!(planner_paths.contains(&"crates/cog-collaboration/src/actors".to_string()));
+        assert!(
+            planner_paths.contains(&"crates/cog-collaboration/src/actors/planner.rs".to_string())
+        );
         assert_eq!(planner_themes, vec!["context".to_string()]);
 
         let (generator_paths, _) = generator_principle_queries(&task);
