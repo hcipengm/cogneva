@@ -251,7 +251,6 @@ pub const QOS_APPLIED_FILE: &str = "qos-applied";
 const HOST_ROOT: &str = "/proc/1/root";
 const CHROOT_BIN: &str = "/usr/sbin/chroot";
 const HOST_SYSTEMCTL: &str = "/usr/bin/systemctl";
-const K3S_SERVER_STATE_DIR: &str = "/var/lib/rancher/k3s/server";
 const K3S_SERVER_UNIT: &str = "k3s";
 const K3S_AGENT_UNIT: &str = "k3s-agent";
 
@@ -295,22 +294,35 @@ fn host_cpu_cores() -> Option<u32> {
         .filter(|cores| *cores > 0)
 }
 
-/// Which host service carries this node's kubelet: a K3s server keeps its
-/// state under `server/`, a worker runs the agent unit.
-pub fn k3s_host_unit(server_state_dir_exists: bool) -> &'static str {
-    if server_state_dir_exists {
-        K3S_SERVER_UNIT
-    } else {
-        K3S_AGENT_UNIT
+/// Which host service carries this node's kubelet, decided by the host's own
+/// active unit. A leftover server state directory on an agent node is not
+/// evidence that the server unit is running.
+pub fn k3s_host_unit_from_activity(
+    server_active: bool,
+    agent_active: bool,
+) -> Result<&'static str> {
+    match (server_active, agent_active) {
+        (true, false) => Ok(K3S_SERVER_UNIT),
+        (false, true) => Ok(K3S_AGENT_UNIT),
+        (true, true) => bail!("both {K3S_SERVER_UNIT} and {K3S_AGENT_UNIT} are active on the host"),
+        (false, false) => {
+            bail!("neither {K3S_SERVER_UNIT} nor {K3S_AGENT_UNIT} is active on the host")
+        }
     }
 }
 
-fn probe_host_k3s_unit() -> Result<&'static str> {
+fn host_unit_active(unit: &str) -> Result<bool> {
     let status = Command::new(CHROOT_BIN)
-        .args([HOST_ROOT, "/usr/bin/test", "-d", K3S_SERVER_STATE_DIR])
+        .args([HOST_ROOT, HOST_SYSTEMCTL, "is-active", "--quiet", unit])
         .status()
-        .context("probe host k3s state directory")?;
-    Ok(k3s_host_unit(status.success()))
+        .with_context(|| format!("probe host {unit}"))?;
+    Ok(status.success())
+}
+
+fn probe_host_k3s_unit() -> Result<&'static str> {
+    let server = host_unit_active(K3S_SERVER_UNIT)?;
+    let agent = host_unit_active(K3S_AGENT_UNIT)?;
+    k3s_host_unit_from_activity(server, agent)
 }
 
 /// Restart the host's K3s unit so the kubelet reads the drop-in just written.
@@ -846,7 +858,12 @@ mod tests {
 
     #[test]
     fn the_k3s_host_unit_follows_the_node_role_not_a_guess() {
-        assert_eq!(k3s_host_unit(true), "k3s");
-        assert_eq!(k3s_host_unit(false), "k3s-agent");
+        assert_eq!(k3s_host_unit_from_activity(true, false).unwrap(), "k3s");
+        assert_eq!(
+            k3s_host_unit_from_activity(false, true).unwrap(),
+            "k3s-agent"
+        );
+        assert!(k3s_host_unit_from_activity(true, true).is_err());
+        assert!(k3s_host_unit_from_activity(false, false).is_err());
     }
 }
