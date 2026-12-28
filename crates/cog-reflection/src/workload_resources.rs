@@ -7,10 +7,10 @@
 //! - **测量入口**：metrics-server 的 `/apis/metrics.k8s.io/v1beta1/pods`；每个 Pod
 //!   的 `containers[].usage` 给容器级 CPU 与内存。读不到时诚实报「量不到」，不猜。
 //! - **窗口**：7 天滚动样本落在数据卷上的一个 JSON 文件里，Pod 重启不丢。
-//! - **读数**：p95/峰值按窗口发布；容器资源声明的写回路径已删除，避免把历史实测
-//!   变成调度器里的静态界，也避免写回触发滚动循环。
+//! - **读数**：窗口保存实测样本与样本计数，供放置求解器读取；对象上的容器资源
+//!   声明写回路径与 HPA 固定上下界路径都已删除。
 //! - **副本律**：拓扑/队列副本读数保留；最终副本数与节点绑定由分层放置求解器
-//!   按实测需求导出（A50–A54），HPA 固定上下界的旧路径待随之退场。
+//!   按实测需求导出。
 
 /// 节点上标着「这台属于哪个站点」的那一格标签。
 ///
@@ -32,41 +32,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
 
-/// 请求的 CPU 目标，毫核。
-pub const REQUEST_CPU_METRIC: &str = "cogneva_workload_request_cpu_millicores";
-
-/// 请求的内存目标，字节。
-pub const REQUEST_MEMORY_METRIC: &str = "cogneva_workload_request_memory_bytes";
-
-/// 上限的 CPU 目标，毫核。
-pub const LIMIT_CPU_METRIC: &str = "cogneva_workload_limit_cpu_millicores";
-
-/// 上限的内存目标，字节。
-pub const LIMIT_MEMORY_METRIC: &str = "cogneva_workload_limit_memory_bytes";
-
 /// 这个容器到目前为止被求值过多少拍。
 ///
-/// 关键的一条不是「目标是多少」，而是「拍子还在走」：值不变是合法结果，
-/// 但读者要能把「这一拍算过、结论没变」与「回路早停了」分清。计数只在
+/// 值不变是合法结果；读者要能把「这一拍算过」与「回路早停了」分清。计数只在
 /// 每次真的求值时加，不在发布时加。
 pub const EVALUATIONS_METRIC: &str = "cogneva_workload_resources_evaluations_total";
 
 /// 窗口里这个容器有多少个样本。样本数为 0 时这一族读数只说明没在量。
 pub const SAMPLES_METRIC: &str = "cogneva_workload_resources_samples";
-
-/// 这个容器有一笔还没被写回消费掉的「被 OOM 杀掉」：1 = 有，0 = 没有。
-///
-/// 它与上限读数必须分开：上限停着不动，可能是「量到就是这样」，也可能是
-/// 「被杀了、抬的写回没落下去」。这一格是 1 就是后者——一笔证据挂在那里，
-/// 下一拍还会再试；写回成功或判定上限已够时回到 0。
-pub const OOM_KILLED_METRIC: &str = "cogneva_workload_oom_killed";
-
-/// 内存盘（`emptyDir` `medium: Memory`）的目标，字节。
-///
-/// 它与容器内存上限同一条律、同一个窗口：tmpfs 的页是内存，一个容器能写进
-/// `/dev/shm` 的不会超过它自己被量出来的内存上限。单独一个序列名，是因为它
-/// 按**卷**而不是按容器发布——一个工作负载可以挂多块，读者要能分辨是哪一块。
-pub const SHM_METRIC: &str = "cogneva_workload_shm_size_bytes";
 
 /// 工作负载名。
 pub const WORKLOAD_LABEL: &str = "workload";
@@ -74,42 +47,19 @@ pub const WORKLOAD_LABEL: &str = "workload";
 /// 容器名。
 pub const CONTAINER_LABEL: &str = "container";
 
-/// 卷名（内存盘那一条读数面）。
-pub const VOLUME_LABEL: &str = "volume";
-
-/// 这个值是怎么来的：`derived`（实测窗口给了目标）或 `seed`（窗口还没够）。
+/// 这个值是怎么来的：`derived`（实测窗口给了读数）或 `seed`（窗口还没够）。
 pub const SOURCE_LABEL: &str = crate::LABEL_SOURCE;
 
-/// 目标来自实测。
+/// 读数来自实测。
 pub const SOURCE_DERIVED: &str = "derived";
 
-/// 目标还没成立，当前生效的是 chart 的种子。
+/// 测量还没成立，当前生效的是种子。
 pub const SOURCE_SEED: &str = "seed";
 
-/// 判定 Job 在这个读数面上的身份。
-///
-/// Job 活不过一轮、名字每轮都不同，主回路看不见它；它由部署器在 Job 结束后把
-/// 「下一次会写成什么」写进来。用一个固定的族名而不是每轮的 Job 名，是因为
-/// 要看的是「这条律在这个调用点上收敛到哪」，不是某一次运行的对象名。
-pub const ROLLOUT_JOB_WORKLOAD: &str = crate::mainline_deployer::MAINLINE_ROLLOUT_COMPONENT;
-pub const ROLLOUT_JOB_CONTAINER: &str = ROLLOUT_JOB_WORKLOAD;
-
-/// 内存与 CPU 上限相对实测的余量，百分比。与卷容量回路同一条律。
+/// 启动失败预算相对实测启动时长的余量，百分比。
 // cap: fixed — 余量是这条律与卷容量回路共用的一个协议数，不是某次测量的结果；两处各写一份才会有两条说法。
-// keep: 删掉这个界：目标会贴着实测峰值，采样的一次抖动就让声明随峰值上下改、并把下一轮滚动带起来；没有余量也没有下一次实测前的缓冲。
+// keep: 删掉这个界：启动预算会贴着实测最长启动，采样的一次抖动就会让探针预算随峰值上下改。
 const HEADROOM_PERCENT: u64 = 120;
-
-/// CPU 的量化格：1/100 核。调度器与 kubelet 的 CPU 粒度本来就是毫核，
-/// 比这更细的差写回对象里也留不住。
-// cap: fixed — 毫核是调度器与 kubelet 的 CPU 粒度，0.01 核就是这一层的结构下限。
-// keep: 删掉这个界：写回会把 1/100 核以下的差也写进对象，而 kubelet 取整后对象每拍换哈希，滚动没有意义。
-const CPU_QUANTUM_MILLICORES: u64 = 10;
-
-/// 内存的量化格。取值贴着 kubelet 自己的统计分辨率，差小于它就不值得
-/// churn 一次对象。
-// cap: fixed — 该值贴着 kubelet 自己的统计分辨率：比这更小的差在读数上分不出来，写回只是让对象换一个哈希；它是「读数本身分辨不出」的下限，不是一个人挑的尺寸。
-// keep: 删掉这个界：分辨率以下的差也会写回，对象每拍换哈希，工作负载被无谓地滚动。
-const MEMORY_QUANTUM_BYTES: u64 = 16 * 1024 * 1024;
 
 /// 滚动窗口的长度：7 天。
 ///
@@ -153,11 +103,6 @@ pub const REPLICA_POLICY_TOPOLOGY: &str = "topology";
 /// 副本跟执行器自报的编译队走：几位子、谁占着、谁在等。沙箱执行器用这条。
 pub const REPLICA_POLICY_QUEUE: &str = "queue";
 
-/// 副本由 HPA 写：本回路只写 HPA 的 min/max/target，不写 Deployment 的
-/// `spec/replicas`。网关与安全网关用这条，因为它们既要有结构下限保底，也要让
-/// CPU 需求在边界内自己扩缩。
-pub const REPLICA_POLICY_HPA: &str = "hpa";
-
 /// 副本下限：让队列驱动的负载在每个站至少留一副副本。
 ///
 /// 队列律本身只回答「多少工作在等、一副能跑几个」，它对「哪几个站」没有意见。
@@ -178,27 +123,6 @@ pub const REPLICAS_METRIC: &str = "cogneva_workload_replicas";
 
 /// 副本目标的求值次数。值不变是合法结果，拍子停没停靠这个数分辨。
 pub const REPLICAS_EVALUATIONS_METRIC: &str = "cogneva_workload_replicas_evaluations_total";
-
-/// HPA 的下限：协议结构下限 1；声明「每站一副」的对象按 Ready 站点数抬。
-/// 多台 Ready 本身不抬 min——抬到 2 需要「单副本重启造成不可接受中断」的读数。
-pub const HPA_MIN_REPLICAS_METRIC: &str = "cogneva_workload_hpa_min_replicas";
-
-/// HPA 的上限：窗口峰值需求 ÷ 每副本在目标利用率下的容量 × 共用余量。
-pub const HPA_MAX_REPLICAS_METRIC: &str = "cogneva_workload_hpa_max_replicas";
-
-/// HPA 的 CPU 设定点（百分比）。没有延迟拐点读数时这是 fixed seed，读数面用
-/// `source=seed` 标明；拐点存在时应由同一条窗口里的实测导出。
-pub const HPA_TARGET_CPU_METRIC: &str = "cogneva_workload_hpa_target_cpu_utilization_percent";
-
-/// HPA 当前希望达到的副本数，来自 `status.desiredReplicas`。
-pub const HPA_DESIRED_REPLICAS_METRIC: &str = "cogneva_workload_hpa_desired_replicas";
-
-/// HPA 的 ScalingActive 条件：1 表示它能读到指标，0 表示读不到或条件缺失。
-pub const HPA_SCALING_ACTIVE_METRIC: &str = "cogneva_workload_hpa_scaling_active";
-
-/// HPA 边界求值的拍数。与副本拍数分开，因为 HPA 的边界和 HPA 的 status 是两个
-/// 时间尺度：边界每拍都算，status 可能还没到。
-pub const HPA_EVALUATIONS_METRIC: &str = "cogneva_workload_hpa_evaluations_total";
 
 /// 这一拍问到了几副副本的队。0 是「没量到」，不是「没有人用这个执行面」。
 ///
@@ -239,69 +163,6 @@ pub const STARTUP_EVALUATIONS_METRIC: &str =
 /// 只决定「一还是二」，不决定「几」。
 pub fn replicas_for_ready_nodes(ready_nodes: usize) -> Option<u64> {
     (ready_nodes > 0).then(|| ready_nodes.min(2) as u64)
-}
-
-/// HPA 的结构下限：协议下限 1，只有声明了「每站一副」的对象按 Ready 站点数抬。
-///
-/// 多台节点 Ready **不会**把 min 自动抬到 2：验收原文要求抬到 2 及以上必须由
-/// 「单副本重启造成不可接受中断」的读数导出，这条读数当前还没有发布。节点数只
-/// 决定拓扑律的对象（Deployment 的副本数），不是 HPA 的下限。
-///
-/// `None` 只在没有任何 Ready 节点时出现：那时没有失败域可数，写下任何 min 都是
-/// 拿一个猜测替代结构事实。调用方保持 HPA 现值并发布 seed。
-pub fn hpa_min_replicas(ready_nodes: usize, ready_sites: usize, site_floor: bool) -> Option<u64> {
-    (ready_nodes > 0).then(|| {
-        if site_floor {
-            (ready_sites as u64).max(MIN_REPLICAS)
-        } else {
-            MIN_REPLICAS
-        }
-    })
-}
-
-/// HPA 的上限：窗口峰值需求 ÷ 每副本在目标利用率下的容量 × 共用余量。
-///
-/// 请求或目标是零时没有容量可除，返回 `None`；调用方不写上限，而不是拿一个
-/// 无穷大的边界去换一次 HPA 的意外扩容。`min_replicas` 是结构下限，结果不能
-/// 低于它——这不是另一条 cap，而是同一组结构事实的下界。
-pub fn hpa_max_replicas(
-    peak_cpu_millicores: u64,
-    cpu_request_millicores: u64,
-    target_cpu_utilization_percent: u64,
-    min_replicas: u64,
-) -> Option<u64> {
-    if cpu_request_millicores == 0 || target_cpu_utilization_percent == 0 {
-        return None;
-    }
-    let numerator = (peak_cpu_millicores as u128) * (HEADROOM_PERCENT as u128);
-    let denominator = (cpu_request_millicores as u128) * (target_cpu_utilization_percent as u128);
-    let replicas = numerator.div_ceil(denominator);
-    let replicas = u64::try_from(replicas).ok()?;
-    Some(replicas.max(min_replicas))
-}
-
-/// 从一个（CPU 利用率百分比，p95 延迟）曲线里找延迟拐点，返回拐点前最后一个
-/// 稳定桶的利用率。
-///
-/// 曲线还只有一桶、或延迟从头到尾没有离开基线时，没有拐点：返回 `None`，调用
-/// 方继续用 seed。抬高门槛用的是同一条 [`HEADROOM_PERCENT`]——它在这条律里的
-/// 含义是“允许的波动”，不是另一个人拍的延迟目标。
-pub fn hpa_target_from_latency_curve(curve: &[(u64, u64)]) -> Option<u64> {
-    let mut sorted = curve.to_vec();
-    sorted.sort_unstable_by_key(|(utilization, _)| *utilization);
-    sorted.dedup_by_key(|(utilization, _)| *utilization);
-    if sorted.len() < 2 {
-        return None;
-    }
-    let baseline = sorted[0].1;
-    let mut stable = sorted[0].0;
-    for &(utilization, latency) in sorted.iter().skip(1) {
-        if (latency as u128) * 100 > (baseline as u128) * (HEADROOM_PERCENT as u128) {
-            return Some(stable.max(1));
-        }
-        stable = utilization;
-    }
-    None
 }
 
 /// 一副副本自报的队：几位子、几个人占着、几个人在等。
@@ -437,198 +298,6 @@ pub struct Sample {
     pub memory_bytes: u64,
 }
 
-/// 一个容器当前的目标。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Targets {
-    pub cpu_request_millicores: u64,
-    pub memory_request_bytes: u64,
-    pub cpu_limit_millicores: u64,
-    pub memory_limit_bytes: u64,
-}
-
-/// 一个容器在对象里已经声明的值。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Declared {
-    pub cpu_request_millicores: Option<u64>,
-    pub memory_request_bytes: Option<u64>,
-    pub cpu_limit_millicores: Option<u64>,
-    pub memory_limit_bytes: Option<u64>,
-}
-
-/// 收缩允许与否的事实：与抬升共用同一扇窗与同一新鲜度判据，不新增第二个窗口。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LimitWindowFacts {
-    /// 窗口覆盖满：桶里最老的样本比窗口起点还老（整整一个 `WINDOW_SECS`）。
-    pub covered: bool,
-    /// 末尾静默：窗口内没有 OOMKilled（容器侧）。CPU 侧没有节流读数时不能
-    /// 把「安静」当作节流证据——见 [`limits_follow_the_window`]。
-    pub quiet: bool,
-    /// 窗口内某次 OOMKilled 给出的地板（`limit_after_oom`）。
-    pub oom_floor_bytes: Option<u64>,
-    /// 窗口里至少有一个 CPU 样本贴到了已声明的上限。CPU 用量在 cgroup 配额
-    /// 被用满时是**被截断的读数**（`capped`）：它证明需求 ≥ 上限，不证明需求
-    /// 只有这么大。这是上限不够的直接证据。
-    pub cpu_saturated: bool,
-}
-
-/// 上限的一步：抬按实测，降按同一扇窗的峰值，每拍至多一格，且不低于地板。
-pub fn limit_step(current: u64, desired: u64, floor: u64, quantum: u64) -> u64 {
-    if desired >= current {
-        return desired.max(floor);
-    }
-    current.saturating_sub(quantum).max(desired).max(floor)
-}
-
-/// 上限的单一路：CPU 上限只抬不降；内存上限在窗口覆盖满且末尾静默时
-/// 允许每拍降一格。
-///
-/// 为什么 CPU 上限不降：容器样本来自 metrics-server，只有均值，没有节流读数。
-/// 当容器被 CPU 上限掐住时，它的用量读数停在限额上，看起来比实际需求小——
-/// 拿这样的读数去降上限等于把「量不到的需求」写成「量为零」。历史
-/// 2026-11-24 与 2026-12-21 两次实测都因此把 seaweedfs 的 CPU 上限压到 10m/20m，
-/// 容器起不来、S3 请求超时。要允许 CPU 上限收缩，必须先有节流读数作为反例
-/// （Job 那条路已有 `RunSample.throttled_ratio`，容器这条路没有）。
-///
-/// 反过来，窗口里出现贴着声明上限的样本（`cpu_saturated`）说明当前上限正在
-/// 截断读数：按同一条余量把上限抬一格（`scale_by_headroom`），不允许它继续停在
-/// 被压坏的小值上；一次只走一条余量，不直接跳到容量默认层——默认层是每容器
-/// 等分份额，跳到它会把小服务一次抬到数核，搅动配额与别的 Pod。内存侧仍用
-/// OOMKilled 作为反例与地板。
-pub fn limits_follow_the_window(
-    targets: &mut Targets,
-    declared: &Declared,
-    facts: &LimitWindowFacts,
-) {
-    let cpu_floor = targets.cpu_request_millicores;
-    let memory_floor = targets
-        .memory_request_bytes
-        .max(facts.oom_floor_bytes.unwrap_or(0));
-    let declared_cpu = declared.cpu_limit_millicores.unwrap_or(0);
-    let declared_memory = declared.memory_limit_bytes.unwrap_or(0);
-
-    let mut cpu_limit = targets
-        .cpu_limit_millicores
-        .max(declared_cpu)
-        .max(cpu_floor);
-    if facts.cpu_saturated {
-        let floored = declared_cpu.max(cpu_floor);
-        cpu_limit = cpu_limit.max(quantize_up(
-            scale_by_headroom(floored),
-            CPU_QUANTUM_MILLICORES,
-        ));
-    }
-    targets.cpu_limit_millicores = cpu_limit;
-
-    if facts.covered && facts.quiet {
-        targets.memory_limit_bytes = limit_step(
-            declared_memory.max(memory_floor),
-            targets.memory_limit_bytes,
-            memory_floor,
-            MEMORY_QUANTUM_BYTES,
-        );
-    } else {
-        targets.memory_limit_bytes = targets
-            .memory_limit_bytes
-            .max(declared_memory)
-            .max(memory_floor);
-    }
-}
-
-/// 目标与现值差得够不够一次写回。
-pub fn wants_write(current: Option<u64>, target: u64, quantum: u64) -> bool {
-    match current {
-        None => true,
-        Some(current) => current.abs_diff(target) >= quantum,
-    }
-}
-
-/// 请求维度的写回判据：上下调都要越过各自的实测余量。
-///
-/// 目标本身是窗口的 p95 再量化。p95 落在量化边界附近时，新来的一个样本就能
-/// 把目标从 180 m 翻到 190 m；只看「差一个 quantum」就写，等于把一次采样的
-/// 抖动写成一次声明变更，而每次变更都会滚一次工作负载（实测每 ~10 分钟一次，
-/// 其中一次把 PG 主切了）。所以**上调**要求目标超过声明值的同一份余量
-/// （[`HEADROOM_PERCENT`]：需求真长了 20% 才值得滚一次），**下调**还要多问
-/// 一句：新目标还盖不盖得住窗口的 p99。盖不住就不下调——两边都是实测，
-/// 没有手挑的数。
-///
-/// `tail` 是同一窗口同一维度的 p99；样本不足时 `None`，此时不下调。
-pub fn wants_write_request(
-    current: Option<u64>,
-    target: u64,
-    quantum: u64,
-    tail: Option<u64>,
-) -> bool {
-    match current {
-        None => true,
-        Some(current) if target >= current => {
-            target - current >= quantum && target >= scale_by_headroom(current)
-        }
-        Some(current) => current - target >= quantum && tail.is_some_and(|tail| tail <= target),
-    }
-}
-
-/// 一个容器这一轮要不要写回：请求看尾部兜底，上限只看差额；冷却期内一律不写。
-///
-/// 冷却期是工作负载自己的实测启动时长（见 [`Window::within_write_cooldown`]）：
-/// 写回会滚一次它，滚动还没结束之前量到的样本说的仍是旧声明下的事情，拿它
-/// 再写一次只会让两次变更互相作废。
-pub fn wants_write_container(
-    declared: &Declared,
-    targets: &Targets,
-    floor: Option<(u64, u64)>,
-    cooling: bool,
-    confirmed: bool,
-) -> bool {
-    if cooling || !confirmed {
-        return false;
-    }
-    wants_write_request(
-        declared.cpu_request_millicores,
-        targets.cpu_request_millicores,
-        CPU_QUANTUM_MILLICORES,
-        floor.map(|(cpu, _)| cpu),
-    ) || wants_write_request(
-        declared.memory_request_bytes,
-        targets.memory_request_bytes,
-        MEMORY_QUANTUM_BYTES,
-        floor.map(|(_, memory)| memory),
-    ) || wants_write(
-        declared.cpu_limit_millicores,
-        targets.cpu_limit_millicores,
-        CPU_QUANTUM_MILLICORES,
-    ) || wants_write(
-        declared.memory_limit_bytes,
-        targets.memory_limit_bytes,
-        MEMORY_QUANTUM_BYTES,
-    )
-}
-
-/// 把 `value` 向上取整到 `quantum` 的整数倍。
-fn quantize_up(value: u64, quantum: u64) -> u64 {
-    if quantum == 0 {
-        return value;
-    }
-    value.div_ceil(quantum).saturating_mul(quantum).max(quantum)
-}
-
-/// 被 OOM 杀掉之后，上限该是多少。
-///
-/// 输入是**被杀那一刻**容器带着的那个上限，不是任何读数：一次 `OOMKilled`
-/// 就是「用到这个数的全部，还不够」的证据，比 p95 强——它不用等样本分布，
-/// 一个反复被杀、活不过一拍窗口的容器也用得上。抬法是同一条律的余量：
-/// 被杀时的上限 × [`HEADROOM_PERCENT`]，再量化到 kubelet 的分辨率。
-///
-/// 它只抬，不压：没人被杀过时这个函数不被调用，也从不给出比被杀上限更小的
-/// 值——`HEADROOM_PERCENT` 是 120，乘它只会让输入变大。
-fn scale_by_headroom(value: u64) -> u64 {
-    u64::try_from((value as u128) * (HEADROOM_PERCENT as u128) / 100).unwrap_or(u64::MAX)
-}
-
-pub fn limit_after_oom(killed_at_limit: u64) -> u64 {
-    quantize_up(scale_by_headroom(killed_at_limit), MEMORY_QUANTUM_BYTES)
-}
-
 /// 百分位。`percent` 取 0–100；空切片没有答案。
 pub fn percentile(sorted: &[u64], percent: u64) -> Option<u64> {
     if sorted.is_empty() {
@@ -643,130 +312,15 @@ pub fn percentile(sorted: &[u64], percent: u64) -> Option<u64> {
     sorted.get(rank - 1).copied()
 }
 
-/// 尺寸律：请求取 p95，内存上限取峰值 × 余量。
-///
-/// 纯函数，四种维度都从同一组样本推出；它回答的只是「这些样本对应的目标
-/// 是什么」，不回答「该不该写」。
-pub fn size_targets(cpu_samples: &[u64], memory_samples: &[u64]) -> Option<Targets> {
-    let mut cpu = cpu_samples.to_vec();
-    let mut memory = memory_samples.to_vec();
-    if cpu.is_empty() || memory.is_empty() {
-        return None;
-    }
-    cpu.sort_unstable();
-    memory.sort_unstable();
-    let cpu_p95 = percentile(&cpu, 95)?;
-    let memory_p95 = percentile(&memory, 95)?;
-    let memory_peak = *memory.last()?;
-    let cpu_request = quantize_up(cpu_p95, CPU_QUANTUM_MILLICORES);
-    let memory_request = quantize_up(memory_p95, MEMORY_QUANTUM_BYTES);
-    let cpu_limit =
-        quantize_up(scale_by_headroom(cpu_p95), CPU_QUANTUM_MILLICORES).max(cpu_request);
-    let memory_limit =
-        quantize_up(scale_by_headroom(memory_peak), MEMORY_QUANTUM_BYTES).max(memory_request);
-    Some(Targets {
-        cpu_request_millicores: cpu_request,
-        memory_request_bytes: memory_request,
-        cpu_limit_millicores: cpu_limit,
-        memory_limit_bytes: memory_limit,
-    })
-}
-
-/// 一次滚动 Job 的实测：平均核数、内存峰值、被限流的周期占比。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct RunSample {
-    pub at: u64,
-    pub cpu_millicores: u64,
-    pub memory_bytes: u64,
-    pub throttled_ratio: f64,
-}
-
-/// 限流目标：被限流的周期占比超过它，就认为这次跑的 CPU 上限在咬自己。
-// cap: fixed — 10% 是 CFS 限流开始影响单次运行尾部延迟的频度；低于它的限流是正常的分时公平，高于它的限流会让判定进程自己的时钟变长。
-// keep: 删掉这个界：10% 是 CFS 限流开始影响单次运行尾部延迟的频度；低于它的限流是正常的分时公平，高于它的限流会让判定进程自己的时钟变长。
-// not-a-bound: 资源节流的目标占比，是控制目标不是等待界
-const THROTTLE_TARGET: f64 = 0.10;
-
-/// 把一份滚动 Job 的运行史收成一个目标。
-///
-/// 与容器资源同一条尺寸律（请求取 p95、上限取峰值 × 余量），只多一步：**限流
-/// 是被限住的那一侧的证据**。最近一次跑有超过目标的周期被限流，就按那个比例
-/// 抬高 CPU 上限；不限流时不额外加码，上限本来就由 p95 决定。
-pub fn rollout_job_targets(history: &[RunSample]) -> Option<Targets> {
-    let cpu: Vec<u64> = history.iter().map(|sample| sample.cpu_millicores).collect();
-    let memory: Vec<u64> = history.iter().map(|sample| sample.memory_bytes).collect();
-    let mut targets = size_targets(&cpu, &memory)?;
-    let throttle = history
-        .iter()
-        .rev()
-        .take(RUNS_IN_THROTTLE_LOOKBACK)
-        .map(|sample| sample.throttled_ratio)
-        .fold(0.0f64, f64::max);
-    if throttle > THROTTLE_TARGET {
-        targets.cpu_limit_millicores = quantize_up(
-            (targets.cpu_limit_millicores as f64 * (1.0 + throttle)) as u64,
-            CPU_QUANTUM_MILLICORES,
-        )
-        .max(targets.cpu_limit_millicores);
-    }
-    Some(targets)
-}
-
-/// 限流判据看最近几次跑：一次偶发的限流不改变上限，连续几次才会。
-// cap: fixed — 三次是这份部署里一个滚动结论从发生到被观察到的拍数（Job 每轮至多派一次，部署器按分钟轮询）；再多就把已经修好的旧限流也算进来。
-// keep: 删掉这个界：三次是这份部署里一个滚动结论从发生到被观察到的拍数（Job 每轮至多派一次，部署器按分钟轮询）；再多就把已经修好的旧限流也算进来。
-const RUNS_IN_THROTTLE_LOOKBACK: usize = 3;
-
-/// 丢掉窗口外的运行史。
-pub fn prune_runs(history: &mut Vec<RunSample>, now: u64) {
-    let oldest = now.saturating_sub(WINDOW_SECS);
-    history.retain(|sample| sample.at >= oldest);
-}
-
 /// 样本的滚动窗口，按 `kind/name/container` 分桶。
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Window {
     #[serde(default)]
     entries: BTreeMap<String, VecDeque<Sample>>,
-    /// 上一轮为这个容器算出的目标（cpu 请求/内存请求/cpu 上限/内存上限）。
-    ///
-    /// 写回要求目标连续两轮相同：一轮的 p95 越过一个 quantum 不足以下一次
-    /// 声明变更——那是采样抖动，而每次写回都会滚一次工作负载。
-    #[serde(default)]
-    last_targets: BTreeMap<String, (u64, u64, u64, u64)>,
-    /// 上一次成功把声明写回对象上的时刻，按工作负载名。
-    ///
-    /// 写回会滚一次工作负载，而一次滚动要花掉它自己的实测启动时长（`startups`
-    /// 那一桶里就有这个数）。冷却期取的就是它：一次变更还没被量到之前，第二次
-    /// 写回只能把第一次的读数作废——而读数正是这条回路唯一的输入。
-    #[serde(default)]
-    writes: BTreeMap<String, u64>,
     /// 每次观测到的成功启动时长，按工作负载/容器分桶。与用量同一份文件、
     /// 同一条窗口：两者都是「这份部署最近实际是什么样」的样本。
     #[serde(default)]
     startups: BTreeMap<String, VecDeque<StartupSample>>,
-    /// 观测到、还没被写回消费掉的 OOM 杀，按 `kind/name/container` 分桶。
-    /// 一个容器在同一时刻只有一个「最近一次」：状态里本来就只留最后一次终
-    /// 止，更早的杀已经被 Reset 覆盖掉了。
-    #[serde(default)]
-    oom: BTreeMap<String, OomKill>,
-    /// 每个容器已经消费掉的最后一次 OOM 杀的 `finishedAt`。
-    ///
-    /// 没有这一格，Pod 的 `lastState` 会把同一次杀报上每一拍：它一直挂在那
-    /// 里，直到容器被替换。按时刻记账，才让「一次杀抬一次」成立。
-    #[serde(default)]
-    answered_oom: BTreeMap<String, u64>,
-}
-
-/// 一次被 OOM 杀掉：什么时候、在多大的上限之下。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OomKill {
-    /// 这次终止的 `finishedAt`（Unix 秒）。同一个容器的下一次杀必须比它晚，
-    /// 才算新证据。
-    pub finished_at: u64,
-    /// 被杀那一刻 Pod spec 上的内存上限。Pod 的 spec 不可变，容器就是带着
-    /// 这个数被掐死的；工作负载的声明可能已经是被抬过之后的值。
-    pub limit_bytes: u64,
 }
 
 /// 一次成功启动：从 Pod 被创建到它第一次 Ready。
@@ -792,16 +346,6 @@ impl Window {
         self.entries.get(key).map(VecDeque::len).unwrap_or(0)
     }
 
-    /// 这一桶里 CPU 用量的峰值。HPA 的 `maxReplicas` 用整条窗口的峰值：
-    /// 平均值会把一次突发抹掉，而 HPA 要的正是“以后还能不能接住同一阵浪”。
-    pub fn peak_cpu(&self, key: &str) -> Option<u64> {
-        self.entries
-            .get(key)?
-            .iter()
-            .map(|sample| sample.cpu_millicores)
-            .max()
-    }
-
     /// 记一次成功启动的时长。
     ///
     /// 同一个值只留一份：一个活着的 Pod 每一拍都会被再看到一次，而这条律只
@@ -825,130 +369,6 @@ impl Window {
         self.startups.get(key)?.iter().map(|s| s.secs).max()
     }
 
-    /// 记下这一轮把声明写回到了这个工作负载上。
-    pub fn note_write(&mut self, workload: &str, now: u64) {
-        self.writes.insert(workload.to_string(), now);
-    }
-
-    /// 上一轮为这个 key 算出的目标。
-    pub fn last_target(&self, key: &str) -> Option<(u64, u64, u64, u64)> {
-        self.last_targets.get(key).copied()
-    }
-
-    /// 记下这一轮为这个 key 算出的目标。
-    pub fn note_target(&mut self, key: &str, targets: &Targets) {
-        self.last_targets.insert(
-            key.to_string(),
-            (
-                targets.cpu_request_millicores,
-                targets.memory_request_bytes,
-                targets.cpu_limit_millicores,
-                targets.memory_limit_bytes,
-            ),
-        );
-    }
-
-    /// 这一工作负载是否还在自己的写回冷却里。
-    ///
-    /// 冷却期是它最近一次实测启动时长；没量到过启动时长时没有冷却——量不到
-    /// 不许当成一个界（否则第一次写回之后就永远不写了）。
-    pub fn within_write_cooldown(
-        &self,
-        workload: &str,
-        startup_secs: Option<u64>,
-        now: u64,
-    ) -> bool {
-        let (Some(last), Some(startup)) = (self.writes.get(workload), startup_secs) else {
-            return false;
-        };
-        now.saturating_sub(*last) < startup
-    }
-
-    /// 记一次被 OOM 杀掉。已经消费过的同一次杀不是新证据——Pod 的 `lastState`
-    /// 会一直报它，直到容器被替换。
-    pub fn observe_oom(&mut self, key: &str, kill: OomKill) {
-        if self
-            .answered_oom
-            .get(key)
-            .is_some_and(|answered| kill.finished_at <= *answered)
-        {
-            return;
-        }
-        let slot = self.oom.entry(key.to_string()).or_insert(kill);
-        if kill.finished_at >= slot.finished_at {
-            *slot = kill;
-        }
-    }
-
-    /// 这个容器有一笔还没消费掉的 OOM 杀。
-    pub fn unanswered_oom(&self, key: &str) -> Option<OomKill> {
-        self.oom.get(key).copied()
-    }
-
-    /// 这一笔证据被消费掉了：写回落到了对象上，或者判定上限本来就够。
-    pub fn answer_oom(&mut self, key: &str) {
-        if let Some(kill) = self.oom.remove(key) {
-            let answered = self
-                .answered_oom
-                .entry(key.to_string())
-                .or_insert(kill.finished_at);
-            *answered = (*answered).max(kill.finished_at);
-        }
-    }
-
-    /// 这一桶的尾部读数：cpu 与内存各自的 p99。
-    ///
-    /// 下调请求时用它当兜底：声明压到 p99 以下，等于让窗口里量到的较高一段
-    /// 需求无处安放。它与 p95 出自同一组样本，样本不足时一起没有答案。
-    pub fn demand_floor(&self, key: &str, interval_secs: u64) -> Option<(u64, u64)> {
-        let bucket = self.entries.get(key)?;
-        let span = bucket.back()?.at.saturating_sub(bucket.front()?.at);
-        if span < interval_secs {
-            return None;
-        }
-        let mut cpu: Vec<u64> = bucket.iter().map(|s| s.cpu_millicores).collect();
-        let mut memory: Vec<u64> = bucket.iter().map(|s| s.memory_bytes).collect();
-        cpu.sort_unstable();
-        memory.sort_unstable();
-        Some((percentile(&cpu, 99)?, percentile(&memory, 99)?))
-    }
-
-    /// 窗口覆盖满：桶里最老的样本比窗口起点还老（整整一个 `WINDOW_SECS`）。
-    ///
-    /// 收缩允许与否看的正是这一格：只量了半天就说「峰值降了」，那半天可能是
-    /// 一年里最闲的半天——峰值证明不了「做过的最大」，更证明不了「以后的最大」。
-    pub fn covers_window(&self, key: &str, now: u64) -> bool {
-        self.entries.get(key).is_some_and(|bucket| {
-            bucket
-                .front()
-                .is_some_and(|sample| sample.at <= now.saturating_sub(WINDOW_SECS))
-        })
-    }
-
-    /// 这一桶里是否有一个 CPU 用量样本贴到了声明上限。
-    ///
-    /// 样本在上限处被截断：它只证明需求至少到过这个数，不能用来证明上限太高。
-    pub fn cpu_saturated(&self, key: &str, declared_limit_millicores: Option<u64>) -> bool {
-        let Some(limit) = declared_limit_millicores.filter(|limit| *limit > 0) else {
-            return false;
-        };
-        self.entries
-            .get(key)
-            .is_some_and(|bucket| bucket.iter().any(|sample| sample.cpu_millicores >= limit))
-    }
-
-    /// 这一桶的目标；样本的跨度不到一个采样节拍时没有答案。
-    pub fn targets(&self, key: &str, interval_secs: u64) -> Option<Targets> {
-        let bucket = self.entries.get(key)?;
-        let span = bucket.back()?.at.saturating_sub(bucket.front()?.at);
-        if span < interval_secs {
-            return None;
-        }
-        let cpu: Vec<u64> = bucket.iter().map(|s| s.cpu_millicores).collect();
-        let memory: Vec<u64> = bucket.iter().map(|s| s.memory_bytes).collect();
-        size_targets(&cpu, &memory)
-    }
-
     /// 丢掉窗口里所有已经过期的样本；没有样本的桶整桶消失。
     pub fn prune(&mut self, now: u64) {
         let oldest = now.saturating_sub(WINDOW_SECS);
@@ -964,10 +384,6 @@ impl Window {
             }
             !bucket.is_empty()
         });
-        // 一笔证据过了窗口还没被消费掉，说明它没被任何一拍用上；再留下去，
-        // 它会离「当时那个上限」越来越远，抬的就不是今天该抬的那个数了。
-        self.oom.retain(|_, kill| kill.finished_at >= oldest);
-        self.answered_oom.retain(|_, at| *at >= oldest);
     }
 
     fn to_json(&self) -> String {
@@ -1018,8 +434,8 @@ pub struct ContainerSpec {
     pub name: String,
     /// init 容器与普通容器是两棵树，patch 的路径不同。
     pub init: bool,
-    /// 对象里已经声明的资源。`None` 表示这个容器有意不声明，回路不碰它。
-    pub declared: Option<Declared>,
+    /// 对象上是否还带着旧版容器 resources 声明，需要清理为 null。
+    pub declares_resources: bool,
     /// 对象里声明的 startupProbe 的周期与失败预算。只有带启动探针的容器
     /// 才有；没有探针就没有次数可写。
     pub startup_probe: Option<StartupProbe>,
@@ -1040,39 +456,6 @@ pub enum ReplicaPolicy {
     Topology,
     /// 一副副本落一条编译队，队里的人数决定它。
     Queue,
-    /// 副本由 HPA 写；本回路只写 HPA 的边界与目标。
-    Hpa,
-}
-
-/// 一份 `autoscaling/v2` HPA 在这一拍的样子。
-#[derive(Debug, Clone, PartialEq)]
-pub struct HpaSpec {
-    pub name: String,
-    pub target_kind: String,
-    pub target_name: String,
-    pub min_replicas: u64,
-    pub max_replicas: u64,
-    /// `spec.metrics` 原样保留；写回只替换 CPU 那一条，别的指标不能因为一次
-    /// 边界 patch 被删掉。
-    pub metrics: Vec<Value>,
-    pub target_cpu_utilization_percent: Option<u64>,
-    pub desired_replicas: Option<u64>,
-    pub current_replicas: Option<u64>,
-    pub scaling_active: Option<bool>,
-}
-
-impl HpaSpec {
-    fn target_key(&self) -> (String, String) {
-        (self.target_kind.clone(), self.target_name.clone())
-    }
-}
-
-/// 本回路这一拍给 HPA 算出的三个数。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HpaBounds {
-    pub min_replicas: u64,
-    pub max_replicas: u64,
-    pub target_cpu_utilization_percent: u64,
 }
 
 /// 一个可 patch 的工作负载对象。
@@ -1081,7 +464,7 @@ pub struct WorkloadSpec {
     pub kind: String,
     pub name: String,
     pub containers: Vec<ContainerSpec>,
-    /// 内存介质、声明了 `sizeLimit` 的卷。没有上限的卷不在里面：那没有数可写回。
+    /// 内存介质、仍带着旧版 `sizeLimit` 的卷。清理时把 `sizeLimit` 写成 null。
     pub shm: Vec<ShmVolume>,
     /// 当前声明的副本数。DaemonSet/CronJob 没有这个数。
     pub replicas: Option<u64>,
@@ -1093,15 +476,10 @@ pub struct WorkloadSpec {
     pub site_floor: bool,
 }
 
-/// 一块以内存为介质的卷，以及挂载它的容器。
+/// 一块还带着旧版 `sizeLimit` 的内存盘；清理时把这一格写成 null。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShmVolume {
     pub volume: String,
-    /// 把这块卷挂在 `/dev/shm` 的普通容器。找不到就只发布读数、不写回：
-    /// 不知道该跟谁的内存上限走时，任何目标都是凭空造的。
-    pub container: Option<String>,
-    /// 当前声明的 `sizeLimit`；写了但解析不出也是 `None`，那时会被当成「该写」。
-    pub declared: Option<u64>,
 }
 
 impl WorkloadSpec {
@@ -1165,26 +543,6 @@ pub fn parse_memory_bytes(text: &str) -> Option<u64> {
     (scaled.is_finite() && scaled < u64::MAX as f64).then_some(scaled as u64)
 }
 
-/// 一个声明的 `resources` 块。
-fn declared_from(value: Option<&Value>) -> Option<Declared> {
-    let resources = value?;
-    let requests = resources.get("requests");
-    let limits = resources.get("limits");
-    let read = |block: Option<&Value>, field: &str, parser: fn(&str) -> Option<u64>| {
-        block
-            .and_then(|block| block.get(field))
-            .and_then(Value::as_str)
-            .and_then(parser)
-    };
-    let declared = Declared {
-        cpu_request_millicores: read(requests, "cpu", parse_cpu_millicores),
-        memory_request_bytes: read(requests, "memory", parse_memory_bytes),
-        cpu_limit_millicores: read(limits, "cpu", parse_cpu_millicores),
-        memory_limit_bytes: read(limits, "memory", parse_memory_bytes),
-    };
-    (declared != Declared::default()).then_some(declared)
-}
-
 /// 一个 pod spec 里的容器。
 fn containers_from(spec: &Value) -> Vec<ContainerSpec> {
     let mut out = Vec::new();
@@ -1207,7 +565,10 @@ fn containers_from(spec: &Value) -> Vec<ContainerSpec> {
             out.push(ContainerSpec {
                 name: name.to_string(),
                 init,
-                declared: declared_from(item.get("resources")),
+                declares_resources: item
+                    .get("resources")
+                    .and_then(Value::as_object)
+                    .is_some_and(|resources| !resources.is_empty()),
                 startup_probe,
             });
         }
@@ -1215,35 +576,8 @@ fn containers_from(spec: &Value) -> Vec<ContainerSpec> {
     out
 }
 
-/// `/dev/shm` 是这个回路认的挂载点。
-///
-/// 不按「任何挂内存介质的卷」泛化：只有 `/dev/shm` 的语义是固定的（渲染进程
-/// 拿它当共享内存工作区），别的内存卷跟着哪个容器走没有同一条约定，硬套会把
-/// 一个不相关的容器内存上限写到它头上。
-const SHM_MOUNT_PATH: &str = "/dev/shm";
-
-/// 一个 pod spec 里声明的内存盘。
+/// 一个 pod spec 里还带着旧版 `sizeLimit` 的内存盘。
 fn shm_from(spec: &Value) -> Vec<ShmVolume> {
-    let mut mounted: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
-    let Some(containers) = spec.get("containers").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    for container in containers {
-        let Some(name) = container.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(mounts) = container.get("volumeMounts").and_then(Value::as_array) else {
-            continue;
-        };
-        for mount in mounts {
-            if mount.get("mountPath").and_then(Value::as_str) != Some(SHM_MOUNT_PATH) {
-                continue;
-            }
-            if let Some(volume) = mount.get("name").and_then(Value::as_str) {
-                mounted.entry(volume).or_insert(name);
-            }
-        }
-    }
     let Some(volumes) = spec.get("volumes").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -1252,21 +586,14 @@ fn shm_from(spec: &Value) -> Vec<ShmVolume> {
         if volume.pointer("/emptyDir/medium").and_then(Value::as_str) != Some("Memory") {
             continue;
         }
+        if volume.pointer("/emptyDir/sizeLimit").is_none() {
+            continue;
+        }
         let Some(name) = volume.get("name").and_then(Value::as_str) else {
             continue;
         };
-        let declared = volume
-            .pointer("/emptyDir/sizeLimit")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if declared.is_none() {
-            // 没有声明上限的内存盘不在这条律里：没有数要跟着测量走。
-            continue;
-        }
         out.push(ShmVolume {
             volume: name.to_string(),
-            container: mounted.get(name).map(|name| name.to_string()),
-            declared: declared.as_deref().and_then(parse_memory_bytes),
         });
     }
     out
@@ -1323,8 +650,6 @@ pub fn parse_workloads(list: &Value) -> Vec<WorkloadSpec> {
             Some(ReplicaPolicy::Topology)
         } else if annotated(REPLICA_POLICY_ANNOTATION, REPLICA_POLICY_QUEUE) {
             Some(ReplicaPolicy::Queue)
-        } else if annotated(REPLICA_POLICY_ANNOTATION, REPLICA_POLICY_HPA) {
-            Some(ReplicaPolicy::Hpa)
         } else {
             None
         };
@@ -1340,154 +665,6 @@ pub fn parse_workloads(list: &Value) -> Vec<WorkloadSpec> {
         });
     }
     out
-}
-
-/// 从 `kubectl get hpa -n <ns> -o json` 的输出里读出 HPA。
-///
-/// HPA 与工作负载按 `scaleTargetRef` 对齐，而不是按名字猜：同名的 Deployment
-/// 与 StatefulSet 可以同时存在，HPA 的 target kind 是它自己声明的一部分。
-pub fn parse_hpas(list: &Value) -> Vec<HpaSpec> {
-    let Some(items) = list.get("items").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in items {
-        if item.get("kind").and_then(Value::as_str) != Some("HorizontalPodAutoscaler") {
-            continue;
-        }
-        if item.pointer("/metadata/deletionTimestamp").is_some() {
-            continue;
-        }
-        let Some(name) = item.pointer("/metadata/name").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(target_kind) = item
-            .pointer("/spec/scaleTargetRef/kind")
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        let Some(target_name) = item
-            .pointer("/spec/scaleTargetRef/name")
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        let Some(max_replicas) = item.pointer("/spec/maxReplicas").and_then(Value::as_u64) else {
-            continue;
-        };
-        let metrics = item
-            .pointer("/spec/metrics")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let scaling_active = item
-            .pointer("/status/conditions")
-            .and_then(Value::as_array)
-            .and_then(|conditions| {
-                conditions.iter().find_map(|condition| {
-                    (condition.get("type").and_then(Value::as_str) == Some("ScalingActive"))
-                        .then(|| condition.get("status").and_then(Value::as_str) == Some("True"))
-                })
-            });
-        out.push(HpaSpec {
-            name: name.to_string(),
-            target_kind: target_kind.to_string(),
-            target_name: target_name.to_string(),
-            min_replicas: item
-                .pointer("/spec/minReplicas")
-                .and_then(Value::as_u64)
-                .unwrap_or(MIN_REPLICAS),
-            max_replicas,
-            target_cpu_utilization_percent: hpa_cpu_target(&metrics),
-            desired_replicas: item
-                .pointer("/status/desiredReplicas")
-                .and_then(Value::as_u64),
-            current_replicas: item
-                .pointer("/status/currentReplicas")
-                .and_then(Value::as_u64),
-            scaling_active,
-            metrics,
-        });
-    }
-    out
-}
-
-fn hpa_cpu_target(metrics: &[Value]) -> Option<u64> {
-    metrics.iter().find_map(|metric| {
-        (metric.get("type").and_then(Value::as_str) == Some("Resource")
-            && metric.pointer("/resource/name").and_then(Value::as_str) == Some("cpu")
-            && metric
-                .pointer("/resource/target/type")
-                .and_then(Value::as_str)
-                == Some("Utilization"))
-        .then(|| {
-            metric
-                .pointer("/resource/target/averageUtilization")
-                .and_then(Value::as_u64)
-        })
-        .flatten()
-    })
-}
-
-/// 把 CPU 利用率目标写进原有 `metrics` 数组；没有 CPU 指标时补一条。
-fn set_hpa_cpu_target(metrics: &mut Vec<Value>, target: u64) -> bool {
-    for metric in metrics.iter_mut() {
-        if metric.get("type").and_then(Value::as_str) != Some("Resource")
-            || metric.pointer("/resource/name").and_then(Value::as_str) != Some("cpu")
-        {
-            continue;
-        }
-        let same = metric
-            .pointer("/resource/target/averageUtilization")
-            .and_then(Value::as_u64)
-            == Some(target)
-            && metric
-                .pointer("/resource/target/type")
-                .and_then(Value::as_str)
-                == Some("Utilization");
-        if same {
-            return false;
-        }
-        if let Some(resource) = metric.get_mut("resource").and_then(Value::as_object_mut) {
-            resource.insert(
-                "target".to_string(),
-                json!({"type": "Utilization", "averageUtilization": target}),
-            );
-            return true;
-        }
-    }
-    metrics.push(json!({
-        "type": "Resource",
-        "resource": {
-            "name": "cpu",
-            "target": {"type": "Utilization", "averageUtilization": target},
-        },
-    }));
-    true
-}
-
-/// 把 HPA 的边界与目标移到 `bounds` 的 patch；已经在那儿时没有 patch。
-///
-/// 只 patch HPA，不碰 Deployment：HPA 是副本数的唯一写者。`metrics` 整组带上，
-/// 因为 merge patch 对数组是替换；整组保留让未来别的指标不会因为写 CPU 目标而
-/// 消失。
-pub fn hpa_patch_body(current: &HpaSpec, bounds: &HpaBounds) -> Option<Value> {
-    let mut metrics = current.metrics.clone();
-    let target_changed = set_hpa_cpu_target(&mut metrics, bounds.target_cpu_utilization_percent);
-    let bounds_changed = current.min_replicas != bounds.min_replicas
-        || current.max_replicas != bounds.max_replicas
-        || current.target_cpu_utilization_percent != Some(bounds.target_cpu_utilization_percent);
-    if !target_changed && !bounds_changed {
-        return None;
-    }
-    Some(json!({
-        "spec": {
-            "minReplicas": bounds.min_replicas,
-            "maxReplicas": bounds.max_replicas,
-            "metrics": metrics,
-        }
-    }))
 }
 
 /// Pod 是谁的：直接归属的工作负载，解析不到就是 `None`。
@@ -1603,58 +780,32 @@ pub fn parse_metrics_pods(
     out
 }
 
-/// 容器不声明任何 requests/limits：唯一硬界是节点 allocatable。这里保留
-/// `resources` 字段的唯一用途是清理旧对象上的声明：strategic merge patch
-/// 用 null 删掉整个 resources 映射，不留下任何容器资源声明。
-fn resources_json(_targets: &Targets) -> Value {
-    Value::Null
-}
-
-pub fn cpu_quantity(millicores: u64) -> String {
-    if millicores % 1000 == 0 {
-        format!("{}", millicores / 1000)
-    } else {
-        format!("{millicores}m")
-    }
-}
-
-pub fn memory_quantity(bytes: u64) -> String {
-    // cap: fixed — 这两个是二进制单位的定义（2^30 / 2^20），不是可调的界。
-    // keep: 删掉这个界：这两个是二进制单位的定义（2^30 / 2^20），不是可调的界。
-    const GIB: u64 = 1024 * 1024 * 1024;
-    // cap: fixed — 同上，2^20 字节。
-    // keep: 删掉这个界：同上，2^20 字节。
-    const MIB: u64 = 1024 * 1024;
-    if bytes % GIB == 0 {
-        format!("{}Gi", bytes / GIB)
-    } else {
-        format!("{}Mi", bytes / MIB)
-    }
-}
-
 /// 一次 patch 的请求体。
 ///
-/// `changes` 按容器名给目标，init 与普通容器分开；`shm_changes` 按卷名给内存盘的
-/// 目标。两组都不动时返回 `None`——一次没有内容的 patch 只会让对象换一个版本号。
+/// `cleanup_containers` 与 `cleanup_shm` 点名要清理的旧版资源声明；
+/// `startup_changes` 按容器名给启动失败预算；`replicas` 是副本目标。没有任何
+/// 变更时返回 `None`——一次没有内容的 patch 只会让对象换一个版本号。
 pub fn patch_body(
     workload: &WorkloadSpec,
-    changes: &BTreeMap<String, Targets>,
-    shm_changes: &BTreeMap<String, u64>,
+    cleanup_containers: &std::collections::BTreeSet<String>,
+    cleanup_shm: &std::collections::BTreeSet<String>,
     startup_changes: &BTreeMap<String, u64>,
     replicas: Option<u64>,
 ) -> Option<Value> {
     let mut regular = Vec::new();
     let mut init = Vec::new();
     for container in &workload.containers {
-        let targets = changes.get(&container.name);
+        let cleanup = cleanup_containers.contains(&container.name);
         let startup = startup_changes.get(&container.name);
-        if targets.is_none() && startup.is_none() {
+        if !cleanup && startup.is_none() {
             continue;
         }
         let mut entry = serde_json::Map::new();
         entry.insert("name".to_string(), json!(container.name));
-        if let Some(targets) = targets {
-            entry.insert("resources".to_string(), resources_json(targets));
+        if cleanup {
+            // Strategic merge patch 用 null 删掉整个 resources 映射，不留下任何
+            // 容器资源声明。
+            entry.insert("resources".to_string(), Value::Null);
         }
         if let Some(threshold) = startup {
             entry.insert(
@@ -1673,11 +824,12 @@ pub fn patch_body(
         .shm
         .iter()
         .filter_map(|volume| {
-            shm_changes.get(&volume.volume)?;
-            Some(json!({
-                "name": volume.volume,
-                "emptyDir": { "sizeLimit": Value::Null },
-            }))
+            cleanup_shm.contains(&volume.volume).then(|| {
+                json!({
+                    "name": volume.volume,
+                    "emptyDir": { "sizeLimit": Value::Null },
+                })
+            })
         })
         .collect();
     if regular.is_empty() && init.is_empty() && volumes.is_empty() && replicas.is_none() {
@@ -1728,7 +880,6 @@ fn kind_arg(kind: &str) -> &'static str {
 #[derive(Debug, Default)]
 pub struct WorkloadResourcesReadings {
     rows: Mutex<BTreeMap<String, Row>>,
-    shm: Mutex<BTreeMap<String, ShmRow>>,
     replicas: Mutex<BTreeMap<String, ReplicaRow>>,
     startups: Mutex<BTreeMap<String, StartupRow>>,
 }
@@ -1742,22 +893,6 @@ struct ReplicaRow {
     evaluations: u64,
     /// 队列这条律这一拍读到了什么。拓扑那条律没有这一格：它读的是节点，不是队。
     queue: Option<QueueReading>,
-    /// HPA 这条律这一拍写下的边界与观测。没有 HPA 的工作负载没有这一格。
-    hpa: Option<HpaRow>,
-}
-
-/// 一个工作负载的 HPA 边界与状态。
-#[derive(Debug, Clone)]
-struct HpaRow {
-    min_replicas: u64,
-    max_replicas: u64,
-    target_cpu_utilization_percent: u64,
-    min_source: &'static str,
-    max_source: &'static str,
-    target_source: &'static str,
-    desired_replicas: Option<u64>,
-    scaling_active: Option<bool>,
-    evaluations: u64,
 }
 
 /// 一个容器的启动失败预算。
@@ -1770,25 +905,12 @@ struct StartupRow {
     evaluations: u64,
 }
 
-/// 一块内存盘在这个读数面上的状态。
-#[derive(Debug, Clone)]
-struct ShmRow {
-    workload: String,
-    volume: String,
-    size_bytes: u64,
-    source: &'static str,
-}
-
 #[derive(Debug, Clone)]
 struct Row {
     workload: String,
     container: String,
-    targets: Targets,
-    source: &'static str,
     samples: usize,
     evaluations: u64,
-    /// 有一笔还没被写回消费掉的 OOM 杀。见 [`OOM_KILLED_METRIC`]。
-    oom_killed: bool,
 }
 
 impl WorkloadResourcesReadings {
@@ -1796,8 +918,8 @@ impl WorkloadResourcesReadings {
         Self::default()
     }
 
-    /// 这一拍对这个容器求过值。计数在写回之前就加：一个没有目标的容器也
-    /// 在被看，读者要看到的是「拍子」，不是「结果」。
+    /// 这一拍对这个容器求过值。计数在发布之前就加：读者要看到的是「拍子」，
+    /// 不是「结果」。
     pub fn note_evaluated(&self, workload: &str, container: &str) {
         let mut rows = self.rows.lock().unwrap();
         let row = rows
@@ -1805,62 +927,24 @@ impl WorkloadResourcesReadings {
             .or_insert_with(|| Row {
                 workload: workload.to_string(),
                 container: container.to_string(),
-                targets: Targets {
-                    cpu_request_millicores: 0,
-                    memory_request_bytes: 0,
-                    cpu_limit_millicores: 0,
-                    memory_limit_bytes: 0,
-                },
-                source: SOURCE_SEED,
                 samples: 0,
                 evaluations: 0,
-                oom_killed: false,
             });
         row.evaluations = row.evaluations.saturating_add(1);
     }
 
-    /// 这一拍的目标与来源。
-    pub fn observe(
-        &self,
-        workload: &str,
-        container: &str,
-        targets: Targets,
-        source: &'static str,
-        samples: usize,
-    ) {
+    /// 这一拍窗口里给这个容器存的样本数。
+    pub fn observe_samples(&self, workload: &str, container: &str, samples: usize) {
         let mut rows = self.rows.lock().unwrap();
         let row = rows
             .entry(format!("{workload}/{container}"))
             .or_insert_with(|| Row {
                 workload: workload.to_string(),
                 container: container.to_string(),
-                targets,
-                source,
                 samples,
                 evaluations: 0,
-                oom_killed: false,
             });
-        row.targets = targets;
-        row.source = source;
         row.samples = samples;
-    }
-
-    /// 这个容器此刻挂着一笔还没消费掉的 OOM 杀。每拍都写：证据被写回消费掉
-    /// 之后要回到 0，而 `or_insert_with` 的默认值不会替下一拍清掉上一拍的值。
-    pub fn observe_oom(&self, workload: &str, container: &str, killed: bool) {
-        let mut rows = self.rows.lock().unwrap();
-        if let Some(row) = rows.get_mut(&format!("{workload}/{container}")) {
-            row.oom_killed = killed;
-        }
-    }
-
-    /// 这个容器有没有挂着一笔没消费的 OOM 杀。
-    pub fn oom_killed(&self, workload: &str, container: &str) -> bool {
-        self.rows
-            .lock()
-            .unwrap()
-            .get(&format!("{workload}/{container}"))
-            .is_some_and(|row| row.oom_killed)
     }
 
     /// 这一个容器的求值次数。
@@ -1884,7 +968,6 @@ impl WorkloadResourcesReadings {
                 source: SOURCE_SEED,
                 evaluations: 0,
                 queue: None,
-                hpa: None,
             });
         row.evaluations = row.evaluations.saturating_add(1);
     }
@@ -1900,7 +983,6 @@ impl WorkloadResourcesReadings {
                 source,
                 evaluations: 0,
                 queue: None,
-                hpa: None,
             });
         row.replicas = replicas;
         row.source = source;
@@ -1917,85 +999,9 @@ impl WorkloadResourcesReadings {
                 replicas: reading.replicas.unwrap_or(0),
                 source: SOURCE_SEED,
                 evaluations: 0,
-                queue: Some(reading),
-                hpa: None,
+                queue: None,
             });
         row.queue = Some(reading);
-    }
-
-    /// 这一拍对某个工作负载的 HPA 边界求过值。
-    pub fn note_hpa_evaluated(&self, workload: &str) {
-        let mut rows = self.replicas.lock().unwrap();
-        let row = rows
-            .entry(workload.to_string())
-            .or_insert_with(|| ReplicaRow {
-                workload: workload.to_string(),
-                replicas: 0,
-                source: SOURCE_SEED,
-                evaluations: 0,
-                queue: None,
-                hpa: None,
-            });
-        let hpa = row.hpa.get_or_insert(HpaRow {
-            min_replicas: 0,
-            max_replicas: 0,
-            target_cpu_utilization_percent: 0,
-            min_source: SOURCE_SEED,
-            max_source: SOURCE_SEED,
-            target_source: SOURCE_SEED,
-            desired_replicas: None,
-            scaling_active: None,
-            evaluations: 0,
-        });
-        hpa.evaluations = hpa.evaluations.saturating_add(1);
-    }
-
-    /// 这一拍写下的 HPA 边界，以及 HPA 自己报出的目标副本与条件。
-    ///
-    /// `desired_replicas` 为 `None` 是「HPA 还没有 status」，不是「零副本」：读数
-    /// 面不把这两件事画成同一个零。`target_source` 单独给，因为目标在有延迟拐点
-    /// 时是 derived、没有拐点时是 seed；它与 min/max 不是同一个证据。
-    #[allow(clippy::too_many_arguments)]
-    pub fn observe_hpa(
-        &self,
-        workload: &str,
-        bounds: HpaBounds,
-        min_source: &'static str,
-        max_source: &'static str,
-        target_source: &'static str,
-        desired_replicas: Option<u64>,
-        scaling_active: Option<bool>,
-    ) {
-        let mut rows = self.replicas.lock().unwrap();
-        let row = rows
-            .entry(workload.to_string())
-            .or_insert_with(|| ReplicaRow {
-                workload: workload.to_string(),
-                replicas: bounds.min_replicas,
-                source: SOURCE_SEED,
-                evaluations: 0,
-                queue: None,
-                hpa: None,
-            });
-        let hpa = row.hpa.get_or_insert(HpaRow {
-            min_replicas: 0,
-            max_replicas: 0,
-            target_cpu_utilization_percent: 0,
-            min_source: SOURCE_SEED,
-            max_source: SOURCE_SEED,
-            target_source: SOURCE_SEED,
-            desired_replicas: None,
-            scaling_active: None,
-            evaluations: 0,
-        });
-        hpa.min_replicas = bounds.min_replicas;
-        hpa.max_replicas = bounds.max_replicas;
-        hpa.target_cpu_utilization_percent = bounds.target_cpu_utilization_percent;
-        hpa.min_source = min_source;
-        hpa.max_source = max_source;
-        hpa.target_source = target_source;
-        hpa.desired_replicas = desired_replicas;
-        hpa.scaling_active = scaling_active;
     }
 
     /// 这一拍对某个容器的启动预算求过值。
@@ -2045,18 +1051,6 @@ impl WorkloadResourcesReadings {
             .unwrap_or(0)
     }
 
-    /// 这个工作负载的 HPA 边界求值次数。HPA 没有 status 时也在走：边界每
-    /// 拍都算，`desiredReplicas` 可能要等 HPA 下一拍才出现。
-    pub fn hpa_evaluations(&self, workload: &str) -> u64 {
-        self.replicas
-            .lock()
-            .unwrap()
-            .get(workload)
-            .and_then(|row| row.hpa.as_ref())
-            .map(|hpa| hpa.evaluations)
-            .unwrap_or(0)
-    }
-
     /// 这个容器的启动预算求值次数。
     pub fn startup_evaluations(&self, workload: &str, container: &str) -> u64 {
         self.startups
@@ -2065,21 +1059,6 @@ impl WorkloadResourcesReadings {
             .get(&format!("{workload}/{container}"))
             .map(|row| row.evaluations)
             .unwrap_or(0)
-    }
-
-    /// 这一拍这块内存盘的目标。
-    pub fn observe_shm(&self, workload: &str, volume: &str, size_bytes: u64, source: &'static str) {
-        let mut rows = self.shm.lock().unwrap();
-        let row = rows
-            .entry(format!("{workload}/{volume}"))
-            .or_insert_with(|| ShmRow {
-                workload: workload.to_string(),
-                volume: volume.to_string(),
-                size_bytes,
-                source,
-            });
-        row.size_bytes = size_bytes;
-        row.source = source;
     }
 }
 
@@ -2090,19 +1069,13 @@ impl Observable for WorkloadResourcesReadings {
         let mut out = Vec::new();
         for row in rows.values() {
             for (metric, value) in [
-                (REQUEST_CPU_METRIC, row.targets.cpu_request_millicores),
-                (REQUEST_MEMORY_METRIC, row.targets.memory_request_bytes),
-                (LIMIT_CPU_METRIC, row.targets.cpu_limit_millicores),
-                (LIMIT_MEMORY_METRIC, row.targets.memory_limit_bytes),
                 (SAMPLES_METRIC, row.samples as u64),
                 (EVALUATIONS_METRIC, row.evaluations),
-                (OOM_KILLED_METRIC, u64::from(row.oom_killed)),
             ] {
                 out.push(
                     RawMetric::new(metric, value as f64)
                         .with_label(WORKLOAD_LABEL, row.workload.clone())
-                        .with_label(CONTAINER_LABEL, row.container.clone())
-                        .with_label(SOURCE_LABEL, row.source),
+                        .with_label(CONTAINER_LABEL, row.container.clone()),
                 );
             }
         }
@@ -2148,44 +1121,6 @@ impl Observable for WorkloadResourcesReadings {
                     );
                 }
             }
-            if let Some(hpa) = &row.hpa {
-                for (metric, value, source) in [
-                    (HPA_MIN_REPLICAS_METRIC, hpa.min_replicas, hpa.min_source),
-                    (HPA_MAX_REPLICAS_METRIC, hpa.max_replicas, hpa.max_source),
-                    (
-                        HPA_TARGET_CPU_METRIC,
-                        hpa.target_cpu_utilization_percent,
-                        hpa.target_source,
-                    ),
-                ] {
-                    out.push(
-                        RawMetric::new(metric, value as f64)
-                            .with_label(WORKLOAD_LABEL, row.workload.clone())
-                            .with_label(SOURCE_LABEL, source),
-                    );
-                }
-                // `desiredReplicas` 缺失时这一条不发：HPA 还没有 status，与
-                // “它希望零副本”不是同一件事。`currentReplicas` 也不拿来顶替，
-                // 那会把“观测不到目标”画成“目标就是当前这个数”。
-                if let Some(desired) = hpa.desired_replicas {
-                    out.push(
-                        RawMetric::new(HPA_DESIRED_REPLICAS_METRIC, desired as f64)
-                            .with_label(WORKLOAD_LABEL, row.workload.clone())
-                            .with_label(SOURCE_LABEL, SOURCE_DERIVED),
-                    );
-                }
-                out.push(
-                    RawMetric::new(
-                        HPA_SCALING_ACTIVE_METRIC,
-                        u64::from(hpa.scaling_active.unwrap_or(false)) as f64,
-                    )
-                    .with_label(WORKLOAD_LABEL, row.workload.clone()),
-                );
-                out.push(
-                    RawMetric::new(HPA_EVALUATIONS_METRIC, hpa.evaluations as f64)
-                        .with_label(WORKLOAD_LABEL, row.workload.clone()),
-                );
-            }
         }
         for row in self.startups.lock().unwrap().values() {
             for (metric, value) in [
@@ -2199,16 +1134,6 @@ impl Observable for WorkloadResourcesReadings {
                         .with_label(SOURCE_LABEL, row.source),
                 );
             }
-        }
-        for row in self.shm.lock().unwrap().values() {
-            // 内存盘的拍子与容器那一条同一拍：容器那一行的求值计数就是它的
-            // 证据。这里再发一个同标签的计数只会让同一个数出现两次。
-            out.push(
-                RawMetric::new(SHM_METRIC, row.size_bytes as f64)
-                    .with_label(WORKLOAD_LABEL, row.workload.clone())
-                    .with_label(VOLUME_LABEL, row.volume.clone())
-                    .with_label(SOURCE_LABEL, row.source),
-            );
         }
         Ok(out)
     }
@@ -2356,87 +1281,6 @@ pub fn pod_ready_secs(pod: &Value) -> Option<u64> {
         .ok()
 }
 
-/// Pod 里每个容器最近一次被 OOM 杀掉：容器名、终止时刻、被杀那一刻 Pod spec
-/// 上的内存上限。
-///
-/// 上限读的是 **Pod** 的 spec，不是工作负载的声明：Pod 的 spec 不可变，容器
-/// 就是带着这个数被掐死的；工作负载的声明可能已经是被这条回路抬过之后的值，
-/// 拿它当输入会低估「不够」的那一格。
-///
-/// 读不出上限的容器不算证据：没有内存上限的 `OOMKilled` 是节点内存压力下的
-/// 内核杀手，不是这一条律能改的那个界；把它当证据会凭空给一个有意不声明上限
-/// 的容器发明一份声明。没有 `finishedAt` 的终止同样不算：没有时刻就没法分辨
-/// 「这次杀」与「上次已经处理过的那次杀」。
-pub fn pod_oom_kills(pod: &Value) -> Vec<(String, OomKill)> {
-    let mut limits: HashMap<String, u64> = HashMap::new();
-    for section in ["containers", "initContainers"] {
-        for container in pod
-            .pointer(&format!("/spec/{section}"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(name) = container.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(limit) = container
-                .pointer("/resources/limits/memory")
-                .and_then(Value::as_str)
-                .and_then(parse_memory_bytes)
-            else {
-                continue;
-            };
-            limits.insert(name.to_string(), limit);
-        }
-    }
-    let mut out = Vec::new();
-    for section in ["containerStatuses", "initContainerStatuses"] {
-        for status in pod
-            .pointer(&format!("/status/{section}"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(name) = status.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(limit_bytes) = limits.get(name).copied() else {
-                continue;
-            };
-            // 一个还在重启循环里的容器把最近一次杀放在 `lastState`；一个不再
-            // 重启的（Job Pod）把它放在 `state`。两处都读，是两个不同的容器
-            // 形态，不是同一次杀的两份副本——同一个容器两个位置都有的，时刻
-            // 取更晚的那次。
-            for path in ["/state/terminated", "/lastState/terminated"] {
-                let Some(terminated) = status.pointer(path) else {
-                    continue;
-                };
-                if terminated.get("reason").and_then(Value::as_str) != Some("OOMKilled") {
-                    continue;
-                }
-                let Some(finished_at) = terminated_secs(terminated) else {
-                    continue;
-                };
-                out.push((
-                    name.to_string(),
-                    OomKill {
-                        finished_at,
-                        limit_bytes,
-                    },
-                ));
-            }
-        }
-    }
-    out
-}
-
-/// 一次终止的 `finishedAt`（Unix 秒）。
-fn terminated_secs(terminated: &Value) -> Option<u64> {
-    let text = terminated.get("finishedAt").and_then(Value::as_str)?;
-    let at = chrono::DateTime::parse_from_rfc3339(text).ok()?;
-    at.timestamp().try_into().ok()
-}
-
 /// Pod 的这一副副本此刻能接活。
 fn pod_is_ready(pod: &Value) -> bool {
     pod.pointer("/status/conditions")
@@ -2521,32 +1365,10 @@ pub struct RoundSummary {
     pub patched: usize,
 }
 
-/// HPA 峰值需求在窗口里的桶名。它与容器桶分开：容器桶回答“一副副本里这个
-/// 容器用多少”，这桶回答“整个工作负载这一刻一共用多少”，HPA 的上限要的是后者。
-fn hpa_cpu_window_key(workload: &str) -> String {
-    format!("hpa/{workload}/cpu")
-}
-
-/// 这一拍的 OOM 证据被消费掉了：窗口里销账，读数面上的旗子随之落下。
+/// 跑一拍：读工作负载与用量、喂窗口、清旧声明、按副本律写回、发布读数。
 ///
-/// 只在写回落到对象上、或判定上限本来就够之后调用。patch 被拒时不调——那
-/// 时候抬上限这件事还没有发生，证据留在窗口里等下一拍。
-fn answer_oom_evidence(
-    window: &mut Window,
-    readings: &WorkloadResourcesReadings,
-    workload: &WorkloadSpec,
-    answers: &[(String, String)],
-) {
-    for (key, container) in answers {
-        window.answer_oom(key);
-        readings.observe_oom(&workload.name, container, false);
-    }
-}
-
-/// 跑一拍：读工作负载与用量、喂窗口、算目标、写回、发布读数。
-///
-/// 所有集群读都是这一拍自己的；读失败就不写回——拿半份输入去改 100 个容器
-/// 比这一拍不动贵得多。
+/// 所有集群读都是这一拍自己的；读失败就不写回。用量窗口只保存观测样本，
+/// 不把历史实测写成对象上的静态资源界。
 pub async fn round(
     window: &mut Window,
     readings: &WorkloadResourcesReadings,
@@ -2570,21 +1392,6 @@ pub async fn round(
     let workloads = parse_workloads(&workload_list);
     let known: std::collections::BTreeSet<String> =
         workloads.iter().map(|w| w.name.clone()).collect();
-    // HPA 读取失败不截断资源回路：没有 HPA 读数时，带 `replica-policy: hpa`
-    // 的工作负载保持现值并发布 seed，绝不会退回到直接写 Deployment 的旧路。
-    let hpas = match kubectl(&["get", "hpa", "-n", ns, "-o", "json"]).await {
-        Ok(raw) => serde_json::from_str::<Value>(&raw)
-            .map(|list| parse_hpas(&list))
-            .unwrap_or_default(),
-        Err(e) => {
-            warn!(error = %e, "workload resources: HPA objects were unreadable this round");
-            Vec::new()
-        }
-    };
-    let hpa_by_target: HashMap<(String, String), HpaSpec> = hpas
-        .into_iter()
-        .map(|hpa| (hpa.target_key(), hpa))
-        .collect();
 
     let pods: Value =
         serde_json::from_str(&kubectl(&["get", "pods", "-n", ns, "-o", "json"]).await?)
@@ -2608,10 +1415,7 @@ pub async fn round(
         .collect();
     let mut usage: HashMap<String, HashMap<String, Sample>> = HashMap::new();
     // 用量只问 metrics-server：它读的是 `metrics.k8s.io/pods`，chart 授了。
-    // 读不到时 usage 留空，round 末尾按「这一拍量不到」返回——容量目标不拿一次
-    // 猜测去写。曾经还试过 kubelet summary（`/api/v1/nodes/<n>/proxy/stats/summary`），
-    // 那条路在 apiserver 那里要的是 `nodes/proxy`，而 chart 刻意不授；留着它只会
-    // 把一次必然的 403 画成「还有一条后备」。
+    // 读不到时 usage 留空，round 末尾按「这一拍量不到」返回。
     if let Ok(body) = kubectl(&["get", "--raw", "/apis/metrics.k8s.io/v1beta1/pods"]).await {
         if let Ok(list) = serde_json::from_str::<Value>(&body) {
             usage = parse_metrics_pods(&list, ns);
@@ -2620,7 +1424,6 @@ pub async fn round(
 
     // 把这一拍的用量按 Pod 归属喂进窗口。
     let mut fed = 0usize;
-    let mut hpa_cpu_totals: HashMap<String, u64> = HashMap::new();
     for pod in pods
         .get("items")
         .and_then(Value::as_array)
@@ -2638,8 +1441,7 @@ pub async fn round(
         }
         // A pod that reached Ready carries the only measurement of how long a
         // start takes. The duration is attributed to every container of that
-        // workload that declares a startup probe: the Ready condition is on the
-        // pod, and the chart puts the probe on the container whose start it is.
+        // workload that declares a startup probe.
         if let (Some(secs), Some(index)) = (pod_ready_secs(&pod), by_name.get(&workload)) {
             let spec = &workloads[*index];
             if spec.startup_policy {
@@ -2648,70 +1450,18 @@ pub async fn round(
                 }
             }
         }
-        // 被杀是「上限不够」的证据，与样本无关，所以放在 `usage` 那一跳之前：
-        // 一个刚被杀、还没被 metrics-server 报上量的 Pod 恰恰是最该读的一只。
-        // 只收这条回路管得到的容器——声明了资源的那几个；有意留白的容器不归
-        // 这条律，替它发明一份声明比不抬更糟。
-        if let Some(index) = by_name.get(&workload) {
-            let spec = &workloads[*index];
-            for (container, kill) in pod_oom_kills(&pod) {
-                let managed = spec
-                    .containers
-                    .iter()
-                    .any(|candidate| candidate.name == container);
-                if !managed {
-                    continue;
-                }
-                let key = format!("{kind}/{workload}/{container}");
-                if window.unanswered_oom(&key) != Some(kill) {
-                    debug!(
-                        workload = %workload,
-                        container = %container,
-                        limit = kill.limit_bytes,
-                        raise_to = limit_after_oom(kill.limit_bytes),
-                        "workload resources: a container was OOM killed at its memory limit"
-                    );
-                }
-                window.observe_oom(&key, kill);
-            }
-        }
         let Some(containers) = usage.get(pod_name) else {
             continue;
         };
-        if let Some(index) = by_name.get(&workload) {
-            if workloads[*index].replica_policy == Some(ReplicaPolicy::Hpa) {
-                let total: u64 = containers
-                    .values()
-                    .map(|sample| sample.cpu_millicores)
-                    .sum();
-                *hpa_cpu_totals.entry(workload.clone()).or_default() += total;
-            }
-        }
         for (container, sample) in containers {
             let key = format!("{kind}/{workload}/{container}");
             window.push(&key, Sample { at: now, ..*sample }, now);
             fed += 1;
         }
     }
-    for (workload, total) in hpa_cpu_totals {
-        window.push(
-            &hpa_cpu_window_key(&workload),
-            Sample {
-                at: now,
-                cpu_millicores: total,
-                memory_bytes: 0,
-            },
-            now,
-        );
-    }
     window.prune(now);
-
-    // 用量一条都读不到时 `fed` 为 0——但这只截断**资源目标**那一条律，不截断
-    // 队那条律：谁在等、几副副本、容量几位子，都不从那批样本里来。2026-11-19
-    // 实测到过反过来的情形（`nodes/stats` 授了、`nodes/proxy` 没授，summary
-    // 每次 403），那一版在下面这段之前就返回了，于是容量读数一格都没有，而
-    // 「读不到用量」在读数面上读起来像「没有这条律」。截断挪到这一函数末尾。
     let usage_unreadable = fed == 0;
+    let _ = interval_secs;
 
     // 队列这条律要问的地址：按工作负载归组，只收就绪的 Pod。地址在这一拍开始时
     // 定下，后面每个对象的判断读同一份——同一拍里读两次 Pods 会看到两份名单。
@@ -2738,10 +1488,6 @@ pub async fn round(
     let mut evaluated = 0usize;
     let mut patched = 0usize;
     for workload in &workloads {
-        // Replicas follow the live node count for the workloads that ask for
-        // it: a replica on each failure domain is what makes the deployment
-        // survive one node going away, and the number of failure domains is
-        // read from the cluster every round.
         let mut replica_change = None;
         match workload.replica_policy {
             Some(ReplicaPolicy::Topology) => {
@@ -2760,8 +1506,7 @@ pub async fn round(
                     }
                 }
             }
-            // 队列这条律的输入是每副副本自己报的队，不是集群的节点数：一副副本
-            // 几位子、谁占着、谁在等，只有那一副答得出。
+            // 队列这条律的输入是每副副本自己报的队，不是集群的节点数。
             Some(ReplicaPolicy::Queue) => {
                 readings.note_replicas_evaluated(&workload.name);
                 let mut queues = Vec::new();
@@ -2772,7 +1517,6 @@ pub async fn round(
                         }
                     }
                 }
-                // 现值是这一拍对象上的数；它是「上一拍写下的目标」，不是种子。
                 let declared = workload.replicas.unwrap_or(MIN_REPLICAS);
                 let floor = if workload.site_floor {
                     (ready_site_count(&nodes) as u64).max(MIN_REPLICAS)
@@ -2788,102 +1532,13 @@ pub async fn round(
                             replica_change = Some(target);
                         }
                     }
-                    // 一副副本都没答上话：把现值按种子发布，写回留给下一拍。拿
-                    // 「没人答」当「没人用」会把执行面缩到一副，而队可能正排着。
                     None => readings.observe_replicas(&workload.name, declared, SOURCE_SEED),
-                }
-            }
-            // HPA 是这套副本数的唯一写者。回路只改 HPA 的三个边界，并把
-            // status 里的目标转发到读数面；没有 HPA 或没有指标时保持 seed，
-            // 不改 Deployment。
-            Some(ReplicaPolicy::Hpa) => {
-                readings.note_replicas_evaluated(&workload.name);
-                readings.note_hpa_evaluated(&workload.name);
-                if let Some(hpa) =
-                    hpa_by_target.get(&(workload.kind.clone(), workload.name.clone()))
-                {
-                    let ready_sites = ready_site_count(&nodes);
-                    let min = hpa_min_replicas(ready_nodes, ready_sites, workload.site_floor);
-                    let min_value = min.unwrap_or(hpa.min_replicas.max(MIN_REPLICAS));
-                    let target = hpa.target_cpu_utilization_percent.unwrap_or(0);
-                    let request_cpu: u64 = workload
-                        .containers
-                        .iter()
-                        .filter_map(|container| {
-                            container
-                                .declared
-                                .and_then(|declared| declared.cpu_request_millicores)
-                        })
-                        .sum();
-                    let peak = window.peak_cpu(&hpa_cpu_window_key(&workload.name));
-                    let derived_max = peak
-                        .and_then(|peak| hpa_max_replicas(peak, request_cpu, target, min_value));
-                    let max_value = derived_max.unwrap_or(hpa.max_replicas.max(min_value));
-                    readings.observe_hpa(
-                        &workload.name,
-                        HpaBounds {
-                            min_replicas: min_value,
-                            max_replicas: max_value,
-                            target_cpu_utilization_percent: target,
-                        },
-                        if min.is_some() {
-                            SOURCE_DERIVED
-                        } else {
-                            SOURCE_SEED
-                        },
-                        if derived_max.is_some() {
-                            SOURCE_DERIVED
-                        } else {
-                            SOURCE_SEED
-                        },
-                        SOURCE_SEED,
-                        hpa.desired_replicas,
-                        hpa.scaling_active,
-                    );
-                    match hpa.desired_replicas {
-                        Some(desired) => {
-                            readings.observe_replicas(&workload.name, desired, SOURCE_DERIVED);
-                        }
-                        None => {
-                            readings.observe_replicas(&workload.name, min_value, SOURCE_SEED);
-                        }
-                    }
-                    // min 是结构下限，不依赖用量样本：只要数得出 Ready 节点，
-                    // 就把它写下去。max 没有派生答案时保留现值（并抬到不低于
-                    // min），用 seed 发布；这是结构约束，不是容量猜测。
-                    if min.is_some() && target > 0 {
-                        let bounds = HpaBounds {
-                            min_replicas: min_value,
-                            max_replicas: max_value,
-                            target_cpu_utilization_percent: target,
-                        };
-                        if let Some(body) = hpa_patch_body(hpa, &bounds) {
-                            let body = body.to_string();
-                            match kubectl(&[
-                                "patch", "hpa", &hpa.name, "-n", ns, "--type", "merge", "-p", &body,
-                            ])
-                            .await
-                            {
-                                Ok(_) => patched += 1,
-                                Err(e) => warn!(
-                                    workload = %workload.name,
-                                    error = %e,
-                                    "workload resources: the HPA bounds patch was refused; the object keeps its current bounds"
-                                ),
-                            }
-                        }
-                    }
-                } else {
-                    let seed = workload.replicas.unwrap_or(MIN_REPLICAS).max(MIN_REPLICAS);
-                    readings.observe_replicas(&workload.name, seed, SOURCE_SEED);
                 }
             }
             None => {}
         }
         // Startup budgets follow the longest successful start in the window,
-        // never below the budget already declared. A start too slow for the
-        // budget never reaches Ready and so never becomes a sample; the seed is
-        // a floor for exactly that case.
+        // never below the budget already declared.
         let mut startup_changes = BTreeMap::new();
         if workload.startup_policy {
             for container in &workload.containers {
@@ -2917,142 +1572,30 @@ pub async fn round(
                 }
             }
         }
-        let mut changes = BTreeMap::new();
-        // 这个工作负载最近一次实测启动时长（取各容器里最长的那一个）：写回会滚
-        // 它一次，冷却期就取这个数。
-        let startup_secs = workload
-            .containers
-            .iter()
-            .filter_map(|c| window.longest_startup(&workload.key(c)))
-            .max();
-        let cooling = window.within_write_cooldown(&workload.name, startup_secs, now);
-        // 这一轮已经算出目标、可以喂给下游（内存盘）的容器。
-        let mut resolved: BTreeMap<String, Targets> = BTreeMap::new();
-        // 这一拍用掉的 OOM 证据。写回成功（或判定上限本来就够）之后才按
-        // `answer_oom` 记账；patch 被拒时它留在窗口里，下一拍重试。
-        let mut oom_answers: Vec<(String, String)> = Vec::new();
+        // 旧对象上遗留的容器资源声明与内存盘 sizeLimit 一律清理为 null；
+        // 新渲染的对象没有这些字段，这里就什么都不做。
+        let mut cleanup_containers = std::collections::BTreeSet::new();
         for container in &workload.containers {
-            let declared = container.declared.unwrap_or_default();
             let key = workload.key(container);
             evaluated += 1;
             readings.note_evaluated(&workload.name, &container.name);
-            let samples = window.samples(&key);
-            let oom = window.unanswered_oom(&key);
-            readings.observe_oom(&workload.name, &container.name, oom.is_some());
-            if oom.is_some() {
-                oom_answers.push((key.clone(), container.name.clone()));
-            }
-            match window.targets(&key, interval_secs) {
-                Some(mut targets) => {
-                    // 上限的单一路：窗口覆盖满且末尾静默才允许逐拍降一格；
-                    // 其余情形（窗口未满、窗口内有 OOM、量不到）保持只抬。
-                    let limit_facts = LimitWindowFacts {
-                        covered: window.covers_window(&key, now),
-                        quiet: oom.is_none(),
-                        oom_floor_bytes: oom.map(|kill| limit_after_oom(kill.limit_bytes)),
-                        cpu_saturated: window.cpu_saturated(&key, declared.cpu_limit_millicores),
-                    };
-                    limits_follow_the_window(&mut targets, &declared, &limit_facts);
-                    // 被杀过的上限不是「够不够」的估计，是一个反例：容器带着
-                    // 这个数被掐死过。它压过窗口读出来的那一个，也压过对象上
-                    // 已经声明的（那可能正是被压坏后的呆值）。
-                    if let Some(kill) = oom {
-                        targets.memory_limit_bytes = targets
-                            .memory_limit_bytes
-                            .max(limit_after_oom(kill.limit_bytes));
-                    }
-                    window.note_target(&key, &targets);
-                    resolved.insert(container.name.clone(), targets);
-                    readings.observe(
-                        &workload.name,
-                        &container.name,
-                        targets,
-                        SOURCE_DERIVED,
-                        samples,
-                    );
-                }
-                None => {
-                    // 样本还不够，但被杀过这一件事不需要样本：一个反复被杀、
-                    // 活不到一个采样节拍的容器，正是最该抬的那一个。
-                    // 只有上限有实测依据（那次杀），请求仍是对象上的声明。
-                    if let Some(kill) = oom {
-                        let mut targets = Targets {
-                            cpu_request_millicores: declared.cpu_request_millicores.unwrap_or(0),
-                            memory_request_bytes: declared.memory_request_bytes.unwrap_or(0),
-                            cpu_limit_millicores: declared.cpu_limit_millicores.unwrap_or(0),
-                            memory_limit_bytes: declared.memory_limit_bytes.unwrap_or(0),
-                        };
-                        targets.memory_limit_bytes = targets
-                            .memory_limit_bytes
-                            .max(limit_after_oom(kill.limit_bytes))
-                            .max(targets.memory_request_bytes);
-                        resolved.insert(container.name.clone(), targets);
-                        readings.observe(
-                            &workload.name,
-                            &container.name,
-                            targets,
-                            SOURCE_DERIVED,
-                            samples,
-                        );
-                    } else {
-                        // 样本还不够：把当前声明的值当 seed 发出去，让读者看得见
-                        // 「这一格现在没在跟测量走」，而不是看见一个空格。
-                        readings.observe(
-                            &workload.name,
-                            &container.name,
-                            Targets {
-                                cpu_request_millicores: declared
-                                    .cpu_request_millicores
-                                    .unwrap_or(0),
-                                memory_request_bytes: declared.memory_request_bytes.unwrap_or(0),
-                                cpu_limit_millicores: declared.cpu_limit_millicores.unwrap_or(0),
-                                memory_limit_bytes: declared.memory_limit_bytes.unwrap_or(0),
-                            },
-                            SOURCE_SEED,
-                            samples,
-                        );
-                    }
-                }
-            }
-            if declared != Declared::default() && !cooling {
-                changes.entry(container.name.clone()).or_insert(Targets {
-                    cpu_request_millicores: declared.cpu_request_millicores.unwrap_or(0),
-                    memory_request_bytes: declared.memory_request_bytes.unwrap_or(0),
-                    cpu_limit_millicores: declared.cpu_limit_millicores.unwrap_or(0),
-                    memory_limit_bytes: declared.memory_limit_bytes.unwrap_or(0),
-                });
+            readings.observe_samples(&workload.name, &container.name, window.samples(&key));
+            if container.declares_resources {
+                cleanup_containers.insert(container.name.clone());
             }
         }
-        // 内存盘不写 sizeLimit（它也是人为硬上限）：只记读数；对象上如果还带着
-        // 旧的 sizeLimit，用同一次 patch 把它清掉。
-        let mut shm_changes = BTreeMap::new();
+        let mut cleanup_shm = std::collections::BTreeSet::new();
         for volume in &workload.shm {
             evaluated += 1;
-            let target = volume
-                .container
-                .as_ref()
-                .and_then(|container| resolved.get(container))
-                .map(|targets| targets.memory_limit_bytes);
-            if let Some(bytes) = target {
-                readings.observe_shm(&workload.name, &volume.volume, bytes, SOURCE_DERIVED);
-            } else if let Some(declared) = volume.declared {
-                readings.observe_shm(&workload.name, &volume.volume, declared, SOURCE_SEED);
-            }
-            if volume.declared.is_some() && !cooling {
-                shm_changes.insert(volume.volume.clone(), 0);
-            }
+            cleanup_shm.insert(volume.volume.clone());
         }
-        // 没有要写的东西也是一种结论：每个目标都已经落在对象上（包括「被杀
-        // 之后不用抬」那一格）。证据照样算消费掉，否则它会每一拍都被当成
-        // 「还没处理」，读数上永远是 1。
         let Some(body) = patch_body(
             workload,
-            &changes,
-            &shm_changes,
+            &cleanup_containers,
+            &cleanup_shm,
             &startup_changes,
             replica_change,
         ) else {
-            answer_oom_evidence(window, readings, workload, &oom_answers);
             continue;
         };
         let body = body.to_string();
@@ -3064,8 +1607,7 @@ pub async fn round(
             ns,
             "--type",
             // 必须是 strategic：JSON merge patch 会把 `containers` 整个数组换掉，
-            // 一次资源调整就会连镜像、命令、探针一起抹掉。strategic 按 `name`
-            // 合并，只动这一格 `resources`。
+            // 一次清理就会连镜像、命令、探针一起抹掉。strategic 按 `name` 合并。
             "strategic",
             "-p",
             &body,
@@ -3073,24 +1615,19 @@ pub async fn round(
         .await
         {
             Ok(_) => {
-                window.note_write(&workload.name, now);
-                patched += changes.len()
-                    + shm_changes.len()
+                patched += cleanup_containers.len()
+                    + cleanup_shm.len()
                     + startup_changes.len()
                     + usize::from(replica_change.is_some());
-                answer_oom_evidence(window, readings, workload, &oom_answers);
                 debug!(
                     kind = %workload.kind,
                     workload = %workload.name,
-                    containers = changes.len(),
-                    volumes = shm_changes.len(),
+                    containers = cleanup_containers.len(),
+                    volumes = cleanup_shm.len(),
                     "workload resources: patched"
                 );
             }
             Err(e) => {
-                // 拒绝是这一拍的结论，不是回路
-                // 坏了。下一拍重新量、重新试。被杀的证据**不**消费：写回
-                // 没落地，抬上限这件事还没发生。
                 warn!(
                     kind = %workload.kind,
                     workload = %workload.name,
@@ -3101,11 +1638,9 @@ pub async fn round(
         }
     }
 
-    // 报告的是「这一拍的用量没读到」；队与副本那几条律已经照样发出去了，
-    // 所以这句话不能再说成「什么都没发」。
     if usage_unreadable {
         return Err(
-            "no container usage was readable this round; resource targets were left as they were"
+            "no container usage was readable this round; usage samples were left as they were"
                 .to_string(),
         );
     }
@@ -3236,362 +1771,6 @@ mod tests {
     }
 
     #[test]
-    fn a_request_follows_the_measured_draw() {
-        // 同一个容器，两段不同的实测：请求与两个上限都必须跟着走。
-        let quiet = size_targets(&[300, 300, 300], &[320 * 1024 * 1024; 3]).unwrap();
-        let busy = size_targets(&[800, 800, 800], &[900 * 1024 * 1024; 3]).unwrap();
-        assert_eq!(quiet.cpu_request_millicores, 300);
-        assert_eq!(busy.cpu_request_millicores, 800);
-        assert_eq!(quiet.memory_request_bytes, 320 * 1024 * 1024);
-        assert_eq!(busy.memory_request_bytes, 912 * 1024 * 1024);
-        assert!(busy.cpu_limit_millicores > quiet.cpu_limit_millicores);
-        assert!(busy.memory_limit_bytes > quiet.memory_limit_bytes);
-    }
-
-    #[test]
-    fn a_limit_is_never_lowered_below_what_the_object_declares() {
-        // 例如一个闲着的容器：窗口说 2m / 20MiB，而对象上声明的是 1000m / 1Gi。
-        // 请求跟着量到的走（小一点没关系），上限留在声明的那一格：峰值只能
-        // 证明上限不够，证明不了上限太高。
-        let declared = Declared {
-            cpu_request_millicores: Some(100),
-            memory_request_bytes: Some(256 * 1024 * 1024),
-            cpu_limit_millicores: Some(1000),
-            memory_limit_bytes: Some(1024 * 1024 * 1024),
-        };
-        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(&mut targets, &declared, &LimitWindowFacts::default());
-        assert_eq!(targets.cpu_request_millicores, 10);
-        assert_eq!(targets.memory_request_bytes, 32 * 1024 * 1024);
-        assert_eq!(targets.cpu_limit_millicores, 1000);
-        assert_eq!(targets.memory_limit_bytes, 1024 * 1024 * 1024);
-    }
-
-    #[test]
-    fn a_limit_still_rises_when_the_measured_peak_exceeds_it() {
-        let declared = Declared {
-            cpu_limit_millicores: Some(100),
-            memory_limit_bytes: Some(64 * 1024 * 1024),
-            ..Declared::default()
-        };
-        let mut targets = size_targets(&[800; 12], &[900 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(&mut targets, &declared, &LimitWindowFacts::default());
-        assert!(
-            targets.cpu_limit_millicores >= 800,
-            "量到的峰值高过声明值时上限要抬起来"
-        );
-        assert!(
-            targets.memory_limit_bytes >= 900 * 1024 * 1024,
-            "内存上限同样要抬起来"
-        );
-    }
-
-    /// 整窗有证据且末尾静默：内存上限每拍降一格；CPU 上限缺节流读数，不能降。
-    #[test]
-    fn a_full_quiet_window_lowers_only_the_memory_limit() {
-        let declared = Declared {
-            cpu_limit_millicores: Some(1000),
-            memory_limit_bytes: Some(1024 * 1024 * 1024),
-            ..Declared::default()
-        };
-        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(
-            &mut targets,
-            &declared,
-            &LimitWindowFacts {
-                covered: true,
-                quiet: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            targets.cpu_limit_millicores, 1000,
-            "容器样本没有节流读数，CPU 上限只抬不降"
-        );
-        assert_eq!(
-            targets.memory_limit_bytes,
-            1024 * 1024 * 1024 - MEMORY_QUANTUM_BYTES,
-            "内存上限有 OOM 反例与整窗覆盖，可以只降一格"
-        );
-    }
-
-    /// 样本顶到声明上限＝读数被配额截断：现上限不够，按同一余量抬一格（不是跳到默认层）。
-    #[test]
-    fn a_saturated_cpu_limit_rises_by_one_headroom_step() {
-        let declared = Declared {
-            cpu_limit_millicores: Some(20),
-            ..Declared::default()
-        };
-        let mut targets = size_targets(&[20; 12], &[100 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(
-            &mut targets,
-            &declared,
-            &LimitWindowFacts {
-                covered: true,
-                quiet: true,
-                cpu_saturated: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            targets.cpu_limit_millicores, 30,
-            "饱和的 20m 上限按 120% 余量抬到 30m，不跳到默认层"
-        );
-    }
-
-    #[test]
-    fn a_window_sample_at_the_declared_cpu_limit_is_saturation() {
-        let mut window = Window::default();
-        window.push(
-            "Deployment/seaweedfs/seaweedfs",
-            Sample {
-                at: 10,
-                cpu_millicores: 20,
-                memory_bytes: 1,
-            },
-            10,
-        );
-        assert!(window.cpu_saturated("Deployment/seaweedfs/seaweedfs", Some(20)));
-        assert!(!window.cpu_saturated("Deployment/seaweedfs/seaweedfs", Some(100)));
-        assert!(!window.cpu_saturated("Deployment/seaweedfs/seaweedfs", None));
-    }
-
-    /// 窗口内有 OOMKilled：不降，哪怕峰值说它闲了一整窗。
-    #[test]
-    fn an_oom_in_the_window_keeps_the_limit_where_it_is() {
-        let declared = Declared {
-            memory_limit_bytes: Some(1024 * 1024 * 1024),
-            ..Declared::default()
-        };
-        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(
-            &mut targets,
-            &declared,
-            &LimitWindowFacts {
-                covered: true,
-                quiet: false,
-                ..Default::default()
-            },
-        );
-        assert_eq!(targets.memory_limit_bytes, 1024 * 1024 * 1024);
-    }
-
-    /// 窗口没覆盖满：不降——半窗的峰值证明不了「以后的最大」。
-    #[test]
-    fn an_uncovered_window_keeps_the_limit_where_it_is() {
-        let declared = Declared {
-            cpu_limit_millicores: Some(1000),
-            ..Declared::default()
-        };
-        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(
-            &mut targets,
-            &declared,
-            &LimitWindowFacts {
-                covered: false,
-                quiet: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(targets.cpu_limit_millicores, 1000);
-    }
-
-    /// OOM 反例给的地板压过「降一格」：被杀那一刻的上限×余量不得被降穿。
-    #[test]
-    fn the_oom_floor_stops_the_step() {
-        let declared = Declared {
-            memory_limit_bytes: Some(1024 * 1024 * 1024),
-            ..Declared::default()
-        };
-        let floor = 1020 * 1024 * 1024; // 比「降一格」高、比声明低。
-        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(
-            &mut targets,
-            &declared,
-            &LimitWindowFacts {
-                covered: true,
-                quiet: true,
-                oom_floor_bytes: Some(floor),
-                ..Default::default()
-            },
-        );
-        assert_eq!(targets.memory_limit_bytes, floor);
-    }
-
-    /// 换峰值输入 ⇒ 目标跟着变：高峰值抬过声明，低峰值的 CPU 上限不降。
-    #[test]
-    fn a_changed_peak_moves_the_limit() {
-        let declared = Declared {
-            cpu_limit_millicores: Some(1000),
-            ..Declared::default()
-        };
-        let facts = LimitWindowFacts {
-            covered: true,
-            quiet: true,
-            ..Default::default()
-        };
-        let mut low = size_targets(&[10; 12], &[20 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(&mut low, &declared, &facts);
-        let mut high = size_targets(&[2000; 12], &[20 * 1024 * 1024; 12]).unwrap();
-        limits_follow_the_window(&mut high, &declared, &facts);
-        assert_eq!(
-            low.cpu_limit_millicores, 1000,
-            "低峰值的整窗也不降 CPU 上限：没有节流读数证明余量"
-        );
-        assert!(
-            high.cpu_limit_millicores > 1000,
-            "高峰值的同一扇窗把上限抬过声明值"
-        );
-    }
-
-    #[test]
-    fn the_law_uses_the_p95_and_the_peak_not_the_mean() {
-        let mib = 1024 * 1024;
-        let cpu = [100, 100, 100, 100, 100, 100, 100, 100, 100, 1000];
-        let memory = [
-            100 * mib,
-            100 * mib,
-            100 * mib,
-            100 * mib,
-            100 * mib,
-            100 * mib,
-            100 * mib,
-            100 * mib,
-            100 * mib,
-            900 * mib,
-        ];
-        let targets = size_targets(&cpu, &memory).unwrap();
-        // 10 个样本的第 95 百分位是 10 个里的第 10 个（ceil(9.5)），即 1000。
-        assert_eq!(targets.cpu_request_millicores, 1000);
-        // 内存上限由峰值 × 余量决定，再向上取整到量化格。
-        assert_eq!(
-            targets.memory_limit_bytes,
-            quantize_up(900 * mib * HEADROOM_PERCENT / 100, MEMORY_QUANTUM_BYTES)
-        );
-    }
-
-    #[test]
-    fn an_empty_window_has_no_target() {
-        assert!(size_targets(&[], &[]).is_none());
-        assert!(size_targets(&[100], &[]).is_none());
-    }
-
-    #[test]
-    fn a_change_smaller_than_the_quantum_is_not_written() {
-        assert!(!wants_write(Some(310), 315, CPU_QUANTUM_MILLICORES));
-        assert!(wants_write(Some(310), 330, CPU_QUANTUM_MILLICORES));
-        assert!(wants_write(None, 315, CPU_QUANTUM_MILLICORES));
-    }
-
-    /// 下调只在目标仍盖得住窗口尾部时发生。
-    ///
-    /// 观测到的形状：p95 落在量化边界附近（182 → 190），声明 190；新来的一个
-    /// 样本把 p95 推回 179 → 目标 180，只差一个 quantum 就写回，下一轮又翻回
-    /// 190——每轮一次滚动。窗口的 p99 是 375，说明这段需求并没有消失，只是 p95
-    /// 抖了一下。上调不看尾部（需求变大就该抬），下调必须看。
-    #[test]
-    fn a_request_inside_the_measured_tail_is_not_written() {
-        assert!(!wants_write_request(Some(190), 180, 10, Some(375)));
-        assert!(!wants_write_request(Some(190), 180, 10, None));
-        // 尾部降下来了：这个下调是量出来的，写。
-        assert!(wants_write_request(Some(190), 100, 10, Some(95)));
-        // 上调也要越过余量：一个 quantum 的抬升还在采样抖动带里，不滚；
-        // 需求真涨到声明的 120% 才写，且不受尾部约束。
-        assert!(!wants_write_request(Some(180), 190, 10, Some(375)));
-        assert!(wants_write_request(Some(180), 220, 10, Some(375)));
-        // 差额不到一个 quantum 照旧不写。
-        assert!(!wants_write_request(Some(190), 185, 10, Some(100)));
-    }
-
-    /// 写回冷却期取这个工作负载自己的实测启动时长。
-    ///
-    /// 一次写回会滚它一次；还没滚完就再写，量到的样本还是旧声明下的事情。
-    #[test]
-    fn a_write_cools_down_for_the_measured_startup() {
-        let mut window = Window::default();
-        window.push_startup("Deployment/a/c", 40, 1000);
-        window.push_startup("Deployment/a/c", 90, 1000);
-        let startup = window.longest_startup("Deployment/a/c");
-        assert_eq!(startup, Some(90), "取最长的一次启动");
-        window.note_write("Deployment/a", 1000);
-        assert!(window.within_write_cooldown("Deployment/a", startup, 1030));
-        assert!(!window.within_write_cooldown("Deployment/a", startup, 1091));
-        // 没量到过启动时长：没有冷却，否则第一次写回之后永远不再写。
-        assert!(!window.within_write_cooldown("Deployment/b", None, 1001));
-    }
-
-    /// 冷却期内一个容器都不写；冷却之外按差额与尾部判。
-    #[test]
-    fn the_write_decision_respects_the_cooldown() {
-        let declared = Declared {
-            cpu_request_millicores: Some(100),
-            memory_request_bytes: Some(64 * 1024 * 1024),
-            cpu_limit_millicores: Some(200),
-            memory_limit_bytes: Some(128 * 1024 * 1024),
-        };
-        let targets = Targets {
-            cpu_request_millicores: 200,
-            memory_request_bytes: 64 * 1024 * 1024,
-            cpu_limit_millicores: 200,
-            memory_limit_bytes: 128 * 1024 * 1024,
-        };
-        assert!(wants_write_container(
-            &declared, &targets, None, false, true
-        ));
-        assert!(
-            !wants_write_container(&declared, &targets, None, true, true),
-            "冷却期内目标差多少都不写"
-        );
-        assert!(
-            !wants_write_container(&declared, &targets, None, false, false),
-            "目标只出现过一轮不算确认"
-        );
-    }
-
-    /// 窗口层面：同一组样本上，p95 给出目标，p99 给出下调的兜底。
-    #[test]
-    fn the_window_floor_is_the_tail_and_the_target_is_p95() {
-        let mut window = Window::default();
-        // 12 个样本的下限：8 个 100m、3 个 150m、1 个 900m。
-        // p95 落在 150/900 之间 → 900（rank 12）；为了让 p95 与 p99 分开，
-        // 用 60 个样本：57 个 100、2 个 150、1 个 900。
-        for i in 0..60u64 {
-            let cpu = match i {
-                58 => 150,
-                59 => 900,
-                _ => 100,
-            };
-            window.push(
-                "Deployment/a/c",
-                Sample {
-                    // 时间戳必须落在窗口里：`now = WINDOW_SECS + 100` 时，
-                    // 比 `now - WINDOW_SECS` 更早的样本一进来就被丢掉。
-                    at: WINDOW_SECS + i + 1,
-                    cpu_millicores: cpu,
-                    memory_bytes: 64 * 1024 * 1024,
-                },
-                WINDOW_SECS + 100,
-            );
-        }
-        // 这一组样本是逐秒采的：覆盖一个采样间隔才算「样本够」，所以跨度判据
-        // 要按这组样本自己的节奏问，而不是按生产默认的 300 秒。
-        let cadence = 1;
-        let targets = window.targets("Deployment/a/c", cadence).expect("样本够");
-        let (cpu_floor, memory_floor) = window
-            .demand_floor("Deployment/a/c", cadence)
-            .expect("样本够");
-        assert!(cpu_floor >= targets.cpu_request_millicores);
-        assert!(memory_floor >= targets.memory_request_bytes);
-        // 声明高于当前目标、但低于尾部：不下调。
-        assert!(!wants_write_request(
-            Some(targets.cpu_request_millicores + 100),
-            targets.cpu_request_millicores,
-            CPU_QUANTUM_MILLICORES,
-            Some(cpu_floor),
-        ));
-    }
-
-    #[test]
     fn the_window_drops_samples_older_than_seven_days() {
         let now = WINDOW_SECS + 100;
         let mut window = Window::default();
@@ -3634,213 +1813,6 @@ mod tests {
         window.save(&path).unwrap();
         let loaded = Window::load(&path);
         assert_eq!(loaded.samples("Deployment/a/c"), 12);
-        assert!(loaded
-            .targets("Deployment/a/c", DEFAULT_INTERVAL_SECS)
-            .is_some());
-    }
-
-    /// 一次 OOM 杀之后该抬到哪：被杀那一刻的上限 × 同一条余量，量化。
-    ///
-    /// 这条判据的第二半是「换输入 ⇒ 值跟着变」：它是从被杀上限导出的，不是
-    /// 一个钉住的数。2026-11-25 现网的 claim-store 是在 1392Mi 上被杀的那个
-    /// 样本，用它当输入。
-    #[test]
-    fn an_oom_kill_raises_the_limit_it_died_under() {
-        let mib = 1024 * 1024;
-        assert_eq!(limit_after_oom(1392 * mib), 1680 * mib);
-        // 换一个被杀上限，给出的目标跟着走——它由输入决定。
-        assert!(limit_after_oom(2048 * mib) > limit_after_oom(1392 * mib));
-        // 例如 2048 × 1.2 = 2457.6Mi，量化到 16Mi 的整数倍 ⇒ 2464Mi——这是算式，
-        // 不是哪台机器的容量。
-        assert_eq!(limit_after_oom(2048 * mib), 2464 * mib);
-        // 抬，不压：任何被杀过的上限都不会被它缩小。
-        for limit in [16 * mib, 64 * mib, 1392 * mib, 4 * 1024 * mib] {
-            assert!(limit_after_oom(limit) > limit);
-        }
-    }
-
-    /// 同一次杀只抬一次：Pod 的 `lastState` 会一直挂着那一次终止，直到容器被
-    /// 替换；不按 `finishedAt` 记账，每一拍都会再抬 20%，一条泄漏会无限涨。
-    #[test]
-    fn the_same_kill_raises_once_and_a_newer_one_raises_again() {
-        let key = "Deployment/claim-store/walker";
-        let mut window = Window::default();
-        let first = OomKill {
-            finished_at: 1_000,
-            limit_bytes: 1392 * 1024 * 1024,
-        };
-        window.observe_oom(key, first);
-        assert_eq!(window.unanswered_oom(key), Some(first));
-
-        window.answer_oom(key);
-        assert_eq!(window.unanswered_oom(key), None, "消费掉的证据不再挂着");
-        window.observe_oom(key, first);
-        assert_eq!(
-            window.unanswered_oom(key),
-            None,
-            "同一只 Pod 的同一个 lastState 不是新证据"
-        );
-
-        let second = OomKill {
-            finished_at: 2_000,
-            limit_bytes: limit_after_oom(first.limit_bytes),
-        };
-        window.observe_oom(key, second);
-        assert_eq!(
-            window.unanswered_oom(key),
-            Some(second),
-            "换了一只 Pod、在新上限上又被杀，才是下一笔证据"
-        );
-    }
-
-    /// 证据存在窗口文件里：进程重启不该抹掉一笔还没被写回消费的杀。
-    #[test]
-    fn an_unanswered_oom_survives_a_persisted_window() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("window.json");
-        let key = "DaemonSet/claim-store/walker";
-        let kill = OomKill {
-            finished_at: 500,
-            limit_bytes: 1392 * 1024 * 1024,
-        };
-        let mut window = Window::default();
-        window.observe_oom(key, kill);
-        window.save(&path).unwrap();
-        let loaded = Window::load(&path);
-        assert_eq!(loaded.unanswered_oom(key), Some(kill));
-        // 消费过的那一笔也活过重启，否则 Pod 的 lastState 会把它再报一遍。
-        let mut loaded = loaded;
-        loaded.answer_oom(key);
-        loaded.save(&path).unwrap();
-        let mut reloaded = Window::load(&path);
-        assert_eq!(reloaded.unanswered_oom(key), None);
-        reloaded.observe_oom(key, kill);
-        assert_eq!(
-            reloaded.unanswered_oom(key),
-            None,
-            "重启之后账本还在：已经抬过的那次杀不会被当成新的一笔"
-        );
-    }
-
-    /// 一条 Pod 的 OOM 证据：读 Pod spec 上的上限，而不是工作负载的声明。
-    #[test]
-    fn a_pod_names_the_containers_it_lost_to_oom_and_the_limit_they_died_under() {
-        let pod = json!({
-            "spec": {
-                "containers": [{
-                    "name": "walker",
-                    "resources": {"limits": {"memory": "1392Mi"}}
-                }],
-                "initContainers": [{
-                    "name": "prepare",
-                    "resources": {"requests": {"memory": "32Mi"}}
-                }]
-            },
-            "status": {
-                "containerStatuses": [{
-                    "name": "walker",
-                    "restartCount": 54,
-                    "lastState": {"terminated": {
-                        "reason": "OOMKilled",
-                        "finishedAt": "2026-11-25T08:37:33Z"
-                    }},
-                    "state": {"running": {}}
-                }],
-                "initContainerStatuses": [{
-                    "name": "prepare",
-                    "state": {"terminated": {
-                        "reason": "OOMKilled",
-                        "finishedAt": "2026-11-25T08:30:00Z"
-                    }}
-                }]
-            }
-        });
-        let kills = pod_oom_kills(&pod);
-        assert_eq!(
-            kills,
-            vec![(
-                "walker".to_string(),
-                OomKill {
-                    finished_at: 1_795_595_853,
-                    limit_bytes: 1392 * 1024 * 1024,
-                }
-            )],
-            "只收有上限、有终止时刻、确实写着 OOMKilled 的那一个容器"
-        );
-    }
-
-    /// 不算证据的三种形态：没有上限、没有终止时刻、理由不是 OOM。
-    #[test]
-    fn a_kill_without_a_limit_or_a_time_is_not_evidence() {
-        let no_limit = json!({
-            "spec": {"containers": [{"name": "c"}]},
-            "status": {"containerStatuses": [{
-                "name": "c",
-                "lastState": {"terminated": {"reason": "OOMKilled", "finishedAt": "2026-11-25T08:37:33Z"}}
-            }]}
-        });
-        assert!(
-            pod_oom_kills(&no_limit).is_empty(),
-            "没有上限的 OOM 是节点内存压力，不是这条律改的界"
-        );
-
-        let no_time = json!({
-            "spec": {"containers": [{"name": "c", "resources": {"limits": {"memory": "1Gi"}}}]},
-            "status": {"containerStatuses": [{
-                "name": "c",
-                "lastState": {"terminated": {"reason": "OOMKilled"}}
-            }]}
-        });
-        assert!(
-            pod_oom_kills(&no_time).is_empty(),
-            "没有 finishedAt 就分不清这次与上次"
-        );
-
-        let other_reason = json!({
-            "spec": {"containers": [{"name": "c", "resources": {"limits": {"memory": "1Gi"}}}]},
-            "status": {"containerStatuses": [{
-                "name": "c",
-                "lastState": {"terminated": {"reason": "Error", "finishedAt": "2026-11-25T08:37:33Z"}}
-            }]}
-        });
-        assert!(
-            pod_oom_kills(&other_reason).is_empty(),
-            "只有 OOMKilled 是「上限不够」"
-        );
-    }
-
-    /// 读数面把「被杀、还没抬」与「量到就是这样」分开：上限不动时，旗子在。
-    #[test]
-    fn the_reading_keeps_an_unpaid_kill_visible() {
-        let readings = WorkloadResourcesReadings::new();
-        let targets = targets(100, 1392 * 1024 * 1024);
-        readings.note_evaluated("claim-store", "walker");
-        readings.observe("claim-store", "walker", targets, SOURCE_DERIVED, 24);
-        readings.observe_oom("claim-store", "walker", true);
-        let metrics = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(readings.collect_metrics(""))
-            .unwrap();
-        let flag = metrics
-            .iter()
-            .find(|metric| metric.name == OOM_KILLED_METRIC)
-            .expect("这笔没付掉的杀要在读数上");
-        assert_eq!(flag.value, 1.0);
-        assert_eq!(
-            flag.labels.get(WORKLOAD_LABEL).map(String::as_str),
-            Some("claim-store")
-        );
-
-        readings.observe_oom("claim-store", "walker", false);
-        let metrics = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(readings.collect_metrics(""))
-            .unwrap();
-        let flag = metrics
-            .iter()
-            .find(|metric| metric.name == OOM_KILLED_METRIC)
-            .expect("旗子落下，序列还在：0 不是「没有这一格」");
-        assert_eq!(flag.value, 0.0);
     }
 
     /// Replicas are a function of the live failure domains: one node cannot
@@ -3866,8 +1838,8 @@ mod tests {
         spec.replicas = Some(1);
         let body = patch_body(
             &spec,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
             &BTreeMap::new(),
             Some(2),
         )
@@ -4109,8 +2081,8 @@ mod tests {
         });
         let body = patch_body(
             &spec,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
             &BTreeMap::from([("c".to_string(), 150)]),
             None,
         )
@@ -4146,15 +2118,6 @@ mod tests {
     }
 
     #[test]
-    fn a_container_seen_once_is_not_a_target() {
-        let mut window = Window::default();
-        window.push("Deployment/a/c", sample(900, 900 * 1024 * 1024), 10);
-        assert!(window
-            .targets("Deployment/a/c", DEFAULT_INTERVAL_SECS)
-            .is_none());
-    }
-
-    #[test]
     fn quantities_round_trip_through_the_wire_format() {
         assert_eq!(parse_cpu_millicores("500m"), Some(500));
         assert_eq!(parse_cpu_millicores("2"), Some(2000));
@@ -4165,15 +2128,10 @@ mod tests {
         assert_eq!(parse_memory_bytes("512Mi"), Some(512 * 1024 * 1024));
         assert_eq!(parse_memory_bytes("1Gi"), Some(1024 * 1024 * 1024));
         assert_eq!(parse_memory_bytes("64Mi"), Some(64 * 1024 * 1024));
-        assert_eq!(cpu_quantity(1500), "1500m");
-        assert_eq!(cpu_quantity(2000), "2");
-        assert_eq!(memory_quantity(512 * 1024 * 1024), "512Mi");
-        assert_eq!(memory_quantity(1024 * 1024 * 1024), "1Gi");
     }
 
-    /// 标记上的词决定哪条律：`topology` 读节点，`queue` 读每副副本的队，`hpa`
-    /// 把副本写权交给 HPA；没有标记就是没有律。写错了词不会响亮失败，只会让那个
-    /// 对象不动——所以三个词都在这里。
+    /// 标记上的词决定哪条律：`topology` 读节点，`queue` 读每副副本的队；没有
+    /// 标记就是没有律。写错了词不会响亮失败，只会让那个对象不动。
     #[test]
     fn the_replica_policy_annotation_names_the_law() {
         let policy = |annotation: &str| {
@@ -4200,152 +2158,7 @@ mod tests {
             Some(ReplicaPolicy::Topology)
         );
         assert_eq!(policy(REPLICA_POLICY_QUEUE), Some(ReplicaPolicy::Queue));
-        assert_eq!(policy(REPLICA_POLICY_HPA), Some(ReplicaPolicy::Hpa));
         assert_eq!(policy("something-else"), None);
-    }
-
-    // proves: gateway.replicas
-    // proves: securityGateway.replicas
-    /// HPA 的 min 是 fixed 结构下限：0 个 Ready 节点没有答案，1 到 9 个都是 1 副。
-    /// 把节点数换掉答案不变；抬到 2 必须由中断读数导出，而不是拓扑自己拍。
-    #[test]
-    fn an_hpa_min_stays_at_the_structural_floor() {
-        assert_eq!(hpa_min_replicas(0, 0, false), None);
-        assert_eq!(hpa_min_replicas(1, 1, false), Some(1));
-        assert_eq!(hpa_min_replicas(2, 2, false), Some(1));
-        assert_eq!(hpa_min_replicas(9, 9, false), Some(1));
-    }
-
-    /// 站点 floor 是结构下限，不是容量评分：Ready 站点比失败域多时，HPA 的
-    /// min 必须抬到站点数，不能因为节点只有两台就把第三个站点去掉。
-    #[test]
-    fn an_hpa_min_covers_the_site_floor() {
-        assert_eq!(hpa_min_replicas(2, 3, true), Some(3));
-        assert_eq!(hpa_min_replicas(2, 3, false), Some(1));
-        assert_eq!(hpa_min_replicas(1, 0, true), Some(1));
-    }
-
-    /// 延迟曲线有拐点时，目标取拐点前最后一个稳定桶；曲线没有离开基线时没有
-    /// 拐点，调用方继续用 seed。换一段曲线，答案必须跟着换。
-    #[test]
-    fn an_hpa_target_follows_the_latency_inflection() {
-        let knee = [(20, 100), (40, 105), (60, 110), (80, 200)];
-        assert_eq!(hpa_target_from_latency_curve(&knee), Some(60));
-        let flat = [(20, 100), (40, 105), (60, 110), (80, 115)];
-        assert_eq!(hpa_target_from_latency_curve(&flat), None);
-        assert_eq!(hpa_target_from_latency_curve(&[(20, 100)]), None);
-    }
-
-    /// max 是“窗口峰值 ÷ 每副本在目标利用率下的容量 × 共用余量”。需求翻倍、
-    /// 请求变大、目标利用率变化，结果都必须跟着变；min 是下界，不是 cap。
-    #[test]
-    fn an_hpa_max_follows_peak_demand_over_per_replica_capacity() {
-        let one = hpa_max_replicas(700, 1000, 70, 1);
-        let two = hpa_max_replicas(1400, 1000, 70, 1);
-        assert_eq!(one, Some(2));
-        assert_eq!(two, Some(3));
-        assert_ne!(one, two);
-        assert_eq!(hpa_max_replicas(1400, 2000, 70, 1), Some(2));
-        assert_eq!(hpa_max_replicas(1400, 1000, 50, 1), Some(4));
-        assert_eq!(hpa_max_replicas(10, 1000, 70, 3), Some(3));
-        assert_eq!(hpa_max_replicas(1400, 0, 70, 1), None);
-        assert_eq!(hpa_max_replicas(1400, 1000, 0, 1), None);
-        assert_eq!(
-            hpa_max_replicas(10_000_000_000_000_000_000, 1, 100, 1),
-            Some(12_000_000_000_000_000_000),
-            "a large peak must divide in exact arithmetic instead of saturating first"
-        );
-        assert_eq!(
-            hpa_max_replicas(16_000_000_000_000_000_000, 1, 100, 1),
-            None,
-            "an unrepresentable replica ceiling is unmeasured, not saturated"
-        );
-    }
-
-    /// HPA patch 只写 HPA 的 spec；Deployment 的 `spec/replicas` 不出现在
-    /// 这份请求体里。这就是“一对象一个写者”的可证伪边界。
-    #[test]
-    fn the_hpa_owns_replicas_while_the_loop_owns_bounds() {
-        let list = json!({
-            "items": [{
-                "kind": "HorizontalPodAutoscaler",
-                "metadata": {"name": "cogneva"},
-                "spec": {
-                    "scaleTargetRef": {"kind": "Deployment", "name": "cogneva"},
-                    "minReplicas": 1,
-                    "maxReplicas": 1,
-                    "metrics": [{
-                        "type": "Resource",
-                        "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 70}}
-                    }]
-                },
-                "status": {
-                    "desiredReplicas": 2,
-                    "conditions": [{"type": "ScalingActive", "status": "True"}]
-                }
-            }]
-        });
-        let hpa = parse_hpas(&list).pop().expect("HPA parses");
-        assert_eq!(hpa.desired_replicas, Some(2));
-        assert_eq!(hpa.scaling_active, Some(true));
-        let body = hpa_patch_body(
-            &hpa,
-            &HpaBounds {
-                min_replicas: 2,
-                max_replicas: 4,
-                target_cpu_utilization_percent: 70,
-            },
-        )
-        .expect("bounds move");
-        assert_eq!(body.pointer("/spec/minReplicas"), Some(&json!(2)));
-        assert_eq!(body.pointer("/spec/maxReplicas"), Some(&json!(4)));
-        assert!(body.pointer("/spec/replicas").is_none());
-    }
-
-    /// 边界没动时 patch 为空，拍子仍在走：求值计数每拍加一。`gateway.replicas`
-    /// 与 `securityGateway.replicas` 的 beat 证据读的就是这条计数。
-    #[test]
-    fn the_hpa_beat_counts_even_when_the_bounds_do_not_move() {
-        let list = json!({
-            "items": [{
-                "kind": "HorizontalPodAutoscaler",
-                "metadata": {"name": "cogneva"},
-                "spec": {
-                    "scaleTargetRef": {"kind": "Deployment", "name": "cogneva"},
-                    "minReplicas": 1,
-                    "maxReplicas": 1,
-                    "metrics": [{
-                        "type": "Resource",
-                        "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 70}}
-                    }]
-                }
-            }]
-        });
-        let hpa = parse_hpas(&list).pop().expect("HPA parses");
-        let same = HpaBounds {
-            min_replicas: 1,
-            max_replicas: 1,
-            target_cpu_utilization_percent: 70,
-        };
-        let readings = WorkloadResourcesReadings::new();
-        for expected in 1..=3 {
-            readings.note_hpa_evaluated("gateway");
-            assert_eq!(
-                hpa_patch_body(&hpa, &same),
-                None,
-                "the bounds stand still, so no patch is emitted"
-            );
-            readings.observe_hpa(
-                "gateway",
-                same,
-                SOURCE_DERIVED,
-                SOURCE_DERIVED,
-                SOURCE_SEED,
-                None,
-                None,
-            );
-            assert_eq!(readings.hpa_evaluations("gateway"), expected);
-        }
     }
 
     fn workload(kind: &str, name: &str) -> WorkloadSpec {
@@ -4355,12 +2168,7 @@ mod tests {
             containers: vec![ContainerSpec {
                 name: "c".to_string(),
                 init: false,
-                declared: Some(Declared {
-                    cpu_request_millicores: Some(100),
-                    memory_request_bytes: Some(64 * 1024 * 1024),
-                    cpu_limit_millicores: Some(500),
-                    memory_limit_bytes: Some(256 * 1024 * 1024),
-                }),
+                declares_resources: true,
                 startup_probe: None,
             }],
             shm: Vec::new(),
@@ -4371,23 +2179,14 @@ mod tests {
         }
     }
 
-    fn targets(cpu: u64, memory: u64) -> Targets {
-        Targets {
-            cpu_request_millicores: cpu,
-            memory_request_bytes: memory,
-            cpu_limit_millicores: cpu * 2,
-            memory_limit_bytes: memory * 2,
-        }
-    }
-
     #[test]
     fn a_deployment_patch_lands_under_the_pod_template() {
-        let mut changes = BTreeMap::new();
-        changes.insert("c".to_string(), targets(800, 512 * 1024 * 1024));
+        let mut cleanup = std::collections::BTreeSet::new();
+        cleanup.insert("c".to_string());
         let body = patch_body(
             &workload("Deployment", "gateway"),
-            &changes,
-            &BTreeMap::new(),
+            &cleanup,
+            &std::collections::BTreeSet::new(),
             &BTreeMap::new(),
             None,
         )
@@ -4406,12 +2205,12 @@ mod tests {
 
     #[test]
     fn a_cronjob_patch_lands_under_the_job_template() {
-        let mut changes = BTreeMap::new();
-        changes.insert("c".to_string(), targets(800, 512 * 1024 * 1024));
+        let mut cleanup = std::collections::BTreeSet::new();
+        cleanup.insert("c".to_string());
         let body = patch_body(
             &workload("CronJob", "cogneva-backup"),
-            &changes,
-            &BTreeMap::new(),
+            &cleanup,
+            &std::collections::BTreeSet::new(),
             &BTreeMap::new(),
             None,
         )
@@ -4422,52 +2221,13 @@ mod tests {
         assert!(body.pointer("/spec/template").is_none());
     }
 
-    fn run(at: u64, cpu: u64, memory_mib: u64, throttled: f64) -> RunSample {
-        RunSample {
-            at,
-            cpu_millicores: cpu,
-            memory_bytes: memory_mib * 1024 * 1024,
-            throttled_ratio: throttled,
-        }
-    }
-
-    #[test]
-    fn a_rollout_job_sizing_follows_the_measured_runs() {
-        // 同一段运行史改成更重的一段：请求与上限都必须跟着走。
-        let quiet = [run(1, 70, 64, 0.0); 4];
-        let busy = [run(1, 300, 180, 0.0); 4];
-        let quiet = rollout_job_targets(&quiet).unwrap();
-        let busy = rollout_job_targets(&busy).unwrap();
-        assert!(busy.cpu_request_millicores > quiet.cpu_request_millicores);
-        assert!(busy.memory_request_bytes > quiet.memory_request_bytes);
-        assert!(busy.memory_limit_bytes > quiet.memory_limit_bytes);
-    }
-
-    #[test]
-    fn throttling_raises_the_cpu_limit_until_it_stops() {
-        let unthrottled = rollout_job_targets(&[run(1, 100, 64, 0.0); 4]).unwrap();
-        // 最近三次里有超过 10% 的周期被限流：上限必须抬，请求不动。
-        let throttled = rollout_job_targets(&[
-            run(1, 100, 64, 0.0),
-            run(2, 100, 64, 0.5),
-            run(3, 100, 64, 0.5),
-        ])
-        .unwrap();
-        assert_eq!(
-            throttled.cpu_request_millicores,
-            unthrottled.cpu_request_millicores
-        );
-        assert!(throttled.cpu_limit_millicores > unthrottled.cpu_limit_millicores);
-    }
-
     #[test]
     fn the_evaluation_counter_keeps_time_when_the_target_does_not_move() {
         // 这条证明的是「拍子在走」：目标完全相同，求值计数仍然每拍加一。
         let readings = WorkloadResourcesReadings::new();
-        let same = targets(300, 256 * 1024 * 1024);
         for _ in 0..3 {
             readings.note_evaluated("gateway", "cogneva");
-            readings.observe("gateway", "cogneva", same, SOURCE_DERIVED, 24);
+            readings.observe_samples("gateway", "cogneva", 24);
         }
         assert_eq!(readings.evaluations("gateway", "cogneva"), 3);
     }
@@ -4523,7 +2283,8 @@ mod tests {
         );
     }
 
-    fn shm_workload() -> WorkloadSpec {
+    #[test]
+    fn legacy_shm_size_limit_is_cleaned_without_writing_a_new_bound() {
         let list = json!({"items": [{
             "kind": "Deployment",
             "metadata": {"name": "crawl4ai"},
@@ -4531,7 +2292,6 @@ mod tests {
                 "containers": [{
                     "name": "crawl4ai",
                     "resources": {"limits": {"memory": "2Gi"}},
-                    "volumeMounts": [{"name": "shm", "mountPath": "/dev/shm"}],
                 }],
                 "volumes": [{
                     "name": "shm",
@@ -4539,24 +2299,19 @@ mod tests {
                 }],
             }}},
         }]});
-        parse_workloads(&list).remove(0)
-    }
-
-    // proves: webFetch.shmSize
-    #[test]
-    fn the_shm_size_follows_the_measured_memory() {
-        // 同一份输入、两个不同的实测：写进 `sizeLimit` 的数必须跟着动。
-        let workload = shm_workload();
+        let workload = parse_workloads(&list).remove(0);
         assert_eq!(workload.shm.len(), 1);
         assert_eq!(workload.shm[0].volume, "shm");
-        assert_eq!(workload.shm[0].container.as_deref(), Some("crawl4ai"));
-        assert_eq!(workload.shm[0].declared, Some(1024 * 1024 * 1024));
-
-        let mut containers = BTreeMap::new();
-        containers.insert("crawl4ai".to_string(), targets(300, 512 * 1024 * 1024));
-        let mut shm = BTreeMap::new();
-        shm.insert("shm".to_string(), 1024u64 * 1024 * 1024);
-        let body = patch_body(&workload, &containers, &shm, &BTreeMap::new(), None).unwrap();
+        let mut cleanup_shm = std::collections::BTreeSet::new();
+        cleanup_shm.insert("shm".to_string());
+        let body = patch_body(
+            &workload,
+            &std::collections::BTreeSet::new(),
+            &cleanup_shm,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             body.pointer("/spec/template/spec/volumes/0/emptyDir/sizeLimit"),
             Some(&Value::Null),
@@ -4565,46 +2320,9 @@ mod tests {
     }
 
     #[test]
-    fn a_memory_volume_no_container_mounts_is_not_written() {
-        // 找不到挂载它的容器时不猜一个目标：那块盘没有「自己」的内存可以跟。
-        let list = json!({"items": [{
-            "kind": "Deployment",
-            "metadata": {"name": "x"},
-            "spec": {"template": {"spec": {
-                "containers": [{"name": "c", "resources": {"limits": {"memory": "1Gi"}}}],
-                "volumes": [{"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}}],
-            }}},
-        }]});
-        let workload = parse_workloads(&list).remove(0);
-        assert_eq!(workload.shm[0].container, None);
-        let mut containers = BTreeMap::new();
-        containers.insert("c".to_string(), targets(100, 1024 * 1024 * 1024));
-        let mut shm = BTreeMap::new();
-        shm.insert("shm".to_string(), 2u64 * 1024 * 1024 * 1024);
-        // 没有容器挂它，调用方就不会把它放进 `shm_changes`；这里钉住的是解析面
-        // 给出的答案：`container` 是空的，所以回路不会替它算。
-        assert_eq!(workload.shm[0].container, None);
-        assert!(patch_body(
-            &workload,
-            &containers,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            None
-        )
-        .is_some());
-    }
-
-    /// A multi-site cluster keeps one replica per ready site even when the
-    /// queue is empty; demand above that floor still wins. This is the
-    /// sandbox executor's structural share on the worker site.
-    #[test]
-    fn headroom_scaling_and_percentile_stay_exact_on_large_values() {
-        let huge = 8_000_000_000_000_000_000u64;
-        assert_eq!(scale_by_headroom(huge), 9_600_000_000_000_000_000);
-        assert_eq!(scale_by_headroom(u64::MAX), u64::MAX);
+    fn percentile_stays_exact_on_large_values() {
         assert_eq!(percentile(&[1, 2, 3], 100), Some(3));
         assert_eq!(percentile(&[1, 2, 3], u64::MAX), Some(3));
-        assert!(limit_after_oom(huge) >= huge);
     }
 
     #[test]

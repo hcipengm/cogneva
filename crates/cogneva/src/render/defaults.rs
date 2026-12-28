@@ -5,9 +5,8 @@
 //! measured or fixed content assets; everything that is a policy value or the
 //! canonical per-workload declaration lives here, once.
 //!
-//! Containers carry no resource declarations in the rendered set: workloads
-//! start unbounded and the measured resource loop writes requests/limits after
-//! its window covers them.
+//! Containers carry no resource declarations in the rendered set: the node
+//! allocatable is the only physical bound, and measured usage stays observation.
 
 use super::configmaps::ConfigInputs;
 use super::{Inputs, Profile, RenderError, TopologyReadings};
@@ -46,8 +45,6 @@ pub struct DeliveryReadings {
     /// Measured backup RPO in seconds; 0 keeps the declared fallback schedule.
     pub backup_rpo_seconds: u64,
     pub config: ConfigInputs,
-    pub gateway_max_replicas: u32,
-    pub security_gateway_max_replicas: u32,
 }
 
 impl DeliveryReadings {
@@ -64,8 +61,6 @@ impl DeliveryReadings {
             ready_servers: self.ready_servers,
             image: self.image.clone(),
             secrets_create: false,
-            gateway_max_replicas: self.gateway_max_replicas.max(1),
-            security_gateway_max_replicas: self.security_gateway_max_replicas.max(1),
             topology: TopologyReadings {
                 total_nodes: self.total_nodes,
                 cluster_disk_capacity_bytes: self.cluster_disk_capacity_bytes,
@@ -133,8 +128,6 @@ mod tests {
                     db_role_bootstrap: db_bootstrap.clone(),
                     registry_sites: registry_sites.clone(),
                 },
-                gateway_max_replicas: 2,
-                security_gateway_max_replicas: 1,
             };
             let docs = super::super::render(&r.inputs().unwrap()).unwrap();
             assert!(!docs.iter().any(|d| d["kind"] == "LimitRange"), "{name}");

@@ -164,53 +164,42 @@ fn the_seed_count_is_declared_as_following_a_reading() {
     );
 }
 
-/// 队列工作负载没有封顶，网关的 HPA 只指向两个已登记的网关对象。
+/// No workload is capped by a rendered HPA or a max-replica literal.
 ///
-/// 这条契约以前禁止全树出现任何 HPA；A10/A30 把副本律拆开之后，HPA 是网关
-/// 的合法唯一写者，但执行器仍然只能由队列律写。判据因此改成“按对象判”：
-/// 带 `replica-policy: queue` 的对象不得出现 HPA 或 max cap；出现 HPA 的文件
-/// 只能把 scaleTargetRef 指向网关，且必须带 `replica-policy: hpa` 标记。
+/// Replica count and placement are derived together by the placement solver
+/// from measured demand and node allocatable capacity. A rendered HPA carries
+/// a fixed min/max pair and a Resource utilization target that have no
+/// capacity reading behind them, so no rendered delivery may contain one.
 #[test]
-fn queue_workloads_have_no_hpa_and_gateway_hpas_name_their_owner() {
+fn no_rendered_workload_carries_an_hpa_or_a_max_replica_cap() {
     let mut offenders = Vec::new();
-    let mut gateway_hpas = Vec::new();
     for root in [rendered_root()] {
         for file in files_under(&root) {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let lowered = text.to_ascii_lowercase();
-            // 注释里点名这两个词是把判据讲清楚，不是在声明它们；只认非注释行上的
-            // YAML 键，否则 values.yaml 讲 HPA 的那段注释会被当成队列工作负载封顶。
-            let declares_queue_policy = text.lines().any(|line| {
+            for line in text.lines() {
                 let line = line.trim();
-                !line.starts_with('#') && line.contains("replica-policy: queue")
-            });
-            let declares_max_cap = text.lines().any(|line| {
-                let line = line.trim();
-                !line.starts_with('#')
-                    && (line.starts_with("maxReplicas:") || line.starts_with("max_replicas:"))
-            });
-            if declares_queue_policy && declares_max_cap {
-                offenders.push(format!("{} 给队列工作负载写了副本上限", file.display()));
+                if line.starts_with('#') {
+                    continue;
+                }
+                if line.starts_with("maxReplicas:")
+                    || line.starts_with("max_replicas:")
+                    || line.contains("cogneva.io/replica-policy: hpa")
+                {
+                    offenders.push(format!("{}: {}", file.display(), line));
+                }
             }
             if lowered.contains("kind: horizontalpodautoscaler") {
-                gateway_hpas.push(file.clone());
-                if !text.contains("cogneva.io/replica-policy: hpa") {
-                    offenders.push(format!("{} 的 HPA 没有登记副本律标记", file.display()));
-                }
-                if text.contains("sandbox-executor") {
-                    offenders.push(format!("{} 把 HPA 指向了执行器", file.display()));
-                }
+                offenders.push(format!(
+                    "{} renders a HorizontalPodAutoscaler",
+                    file.display()
+                ));
             }
         }
     }
     assert!(
         offenders.is_empty(),
-        "队列只能由队扩缩，HPA 只属于两个网关：{offenders:#?}"
-    );
-    assert!(
-        gateway_hpas.len() >= 2,
-        "chart 与静态基线都应该有网关 HPA，实际只找到 {} 份：{gateway_hpas:#?}",
-        gateway_hpas.len()
+        "HPA bounds and max-replica caps must be gone from rendered deliveries: {offenders:#?}"
     );
 }
 

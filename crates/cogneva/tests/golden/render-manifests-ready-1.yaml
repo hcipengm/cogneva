@@ -926,66 +926,6 @@ spec:
     cogneva.io/registry-site: server
   type: NodePort
 ---
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  annotations:
-    cogneva.io/hpa-bounds-policy: topology-peak-capacity
-    cogneva.io/hpa-target-policy: protocol-seed
-    cogneva.io/replica-policy: hpa
-  labels:
-    app.kubernetes.io/component: gateway
-    app.kubernetes.io/instance: cogneva
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: cogneva
-    app.kubernetes.io/version: 0.5.10
-  name: cogneva
-  namespace: cogneva
-spec:
-  maxReplicas: 1
-  metrics:
-  - resource:
-      name: cpu
-      target:
-        averageUtilization: 70
-        type: Utilization
-    type: Resource
-  minReplicas: 1
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: cogneva
----
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  annotations:
-    cogneva.io/hpa-bounds-policy: topology-peak-capacity
-    cogneva.io/hpa-target-policy: protocol-seed
-    cogneva.io/replica-policy: hpa
-  labels:
-    app.kubernetes.io/component: security-gateway
-    app.kubernetes.io/instance: cogneva
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: cogneva
-    app.kubernetes.io/version: 0.5.10
-  name: cogneva-security-gateway
-  namespace: cogneva
-spec:
-  maxReplicas: 1
-  metrics:
-  - resource:
-      name: cpu
-      target:
-        averageUtilization: 70
-        type: Utilization
-    type: Resource
-  minReplicas: 1
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: cogneva-security-gateway
----
 apiVersion: v1
 data:
   settings.yml: |
@@ -3052,7 +2992,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   annotations:
-    cogneva.io/replica-policy: hpa
+    cogneva.io/replica-policy: topology
   labels:
     app.kubernetes.io/component: security-gateway
     app.kubernetes.io/instance: cogneva
@@ -3329,7 +3269,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   annotations:
-    cogneva.io/replica-policy: hpa
+    cogneva.io/replica-policy: topology
     cogneva.io/startup-policy: measured
   labels:
     app.kubernetes.io/component: gateway

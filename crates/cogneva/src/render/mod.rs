@@ -175,8 +175,6 @@ const STATEFUL_VOLUME: &str = "10Gi";
 /// threshold the HPA's decision is defined over, not a per-environment
 /// setting.
 // cap: fixed — the HPA utilisation target this deployment is sized around; a deployment policy, not a measurement.
-const CPU_UTILISATION_TARGET: u32 = 70;
-
 /// The store image is a foreign one: the registry itself, not this platform's
 /// binary. Pinned as a named fixed like the other upstream images.
 const WRITER_REGISTRY_IMAGE: &str = "registry:2";
@@ -287,12 +285,6 @@ pub struct Inputs {
     /// Whether the Secrets are created by the delivery (helm path) or by the
     /// installer (apply path).
     pub secrets_create: bool,
-    /// The request face's replica ceiling, derived by the caller from the
-    /// capacity reading (demand measured against the site's allocatable
-    /// capacity). A reading, never a chosen number.
-    pub gateway_max_replicas: u32,
-    /// The security gateway's ceiling, from the same capacity reading.
-    pub security_gateway_max_replicas: u32,
     /// Cluster readings: node count and allocatable disk.
     pub topology: TopologyReadings,
     /// Content assets supplied by the delivery caller (ConfigMaps).
@@ -687,11 +679,6 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     }
     out.extend(redis::sentinel(inputs));
     out.extend(registry_writer(inputs));
-    // The standard profile keeps autoscaling off (chart default, not overridden).
-    if inputs.profile != Profile::Standard {
-        out.push(gateway_hpa(inputs));
-        out.push(security_gateway_hpa(inputs));
-    }
     out.extend(web_search::render(inputs));
     out.extend(meilisearch::render(inputs));
     out.extend(patroni::render(inputs)?);
@@ -732,56 +719,6 @@ pub fn render_yaml(inputs: &Inputs) -> Result<String, RenderError> {
         })
         .collect::<Result<Vec<_>, _>>()
         .map(|docs| docs.join("---\n"))
-}
-
-/// The request face's horizontal autoscaler.
-///
-/// `minReplicas` is the fixed floor of one serving pod (a zero-replica request
-/// face has no reading to scale from); the ceiling is a reading and the
-/// utilisation target a named fixed. A zero (unmeasured) ceiling still renders
-/// the floor: it is an absent measurement, not a zero-pod face.
-fn hpa(namespace: &str, name: &str, component: &str, ceiling: u32) -> Value {
-    json!({
-        "apiVersion": "autoscaling/v2",
-        "kind": "HorizontalPodAutoscaler",
-        "metadata": {
-            "name": name,
-            "namespace": namespace,
-            "labels": labels_with_managed_by("cogneva", component),
-            "annotations": {
-                "cogneva.io/replica-policy": "hpa",
-                "cogneva.io/hpa-bounds-policy": "topology-peak-capacity",
-                "cogneva.io/hpa-target-policy": "protocol-seed"
-            }
-        },
-        "spec": {
-            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
-            "minReplicas": 1,
-            "maxReplicas": ceiling.max(1),
-            "metrics": [{
-                "type": "Resource",
-                "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": CPU_UTILISATION_TARGET}}
-            }]
-        }
-    })
-}
-
-fn gateway_hpa(inputs: &Inputs) -> Value {
-    hpa(
-        &inputs.namespace,
-        "cogneva",
-        "gateway",
-        inputs.gateway_max_replicas,
-    )
-}
-
-fn security_gateway_hpa(inputs: &Inputs) -> Value {
-    hpa(
-        &inputs.namespace,
-        cog_core::topology::SECURITY_GATEWAY,
-        cog_core::topology::COMPONENT_SECURITY_GATEWAY,
-        inputs.security_gateway_max_replicas,
-    )
 }
 
 /// The writer's labels. In a multi-site delivery the writer must be separable
@@ -943,8 +880,6 @@ pub(crate) fn fixture_inputs_delivery(profile: Profile) -> Inputs {
         ready_servers: 2,
         image: "registry.example.invalid/cogneva:main-abc123".into(),
         secrets_create: false,
-        gateway_max_replicas: 1,
-        security_gateway_max_replicas: 1,
         topology: Default::default(),
         config: fixture_config(),
     }
@@ -958,8 +893,6 @@ pub(crate) fn fixture_inputs_other(profile: Profile) -> Inputs {
         ready_servers: 2,
         image: "registry.example.invalid/cogneva:main-abc123".into(),
         secrets_create: false,
-        gateway_max_replicas: 2,
-        security_gateway_max_replicas: 2,
         topology: Default::default(),
         config: fixture_config(),
     }
@@ -995,8 +928,6 @@ pub(crate) mod test_fixtures {
             ready_servers: 1,
             image: "localhost:30500/cogneva:test".into(),
             secrets_create: false,
-            gateway_max_replicas: 1,
-            security_gateway_max_replicas: 2,
             topology: Default::default(),
             config: crate::render::fixture_config(),
         }
@@ -1009,8 +940,6 @@ pub(crate) mod test_fixtures {
             ready_servers: 2,
             image: "localhost:30500/cogneva:rev-42".into(),
             secrets_create: false,
-            gateway_max_replicas: 2,
-            security_gateway_max_replicas: 2,
             topology: Default::default(),
             config: crate::render::fixture_config(),
         }
@@ -1029,8 +958,6 @@ mod tests {
             ready_servers,
             image: "localhost:30500/cogneva:main-test".into(),
             secrets_create: false,
-            gateway_max_replicas: 2,
-            security_gateway_max_replicas: 2,
             topology: Default::default(),
             config: crate::render::fixture_config(),
         }
@@ -1392,50 +1319,15 @@ mod tests {
         }
     }
 
-    /// The request face's ceiling follows its reading; the floor and the
-    /// utilisation target are named fixed conventions.
+    /// No autoscaler object is part of the delivery: replicas come from the
+    /// placement solver, never from a fixed min/max pair.
     #[test]
-    fn the_gateway_ceiling_follows_its_capacity_reading() {
-        for (reading, want) in [(1u32, 1u32), (2, 2), (4, 4)] {
-            let mut i = inputs(Profile::Multi, 3);
-            i.gateway_max_replicas = reading;
-            let hpa = render(&i)
-                .expect("render")
-                .into_iter()
-                .find(|d| d["kind"] == "HorizontalPodAutoscaler")
-                .expect("no HPA rendered");
-            assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), want as u64);
-            assert_eq!(hpa["spec"]["minReplicas"].as_u64().unwrap(), 1);
-            assert_eq!(
-                hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"]
-                    .as_u64()
-                    .unwrap(),
-                CPU_UTILISATION_TARGET as u64
-            );
-        }
-        let mut i = inputs(Profile::Multi, 3);
-        i.gateway_max_replicas = 0;
-        let hpa = render(&i)
-            .expect("render")
-            .into_iter()
-            .find(|d| d["kind"] == "HorizontalPodAutoscaler")
-            .unwrap();
-        assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), 1);
-
-        // The security gateway's ceiling is its own reading, and both HPAs
-        // name the Deployment they scale.
-        for (name, reading) in [("cogneva", 3u32), ("cogneva-security-gateway", 4)] {
-            let mut i = inputs(Profile::Multi, 2);
-            i.gateway_max_replicas = reading;
-            i.security_gateway_max_replicas = reading;
-            let docs = render(&i).expect("render");
-            let hpa = docs
-                .iter()
-                .find(|d| d["kind"] == "HorizontalPodAutoscaler" && d["metadata"]["name"] == name)
-                .unwrap_or_else(|| panic!("no HPA {name}"));
-            assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), reading as u64);
-            assert_eq!(hpa["spec"]["scaleTargetRef"]["name"], name);
-        }
+    fn the_delivery_renders_no_horizontal_pod_autoscaler() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        assert!(
+            !docs.iter().any(|d| d["kind"] == "HorizontalPodAutoscaler"),
+            "replica bounds must not be rendered as an HPA"
+        );
     }
 
     /// The writer registry is part of the delivery: the walker sidecar runs

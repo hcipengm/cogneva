@@ -1124,43 +1124,6 @@ pub const PRINCIPLE_LEDGER_ROWS: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-orchestrator/src/principle_ledger.rs",
 };
 
-/// What the size law set the CPU request to for the busiest workload.
-///
-/// The law computes a request per container from the measured p95; this is the
-/// largest one it wrote. A number that jumps is a workload whose usage changed
-/// shape, and a number that sits still while the workload's usage climbs is the
-/// law not running -- both are invisible from the objects themselves.
-pub const WORKLOAD_CPU_DERIVED: ReadingSpec = ReadingSpec {
-    id: "workload_cpu_request_millicores",
-    title: "尺寸律定下的 CPU 请求（最大）",
-    group: ReadingGroup::Infra,
-    query: "max(cogneva_workload_request_cpu_millicores) or on() max(cogneva_workload_limit_cpu_millicores) or on() max(cogneva_workload_replicas)",
-    unit: "毫核",
-    warn: None,
-    crit: None,
-    higher_is_worse: true,
-    series: "cogneva_workload_request_cpu_millicores / cogneva_workload_limit_cpu_millicores / cogneva_workload_replicas",
-    produced_by: "crates/cog-reflection/src/workload_resources.rs",
-};
-
-/// What the size law set the memory request to for the busiest workload.
-///
-/// Memory is the half that kills rather than throttles: a request below what a
-/// workload actually uses is an eviction waiting for a busy minute, and the
-/// derivation is the only thing that can see it coming.
-pub const WORKLOAD_MEMORY_DERIVED: ReadingSpec = ReadingSpec {
-    id: "workload_memory_request_bytes",
-    title: "尺寸律定下的内存请求（最大）",
-    group: ReadingGroup::Infra,
-    query: "max(cogneva_workload_request_memory_bytes) or on() max(cogneva_workload_limit_memory_bytes) or on() max(cogneva_workload_resources_evaluations_total) or on() max(cogneva_workload_replicas_evaluations_total)",
-    unit: "字节",
-    warn: None,
-    crit: None,
-    higher_is_worse: true,
-    series: "cogneva_workload_request_memory_bytes / cogneva_workload_limit_memory_bytes / cogneva_workload_resources_evaluations_total / cogneva_workload_replicas_evaluations_total",
-    produced_by: "crates/cog-reflection/src/workload_resources.rs",
-};
-
 /// The wait the pacing law computed for the build-cache scan.
 ///
 /// The declared interval is the floor; a target that sits at the floor means the
@@ -1418,7 +1381,7 @@ pub const SITE_MEMORY_HEADROOM: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-reflection/src/capacity_vector.rs",
 };
 
-pub const READINGS: [&ReadingSpec; 70] = [
+pub const READINGS: [&ReadingSpec; 68] = [
     &DISK_FREE,
     &EVENT_STREAM_VOLUME,
     &EVENT_UNDECODABLE,
@@ -1481,8 +1444,6 @@ pub const READINGS: [&ReadingSpec; 70] = [
     &ALERT_CHANNELS,
     &OBSERVABILITY_EVENT_WRITE_FAILURES,
     &PRINCIPLE_LEDGER_ROWS,
-    &WORKLOAD_CPU_DERIVED,
-    &WORKLOAD_MEMORY_DERIVED,
     &PACING_TARGET,
     &RETENTION_TARGET_ROWS,
     &PLUGIN_PIN_AUDIT,

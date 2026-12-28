@@ -14,8 +14,6 @@
 //! - `COGNEVA_IMAGE`：本次交付的镜像引用；渲染器里的运行侧车（卷走查）与平台
 //!   同 rev。
 //! - `COGNEVA_NAMESPACE`：目标命名空间（默认 `cogneva`）。
-//! - `COGNEVA_GATEWAY_MAX_REPLICAS`：容量读数给出的请求面副本上限（默认 1：
-//!   没有读数时的下限，不是拍出来的扩容目标）。
 //!
 //! 失败一律非零退出并说明是哪一项输入不成立：让一条投递停住，而不是打印半份
 //! 对象让 apply 去做它没打算做的拓扑变更。
@@ -42,19 +40,6 @@ fn number_from_env(name: &str, default: usize) -> Result<usize, String> {
             .trim()
             .parse::<usize>()
             .map_err(|_| format!("{name}={raw} 不是非负整数")),
-        Err(_) => Ok(default),
-    }
-}
-
-fn parse_u32_value(name: &str, raw: &str) -> Result<u32, String> {
-    raw.trim()
-        .parse::<u32>()
-        .map_err(|_| format!("{name}={raw} 不是 32 位非负整数"))
-}
-
-fn u32_from_env(name: &str, default: u32) -> Result<u32, String> {
-    match std::env::var(name) {
-        Ok(raw) => parse_u32_value(name, &raw),
         Err(_) => Ok(default),
     }
 }
@@ -123,8 +108,6 @@ fn inputs_from_env() -> Result<Inputs, String> {
         ready_servers: number_from_env("COGNEVA_READY_SERVERS", 0)?,
         image,
         secrets_create: false,
-        gateway_max_replicas: u32_from_env("COGNEVA_GATEWAY_MAX_REPLICAS", 1)?,
-        security_gateway_max_replicas: u32_from_env("COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS", 1)?,
         topology: TopologyReadings {
             total_nodes: number_from_env("COGNEVA_TOTAL_NODES", 0)?,
             cluster_disk_capacity_bytes: u64_from_env("COGNEVA_CLUSTER_DISK_CAPACITY_BYTES", 0)?,
@@ -293,7 +276,6 @@ pub(crate) async fn run_with_args<W: Write>(
     tracing::debug!(
         profile = ?inputs.profile,
         ready_servers = inputs.ready_servers,
-        gateway_max_replicas = inputs.gateway_max_replicas,
         format = %raw,
         "rendering the delivery stream"
     );
@@ -353,14 +335,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replica_ceiling_readings_never_truncate_on_parse() {
-        assert_eq!(parse_u32_value("X", " 7 ").unwrap(), 7);
-        assert!(parse_u32_value("X", "4294967296").is_err());
-        assert!(parse_u32_value("X", "1.5").is_err());
-        assert!(parse_u32_value("X", "-1").is_err());
-    }
-
-    #[test]
     fn the_backup_inputs_round_trip_through_the_carried_encoding() {
         use base64::Engine;
         let inputs = crate::render::fixture_inputs_delivery(Profile::Multi);
@@ -382,7 +356,6 @@ mod tests {
         assert_eq!(decoded.profile, inputs.profile);
         assert_eq!(decoded.ready_servers, inputs.ready_servers);
         assert_eq!(decoded.namespace, inputs.namespace);
-        assert_eq!(decoded.gateway_max_replicas, inputs.gateway_max_replicas);
         assert_eq!(decoded.secrets_create, inputs.secrets_create);
         assert_eq!(decoded.image, inputs.image);
         assert_eq!(decoded.config.cogneva_json, inputs.config.cogneva_json);
