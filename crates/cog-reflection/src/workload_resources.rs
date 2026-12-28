@@ -315,6 +315,231 @@ pub fn hpa_max_replicas(
     Some(replicas.max(min_replicas))
 }
 
+/// One replica's scheduling footprint: the same request totals the scheduler
+/// charges a pod against a node, computed from the declared container
+/// requests. `None` when the workload declares no request at all.
+pub fn replica_requests(workload: &WorkloadSpec) -> Option<(u64, u64)> {
+    let mut regular_cpu = 0u64;
+    let mut regular_memory = 0u64;
+    let mut init_cpu = 0u64;
+    let mut init_memory = 0u64;
+    for container in &workload.containers {
+        let Some(declared) = container.declared else {
+            continue;
+        };
+        let cpu = declared.cpu_request_millicores.unwrap_or(0);
+        let memory = declared.memory_request_bytes.unwrap_or(0);
+        if container.init {
+            init_cpu = init_cpu.max(cpu);
+            init_memory = init_memory.max(memory);
+        } else {
+            regular_cpu = regular_cpu.saturating_add(cpu);
+            regular_memory = regular_memory.saturating_add(memory);
+        }
+    }
+    let cpu = regular_cpu.max(init_cpu);
+    let memory = regular_memory.max(init_memory);
+    (cpu > 0 || memory > 0).then_some((cpu, memory))
+}
+
+fn node_is_ready(node: &Value) -> bool {
+    node.pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .is_some_and(|conditions| {
+            conditions.iter().any(|condition| {
+                condition.get("type").and_then(Value::as_str) == Some("Ready")
+                    && condition.get("status").and_then(Value::as_str) == Some("True")
+            })
+        })
+}
+
+fn node_allocatable(node: &Value) -> Option<(u64, u64)> {
+    let cpu = node
+        .pointer("/status/allocatable/cpu")
+        .and_then(Value::as_str)
+        .and_then(parse_cpu_millicores)?;
+    let memory = node
+        .pointer("/status/allocatable/memory")
+        .and_then(Value::as_str)
+        .and_then(parse_memory_bytes)?;
+    Some((cpu, memory))
+}
+
+fn pod_phase_terminal(pod: &Value) -> bool {
+    matches!(
+        pod.pointer("/status/phase").and_then(Value::as_str),
+        Some("Succeeded") | Some("Failed")
+    )
+}
+
+/// The requests the scheduler charges for a pod: app containers summed, init
+/// containers taken as a per-resource maximum.
+fn pod_requests(pod: &Value) -> (u64, u64) {
+    let mut regular_cpu = 0u64;
+    let mut regular_memory = 0u64;
+    let mut init_cpu = 0u64;
+    let mut init_memory = 0u64;
+    for (field, init) in [("containers", false), ("initContainers", true)] {
+        for container in pod
+            .pointer(&format!("/spec/{field}"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(requests) = container.pointer("/resources/requests") else {
+                continue;
+            };
+            let cpu = requests
+                .get("cpu")
+                .and_then(Value::as_str)
+                .and_then(parse_cpu_millicores)
+                .unwrap_or(0);
+            let memory = requests
+                .get("memory")
+                .and_then(Value::as_str)
+                .and_then(parse_memory_bytes)
+                .unwrap_or(0);
+            if init {
+                init_cpu = init_cpu.max(cpu);
+                init_memory = init_memory.max(memory);
+            } else {
+                regular_cpu = regular_cpu.saturating_add(cpu);
+                regular_memory = regular_memory.saturating_add(memory);
+            }
+        }
+    }
+    (regular_cpu.max(init_cpu), regular_memory.max(init_memory))
+}
+
+/// How many replicas of `workload` the nodes it can actually schedule on have
+/// room for, using the node's scheduling requests (its physical allocatable
+/// minus kubelet's reserved share) and reserving `maxSurge` extra slots for
+/// the rolling update that must land the next revision.
+///
+/// A workload mounting a persistent claim is pinned by the node-local volumes
+/// it already runs on, so those observed nodes are its placement domain. A
+/// workload with no claim can land on any Ready node matching its selector.
+/// Returns `None` when the needed inputs are absent: an unmeasured capacity is
+/// not a licence to scale into an overcommitted node.
+pub fn hpa_placement_capacity(
+    workload: &WorkloadSpec,
+    nodes: &Value,
+    pods: &Value,
+    pod_owners: &HashMap<String, String>,
+) -> Option<u64> {
+    let (replica_cpu, replica_memory) = replica_requests(workload)?;
+    let node_list = nodes.get("items").and_then(Value::as_array)?;
+    let pod_list = pods.get("items").and_then(Value::as_array)?;
+    let eligible: Vec<String> = if !workload.claims.is_empty() {
+        let mut observed = std::collections::BTreeSet::new();
+        for pod in pod_list {
+            if pod_phase_terminal(pod) {
+                continue;
+            }
+            let Some(name) = pod.pointer("/metadata/name").and_then(Value::as_str) else {
+                continue;
+            };
+            if pod_owners.get(name).map(String::as_str) != Some(workload.name.as_str()) {
+                continue;
+            }
+            if let Some(node) = pod.pointer("/spec/nodeName").and_then(Value::as_str) {
+                if !node.is_empty() {
+                    observed.insert(node.to_string());
+                }
+            }
+        }
+        if observed.is_empty() {
+            return None;
+        }
+        observed.into_iter().collect()
+    } else {
+        node_list
+            .iter()
+            .filter_map(|node| {
+                if !node_is_ready(node) {
+                    return None;
+                }
+                let name = node.pointer("/metadata/name").and_then(Value::as_str)?;
+                let labels = node.pointer("/metadata/labels");
+                let matches = workload.node_selector.iter().all(|(key, value)| {
+                    labels
+                        .and_then(|labels| labels.get(key))
+                        .and_then(Value::as_str)
+                        == Some(value.as_str())
+                });
+                matches.then(|| name.to_string())
+            })
+            .collect()
+    };
+    let surge = workload.max_surge.unwrap_or(0);
+    let mut total_slots = 0u64;
+    for node_name in eligible {
+        let node = node_list.iter().find(|node| {
+            node.pointer("/metadata/name").and_then(Value::as_str) == Some(node_name.as_str())
+        })?;
+        if !node_is_ready(node) {
+            // A node that is down is not a capacity reading; leave the existing
+            // ceiling alone rather than shrinking the workload because of it.
+            return None;
+        }
+        let (alloc_cpu, alloc_memory) = node_allocatable(node)?;
+        let mut used_cpu = 0u64;
+        let mut used_memory = 0u64;
+        for pod in pod_list {
+            if pod_phase_terminal(pod)
+                || pod.pointer("/spec/nodeName").and_then(Value::as_str) != Some(node_name.as_str())
+            {
+                continue;
+            }
+            let own = pod
+                .pointer("/metadata/name")
+                .and_then(Value::as_str)
+                .and_then(|name| pod_owners.get(name))
+                .is_some_and(|owner| owner == &workload.name);
+            if own {
+                continue;
+            }
+            let (cpu, memory) = pod_requests(pod);
+            used_cpu = used_cpu.saturating_add(cpu);
+            used_memory = used_memory.saturating_add(memory);
+        }
+        let free_cpu = alloc_cpu.saturating_sub(used_cpu);
+        let free_memory = alloc_memory.saturating_sub(used_memory);
+        let mut slots = u64::MAX;
+        if replica_cpu > 0 {
+            slots = slots.min(free_cpu / replica_cpu);
+        }
+        if replica_memory > 0 {
+            slots = slots.min(free_memory / replica_memory);
+        }
+        if slots == u64::MAX {
+            return None;
+        }
+        total_slots = total_slots.saturating_add(slots);
+    }
+    Some(total_slots.saturating_sub(surge))
+}
+
+/// The CPU-peak demand ceiling capped by the measured placement capacity.
+pub fn hpa_max_replicas_with_placement(
+    peak_cpu_millicores: Option<u64>,
+    cpu_request_millicores: u64,
+    target_cpu_utilization_percent: u64,
+    min_replicas: u64,
+    placement_capacity: Option<u64>,
+) -> Option<u64> {
+    let demand = hpa_max_replicas(
+        peak_cpu_millicores?,
+        cpu_request_millicores,
+        target_cpu_utilization_percent,
+        min_replicas,
+    )?;
+    Some(match placement_capacity {
+        Some(capacity) => demand.min(capacity).max(min_replicas),
+        None => demand,
+    })
+}
+
 /// 从一个（CPU 利用率百分比，p95 延迟）曲线里找延迟拐点，返回拐点前最后一个
 /// 稳定桶的利用率。
 ///
@@ -628,15 +853,8 @@ pub fn wants_write_container(
         targets.memory_request_bytes,
         MEMORY_QUANTUM_BYTES,
         floor.map(|(_, memory)| memory),
-    ) || wants_write(
-        declared.cpu_limit_millicores,
-        targets.cpu_limit_millicores,
-        CPU_QUANTUM_MILLICORES,
-    ) || wants_write(
-        declared.memory_limit_bytes,
-        targets.memory_limit_bytes,
-        MEMORY_QUANTUM_BYTES,
-    )
+    ) || declared.cpu_limit_millicores.is_some()
+        || declared.memory_limit_bytes.is_some()
 }
 
 /// 把 `value` 向上取整到 `quantum` 的整数倍。
@@ -1126,6 +1344,15 @@ pub struct WorkloadSpec {
     pub startup_policy: bool,
     /// 这个对象的副本下限是「每个站一副」（见 [`SITE_FLOOR_ANNOTATION`]）。
     pub site_floor: bool,
+    /// 这个对象的 Pod 模板选中的节点标签。
+    pub node_selector: BTreeMap<String, String>,
+    /// Pod 模板挂载的 PVC 名。声明了本地卷的工作负载只能落在卷所钉的节点上，
+    /// 已调度 Pod 的落点就是这条约束的现场读数。
+    pub claims: Vec<String>,
+    /// `RollingUpdate` 的 `maxSurge` 明确写成一个整数时的追加副本数；滚动需要
+    /// 的一个额外槽位必须在 HPA 上限里预留，否则上限等于容量时一次滚动就会
+    /// 产生排不上的 Pod。
+    pub max_surge: Option<u64>,
 }
 
 /// 一块以内存为介质的卷，以及挂载它的容器。
@@ -1363,6 +1590,51 @@ pub fn parse_workloads(list: &Value) -> Vec<WorkloadSpec> {
         } else {
             None
         };
+        let node_selector = spec
+            .get("nodeSelector")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(key, value)| {
+                        value.as_str().map(|value| (key.clone(), value.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut claims: Vec<String> = Vec::new();
+        for volume in spec
+            .get("volumes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(claim) = volume
+                .pointer("/persistentVolumeClaim/claimName")
+                .and_then(Value::as_str)
+                .filter(|claim| !claim.is_empty())
+            {
+                if !claims.iter().any(|existing| existing == claim) {
+                    claims.push(claim.to_string());
+                }
+            }
+        }
+        let max_surge = (kind == "Deployment")
+            .then(|| {
+                item.pointer("/spec/strategy")
+                    .filter(|strategy| {
+                        strategy
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_none_or(|kind| kind == "RollingUpdate")
+                    })
+                    .and_then(|strategy| strategy.pointer("/rollingUpdate/maxSurge"))
+                    .and_then(|value| match value {
+                        Value::Number(number) => number.as_u64(),
+                        Value::String(text) => text.trim().parse::<u64>().ok(),
+                        _ => None,
+                    })
+            })
+            .flatten();
         out.push(WorkloadSpec {
             kind,
             name,
@@ -1372,6 +1644,9 @@ pub fn parse_workloads(list: &Value) -> Vec<WorkloadSpec> {
             replica_policy,
             startup_policy: annotated(STARTUP_POLICY_ANNOTATION, "measured"),
             site_floor: annotated(SITE_FLOOR_ANNOTATION, SITE_FLOOR_ONE_PER_SITE),
+            node_selector,
+            claims,
+            max_surge,
         });
     }
     out
@@ -1638,17 +1913,18 @@ pub fn parse_metrics_pods(
     out
 }
 
-/// 一个容器要写回的资源块。
+/// A container's measured scheduling reservation. Only `requests` are written;
+/// the sole hard bound is the node's physical allocatable (with kubelet's QoS
+/// reservation), so container `limits` are removed from live objects instead
+/// of being maintained. The explicit null deletes any pre-existing limits map
+/// under strategic merge patch without touching requests.
 fn resources_json(targets: &Targets) -> Value {
     json!({
         "requests": {
             "cpu": cpu_quantity(targets.cpu_request_millicores),
             "memory": memory_quantity(targets.memory_request_bytes),
         },
-        "limits": {
-            "cpu": cpu_quantity(targets.cpu_limit_millicores),
-            "memory": memory_quantity(targets.memory_limit_bytes),
-        },
+        "limits": Value::Null,
     })
 }
 
@@ -2663,6 +2939,7 @@ pub async fn round(
     // 把这一拍的用量按 Pod 归属喂进窗口。
     let mut fed = 0usize;
     let mut hpa_cpu_totals: HashMap<String, u64> = HashMap::new();
+    let mut pod_owners: HashMap<String, String> = HashMap::new();
     for pod in pods
         .get("items")
         .and_then(Value::as_array)
@@ -2675,6 +2952,7 @@ pub async fn round(
         let Some((kind, workload)) = pod_workload(&pod, &replicasets, &jobs) else {
             continue;
         };
+        pod_owners.insert(pod_name.to_string(), workload.clone());
         if !known.contains(&workload) {
             continue;
         }
@@ -2858,8 +3136,15 @@ pub async fn round(
                         })
                         .sum();
                     let peak = window.peak_cpu(&hpa_cpu_window_key(&workload.name));
-                    let derived_max = peak
-                        .and_then(|peak| hpa_max_replicas(peak, request_cpu, target, min_value));
+                    let placement_capacity =
+                        hpa_placement_capacity(workload, &nodes, &pods, &pod_owners);
+                    let derived_max = hpa_max_replicas_with_placement(
+                        peak,
+                        request_cpu,
+                        target,
+                        min_value,
+                        placement_capacity,
+                    );
                     let max_value = derived_max.unwrap_or(hpa.max_replicas.max(min_value));
                     readings.observe_hpa(
                         &workload.name,
@@ -4321,6 +4606,190 @@ mod tests {
         );
     }
 
+    /// Requests-only writeback: the sole hard bound is node allocatable, so a
+    /// measured patch carries requests and clears any pre-existing limits map.
+    #[test]
+    fn measured_resources_write_requests_and_clear_limits() {
+        let mut workload = workload("Deployment", "gateway");
+        let targets = targets(320, 512 * 1024 * 1024);
+        let mut changes = BTreeMap::new();
+        changes.insert("c".to_string(), targets);
+        let body = patch_body(
+            &workload,
+            &changes,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
+        )
+        .expect("patch body");
+        let resources = body
+            .pointer("/spec/template/spec/containers/0/resources")
+            .expect("resources");
+        assert_eq!(resources["requests"]["cpu"], "320m");
+        assert_eq!(resources["requests"]["memory"], "512Mi");
+        assert_eq!(
+            resources.get("limits"),
+            Some(&Value::Null),
+            "measured writes must clear container limits instead of maintaining them"
+        );
+
+        let declared = Declared {
+            cpu_request_millicores: Some(320),
+            memory_request_bytes: Some(512 * 1024 * 1024),
+            cpu_limit_millicores: Some(1000),
+            memory_limit_bytes: Some(1024 * 1024 * 1024),
+        };
+        assert!(
+            wants_write_container(
+                &declared,
+                &targets,
+                None,
+                false,
+                true,
+            ),
+            "an existing limits declaration triggers one cleanup write even when requests are unchanged"
+        );
+        workload.containers[0].declared = Some(declared);
+        let clean = Declared {
+            cpu_request_millicores: Some(320),
+            memory_request_bytes: Some(512 * 1024 * 1024),
+            cpu_limit_millicores: None,
+            memory_limit_bytes: None,
+        };
+        assert!(
+            !wants_write_container(&clean, &targets, None, false, true),
+            "once limits are gone and requests match the window no further patch is made"
+        );
+    }
+
+    /// A local-path claim pins every replica to the node it already runs on;
+    /// the HPA ceiling must not exceed the memory that node can still schedule
+    /// after the other pods' requests and the rolling-update surge slot.
+    #[test]
+    fn the_hpa_max_is_capped_by_the_placement_node_capacity() {
+        let list = json!({"items": [{
+            "kind": "Deployment",
+            "metadata": {"name": "cogneva"},
+            "spec": {
+                "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1}},
+                "template": {"spec": {
+                    "nodeSelector": {"cogneva.site": "server"},
+                    "containers": [{
+                        "name": "cogneva",
+                        "resources": {"requests": {"cpu": "490m", "memory": "3024Mi"}}
+                    }],
+                    "volumes": [{
+                        "name": "app-data",
+                        "persistentVolumeClaim": {"claimName": "app-data-new"}
+                    }]
+                }}
+            }
+        }]});
+        let workload = parse_workloads(&list).remove(0);
+        assert_eq!(
+            workload
+                .node_selector
+                .get("cogneva.site")
+                .map(String::as_str),
+            Some("server")
+        );
+        assert_eq!(workload.claims, vec!["app-data-new"]);
+        assert_eq!(workload.max_surge, Some(1));
+
+        let nodes = |mem1: &str| {
+            json!({"items": [
+                {"metadata": {"name": "node1"}, "status": {
+                    "conditions": [{"type": "Ready", "status": "True"}],
+                    "allocatable": {"cpu": "20", "memory": mem1}
+                }},
+                {"metadata": {"name": "node2"}, "status": {
+                    "conditions": [{"type": "Ready", "status": "True"}],
+                    "allocatable": {"cpu": "20", "memory": "26975Mi"}
+                }}
+            ]})
+        };
+        let pods = json!({"items": [
+            {"metadata": {"name": "own-1"}, "spec": {"nodeName": "node1",
+                "containers": [{"name": "cogneva", "resources": {"requests": {"cpu": "490m", "memory": "3024Mi"}}}]}},
+            {"metadata": {"name": "other-1"}, "spec": {"nodeName": "node1",
+                "containers": [{"name": "other", "resources": {"requests": {"cpu": "100m", "memory": "5000Mi"}}}]}},
+            {"metadata": {"name": "other-2"}, "spec": {"nodeName": "node2",
+                "containers": [{"name": "other", "resources": {"requests": {"cpu": "100m", "memory": "1000Mi"}}}]}}
+        ]});
+        let owners: HashMap<String, String> = [
+            ("own-1", "cogneva"),
+            ("other-1", "other"),
+            ("other-2", "other"),
+        ]
+        .into_iter()
+        .map(|(pod, workload)| (pod.to_string(), workload.to_string()))
+        .collect();
+
+        let roomy = hpa_placement_capacity(&workload, &nodes("26975Mi"), &pods, &owners);
+        assert_eq!(roomy, Some(6));
+        let tight = hpa_placement_capacity(&workload, &nodes("10000Mi"), &pods, &owners);
+        assert_eq!(tight, Some(0));
+        assert_ne!(roomy, tight);
+
+        assert_eq!(
+            hpa_max_replicas_with_placement(Some(5000), 490, 70, 1, roomy),
+            Some(6)
+        );
+        assert_eq!(
+            hpa_max_replicas_with_placement(Some(5000), 490, 70, 1, tight),
+            Some(1)
+        );
+        assert_eq!(
+            hpa_max_replicas_with_placement(Some(5000), 490, 70, 1, None),
+            hpa_max_replicas(5000, 490, 70, 1)
+        );
+    }
+
+    #[test]
+    fn placement_without_a_claim_spans_matching_ready_nodes() {
+        let list = json!({"items": [{
+            "kind": "Deployment",
+            "metadata": {"name": "gateway"},
+            "spec": {"template": {"spec": {
+                "nodeSelector": {"cogneva.site": "server"},
+                "containers": [{
+                    "name": "gateway",
+                    "resources": {"requests": {"cpu": "490m", "memory": "3024Mi"}}
+                }]
+            }}}
+        }]});
+        let workload = parse_workloads(&list).remove(0);
+        let nodes = json!({"items": [
+            {"metadata": {"name": "node1", "labels": {"cogneva.site": "server"}}, "status": {
+                "conditions": [{"type": "Ready", "status": "True"}],
+                "allocatable": {"cpu": "20", "memory": "26975Mi"}
+            }},
+            {"metadata": {"name": "node2", "labels": {"cogneva.site": "server"}}, "status": {
+                "conditions": [{"type": "Ready", "status": "True"}],
+                "allocatable": {"cpu": "20", "memory": "26975Mi"}
+            }},
+            {"metadata": {"name": "worker", "labels": {"cogneva.site": "worker"}}, "status": {
+                "conditions": [{"type": "Ready", "status": "True"}],
+                "allocatable": {"cpu": "20", "memory": "26975Mi"}
+            }}
+        ]});
+        let pods = json!({"items": []});
+        let owners = HashMap::new();
+        assert_eq!(
+            hpa_placement_capacity(&workload, &nodes, &pods, &owners),
+            Some(16)
+        );
+        let unmeasured = json!({"items": [
+            {"metadata": {"name": "node1", "labels": {"cogneva.site": "server"}}, "status": {
+                "conditions": [{"type": "Ready", "status": "True"}]
+            }}
+        ]});
+        assert_eq!(
+            hpa_placement_capacity(&workload, &unmeasured, &pods, &owners),
+            None
+        );
+    }
+
     /// HPA patch 只写 HPA 的 spec；Deployment 的 `spec/replicas` 不出现在
     /// 这份请求体里。这就是“一对象一个写者”的可证伪边界。
     #[test]
@@ -4427,6 +4896,9 @@ mod tests {
             replica_policy: None,
             startup_policy: false,
             site_floor: false,
+            node_selector: BTreeMap::new(),
+            claims: Vec::new(),
+            max_surge: None,
         }
     }
 
