@@ -15,6 +15,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -23,8 +24,11 @@ use cog_core::topology::{SERVICE_ACCOUNT_DIR, SERVICE_HOST_ENV, SERVICE_PORT_ENV
 use serde_json::json;
 
 use crate::node_access_discovery::{
-    discover_once, health_metrics, health_ready, write_status, HealthSnapshot, HEALTH_PORT,
+    discover_once, health_metrics, health_ready, write_status, HealthSnapshot, QosDiscovery,
+    HEALTH_PORT,
 };
+
+pub use cog_core::host::K3S_KUBELET_DROPIN_DIR;
 
 /// Host directory holding the node-access kubeconfig and CA copy. It lives
 /// under the declared configuration root so moving the root moves this too.
@@ -238,6 +242,172 @@ pub fn sync_once(
     Ok(outcome)
 }
 
+/// Host-visible record of which QoS drop-in content the host's kubelet has
+/// already been restarted onto. A `pending` prefix means the drop-in was
+/// written but the restart has not succeeded yet, so the next pass retries it
+/// instead of treating matching bytes as converged.
+pub const QOS_APPLIED_FILE: &str = "qos-applied";
+
+const HOST_ROOT: &str = "/proc/1/root";
+const CHROOT_BIN: &str = "/usr/sbin/chroot";
+const HOST_SYSTEMCTL: &str = "/usr/bin/systemctl";
+const K3S_SERVER_STATE_DIR: &str = "/var/lib/rancher/k3s/server";
+const K3S_SERVER_UNIT: &str = "k3s";
+const K3S_AGENT_UNIT: &str = "k3s-agent";
+
+fn read_qos_applied(path: &Path) -> Result<Option<(bool, String)>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    if let Some(content) = text.strip_prefix("applied\n") {
+        return Ok(Some((true, content.to_string())));
+    }
+    if let Some(content) = text.strip_prefix("pending\n") {
+        return Ok(Some((false, content.to_string())));
+    }
+    bail!(
+        "{} does not carry an applied/pending record",
+        path.display()
+    );
+}
+
+fn write_qos_applied(path: &Path, content: &str, applied: bool) -> Result<()> {
+    let prefix = if applied { "applied\n" } else { "pending\n" };
+    let body = format!("{prefix}{content}");
+    write_bytes(path, body.as_bytes(), Durability::SurvivesPowerLoss)
+        .map_err(|error| anyhow::anyhow!("write {}: {error}", path.display()))
+}
+
+fn host_mem_total_mb() -> Option<u64> {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| cog_core::host::mem_total_kb(&text))
+        .map(|kb| kb / 1024)
+        .filter(|mb| *mb > 0)
+}
+
+fn host_cpu_cores() -> Option<u32> {
+    std::thread::available_parallelism()
+        .ok()
+        .map(|n| n.get() as u32)
+        .filter(|cores| *cores > 0)
+}
+
+/// Which host service carries this node's kubelet: a K3s server keeps its
+/// state under `server/`, a worker runs the agent unit.
+pub fn k3s_host_unit(server_state_dir_exists: bool) -> &'static str {
+    if server_state_dir_exists {
+        K3S_SERVER_UNIT
+    } else {
+        K3S_AGENT_UNIT
+    }
+}
+
+fn probe_host_k3s_unit() -> Result<&'static str> {
+    let status = Command::new(CHROOT_BIN)
+        .args([HOST_ROOT, "/usr/bin/test", "-d", K3S_SERVER_STATE_DIR])
+        .status()
+        .context("probe host k3s state directory")?;
+    Ok(k3s_host_unit(status.success()))
+}
+
+/// Restart the host's K3s unit so the kubelet reads the drop-in just written.
+/// Runs through the host root because the node-access pod has the host PID
+/// namespace and is the only cluster process that reaches every node.
+pub fn restart_host_k3s() -> Result<()> {
+    let unit = probe_host_k3s_unit()?;
+    let status = Command::new(CHROOT_BIN)
+        .args([HOST_ROOT, HOST_SYSTEMCTL, "restart", unit])
+        .status()
+        .with_context(|| format!("restart host {unit}"))?;
+    if !status.success() {
+        bail!("host systemctl restart {unit} exited with {status}");
+    }
+    Ok(())
+}
+
+/// Converge the managed QoS drop-in and restart the node's K3s only when the
+/// running kubelet has not yet loaded the desired bytes.
+///
+/// `restart` is injected so the convergence state machine can be tested
+/// without touching a host. Returns `(changed, restarted)`.
+pub fn converge_qos_with<F>(
+    dropin_dir: &Path,
+    target_dir: &Path,
+    mem_total_mb: u64,
+    cpu_cores: u32,
+    restart: F,
+) -> Result<(bool, bool)>
+where
+    F: FnOnce() -> Result<()>,
+{
+    let qos = cog_core::host::node_qos(mem_total_mb, cpu_cores);
+    let desired = cog_core::host::k3s_qos_dropin_yaml(&qos);
+    let path = dropin_dir.join(cog_core::host::K3S_QOS_DROPIN_FILE);
+    let outcome = cog_core::host::write_managed_dropin(&path, &desired)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    if outcome == cog_core::host::ManagedWrite::Foreign {
+        bail!(
+            "{} exists without our marker; preserving the operator's file",
+            path.display()
+        );
+    }
+    let changed = outcome == cog_core::host::ManagedWrite::Written;
+    let applied_path = target_dir.join(QOS_APPLIED_FILE);
+    let applied = read_qos_applied(&applied_path)?;
+    let needs_restart = changed
+        || match &applied {
+            None => false,
+            Some((false, _)) => true,
+            Some((true, content)) => content != &desired,
+        };
+    if needs_restart {
+        write_qos_applied(&applied_path, &desired, false)?;
+        restart()?;
+        write_qos_applied(&applied_path, &desired, true)?;
+    } else if !matches!(&applied, Some((true, content)) if content == &desired) {
+        write_qos_applied(&applied_path, &desired, true)?;
+    }
+    Ok((changed, needs_restart))
+}
+
+/// Run one QoS convergence pass from this node's own readings.
+pub fn converge_host_qos(target_dir: &Path) -> QosDiscovery {
+    let (Some(mem_total_mb), Some(cpu_cores)) = (host_mem_total_mb(), host_cpu_cores()) else {
+        return QosDiscovery {
+            measured: false,
+            ok: false,
+            changed: false,
+            restarted: false,
+            error: Some("host memory/CPU readings unavailable".into()),
+        };
+    };
+    match converge_qos_with(
+        Path::new(K3S_KUBELET_DROPIN_DIR),
+        target_dir,
+        mem_total_mb,
+        cpu_cores,
+        restart_host_k3s,
+    ) {
+        Ok((changed, restarted)) => QosDiscovery {
+            measured: true,
+            ok: true,
+            changed,
+            restarted,
+            error: None,
+        },
+        Err(error) => QosDiscovery {
+            measured: true,
+            ok: false,
+            changed: false,
+            restarted: false,
+            error: Some(format!("{error:#}")),
+        },
+    }
+}
+
 fn env_path(name: &str, default: impl Into<PathBuf>) -> PathBuf {
     match std::env::var(name) {
         Ok(value) if !value.trim().is_empty() => PathBuf::from(value.trim()),
@@ -310,7 +480,35 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
 
+        let qos_dir = target.clone();
+        let qos = tokio::task::spawn_blocking(move || converge_host_qos(&qos_dir))
+            .await
+            .unwrap_or_else(|error| QosDiscovery {
+                measured: false,
+                ok: false,
+                changed: false,
+                restarted: false,
+                error: Some(format!("qos task failed: {error}")),
+            });
+        if qos.changed || qos.restarted || !qos.ok {
+            tracing::info!(
+                node = %node,
+                measured = qos.measured,
+                ok = qos.ok,
+                changed = qos.changed,
+                restarted = qos.restarted,
+                error = qos.error.as_deref().unwrap_or(""),
+                "node-access qos convergence pass"
+            );
+        }
+
         let mut report = discover_once(&source, &server, &node, kubeconfig_ok).await;
+        report.qos = qos;
+        if let Some(error) = report.qos.error.clone() {
+            report.errors.push(format!("qos: {error}"));
+            report.ready = false;
+            report.complete = false;
+        }
         if let Some(error) = sync_error {
             report.errors.push(format!("kubeconfig: {error}"));
             report.ready = false;
@@ -522,5 +720,133 @@ mod tests {
         assert!(result.is_err());
         assert!(!target.join(KUBECONFIG_FILE).exists());
         assert!(!k3s.join(K3S_LINK_NAME).exists());
+    }
+
+    #[test]
+    fn qos_convergence_adopts_a_matching_dropin_and_restarts_only_on_change() {
+        let root = scratch("qos-converge");
+        let base = root.path();
+        let dropin = base.join("dropin");
+        let target = base.join("node-access");
+        fs::create_dir_all(&dropin).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let path = dropin.join(cog_core::host::K3S_QOS_DROPIN_FILE);
+        let baseline = cog_core::host::k3s_qos_dropin_yaml(&cog_core::host::node_qos(31775, 20));
+        fs::write(&path, &baseline).unwrap();
+
+        let mut restarts = 0;
+        let (changed, restarted) = converge_qos_with(&dropin, &target, 31775, 20, || {
+            restarts += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!changed && !restarted && restarts == 0);
+        assert!(read_qos_applied(&target.join(QOS_APPLIED_FILE))
+            .unwrap()
+            .is_some_and(|(applied, content)| applied && content == baseline));
+
+        let (changed, restarted) = converge_qos_with(&dropin, &target, 31775, 20, || {
+            restarts += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!changed && !restarted && restarts == 0);
+
+        let moved = cog_core::host::k3s_qos_dropin_yaml(&cog_core::host::node_qos(64199, 24));
+        let (changed, restarted) = converge_qos_with(&dropin, &target, 64199, 24, || {
+            restarts += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(changed && restarted && restarts == 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), moved);
+        assert!(read_qos_applied(&target.join(QOS_APPLIED_FILE))
+            .unwrap()
+            .is_some_and(|(applied, content)| applied && content == moved));
+
+        let (changed, restarted) = converge_qos_with(&dropin, &target, 64199, 24, || {
+            restarts += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!changed && !restarted && restarts == 1);
+    }
+
+    #[test]
+    fn a_failed_qos_restart_stays_pending_and_is_retried_on_the_next_pass() {
+        let root = scratch("qos-pending");
+        let base = root.path();
+        let dropin = base.join("dropin");
+        let target = base.join("node-access");
+        fs::create_dir_all(&dropin).unwrap();
+        fs::create_dir_all(&target).unwrap();
+
+        let error = converge_qos_with(&dropin, &target, 31775, 20, || {
+            bail!("systemctl restart failed")
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("systemctl restart failed"));
+        let desired = cog_core::host::k3s_qos_dropin_yaml(&cog_core::host::node_qos(31775, 20));
+        assert_eq!(
+            fs::read_to_string(dropin.join(cog_core::host::K3S_QOS_DROPIN_FILE)).unwrap(),
+            desired
+        );
+        assert!(read_qos_applied(&target.join(QOS_APPLIED_FILE))
+            .unwrap()
+            .is_some_and(|(applied, content)| !applied && content == desired));
+
+        let mut restarts = 0;
+        let (changed, restarted) = converge_qos_with(&dropin, &target, 31775, 20, || {
+            restarts += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!changed && restarted && restarts == 1);
+        assert!(read_qos_applied(&target.join(QOS_APPLIED_FILE))
+            .unwrap()
+            .is_some_and(|(applied, content)| applied && content == desired));
+
+        let (changed, restarted) = converge_qos_with(&dropin, &target, 31775, 20, || {
+            restarts += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!changed && !restarted && restarts == 1);
+    }
+
+    #[test]
+    fn a_foreign_qos_dropin_is_preserved_without_restart() {
+        let root = scratch("qos-foreign");
+        let base = root.path();
+        let dropin = base.join("dropin");
+        let target = base.join("node-access");
+        fs::create_dir_all(&dropin).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let path = dropin.join(cog_core::host::K3S_QOS_DROPIN_FILE);
+        fs::write(
+            &path,
+            "# operator's own config\nkind: KubeletConfiguration\n",
+        )
+        .unwrap();
+
+        let mut restarts = 0;
+        let error = converge_qos_with(&dropin, &target, 31775, 20, || {
+            restarts += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("preserving"));
+        assert_eq!(restarts, 0);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# operator's own config\nkind: KubeletConfiguration\n"
+        );
+        assert!(!target.join(QOS_APPLIED_FILE).exists());
+    }
+
+    #[test]
+    fn the_k3s_host_unit_follows_the_node_role_not_a_guess() {
+        assert_eq!(k3s_host_unit(true), "k3s");
+        assert_eq!(k3s_host_unit(false), "k3s-agent");
     }
 }

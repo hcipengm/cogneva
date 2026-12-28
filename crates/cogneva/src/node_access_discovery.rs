@@ -130,6 +130,19 @@ pub struct TaskFactsDiscovery {
     pub latest_task_events: Vec<cog_core::EventStreamFactRow>,
 }
 
+/// The last QoS convergence pass on this node. `measured` is false when the
+/// host readings could not be taken, so "could not measure" never reads as
+/// "already converged".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QosDiscovery {
+    pub measured: bool,
+    pub ok: bool,
+    pub changed: bool,
+    pub restarted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveryReport {
     pub observed_at: DateTime<Utc>,
@@ -148,6 +161,8 @@ pub struct DiscoveryReport {
     pub postgres: PostgresDiscovery,
     pub tasks: TaskFactsDiscovery,
     #[serde(default)]
+    pub qos: QosDiscovery,
+    #[serde(default)]
     pub errors: Vec<String>,
 }
 
@@ -159,6 +174,7 @@ pub struct HealthSnapshot {
     pub kubernetes_ok: bool,
     pub postgres_ok: bool,
     pub tasks_ok: bool,
+    pub qos_ok: bool,
     pub errors: Vec<String>,
 }
 
@@ -171,6 +187,7 @@ impl From<&DiscoveryReport> for HealthSnapshot {
             kubernetes_ok: report.kubernetes.ok,
             postgres_ok: report.postgres.ok,
             tasks_ok: report.tasks.ok,
+            qos_ok: report.qos.ok,
             errors: report.errors.clone(),
         }
     }
@@ -705,6 +722,7 @@ pub async fn discover_once(
                     kubernetes,
                     postgres,
                     tasks,
+                    qos: QosDiscovery::default(),
                     errors,
                 };
             }
@@ -742,6 +760,7 @@ pub async fn discover_once(
         kubernetes,
         postgres,
         tasks,
+        qos: QosDiscovery::default(),
         errors,
     }
 }
@@ -801,6 +820,7 @@ pub fn metrics_text(snapshot: &HealthSnapshot) -> String {
          {ok}{{component=\"kubernetes\"}} {}\n\
          {ok}{{component=\"postgres\"}} {}\n\
          {ok}{{component=\"tasks\"}} {}\n\
+         {ok}{{component=\"qos\"}} {}\n\
          # HELP {errors} Number of errors recorded in the last pass.\n\
          # TYPE {errors} gauge\n\
          {errors} {}\n",
@@ -810,6 +830,7 @@ pub fn metrics_text(snapshot: &HealthSnapshot) -> String {
         flag(snapshot.kubernetes_ok),
         flag(snapshot.postgres_ok),
         flag(snapshot.tasks_ok),
+        flag(snapshot.qos_ok),
         snapshot.errors.len(),
         ready = NODE_ACCESS_READY_METRIC,
         complete = NODE_ACCESS_COMPLETE_METRIC,
@@ -1014,7 +1035,18 @@ mod tests {
                 error: Some("HTTP 503".into()),
                 ..Default::default()
             },
-            errors: vec!["postgres: no primary".into(), "tasks: HTTP 503".into()],
+            qos: QosDiscovery {
+                measured: true,
+                ok: false,
+                changed: false,
+                restarted: false,
+                error: Some("foreign drop-in".into()),
+            },
+            errors: vec![
+                "postgres: no primary".into(),
+                "tasks: HTTP 503".into(),
+                "qos: foreign drop-in".into(),
+            ],
         };
         write_status(&target, &report).unwrap();
         let path = target.join(STATUS_FILE);
@@ -1030,7 +1062,8 @@ mod tests {
         let metrics = metrics_text(&HealthSnapshot::from(&report));
         assert!(metrics.contains("node_access_ready 0"));
         assert!(metrics.contains("node_access_component_ok{component=\"tasks\"} 0"));
-        assert!(metrics.contains("node_access_errors 2"));
+        assert!(metrics.contains("node_access_component_ok{component=\"qos\"} 0"));
+        assert!(metrics.contains("node_access_errors 3"));
     }
 
     #[test]
@@ -1042,11 +1075,12 @@ mod tests {
             kubernetes_ok: true,
             postgres_ok: true,
             tasks_ok: true,
+            qos_ok: true,
             errors: Vec::new(),
         };
         let text = metrics_text(&snapshot);
         assert!(text.contains("node_access_ready 1"));
-        for component in ["kubeconfig", "kubernetes", "postgres", "tasks"] {
+        for component in ["kubeconfig", "kubernetes", "postgres", "tasks", "qos"] {
             assert!(text.contains(&format!(
                 "node_access_component_ok{{component=\"{component}\"}} 1"
             )));

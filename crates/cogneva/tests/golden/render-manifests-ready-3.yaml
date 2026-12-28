@@ -2196,10 +2196,7 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 10
         securityContext:
-          allowPrivilegeEscalation: false
-          capabilities:
-            drop:
-            - ALL
+          privileged: true
           readOnlyRootFilesystem: true
         startupProbe:
           failureThreshold: 30
@@ -2215,6 +2212,9 @@ spec:
           name: rancher-k3s
         - mountPath: /root
           name: root-home
+        - mountPath: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
+          name: kubelet-dropin
+      hostPID: true
       securityContext:
         runAsGroup: 0
         runAsNonRoot: false
@@ -2237,6 +2237,10 @@ spec:
           path: /root
           type: DirectoryOrCreate
         name: root-home
+      - hostPath:
+          path: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d
+          type: DirectoryOrCreate
+        name: kubelet-dropin
 ---
 apiVersion: apps/v1
 kind: Deployment
