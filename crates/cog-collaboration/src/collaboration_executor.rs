@@ -872,7 +872,7 @@ impl CollaborationExecutor {
                 );
                 ChangeYieldOutcome::NoSink
             } else {
-                let producer = Self::producer_from(task, None);
+                let producer = Self::producer_from(task, Some(employee_id));
                 match Self::extract_changes(
                     &result,
                     &goal,
@@ -1195,10 +1195,11 @@ impl CollaborationExecutor {
         task: &'a cog_core::Task,
         executed_by: Option<&'a str>,
     ) -> Option<&'a str> {
-        let named = |id: Option<&'a str>| id.map(str::trim).filter(|id| !id.is_empty());
-        named(executed_by)
-            .or_else(|| named(task.agent_id.as_deref()))
-            .or_else(|| named(task.input.get("agent_id").and_then(|v| v.as_str())))
+        executed_by
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .and_then(cog_core::person_id_for)
+            .or_else(|| occupant_employee(task))
     }
 
     /// The changes a run produced, or the cause of its producing none.
@@ -2435,6 +2436,27 @@ mod employee_dispatch_tests {
             CollaborationExecutor::producer_from(&task, Some("E0456")),
             Some("E0456"),
             "真正跑完它的那一位优先于行上写着的认领者"
+        );
+
+        let mut seat_only = Task::new(
+            "work-seat",
+            TaskType::Custom("probe".into()),
+            serde_json::json!({"agent_id": cog_core::agent_id_for("work-seat", "generator")}),
+        );
+        seat_only.status = cog_core::TaskStatus::Running;
+        seat_only.agent_id = Some(cog_core::agent_id_for("work-seat", "generator"));
+        assert_eq!(
+            CollaborationExecutor::producer_from(&seat_only, None),
+            None,
+            "a seat address is an execution location, never the signing employee"
+        );
+        assert_eq!(
+            CollaborationExecutor::producer_from(
+                &seat_only,
+                Some(&cog_core::agent_id_for("work-seat", "generator"))
+            ),
+            None,
+            "a seat address is filtered even when passed in as the executor"
         );
     }
 
