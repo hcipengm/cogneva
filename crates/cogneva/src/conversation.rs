@@ -4128,12 +4128,12 @@ fn dispatch_handler(
                 )
                 .await?;
                 let task_ids = if queued.is_empty() { ids } else { queued };
-                return Ok(serde_json::json!({
+                Ok(serde_json::json!({
                     "event_id": event_id,
                     "task_ids": task_ids,
                     "status": "submitted",
                     "note": "已按给定的拆法直接建任务，没有走分解。要查进展用 list_tasks；event_id 与 task_ids 照抄"
-                }));
+                }))
             }
         }
     })
