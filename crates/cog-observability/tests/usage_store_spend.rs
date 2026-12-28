@@ -22,6 +22,16 @@ use sqlx::PgPool;
 
 use cog_test_support::database_url;
 
+/// 建表要在这个进程里串行。PostgreSQL 的 `CREATE TABLE IF NOT EXISTS` 不是
+/// 原子的：两个用例并发走到建表这一步时，一个建成了，另一个拿到
+/// `23505 duplicate key ... pg_type_typname_nsp_index`。竞态在夹具里，不在被测
+/// 代码里——被测的读只读已经存在的表。
+static SCHEMA_DDL: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+fn schema_ddl_lock() -> &'static tokio::sync::Mutex<()> {
+    SCHEMA_DDL.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 #[tokio::test]
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
 async fn the_money_read_splits_by_price_book_and_keeps_unpriced_calls_countable() {
@@ -34,8 +44,10 @@ async fn the_money_read_splits_by_price_book_and_keeps_unpriced_calls_countable(
         .expect("connect the store");
     // 两处都要：行上那些列这一族还在判，读侧（价目、会话）已经从流上取数。
     let runner = cog_test_support::SchemaTextRunner::new(pool.clone());
+    let _ddl = schema_ddl_lock().lock().await;
     store.init_schema(&runner).await.expect("init the schema");
     cog_test_support::event_stream(&pool).await;
+    drop(_ddl);
     // A per-run upstream keeps these rows apart from anything else in the
     // database, so the assertions hold on a table that is not empty.
     let upstream = format!("spend-test:{}", uuid::Uuid::new_v4());
@@ -160,8 +172,10 @@ async fn the_session_read_folds_only_that_conversation() {
         .expect("connect the store");
     // 两处都要：行上那些列这一族还在判，读侧（价目、会话）已经从流上取数。
     let runner = cog_test_support::SchemaTextRunner::new(pool.clone());
+    let _ddl = schema_ddl_lock().lock().await;
     store.init_schema(&runner).await.expect("init the schema");
     cog_test_support::event_stream(&pool).await;
+    drop(_ddl);
     let upstream = format!("session-spend-test:{}", uuid::Uuid::new_v4());
     let this = format!("session:{}", uuid::Uuid::new_v4());
     let other = format!("session:{}", uuid::Uuid::new_v4());
