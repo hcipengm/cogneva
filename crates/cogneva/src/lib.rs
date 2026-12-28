@@ -73,8 +73,6 @@ pub mod registry_restore;
 pub mod render;
 pub mod render_manifests;
 pub mod roster_rebuild;
-#[cfg(test)]
-pub(crate) mod roster_test_support;
 pub mod schema_bundle;
 pub mod scraper_endpoint;
 pub mod self_change;

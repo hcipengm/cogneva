@@ -223,12 +223,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         ACTION_PLANNER,
-        "async fn stranded_placeholders",
-        "get_task_checked",
-        "读不到子任务被读成「占位没有挂上谁」，一条健康的行被删掉再改写 Failed",
-    ),
-    (
-        ACTION_PLANNER,
         "async fn held_status",
         "get_task_checked",
         "日志把「读不到」与「没有这一行」印成同一个值",

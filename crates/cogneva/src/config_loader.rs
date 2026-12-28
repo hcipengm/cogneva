@@ -374,14 +374,6 @@ fn default_env_mappings() -> HashMap<String, String> {
         "COGNEVA_PARTITION_MAINTENANCE_INTERVAL_SECS".into(),
         "system.partition_maintenance_interval_secs".into(),
     );
-    m.insert(
-        "COGNEVA_PATTERN_DB_MAX_SIZE".into(),
-        "system.pattern_db_max_size".into(),
-    );
-    m.insert(
-        "COGNEVA_PATTERN_MAX_AGE_DAYS".into(),
-        "system.pattern_max_age_days".into(),
-    );
     // gateway
     m.insert(
         "COGNEVA_WEBSOCKET_TIMEOUT_SECS".into(),

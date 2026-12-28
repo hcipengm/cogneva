@@ -225,8 +225,6 @@
     "COGNEVA_SKILL_HOT_RELOAD_INTERVAL_SECS": "system.skill_hot_reload_interval_secs",
     "COGNEVA_LOOP_RESTART_MAX_CONSECUTIVE": "system.loop_restart_max_consecutive",
     "COGNEVA_LOOP_RESTART_BACKOFF_FLOOR_SECS": "system.loop_restart_backoff_floor_secs",
-    "COGNEVA_PATTERN_DB_MAX_SIZE": "system.pattern_db_max_size",
-    "COGNEVA_PATTERN_MAX_AGE_DAYS": "system.pattern_max_age_days",
     "COGNEVA_PG_MAX_CONNECTIONS": "system.pg_max_connections",
     "COGNEVA_PG_MIN_CONNECTIONS": "system.pg_min_connections",
     "COGNEVA_PG_ACQUIRE_TIMEOUT_SECS": "system.pg_acquire_timeout_secs",
@@ -426,23 +424,6 @@
   },
   "supervisor": {
     "control_plane_url": null
-  },
-  "boundary": {
-    "rules": [
-      {
-        "name": "TokenBudget",
-        "rule_type": "hard",
-        "threshold": 100000,
-        "enabled": true,
-        "_comment_threshold": "TokenBudget 规则的阈值：单个任务能花掉的 token 上界，越线即判违规（协作执行器按规则名取这个阈）。它随所用模型的上下文窗口定：窗口变，这个数跟着变。"
-      },
-      {
-        "name": "OutputQuality",
-        "rule_type": "soft",
-        "threshold": null,
-        "enabled": true
-      }
-    ]
   },
   "agent_loop": {
     "_comment_agent_id": "这里不写名字：池子里的每一位员工在被造出来时由管理器起名（登记即发工号），这一段只是给它们同一套参数。写一个名字进来，读配置的人会以为平台上真有那一位，而名册上没有它。",

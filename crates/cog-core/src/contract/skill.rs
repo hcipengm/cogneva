@@ -15,10 +15,7 @@
 //!  legal state rather than a half-configured one. A row is identity and kind
 //!  only: it cannot carry a tool list, a persona or a turn ceiling.
 
-use crate::{
-    storage::VectorBackend, AtomicTask, BoundaryReport, BoundaryRule, BoundaryViolation, RuleType,
-    SFError, SFResult, Skill, SkillConfig,
-};
+use crate::{storage::VectorBackend, AtomicTask, SFError, SFResult, Skill, SkillConfig};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -366,156 +363,6 @@ impl SkillRegistry {
     }
 }
 
-/// Detect boundary violations using dynamically configured rules.
-/// Only Hard rules are evaluated here; Soft rules are handled by LLM in Evaluator.
-pub fn detect_boundaries(
-    tasks: &[AtomicTask],
-    skills: &SkillRegistry,
-    rules: &[BoundaryRule],
-) -> BoundaryReport {
-    let mut violations = Vec::new();
-    let mut suggestions = Vec::new();
-
-    for rule in rules
-        .iter()
-        .filter(|r| r.enabled && r.rule_type == RuleType::Hard)
-    {
-        match rule.name.as_str() {
-            "TokenBudget" => {
-                let threshold = rule.threshold.unwrap_or(100_000);
-                for task in tasks {
-                    if task.estimated_tokens > threshold {
-                        violations.push(BoundaryViolation {
-                            dimension: rule.name.clone(),
-                            task_id: task.id.clone(),
-                            message: format!(
-                                "estimated_tokens {} exceeds limit {}",
-                                task.estimated_tokens, threshold
-                            ),
-                        });
-                        suggestions.push(format!(
-                            "Split task '{}' vertically into smaller sub-tasks",
-                            task.id
-                        ));
-                    }
-                }
-            }
-            "SkillBoundary" => {
-                let threshold = rule.threshold.unwrap_or(2) as usize;
-                for task in tasks {
-                    if let Some(ref skill_id) = task.skill_id {
-                        if let Some(skill) = skills.get(skill_id) {
-                            let unrelated_skills: Vec<&str> = task
-                                .blocked_by
-                                .iter()
-                                .filter_map(|dep_id| tasks.iter().find(|t| t.id == *dep_id))
-                                .filter_map(|dep| dep.skill_id.as_ref())
-                                .filter(|dep_skill_id| {
-                                    *dep_skill_id != skill_id
-                                        && !skill.blocked_by.contains(&dep_skill_id.to_string())
-                                        && !skill.blocks.contains(&dep_skill_id.to_string())
-                                })
-                                .map(|s| s.as_str())
-                                .collect();
-                            if unrelated_skills.len() >= threshold {
-                                violations.push(BoundaryViolation {
-                                    dimension: rule.name.clone(),
-                                    task_id: task.id.clone(),
-                                    message: format!(
-                                        "task spans >={} unrelated skills: {:?}",
-                                        threshold, unrelated_skills
-                                    ),
-                                });
-                                suggestions.push(format!(
-                                    "Split task '{}' horizontally into parallel skill-specific tasks",
-                                    task.id
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-            "TimeBoundary" => {
-                let threshold = rule.threshold.unwrap_or(3600);
-                for task in tasks {
-                    if task.estimated_seconds > threshold {
-                        violations.push(BoundaryViolation {
-                            dimension: rule.name.clone(),
-                            task_id: task.id.clone(),
-                            message: format!(
-                                "estimated_time {}s exceeds threshold {}s",
-                                task.estimated_seconds, threshold
-                            ),
-                        });
-                        suggestions.push(format!(
-                            "Break task '{}' into milestone sub-tasks each < 30min",
-                            task.id
-                        ));
-                    }
-                }
-            }
-            "StateBoundary" => {
-                let threshold = rule.threshold.unwrap_or(3) as usize;
-                let transitions = ["design", "review", "modify", "implement", "test", "deploy"];
-                for task in tasks {
-                    if let Some(ref desc) = task.description {
-                        let found: Vec<&str> = transitions
-                            .iter()
-                            .filter(|&&t| desc.to_lowercase().contains(t))
-                            .copied()
-                            .collect();
-                        if found.len() >= threshold {
-                            violations.push(BoundaryViolation {
-                                dimension: rule.name.clone(),
-                                task_id: task.id.clone(),
-                                message: format!(
-                                    "description contains {} state transitions: {:?}",
-                                    found.len(),
-                                    found
-                                ),
-                            });
-                            suggestions.push(format!(
-                                "Split task '{}' at each state transition point",
-                                task.id
-                            ));
-                        }
-                    }
-                }
-            }
-            "DataBoundary" => {
-                let threshold = rule.threshold.unwrap_or(3) as usize;
-                for task in tasks {
-                    if task.output_entities.len() >= threshold {
-                        violations.push(BoundaryViolation {
-                            dimension: rule.name.clone(),
-                            task_id: task.id.clone(),
-                            message: format!(
-                                "task handles {} independent data sources: {:?}",
-                                task.output_entities.len(),
-                                task.output_entities
-                            ),
-                        });
-                        suggestions.push(format!(
-                            "Split task '{}' by data source for parallel execution",
-                            task.id
-                        ));
-                    }
-                }
-            }
-            // Custom hard rules can be added here by name match.
-            _ => {
-                tracing::debug!("Unknown hard boundary rule '{}' skipped", rule.name);
-            }
-        }
-    }
-
-    BoundaryReport {
-        passed: violations.is_empty(),
-        violations,
-        suggestions,
-    }
-}
-
 /// Infer dependencies across three layers:
 /// A. skill-inherent (static, from skill.blocked_by / skill.blocks)
 /// B. data-flow (dynamic, from input/output entity overlap)
@@ -679,41 +526,6 @@ mod tests {
         assert!(registry.skill_for_role("generator").is_none());
     }
 
-    fn default_rules() -> Vec<BoundaryRule> {
-        vec![
-            BoundaryRule {
-                name: "TokenBudget".into(),
-                rule_type: RuleType::Hard,
-                threshold: Some(100_000),
-                enabled: true,
-            },
-            BoundaryRule {
-                name: "TimeBoundary".into(),
-                rule_type: RuleType::Hard,
-                threshold: Some(3_600),
-                enabled: true,
-            },
-            BoundaryRule {
-                name: "StateBoundary".into(),
-                rule_type: RuleType::Hard,
-                threshold: Some(3),
-                enabled: true,
-            },
-            BoundaryRule {
-                name: "DataBoundary".into(),
-                rule_type: RuleType::Hard,
-                threshold: Some(3),
-                enabled: true,
-            },
-            BoundaryRule {
-                name: "OutputQuality".into(),
-                rule_type: RuleType::Soft,
-                threshold: None,
-                enabled: true,
-            },
-        ]
-    }
-
     fn make_task(
         id: &str,
         skill_id: Option<&str>,
@@ -764,70 +576,6 @@ mod tests {
         let registry = SkillRegistry::from_skills(skills);
         let results = registry.search_by_keyword("design");
         assert_eq!(results.len(), 2);
-    }
-
-    #[test]
-    fn test_boundary_token_budget() {
-        let tasks = vec![make_task("t1", Some("s1"), 150_000, 0, None, vec![])];
-        let registry = SkillRegistry::from_skills(vec![make_skill("s1", vec![], vec![])]);
-        let rules = default_rules();
-        let report = detect_boundaries(&tasks, &registry, &rules);
-        assert!(!report.passed);
-        assert_eq!(report.violations.len(), 1);
-        assert_eq!(report.violations[0].dimension, "TokenBudget");
-    }
-
-    #[test]
-    fn test_boundary_time() {
-        let tasks = vec![make_task("t1", Some("s1"), 0, 4000, None, vec![])];
-        let registry = SkillRegistry::from_skills(vec![make_skill("s1", vec![], vec![])]);
-        let rules = default_rules();
-        let report = detect_boundaries(&tasks, &registry, &rules);
-        assert!(!report.passed);
-        assert!(report
-            .violations
-            .iter()
-            .any(|v| v.dimension == "TimeBoundary"));
-    }
-
-    #[test]
-    fn test_boundary_state() {
-        let tasks = vec![make_task(
-            "t1",
-            Some("s1"),
-            0,
-            0,
-            Some("Design the system, review it, modify the code, implement and test"),
-            vec![],
-        )];
-        let registry = SkillRegistry::from_skills(vec![make_skill("s1", vec![], vec![])]);
-        let rules = default_rules();
-        let report = detect_boundaries(&tasks, &registry, &rules);
-        assert!(!report.passed);
-        assert!(report
-            .violations
-            .iter()
-            .any(|v| v.dimension == "StateBoundary"));
-    }
-
-    #[test]
-    fn test_boundary_data() {
-        let tasks = vec![make_task(
-            "t1",
-            Some("s1"),
-            0,
-            0,
-            None,
-            vec!["users", "orders", "payments"],
-        )];
-        let registry = SkillRegistry::from_skills(vec![make_skill("s1", vec![], vec![])]);
-        let rules = default_rules();
-        let report = detect_boundaries(&tasks, &registry, &rules);
-        assert!(!report.passed);
-        assert!(report
-            .violations
-            .iter()
-            .any(|v| v.dimension == "DataBoundary"));
     }
 
     #[test]

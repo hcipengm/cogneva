@@ -423,7 +423,6 @@ impl TestHarness {
             goal: goal.into(),
             context: serde_json::json!({}),
             pge_mode: PgeMode::Pipeline,
-            boundary_config: None,
             is_self_evolution: false,
             planner_skill_id: None,
             generator_skill_id: None,

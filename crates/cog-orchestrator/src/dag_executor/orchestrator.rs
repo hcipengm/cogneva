@@ -7558,39 +7558,6 @@ mod tests {
         );
     }
 
-    /// 只记下「撤过哪一行」的告警落点。
-    ///
-    /// 这一族里「撤掉」是唯一不可逆的一步：撤了，下一趟的采纳看不到它，它再也不会
-    /// 以原来那个理由响回来。所以这一面判的是它**没被**调过。
-    #[derive(Default)]
-    struct ResolveLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-
-    #[async_trait::async_trait]
-    impl cog_core::PersistentAlertSink for ResolveLog {
-        async fn set_persistent_alert(
-            &self,
-            condition: bool,
-            draft: &cog_core::PersistentAlertDraft,
-        ) -> Result<cog_core::AlertTransition, String> {
-            if !condition {
-                self.0.lock().unwrap().push(draft.dedup_key.clone());
-            }
-            Ok(cog_core::AlertTransition::NoChange)
-        }
-
-        async fn firing_key_for_rule(&self, _rule: &str) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        async fn list_active_persistent_alerts(
-            &self,
-            _rule_prefix: &str,
-            _limit: i64,
-        ) -> Vec<cog_core::PersistedAlert> {
-            Vec::new()
-        }
-    }
-
     /// 归属核对读不到那一行：三条出路各说各的话。
     ///
     /// 别人的行 ⇒ 丢掉并 ack；自己的行 ⇒ 照常往下走；读不到 ⇒ **不 ack**。

@@ -25,14 +25,6 @@ pub struct SquadConfig {
     /// 只跑 Planner（分解任务的交付物就是它产出的任务列表），另外两个值表示
     /// Planner → Generator → Evaluator 的两种拓扑。
     pub pge_mode: PgeMode,
-    /// Optional BoundaryConfig, carried into the squad run with the task.
-    ///
-    /// The path this is handed to does not read it. A hard boundary rule is
-    /// judged where the tasks it is about first exist — the decomposition path,
-    /// which is the one place that holds both the rules and their subject — so
-    /// this field is a second carrier of the same configuration with no reader
-    /// of its own. Removing it is a change of its own.
-    pub boundary_config: Option<crate::BoundaryConfig>,
     /// true = 这是一个 self_evolution 任务；使用更激进的短路径以控制延迟。
     pub is_self_evolution: bool,
     /// 有人就这件活说过的方向，原文照录（`Task::stated_directions`）。
@@ -53,7 +45,6 @@ impl Default for SquadConfig {
             goal: String::new(),
             context: serde_json::json!({}),
             pge_mode: PgeMode::Pipeline,
-            boundary_config: None,
             is_self_evolution: false,
             stated_directions: Vec::new(),
             planner_skill_id: None,

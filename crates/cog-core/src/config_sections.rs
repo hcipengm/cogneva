@@ -165,11 +165,6 @@ pub const CONFIG_SECTIONS: &[ConfigSection] = &[
         "Worker count and role are read at startup."
     ),
     section!(
-        "boundary",
-        RestartRequired,
-        "Rule set is read at startup."
-    ),
-    section!(
         "agent",
         RestartRequired,
         "The registry record's TTL (cog-storage) and the worker heartbeat interval \

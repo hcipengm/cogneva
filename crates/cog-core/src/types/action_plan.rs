@@ -129,67 +129,6 @@ pub struct DecompositionPattern {
     pub success_score: f32,
 }
 
-/// Rule type: Hard = Rust code has concrete checking logic; Soft = pure prompt-level, LLM judges.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RuleType {
-    Hard,
-    Soft,
-}
-
-/// A single boundary rule definition (config-driven, supports dynamic dimensions).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
-pub struct BoundaryRule {
-    pub name: String,
-    pub rule_type: RuleType,
-    #[serde(default)]
-    pub threshold: Option<u64>,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-/// Legacy enum for built-in dimensions (kept for backwards compatibility).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BoundaryDimension {
-    TokenBudget,
-    SkillBoundary,
-    TimeBoundary,
-    StateBoundary,
-    DataBoundary,
-}
-
-/// A single boundary violation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
-pub struct BoundaryViolation {
-    pub dimension: String,
-    pub task_id: String,
-    pub message: String,
-}
-
-/// Boundary detection report for an action plan.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
-pub struct BoundaryReport {
-    pub violations: Vec<BoundaryViolation>,
-    #[serde(default)]
-    pub suggestions: Vec<String>,
-    pub passed: bool,
-}
-
-impl Default for BoundaryReport {
-    fn default() -> Self {
-        Self {
-            violations: Vec::new(),
-            suggestions: Vec::new(),
-            passed: true,
-        }
-    }
-}
-
 /// Errors that can occur during DAG validation.
 #[derive(
     Debug, Clone, Serialize, Deserialize, PartialEq, thiserror::Error, schemars::JsonSchema,
@@ -466,37 +405,5 @@ mod tests {
         }
         let result = validate_dag(&tasks, &edges);
         assert!(matches!(result, Err(DagError::CriticalPathTooLong(25))));
-    }
-
-    #[test]
-    fn test_boundary_violation_creation() {
-        let v = BoundaryViolation {
-            dimension: "TokenBudget".into(),
-            task_id: "task-1".into(),
-            message: "estimated_tokens > 100k".into(),
-        };
-        assert_eq!(v.dimension, "TokenBudget");
-        assert_eq!(v.task_id, "task-1");
-    }
-
-    #[test]
-    fn test_boundary_rule_creation() {
-        let rule = BoundaryRule {
-            name: "OutputQuality".into(),
-            rule_type: RuleType::Soft,
-            threshold: None,
-            enabled: true,
-        };
-        assert_eq!(rule.name, "OutputQuality");
-        assert_eq!(rule.rule_type, RuleType::Soft);
-        assert!(rule.enabled);
-    }
-
-    #[test]
-    fn test_boundary_report_default() {
-        let report = BoundaryReport::default();
-        assert!(report.violations.is_empty());
-        assert!(report.suggestions.is_empty());
-        assert!(report.passed);
     }
 }

@@ -1436,7 +1436,7 @@ impl Function {
 
     /// 模式绑定：`match` 臂、`if let` / `while let`、闭包参数。
     ///
-    /// 这些都是「读」：`Some(config) => config.rules` 读的是 `Option<BoundaryConfig>`
+    /// 这些都是「读」：`Some(config) => config.rules` 读的是 `Option<Config>`
     /// 里的 `rules`，不因为中间隔了一个模式就消失。
     fn patterns(&self, tokens: &[Token], scope: &mut Scope) {
         let body = &tokens[self.body_start..self.body_end];

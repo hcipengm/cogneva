@@ -1283,11 +1283,6 @@ const DEFAULT_EVENT_CHANNEL_CAPACITY: usize = 1024;
 // keep: 删掉后任务事件通道无界，订阅者落后时事件堆在内存里；由「落后超过这个深度就是丢事件」兜住
 const DEFAULT_TASK_EVENT_CHANNEL_CAPACITY: usize = 256;
 
-/// 动作规划器模式库的容量上限：检索只在一拍扫得完的范围里有意义。
-// cap: fixed — 由一拍的检索预算与命中率的拐点定：再深只是把旧模式堆在库里
-// keep: 删掉后模式库无界，旧模式一直堆着把检索预算吃完；由「检索预算与命中率的拐点」兜住
-const DEFAULT_PATTERN_DB_MAX_SIZE: usize = 256;
-
 /// PG 连接池上限。
 ///
 /// 这不是本仓能单方面定的数：服务端的 `max_connections` 除以副本数才是天花板，
@@ -1359,10 +1354,6 @@ pub struct SystemConfig {
     /// self-evolution deployment profile sets this true as a fail-closed gate.
     #[serde(default)]
     pub require_tool_identity: bool,
-    /// Maximum pattern DB size for ActionPlanOrchestrator.
-    pub pattern_db_max_size: usize,
-    /// Maximum pattern age in days for ActionPlanOrchestrator.
-    pub pattern_max_age_days: i64,
     /// PostgreSQL connection pool max connections.
     pub pg_max_connections: u32,
     /// PostgreSQL connection pool min connections.
@@ -1415,8 +1406,6 @@ impl Default for SystemConfig {
             partition_maintenance_interval_secs: crate::day::SECONDS_PER_HOUR as u64,
             sandbox_executor_url: None,
             require_tool_identity: false,
-            pattern_db_max_size: DEFAULT_PATTERN_DB_MAX_SIZE,
-            pattern_max_age_days: crate::day::DAYS_PER_MONTH,
             pg_max_connections: DEFAULT_PG_MAX_CONNECTIONS,
             pg_min_connections: DEFAULT_PG_MIN_CONNECTIONS,
             pg_acquire_timeout_secs: DEFAULT_PG_ACQUIRE_TIMEOUT_SECS,
@@ -3109,7 +3098,6 @@ mod system_config_reads_its_names {
             cfg.task_event_channel_capacity,
             DEFAULT_TASK_EVENT_CHANNEL_CAPACITY
         );
-        assert_eq!(cfg.pattern_db_max_size, DEFAULT_PATTERN_DB_MAX_SIZE);
         assert_eq!(cfg.pg_max_connections, DEFAULT_PG_MAX_CONNECTIONS);
         assert_eq!(cfg.pg_min_connections, DEFAULT_PG_MIN_CONNECTIONS);
         assert_eq!(cfg.pg_acquire_timeout_secs, DEFAULT_PG_ACQUIRE_TIMEOUT_SECS);
@@ -3135,7 +3123,6 @@ mod system_config_reads_its_names {
         let names = [
             "event_channel_capacity",
             "task_event_channel_capacity",
-            "pattern_db_max_size",
             "pg_max_connections",
             "pg_min_connections",
             "pg_acquire_timeout_secs",

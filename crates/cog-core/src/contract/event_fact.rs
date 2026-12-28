@@ -1235,7 +1235,7 @@ mod tests {
         (
             "task.defined",
             "defined",
-            "70d8794529f961a26e8a3daf66c8de24c7b56e8f890cb20fbb37589171c46371",
+            "a46d8f7bfeeaa81d8fe6a75881a1f8eaf21ac632e9e9c5645f6dea59a03c8b3b",
         ),
         (
             "task.leased",

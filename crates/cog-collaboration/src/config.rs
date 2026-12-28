@@ -1,4 +1,4 @@
-//! Collaboration 自有配置段（pge / boundary）——core
+//! Collaboration 自有配置段（pge）——core
 //! config.rs 不聚合单 crate 配置。自读 cogneva.json
 //! 对应段，无 env 映射的段保持 JSON 驱动。
 
@@ -201,25 +201,6 @@ impl RalphSettings {
     }
 }
 
-/// Boundary rule configuration（cog-collaboration 注入 Evaluator 做动态
-/// 边界维度评估）。规则元素类型 [`cog_core::BoundaryRule`] 是跨 crate
-/// 数据契约，留在 core。
-#[derive(Debug, Clone, Serialize, Deserialize, Default, schemars::JsonSchema)]
-pub struct BoundaryConfig {
-    #[serde(default)]
-    pub rules: Vec<cog_core::BoundaryRule>,
-}
-
-impl BoundaryConfig {
-    pub fn load() -> SFResult<Self> {
-        load_section("/boundary")
-    }
-
-    pub fn load_from(path: &Path) -> SFResult<Self> {
-        load_section_from(path, "/boundary")
-    }
-}
-
 // 等于代码默认值的旋钮不出现在序列化里：模板不必抄一遍，部署真要改它时写进去
 // 仍然生效。`defaults()` 读的就是这条路径，所以「类型还产不产生这一格」和
 // 「模板该不该写它」是同一个答案。
@@ -237,15 +218,9 @@ mod tests {
     use crate::checkout::{rendered_root, repo_root};
 
     #[test]
-    fn boundary_config_default_has_no_rules() {
-        assert!(BoundaryConfig::default().rules.is_empty());
-    }
-
-    #[test]
     fn missing_file_returns_defaults() {
         let p = Path::new("/nonexistent/cogneva.json");
         assert!(PgeSettings::load_from(p).unwrap().schemas.is_empty());
-        assert!(BoundaryConfig::load_from(p).unwrap().rules.is_empty());
     }
 
     #[test]
@@ -330,7 +305,6 @@ mod tests {
     /// Every section this crate reads.
     fn sections() -> Vec<Section> {
         vec![
-            Section::of::<BoundaryConfig>("/boundary"),
             Section::of::<PgeSettings>("/pge"),
             Section::of::<RalphSettings>("/ralph"),
             Section::of::<SelfReviewSettings>("/self_review"),
@@ -644,15 +618,13 @@ mod tests {
         let path = dir.join("cogneva.json");
         std::fs::write(
             &path,
-            r#"{"pge": {"schemas": {"planner": {"type": "object"}}},
-                "boundary": {"rules": [{"name": "r1", "rule_type": "soft", "description": "d"}]}}"#,
+            r#"{"pge": {"schemas": {"planner": {"type": "object"}}}}"#,
         )
         .unwrap();
         assert!(PgeSettings::load_from(&path)
             .unwrap()
             .schema_for("planner")
             .is_some());
-        assert_eq!(BoundaryConfig::load_from(&path).unwrap().rules.len(), 1);
         cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
     }
 }

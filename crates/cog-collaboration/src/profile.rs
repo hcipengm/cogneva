@@ -27,9 +27,9 @@ impl PgeMode {
     /// publish a cell per mode rather than only the ones it happened to see.
     ///
     /// `PlanOnly` is in here although the selector never returns it: the
-    /// decomposition path sets it directly, and a surface that omitted it could
-    /// not tell "topology selection never chose it, correctly" from "the
-    /// decomposition path stopped running".
+    /// a mode set directly, and a surface that omitted it could not tell
+    /// "topology selection never chose it, correctly" from "the caller stopped
+    /// naming a mode".
     pub const ALL: [PgeMode; 2] = [PgeMode::Pipeline, PgeMode::PlanOnly];
 
     /// 这个模式的名字，用于记录与日志。所有模式都有名字，`None` 只影响学习面。

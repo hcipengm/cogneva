@@ -6591,13 +6591,6 @@ fn the_derivation_gate_separates_a_label_list_from_an_operand() {
     assert!(promql::summed_metric_names("sum(max by (tier) (X_total))").contains("X_total"));
 }
 /// The quoted value after a marker in a PromQL expression.
-fn quoted_label_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
-    let start = text.find(marker)? + marker.len();
-    let rest = &text[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
-}
-
 /// 一条规则从 `rules` 里删掉，它已经开着的行不会自己关：watcher 只为它**现在**持有的
 /// 规则求值，被删的那条留下的行停在 `state='firing'`、`resolved_at` 空、`last_seen_at`
 /// 冻在删除那一刻。运营问「现在有什么在响」读的正是 `state='firing'` 那一面，于是它跟

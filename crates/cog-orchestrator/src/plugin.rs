@@ -124,13 +124,9 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             archive_enabled,
             archive_after_secs,
             archive_poll_interval_secs,
-            _data_dir,
-            pattern_db_max_size,
-            pattern_max_age_days,
             redis_url,
             consumer_group,
             max_retries,
-            strict_persistence,
             task_lease_secs,
         ) = {
             let config = ctx.config();
@@ -142,13 +138,9 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 config.dag_executor.archive_enabled,
                 config.dag_executor.archive_after_secs,
                 config.dag_executor.archive_poll_interval_secs,
-                config.app.data_dir.clone(),
-                config.system.pattern_db_max_size,
-                config.system.pattern_max_age_days,
                 config.dag_executor.redis_url.clone(),
                 config.dag_executor.consumer_group.clone(),
                 config.dag_executor.max_retries,
-                config.system.strict_persistence,
                 config.dag_executor.task_lease_secs,
             )
         };
@@ -216,59 +208,9 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         info!("OrchestratorPlugin executor loop published");
 
         // ── Build ActionPlanOrchestrator ──
-        let object_backend = match ctx.consume_service::<dyn cog_core::ObjectBackend>() {
-            Some(b) => b,
-            None => {
-                return Err(cog_core::SFError::Config(
-                    "No ObjectBackend available for OrchestratorPlugin".into(),
-                ));
-            }
-        };
-
-        // 计划基线按 workspace 分区存，而 `workspace_id` 在上面已经被移进执行器
-        // 配置里了，所以在那之前留一份给读面用。
         let plan_workspace_id = workspace_id.clone();
-        let mut action_plan_orchestrator = crate::ActionPlanOrchestrator::new()
-            .with_object_backend(object_backend)
-            .with_max_pattern_db_size(pattern_db_max_size)
-            .with_max_pattern_age_days(pattern_max_age_days)
-            .with_task_executor(exec_loop_arc.clone())
-            .with_dag_executor(shared_orchestrator.clone())
-            .with_plan_store(state_backend.clone(), plan_workspace_id.clone());
-
-        if let Some(vb) = ctx.consume_service::<dyn cog_core::VectorBackend>() {
-            info!("VectorBackend connected for pattern-db hybrid retrieval");
-            action_plan_orchestrator = action_plan_orchestrator.with_vector_backend(vb);
-        } else {
-            if strict_persistence {
-                return Err(cog_core::SFError::Config(
-                    "No VectorBackend published; pattern-db would fall back to in-memory retrieval (strict_persistence=true)".into(),
-                ));
-            }
-            warn!("No VectorBackend published. Pattern-db will use in-memory retrieval.");
-        }
-
-        action_plan_orchestrator.load_patterns().await;
-
-        if let Ok(pattern_file) = std::env::var("COGNEVA_PATTERN_DB_FILE") {
-            let path = std::path::Path::new(&pattern_file);
-            if path.exists() {
-                if let Err(e) = action_plan_orchestrator
-                    .inject_patterns_from_file(path)
-                    .await
-                {
-                    warn!(
-                        "Failed to inject seed patterns from {}: {}",
-                        pattern_file, e
-                    );
-                }
-            } else {
-                warn!(
-                    "COGNEVA_PATTERN_DB_FILE set to {} but file not found",
-                    pattern_file
-                );
-            }
-        }
+        let action_plan_orchestrator =
+            crate::ActionPlanOrchestrator::new().with_dag_executor(shared_orchestrator.clone());
 
         let planner_concrete = Arc::new(action_plan_orchestrator);
         self.action_planner = Some(planner_concrete.clone());
@@ -375,20 +317,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some((*signal).clone());
         }
-        // 分解是一次 LLM 调用，所以它也要读池的判词。在 start 里挂而不是 init：
-        // 发布方与本插件都在 init 发布，谁先谁后不由本 crate 决定。取不到就是一个
-        // 没有池读面的进程——分解照旧，读不到不等于关窗。
-        match (
-            self.action_planner.clone(),
-            ctx.consume_service::<dyn cog_core::LlmPoolStatusSource>(),
-        ) {
-            (Some(planner), Some(source)) => planner.attach_pool_status_source(source),
-            (Some(_), None) => info!(
-                "OrchestratorPlugin: no LLM pool status source; goal decomposition does not consult the pool"
-            ),
-            (None, _) => {}
-        }
-
         if let Some(ref orch) = self.shared_orchestrator {
             // Where the DAG's own repairs report themselves. Taken here rather
             // than at init: the storage plugin's layer sits after this one, so

@@ -206,13 +206,6 @@ pub fn readers() -> Vec<Reader> {
                 "load_section(\"/agent_pool\"",
             )),
         ),
-        Reader::of::<cog_collaboration::config::BoundaryConfig>(
-            "boundary",
-            Some((
-                "crates/cog-collaboration/src/config.rs",
-                "load_section(\"/boundary\")",
-            )),
-        ),
         Reader::of::<cog_collaboration::config::SelfReviewSettings>(
             "self_review",
             Some((
