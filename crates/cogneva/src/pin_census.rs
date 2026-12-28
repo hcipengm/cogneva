@@ -15,11 +15,10 @@
 //! answers, and one series per member carrying the names. Both halves are
 //! needed. The count alone stays the same when the population changes
 //! underneath it; the names alone make "this family is empty" and "this reading
-//! is not wired up" look alike on the exposition.
-//! The count is derivable from the per-member series with `count()`, and is
-//! still published on its own: an absent family and a family of zero are
-//! different readings, and only one of them means "nothing is left in this
-//! state".
+//! is not wired up" look alike on the exposition. The count is derivable from
+//! the per-member series with `count()`, and is still published on its own: an
+//! absent family and a family of zero are different readings, and only one of
+//! them means "nothing is left in this state".
 //!
 //! A fifth pair is not an anomaly family and is shaped differently: one series
 //! per plugin in the descriptor set, carrying how many pins it published, zeros
