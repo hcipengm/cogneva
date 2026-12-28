@@ -352,22 +352,6 @@ impl PostgresStateBackend {
         task_ledger::rebuild(&self.pool, task_id).await
     }
 
-    /// Rebuild the wide-ledger materialized cache from the event-stream views.
-    ///
-    /// The cache is never the source of truth: it records `rebuilt_from` and a
-    /// per-task watermark, and this call rebuilds every row from
-    /// `task_ledger_cache_row`, so a stale or corrupted row is recoverable.
-    pub async fn rebuild_task_ledger_cache(&self) -> SFResult<u64> {
-        let count: i64 = self
-            .retry(|| async {
-                sqlx::query_scalar("SELECT rebuild_task_ledger_cache()")
-                    .fetch_one(&self.pool)
-                    .await
-            })
-            .await?;
-        Ok(count.max(0) as u64)
-    }
-
     /// One task row, read under the lock the caller already holds.
     async fn task_in_tx(
         &self,
@@ -1670,8 +1654,7 @@ SELECT t.to_state, COUNT(*)::bigint
                     WITH done AS (
                         -- 最近 30 天里跑完、并且完成之后再没有动过的任务。
                         --
-                        -- `task_ledger_cache` 已经是「一任务一行、最新定义 + 最新
-                        -- 迁移 + 最新尝试」的同步物化：`to_state` 是最后一条迁移的
+                        -- `task_ledger_read` 是事件流上的非物化视图：`to_state` 是最后一条迁移的
                         -- 状态，`state_at` 是那一刻，`started_at` 是最后一次尝试的
                         -- 开工时刻。以前从三张视图（各扫一遍事件分区）加逐行
                         -- LATERAL 现拼，现网 3.4 万行完成账上单次要跑 60–80 s；
@@ -1679,7 +1662,7 @@ SELECT t.to_state, COUNT(*)::bigint
                         SELECT t.kind,
                                t.task_id,
                                EXTRACT(EPOCH FROM (t.state_at - t.started_at)) AS dur
-                          FROM task_ledger_cache t
+                          FROM task_ledger_read t
                          WHERE t.workspace_id = $1
                            AND t.to_state = $3
                            AND t.state_at > NOW() - INTERVAL '30 days'

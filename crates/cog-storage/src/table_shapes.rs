@@ -879,13 +879,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "task_ledger_cache",
-        class: CensusClass::Projection {
-            rebuild: "rebuild_task_ledger_cache",
-            rebuilt_from: "由 cogneva_event 上的任务读视图经 task_ledger_cache_row 重算，带 rebuilt_from 与每任务事件水位",
-        },
-    },
-    CensusRow {
         table: "task_projection_migration_audit",
         class: CensusClass::Config {
             why: "167 迁移的旧投影全字段对拍审计记录：一次性现场快照，不参与任务读写。",
@@ -1040,11 +1033,6 @@ pub const STREAM_READERS: &[StreamReader] = &[
         function: "rebuild_task_projection",
         path: "crates/cog-storage/src/postgres/state_backend.rs",
         reads: "task.defined、task.transitioned",
-    },
-    StreamReader {
-        function: "rebuild_task_ledger_cache",
-        path: "crates/cog-storage/src/postgres/state_backend.rs",
-        reads: "task.defined、task.transitioned、task.attempted、task.leased",
     },
     StreamReader {
         function: "item_definition",

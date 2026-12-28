@@ -14,22 +14,16 @@ const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
 /// The session advisory lock serialising migration replay in one database.
 ///
 /// Tests in one binary run in parallel and each calls this helper before it
-/// writes a fact. Replaying `168` installs a trigger on `cogneva_event`; doing
-/// that while a sibling test is inserting an event (whose trigger writes the
-/// cache) deadlocks. The lock lets one caller migrate while the others wait,
-/// and the readiness check below makes the waiters skip the trigger DDL.
+/// writes a fact. The lock lets one caller migrate while the others wait,
+/// and the readiness check below makes the waiters skip the DDL.
 // cap: fixed — 测试夹具专用的会话咨询锁键，只用于在同一测试库里串行重放迁移；编号本身是约定，换它等于换一把锁
 const MIGRATION_LOCK: i64 = 97_168_001;
 const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
 
 async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT to_regclass('task_ledger_cache') IS NOT NULL AND EXISTS (
-             SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-              WHERE t.tgname = 'cogneva_event_task_ledger_cache_sync'
-                AND NOT t.tgisinternal
-                AND c.relnamespace = current_schema()::regnamespace
-         )",
+        "SELECT to_regclass('task_ledger_read') IS NOT NULL
+            AND to_regclass('task_ledger_cache') IS NULL",
     )
     .fetch_one(conn)
     .await
@@ -93,7 +87,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             .await
             .map_err(|e| format!("check task_ledger_cache: {e}"))?
         {
-            files.push("168_task_ledger_cache.up.sql");
+            files.push("181_drop_task_ledger_cache.up.sql");
         }
         for file in files {
             let sql =
@@ -156,12 +150,12 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         .await
         .map_err(|e| format!("check task_ledger_cache: {e}"))?
     {
-        let sql = std::fs::read_to_string(dir.join("168_task_ledger_cache.up.sql"))
-            .unwrap_or_else(|e| panic!("168_task_ledger_cache.up.sql: {e}"));
+        let sql = std::fs::read_to_string(dir.join("181_drop_task_ledger_cache.up.sql"))
+            .unwrap_or_else(|e| panic!("181_drop_task_ledger_cache.up.sql: {e}"));
         sqlx::raw_sql(&sql)
             .execute(&mut *conn)
             .await
-            .map_err(|e| format!("apply 168_task_ledger_cache.up.sql: {e}"))?;
+            .map_err(|e| format!("apply 181_drop_task_ledger_cache.up.sql: {e}"))?;
     }
     let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
         .unwrap_or_else(|e| panic!("{INTENT_TRIAGE_MIGRATION}: {e}"));
