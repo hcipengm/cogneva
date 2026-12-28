@@ -521,17 +521,10 @@ impl PlannerActor {
         output.items = merge_readings(std::mem::take(&mut output.items), &answers);
     }
 
-    /// Run the Planner phase for a caller that will judge the plan with a
-    /// program criterion and hand the verdict back to the next round.
+    /// Run the Planner phase for a caller that judges the plan downstream.
     ///
-    /// The decomposition loop reads the plan it just parsed against
-    /// `crate::squad::plan::judge_plan` — a structural gate over
-    /// the same bytes the self-review would be asked to read — and its refusal
-    /// is the next round's prompt. Buying an LLM review there is a second judge
-    /// for one artifact, and its rewritten text would be re-judged by the
-    /// program gate anyway. The skip is counted under its own reason rather
-    /// than `disabled`: nothing was turned off, a gate that already exists took
-    /// the judgement over.
+    /// The pipeline judges the pinned batch itself after generation, so buying
+    /// an extra self-review here would be a second judge for the same plan.
     pub async fn plan_judged_downstream(
         &self,
         task: &Task,
@@ -652,13 +645,9 @@ impl PlannerActor {
         let mut contract = serde_json::json!({});
 
         // The stable half carries the answer's shape, not a rulebook for arriving
-        // at it. What the plan has to satisfy structurally — a leaf that says how
-        // it is done, one end the whole goal converges on, dependencies that name
-        // sub-tasks of this plan, unique ids — is judged by `squad::plan::check_plan`
-        // and the defects come back named in the next attempt; what coverage the
-        // targets get is judged on the change and comes back as per-target
-        // criteria. Restating either here would be a second copy of the judge,
-        // one that cannot go red and drifts from it.
+        // at it. What the plan has to satisfy is judged downstream; what coverage
+        // the targets get is judged on the change and comes back as per-target
+        // criteria.
         let is_self_evolution = task.is_self_evolution();
 
         if is_self_evolution {

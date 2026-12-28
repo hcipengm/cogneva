@@ -1,11 +1,11 @@
 //! What a request that declares its own scope costs, and what it still goes
 //! through.
 //!
-//! The routing rule still labels the size a request declares, but every
-//! non-PlanOnly mode runs on the single PGE graph. These tests run both ends of
-//! the declared scale through the real squad executor — the same one the main
-//! flow drives — and count the calls each costs: a declared scope gets one
-//! plan, one producing call, and the same gates, not a planner-free shortcut.
+//! The routing rule still labels the size a request declares, and every run
+//! goes through the single PGE graph. These tests run both ends of the declared
+//! scale through the real squad executor — the same one the main flow drives —
+//! and count the calls each costs: a declared scope gets one plan, one producing
+//! call, and the same gates, not a planner-free shortcut.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -304,8 +304,7 @@ impl AgentManager for StubAgentManager {
                 "decision": "continue",
                 "reasoning": "another round",
             }),
-            // 内置计划契约现在点名 `definition`（这一类活是什么、怎样算做完）；
-            // 缺了它 `check_plan` 拒收，这一跑就走不到产出改动那一步。
+            // 内置计划契约点名 `definition`（这一类活是什么、怎样算做完）。
             _ => serde_json::json!({
                 "summary": "plan",
                 "definition": "这份活是把请求点名的那处文字改成它要求的样子；改动落地、对得上请求就算做完。",

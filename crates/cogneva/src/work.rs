@@ -1500,7 +1500,7 @@ mod tests {
         );
 
         let err = declare_team(&mut untouched, Some("plan_only".into()))
-            .expect_err("plan_only 是分解路径的模式，不是原子运行能选的拓扑");
+            .expect_err("plan_only 不再是本 build 认得的图名");
         assert!(err.contains("plan_only"), "{err}");
     }
 

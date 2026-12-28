@@ -757,182 +757,6 @@ impl RalphLoop {
         }
     }
 
-    /// 以分解模式运行 Ralph Loop：只跑 Planner，交付物是原子任务列表。
-    ///
-    /// 与另外两条路径共用同一套预算、停滞判据与历史复用，区别只在"这一轮的
-    /// 产物怎么判"：判据是纯结构的（[`crate::squad::plan::judge_plan`]），所以
-    /// 这里不调评估器——没有产出可判，评估器能给的唯一答案就是"这里什么都没有"。
-    /// 也不调失败语义分析：分解只有两种失败（没拿到任务列表，或计划侧的终止性
-    /// 环境失败），两者的重试输入都是那段原因本身，一次 LLM 判读买不到新信息。
-    pub async fn run_plan(
-        &mut self,
-        goal: &str,
-        mut context: serde_json::Value,
-        planner: &PlannerActor,
-    ) -> RalphVerdict {
-        self.load_history().await;
-
-        // 与 Pipeline/Roundtable 同构：预算属于本次执行，历史只提供反馈与停滞证据。
-        for iteration in 1.. {
-            // 开一轮就是「还在动」的证据：轮与轮之间可能有很长一段不是 agent
-            // 在跑（归档、判词、写库），没有这个心跳，编排侧会把一段正常的长
-            // 处理判成停住。判据只管「多久没动」，不管「一共动了多久」。
-            if let Some(task_id) = self.task_id.as_deref() {
-                cog_core::progress::beat(task_id);
-            }
-            // 闸落在轮次之间，不落在轮次之内：已经跑起来的那一轮让它跑完（那
-            // 一份钱已经花了、已经走到一半），下一轮不再开。`record_round` 挪到
-            // 闸后面，否则"没有开始的轮"会被记成跑过一轮，读数是假的。
-            if let Some((cause, reason)) = self.paused_reason() {
-                return RalphVerdict::Paused {
-                    cause,
-                    reason,
-                    iterations: iteration - 1,
-                    history: self.history.clone(),
-                };
-            }
-            crate::observable::global_observable().record_round();
-            if iteration > 1 {
-                context["ralph_iteration"] = serde_json::json!(iteration);
-                if let Some(prev) = self.history.last() {
-                    context["ralph_feedback"] = serde_json::json!(&prev.feedback);
-                }
-            }
-
-            let mut input = context.clone();
-            input["goal"] = serde_json::json!(goal);
-            let task = Task::new(
-                self.iteration_task_id("plan", iteration),
-                TaskType::Custom("ralph_plan_goal".into()),
-                input,
-            );
-
-            // 上一轮的失败原因直接喂回 Planner：重试的全部价值就在这段反馈里，
-            // 丢掉它等于把同一轮原样重放一次。
-            let previous_feedback = self.history.last().map(|h| h.feedback.clone());
-            let plan = planner
-                .plan_judged_downstream(
-                    &task,
-                    iteration,
-                    previous_feedback.as_deref(),
-                    None,
-                    None,
-                    None,
-                )
-                .await;
-
-            // 计划侧的终止性失败与另外两条路径同一条闸：prompt 没到上游，重试
-            // 必然同样失败。
-            if let Some(reason) = plan.terminal_env_failure_reason() {
-                tracing::warn!(
-                    iteration,
-                    "Ralph plan loop: planner reported terminal environment failure; stopping"
-                );
-                self.record_iteration(RalphIteration {
-                    iteration,
-                    reset_strategy: ResetStrategy::Identical,
-                    pge_passed: false,
-                    feedback: reason.clone(),
-                    snapshot: serde_json::json!({ "plan": &plan, "reason": &reason }),
-                    progress: None,
-                    run_id: None,
-                    finished_at: None,
-                })
-                .await;
-                if sleep_through_pace(&reason).await {
-                    continue;
-                }
-                return self.unrecoverable_verdict(reason);
-            }
-
-            let evaluation = crate::squad::plan::judge_plan(&plan);
-            let passed = matches!(evaluation.verdict, Verdict::Pass);
-            let feedback = evaluation.feedback.clone();
-            let progress = Some(progress_signals_from_evaluation(&evaluation));
-
-            // 这一轮到底交没交东西：空交付物与"交了却没照判词改"是两种失败，
-            // 只有后者的重试是已知的原地打转。
-            let produced_any = !plan.sub_tasks.is_empty();
-            let run = crate::squad::plan::PlanRunResult { plan, evaluation };
-            let snapshot = match serde_json::to_value(&run) {
-                Ok(snapshot) => snapshot,
-                Err(e) => {
-                    // 交付物在手上却序列化不出来，是这一环的内部缺陷：当成
-                    // "没有产出"会把它读成一次普通的空交付物，然后照着重试。
-                    return self.unrecoverable_verdict(format!(
-                        "Ralph plan loop could not serialize its own deliverable: {e}"
-                    ));
-                }
-            };
-
-            self.record_iteration(RalphIteration {
-                iteration,
-                reset_strategy: ResetStrategy::Identical,
-                pge_passed: passed,
-                feedback: feedback.clone(),
-                snapshot: snapshot.clone(),
-                progress,
-                run_id: None,
-                finished_at: None,
-            })
-            .await;
-
-            if passed {
-                let total_iterations = self.history.len() as u32;
-                return RalphVerdict::Passed {
-                    result: snapshot,
-                    iterations: total_iterations,
-                    history: self.history.clone(),
-                };
-            }
-
-            if self.is_stagnated() {
-                // 停滞不是结束：说出根因，换一处，然后继续。三档都换过还没买到
-                // 进展，才带着这个根因去问属主（条目仍开着，可续跑）。
-                match self.change_one_thing() {
-                    Some(cause) => {
-                        return self.question_verdict(cause);
-                    }
-                    None => {
-                        context["ralph_escalation"] = serde_json::json!(self.stall_escalations);
-                        continue;
-                    }
-                }
-            }
-
-            // 交了一份计划，被判词逐条点名之后又交了**同一份**：这一轮什么都没
-            // 买到。分解的重试只有一种价值——上一轮的判词让下一轮有理由写得
-            // 不一样；判词一字未变说明生产者要么没照它改、要么它已经改不动了，
-            // 再问一遍拿回的仍是同一份。窗口停滞判据要等满五轮才停，而这里第五
-            // 轮与第二轮已知同形，中间那几轮是付了钱的重放。
-            //
-            // 空交付物不走这条：那里没有"被告知却没照做"可谈，一次空响应更常见
-            // 的原因是这一趟没答出来，原样重问正是它该得到的处置。
-            if let Some(previous) = self.history.iter().rev().nth(1) {
-                if produced_any && previous.feedback == feedback {
-                    let rounds = self.history.len() as u32;
-                    crate::observable::global_observable()
-                        .record_ralph_termination(REPLAYED_REFUSAL);
-                    return RalphVerdict::Unrecoverable {
-                        reason: format!(
-                            "{REPLAYED_REFUSAL}: rounds {previous_round} and {round} were refused \
-                             for the same thing, so the round after them had nothing new to act \
-                             on: {feedback}",
-                            previous_round = rounds - 1,
-                            round = rounds,
-                        ),
-                        iterations: rounds,
-                        history: self.history.clone(),
-                    };
-                }
-            }
-        }
-
-        // 循环没有上界，走到这里只可能是轮次计数溢出这种不可能的形态。
-        // 即使如此，结局也只是「带着根因问属主」，不是「预算用完」。
-        self.unrecoverable_verdict("the ralph loop ended without the terminal being reached".into())
-    }
-
     /// 以 Pipeline 模式运行 Ralph Loop。
     pub async fn run_pipeline(
         &mut self,
@@ -1133,7 +957,7 @@ impl RalphLoop {
         };
         // 计划这一侧自己没答出来（预算花光、上游不可达）：它没有对「要做什么」作出
         // 任何判断，所以后面那些「计划没写三格」的判词都不成立——缺的不是属主那份
-        // 输入，是这次调用本身。与 `run_plan` 同一个闸，两条路径同一个口径。
+        // 输入，是这次调用本身。
         if let Some(plan) = &planner_output {
             if let Some(reason) = plan.terminal_env_failure_reason() {
                 tracing::warn!(
@@ -2386,10 +2210,7 @@ mod tests {
     fn pass_planner() -> MockAgent {
         MockAgent::new(serde_json::json!({
             "summary": "test analysis",
-            // 判据的第一条就是「这类活是什么、怎样算做完」：没有 definition 的
-            // 计划在 `check_plan` 里是一条缺陷（PLAN_NO_DEFINITION），而计划循环
-            // 在停滞读数还没量到时没有别的出口——2026-11-28 实测这样的夹具会把
-            // 测试进程转到 53.9G 匿名页被内核杀掉。通过用的夹具必须交齐判据要的。
+            // 判据审读的是「这类活是什么、怎样算做完」：通过用的夹具必须交齐这一句。
             "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
             "plan": {"specification": "test spec", "design": "test design"},
             "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
@@ -2430,87 +2251,6 @@ mod tests {
                 "reason": "the answer names the exact version number",
             }],
         }))
-    }
-
-    /// 只认得"上游池停供"这一格的闸，把两个方向都记下来。
-    ///
-    /// 真实那道闸在调度侧，这里只需要它答得对一件事：问的是
-    /// `TaskClass::LlmDependent`，答出来的是不是"停着"。
-    struct PoolSwitch(std::sync::atomic::AtomicBool);
-
-    impl cog_core::SchedulerGate for PoolSwitch {
-        fn is_paused(&self) -> bool {
-            false
-        }
-        fn pause(&self) -> bool {
-            false
-        }
-        fn resume(&self) -> bool {
-            false
-        }
-        fn is_paused_kind(&self, _class: cog_core::TaskClass) -> bool {
-            self.0.load(std::sync::atomic::Ordering::SeqCst)
-        }
-        fn pause_kind(&self, _class: cog_core::TaskClass) -> bool {
-            self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
-        }
-        fn resume_kind(&self, _class: cog_core::TaskClass) -> bool {
-            self.0.swap(false, std::sync::atomic::Ordering::SeqCst)
-        }
-    }
-
-    /// 闸落下时一轮都不开。
-    ///
-    /// 没有这道闸时，这条循环在上游停供的 46 分钟里照样一轮一轮地重装弹：
-    /// 2026-11-07 实测每 10 分钟 100～174 轮，一半当场失败并各写一条事件。
-    /// 断言的是"一轮都没跑"，不是"最后一轮判词是什么"——后者在循环照跑时
-    /// 也可能碰巧是同一个字符串。
-    #[tokio::test]
-    async fn a_paused_pool_keeps_the_loop_from_starting_a_round() {
-        let gate = Arc::new(PoolSwitch(std::sync::atomic::AtomicBool::new(true)));
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            ..Default::default()
-        })
-        .with_pause_gate(gate.clone());
-        let planner = PlannerActor::new(Arc::new(pass_planner()));
-
-        let verdict = ralph
-            .run_plan("decompose the goal", serde_json::json!({}), &planner)
-            .await;
-
-        match verdict {
-            RalphVerdict::Paused { iterations, .. } => assert_eq!(
-                iterations, 0,
-                "闸落下时一轮都不该跑：跑过的轮数会被记成轮次事件"
-            ),
-            other => panic!("停供不该被读成对这份工作的判决，实际是 {:?}", other),
-        }
-    }
-
-    /// 闸抬起来之后同一条循环照常开工——暂停不是终局判定。
-    #[tokio::test]
-    async fn the_same_loop_runs_again_once_the_pool_comes_back() {
-        let gate = Arc::new(PoolSwitch(std::sync::atomic::AtomicBool::new(true)));
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            ..Default::default()
-        })
-        .with_pause_gate(gate.clone());
-        let planner = PlannerActor::new(Arc::new(pass_planner()));
-
-        let paused = ralph
-            .run_plan("decompose the goal", serde_json::json!({}), &planner)
-            .await;
-        assert!(matches!(paused, RalphVerdict::Paused { .. }));
-
-        // 抬闸走 trait 方法，而这一层只用全限定名实现过 trait，名字不在作用域里。
-        cog_core::SchedulerGate::resume_kind(gate.as_ref(), cog_core::TaskClass::LlmDependent);
-        let resumed = ralph
-            .run_plan("decompose the goal", serde_json::json!({}), &planner)
-            .await;
-        match resumed {
-            RalphVerdict::Passed { iterations, .. } => assert_eq!(iterations, 1),
-            other => panic!("闸抬起后该照常通过，实际是 {:?}", other),
-        }
     }
 
     #[tokio::test]
@@ -2878,40 +2618,10 @@ mod tests {
         assert!(evaluator_agent.seen().is_empty());
     }
 
-    /// 分解拿到任务列表就是通过：这条路径上没有生成器也没有评估器，判据是结构性的。
-    #[tokio::test]
-    async fn ralph_plan_passes_when_the_planner_returns_tasks() {
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            ..Default::default()
-        });
-        let planner = PlannerActor::new(Arc::new(pass_planner()));
-
-        let verdict = ralph
-            .run_plan("decompose the goal", serde_json::json!({}), &planner)
-            .await;
-
-        match verdict {
-            RalphVerdict::Passed {
-                iterations, result, ..
-            } => {
-                assert_eq!(iterations, 1);
-                assert_eq!(
-                    result["plan"]["sub_tasks"].as_array().map(Vec::len),
-                    Some(1),
-                    "the deliverable must be the task list itself: {result}"
-                );
-            }
-            other => panic!("Expected Passed, got {:?}", other),
-        }
-    }
-
     /// 按轮次换答案的规划器：每轮取一条，同时记下这一轮收到的输入。
     struct ScriptedPlanner {
         responses: std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>,
         seen: std::sync::Mutex<Vec<serde_json::Value>>,
-        /// 自审被买了几次。计划循环自己判这份计划，所以这一格该是零；没有它，
-        /// 「没买」与「买了但没人记」在替身上完全同形。
-        reviews: std::sync::atomic::AtomicUsize,
     }
 
     impl ScriptedPlanner {
@@ -2919,16 +2629,11 @@ mod tests {
             Self {
                 responses: std::sync::Mutex::new(responses.into_iter().collect()),
                 seen: std::sync::Mutex::new(Vec::new()),
-                reviews: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
         fn seen(&self) -> Vec<serde_json::Value> {
             self.seen.lock().unwrap().clone()
-        }
-
-        fn reviews(&self) -> usize {
-            self.reviews.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
@@ -2948,8 +2653,6 @@ mod tests {
             _config: &cog_core::SelfReviewConfig,
             _task_id: &str,
         ) -> cog_core::SFResult<(String, cog_core::SelfReviewResult)> {
-            self.reviews
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok((
                 output.to_string(),
                 cog_core::SelfReviewResult::Pass {
@@ -3053,195 +2756,6 @@ mod tests {
 
         async fn receive_message(&self, _msg: cog_core::InboxMessage) -> cog_core::SFResult<()> {
             Ok(())
-        }
-    }
-
-    /// 计划的结构缺陷必须回到**下一轮的提示**里，并且那一轮因此能改好。
-    ///
-    /// 这是把判据搬到分解循环里的全部理由：判词留在原地，生产者才有机会照它改；
-    /// 搬到入图那一刻再判，同一份缺陷只会变成一次整份打回，生产者从头问一遍，
-    /// 而两轮之间的输入除了轮次号没有任何差别。
-    #[tokio::test]
-    async fn a_plan_defect_reaches_the_next_round_and_gets_fixed_there() {
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            stagnation_window: 0,
-        });
-        let scripted = Arc::new(ScriptedPlanner::new(vec![
-            serde_json::json!({
-                "summary": "first attempt",
-                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
-                "plan": {"specification": "s", "design": "d"},
-                "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
-            }),
-            serde_json::json!({
-                "summary": "second attempt",
-                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
-                "plan": {"specification": "s", "design": "d"},
-                "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
-                               "acceptance": ["the answer names the file it changed"]}],
-            }),
-        ]));
-        let planner = PlannerActor::new(scripted.clone());
-
-        let verdict = ralph
-            .run_plan("decompose the goal", serde_json::json!({}), &planner)
-            .await;
-
-        match verdict {
-            RalphVerdict::Passed { iterations, .. } => assert_eq!(iterations, 2),
-            other => panic!("Expected Passed on the second round, got {:?}", other),
-        }
-        let seen = scripted.seen();
-        assert_eq!(seen.len(), 2, "two rounds must have reached the planner");
-        let second = seen[1].to_string();
-        assert!(
-            second.contains(crate::squad::plan::PLAN_NO_ACCEPTANCE),
-            "the defect has to be in the second round's prompt, otherwise the round \
-             is a verbatim replay: {second}"
-        );
-        assert!(second.contains("`t1`"), "{second}");
-        assert!(
-            !seen[0]
-                .to_string()
-                .contains(crate::squad::plan::PLAN_NO_ACCEPTANCE),
-            "the first round cannot have been told about a defect that did not exist yet"
-        );
-    }
-
-    /// 计划在这条循环里已经由程序判据逐条判过，就不再买第二个判官。
-    ///
-    /// `judge_plan` 读的是 PlannerOutput，判词逐条回到下一轮——它与自审读的是
-    /// 同一份字节，而自审改写出来的文本又要再过一次这道程序门。同一份产物判两次，
-    /// 买到的是第二份判断，不是第二道门。跳过必须记在具名理由上：没有这一格，
-    /// 「省下的调用」与「调用根本没接上」在读数上同形。
-    #[tokio::test]
-    async fn the_plan_loop_does_not_buy_a_second_judge_for_the_plan_it_judges_itself() {
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            stagnation_window: 0,
-        });
-        let scripted = Arc::new(ScriptedPlanner::new(vec![
-            serde_json::json!({
-                "summary": "first attempt",
-                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
-                "plan": {"specification": "s", "design": "d"},
-                "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
-            }),
-            serde_json::json!({
-                "summary": "second attempt",
-                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
-                "plan": {"specification": "s", "design": "d"},
-                "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
-                               "acceptance": ["the answer names the file it changed"]}],
-            }),
-        ]));
-        let planner = PlannerActor::new(scripted.clone());
-
-        let verdict = ralph
-            .run_plan("decompose the goal", serde_json::json!({}), &planner)
-            .await;
-
-        match verdict {
-            RalphVerdict::Passed { iterations, .. } => assert_eq!(
-                iterations, 2,
-                "the program gate still has to run and still has to reach the next round"
-            ),
-            other => panic!("Expected Passed on the second round, got {:?}", other),
-        }
-        assert_eq!(
-            scripted.reviews(),
-            0,
-            "a review was bought for a plan the loop already judges"
-        );
-    }
-
-    /// 同一句判词第二次回来就收摊，不等五轮窗口。
-    ///
-    /// 判词一样＝这一轮没有告诉生产者任何新东西，下一轮不可能写出不同的计划。
-    /// 窗口停滞判据要等满五轮才停，而第五轮与第二轮已知同形：中间那几轮是付了
-    /// 钱的逐字重放。这条用例量的是"它几轮停"。
-    #[tokio::test]
-    async fn a_refusal_that_comes_back_word_for_word_stops_at_the_second_round() {
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            stagnation_window: 5,
-        });
-        let blind = serde_json::json!({
-            "summary": "same attempt",
-            "plan": {"specification": "s", "design": "d"},
-            "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
-        });
-        let planner = PlannerActor::new(Arc::new(ScriptedPlanner::new(vec![
-            blind.clone(),
-            blind.clone(),
-            blind.clone(),
-            blind,
-        ])));
-
-        let verdict = ralph
-            .run_plan("decompose the goal", serde_json::json!({}), &planner)
-            .await;
-
-        match verdict {
-            RalphVerdict::Unrecoverable {
-                reason, iterations, ..
-            } => {
-                assert_eq!(iterations, 2, "two rounds are enough to know: {reason}");
-                assert!(reason.contains(REPLAYED_REFUSAL), "{reason}");
-                assert!(
-                    reason.contains(crate::squad::plan::PLAN_NO_ACCEPTANCE),
-                    "{reason}"
-                );
-            }
-            other => panic!("Expected Unrecoverable, got {:?}", other),
-        }
-    }
-
-    /// 空分解不是终止性失败：没有任何观测到的证据排除下一轮成功，第一轮就收摊
-    /// 等于按一个从没看见过的事实结账。这里量的是"它到底有没有接着试"。
-    ///
-    /// 迭代预算删掉之后，这个循环没有任何"跑够几轮就停"的出口：它只在终态到了、
-    /// 或者停滞换满三档之后带着根因去问属主时停下。这条用例用后者给一个可判的
-    /// 结尾——窗口取 1，于是每一轮同样空洞的分解都算一次没买到进展。
-    #[tokio::test]
-    async fn an_empty_decomposition_retries_instead_of_terminating() {
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            stagnation_window: 1,
-        });
-        let planner = PlannerActor::new(Arc::new(MockAgent::new(
-            serde_json::json!({"summary": "n/a", "plan": {}, "sub_tasks": []}),
-        )));
-
-        let verdict = ralph
-            .run_plan("decompose the goal", serde_json::json!({}), &planner)
-            .await;
-
-        match verdict {
-            RalphVerdict::Unrecoverable {
-                reason,
-                iterations,
-                history,
-            } => {
-                assert!(
-                    iterations > 1,
-                    "an empty deliverable must be retried, not terminated on the first attempt \
-                     (stopped after {iterations} round(s))"
-                );
-                assert!(
-                    !cog_core::contract::outcome::is_deterministic_failure(&reason),
-                    "{reason}"
-                );
-                assert!(
-                    reason.contains("input only the owner can give"),
-                    "停下来时必须说清缺的是属主那份输入：{reason}"
-                );
-                assert!(
-                    !history.is_empty()
-                        && history.iter().all(|it| it
-                            .feedback
-                            .contains(crate::squad::plan::EMPTY_DECOMPOSITION_PREFIX)),
-                    "every retry must carry the cause it is retrying on: {history:?}"
-                );
-            }
-            other => panic!("Expected the loop to ask the owner, got {:?}", other),
         }
     }
 
@@ -3350,8 +2864,8 @@ mod tests {
         }
         let unbounded = ["for iteration in 1.. ", "{"].concat();
         assert!(
-            source.matches(unbounded.as_str()).count() >= 3,
-            "至少三个入口都该是无上界的循环"
+            source.matches(unbounded.as_str()).count() >= 2,
+            "固定批次这一条入口应是无上界的循环"
         );
     }
 

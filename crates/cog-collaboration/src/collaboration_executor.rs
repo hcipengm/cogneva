@@ -39,9 +39,6 @@ fn workspace_for(task: &Task) -> String {
 pub fn declared_team(name: &str) -> SFResult<PgeMode> {
     let name = name.trim();
     match PgeMode::parse(name) {
-        Some(PgeMode::PlanOnly) => Err(SFError::Validation(format!(
-            "{name:?} is the decomposition path's mode, not a topology an atomic run can take"
-        ))),
         Some(mode) => Ok(mode),
         None => Err(SFError::Validation(format!(
             "unknown team {name:?}; the topologies are {:?}",
@@ -1299,13 +1296,6 @@ impl CollaborationExecutor {
 
     fn extract_score(squad_result: &crate::squad::SquadResult) -> Option<f64> {
         if let Some(result_val) = Self::pge_payload(squad_result) {
-            // 分解路径的判定是结构性的二值（拿到任务列表 / 没拿到），这里是
-            // 把它翻成下游门槛吃的 0..1 分数，不是给产出质量打分。
-            if let Ok(plan_run) =
-                serde_json::from_value::<crate::squad::PlanRunResult>(result_val.clone())
-            {
-                return plan_run.evaluation.score.map(|s| s as f64 / 100.0);
-            }
             if let Ok(pipeline) =
                 serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())
             {
@@ -1367,15 +1357,6 @@ impl CollaborationExecutor {
 
     fn extract_execution_result(squad_result: &crate::squad::SquadResult) -> serde_json::Value {
         if let Some(result_val) = Self::pge_payload(squad_result) {
-            // 分解路径：计划是交付物，没有生成物可言。
-            if let Ok(plan_run) =
-                serde_json::from_value::<crate::squad::PlanRunResult>(result_val.clone())
-            {
-                return serde_json::json!({
-                    "plan": plan_run.plan,
-                    "evaluation": plan_run.evaluation,
-                });
-            }
             // Try PgePipelineResult first.
             if let Ok(pipeline) =
                 serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())
@@ -1396,16 +1377,6 @@ impl CollaborationExecutor {
     ) -> Vec<AtomicTask> {
         let mut tasks = Vec::new();
         if let Some(result_val) = Self::pge_payload(squad_result) {
-            // 分解路径的产物形状：计划本身就是交付物。
-            if let Ok(plan_run) =
-                serde_json::from_value::<crate::squad::PlanRunResult>(result_val.clone())
-            {
-                for spec in &plan_run.plan.sub_tasks {
-                    tasks.push(Self::task_spec_to_atomic(spec));
-                }
-                Self::attach_items(&mut tasks, &plan_run.plan, reader).await;
-                return tasks;
-            }
             // Try to parse as PgePipelineResult first.
             if let Ok(pipeline) =
                 serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())

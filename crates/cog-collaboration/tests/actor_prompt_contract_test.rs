@@ -365,7 +365,7 @@ async fn every_actor_hands_its_stable_half_over_under_the_contract_key() {
 async fn every_stable_half_names_the_answers_its_own_parser_reads() {
     let parser_words: [(&str, &[&str]); 3] = [
         ("planner", &["summary", "sub_tasks"]),
-        ("generator", &["content", "artifacts"]),
+        ("generator", &["content"]),
         ("evaluator", &["verdict", "feedback", "score", "criteria"]),
     ];
 

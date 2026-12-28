@@ -21,9 +21,7 @@ use cog_core::{HookEngine, HookEvent, HookTrigger};
 pub struct SquadConfig {
     pub goal: String,
     pub context: serde_json::Value,
-    /// 这次运行实际会用的拓扑。它是"跑到哪几个角色"的唯一来源：PlanOnly 表示
-    /// 只跑 Planner（分解任务的交付物就是它产出的任务列表），另外两个值表示
-    /// Planner → Generator → Evaluator 的两种拓扑。
+    /// 这次运行实际会用的拓扑：唯一一条 Planner → Generator → Evaluator 执行图。
     pub pge_mode: PgeMode,
     /// true = 这是一个 self_evolution 任务；使用更激进的短路径以控制延迟。
     pub is_self_evolution: bool,
@@ -461,67 +459,6 @@ impl SquadExecutor {
             cog_core::roles::EVALUATOR,
         )
         .await;
-        // 分解路径只跑 Planner：这条路上没有生成器也没有评估器，凭空创建两个
-        // 不会被调用的 agent 是白花，还会让"谁参与了这次运行"变得不可读。
-        if matches!(squad.config.pge_mode, PgeMode::PlanOnly) {
-            let (Some(manager), Some(llm)) = (agent_manager.as_ref(), llm_provider.as_ref()) else {
-                return RalphVerdict::Unrecoverable {
-                    reason: format!(
-                        "{}: environment_error: AgentManager not available to create the Planner agent",
-                        cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX
-                    ),
-                    iterations: 0,
-                    history: Vec::new(),
-                };
-            };
-            let planner = match crate::resume::create_role_agent(
-                manager,
-                llm,
-                deps.state_backend.as_ref(),
-                &squad.task_id,
-                cog_core::roles::PLANNER,
-                squad.config.stated_directions.clone(),
-            )
-            .await
-            {
-                Ok(agent) => agent,
-                Err(e) => {
-                    tracing::warn!("Failed to create the decomposition planner agent: {}", e);
-                    return RalphVerdict::Unrecoverable {
-                        reason: format!("Failed to create the Planner agent: {e}"),
-                        iterations: 0,
-                        history: Vec::new(),
-                    };
-                }
-            };
-            let mut planner_actor = PlannerActor::new(planner);
-            if let Some(reader) = deps.intent_reader.as_ref() {
-                planner_actor = planner_actor.with_intent_reader(Arc::clone(reader));
-            }
-            if let Some(events) = deps.intent_events.as_ref() {
-                planner_actor = planner_actor.with_intent_writer(Arc::clone(events));
-            }
-            if let Some(ref kb) = knowledge_backend {
-                planner_actor = planner_actor.with_knowledge(kb.clone());
-            }
-            if let Some(ref cfg) = self_review {
-                planner_actor = planner_actor.with_self_review(cfg.clone());
-            }
-            if let Some(s) = schema_for(cog_core::roles::PLANNER) {
-                planner_actor = planner_actor.with_output_schema(s);
-            }
-            if let Some(ref sk) = planner_skill {
-                planner_actor = planner_actor.with_prompt_skill(sk.clone());
-            }
-            return ralph
-                .run_plan(
-                    &squad.config.goal,
-                    squad.config.context.clone(),
-                    &planner_actor,
-                )
-                .await;
-        }
-
         let (planner, generator, evaluator) = match (agent_manager, llm_provider) {
             (Some(manager), Some(llm)) => {
                 let state = deps.state_backend.as_ref();
@@ -563,88 +500,78 @@ impl SquadExecutor {
             _ => (None, None, None),
         };
 
-        match squad.config.pge_mode {
-            // 分解在上面的早返回里处理掉了：走到这里必然是有拓扑的模式。
-            PgeMode::PlanOnly => RalphVerdict::Unrecoverable {
-                reason: "PlanOnly squads run before the PGE dispatch".into(),
+        // No attempt cap: the pipeline leaves on the terminal holding, a
+        // deterministic environment failure, or the stall detector.
+        // The repair loop is what lets the evaluator's feedback reach the
+        // generator without paying for a new plan, so it is set for every
+        // mode rather than only the non-self-evolution ones: the run that
+        // matters most here is the one whose artifact failed a structural
+        // gate that already named what to change.
+        let pipeline_config = PgePipelineConfig {
+            local_repair_max: deps
+                .local_repair_max
+                .unwrap_or(crate::DEFAULT_LOCAL_REPAIR_MAX),
+            ..Default::default()
+        };
+        let pipeline = archive_generations(PgePipeline::new(pipeline_config), squad, deps);
+        match (planner.as_ref(), generator.as_ref(), evaluator.as_ref()) {
+            (Some(p), Some(g), Some(e)) => {
+                let mut planner_actor = PlannerActor::new(Arc::clone(p));
+                if let Some(reader) = deps.intent_reader.as_ref() {
+                    planner_actor = planner_actor.with_intent_reader(Arc::clone(reader));
+                }
+                if let Some(events) = deps.intent_events.as_ref() {
+                    planner_actor = planner_actor.with_intent_writer(Arc::clone(events));
+                }
+                let mut generator_actor = GeneratorActor::new(Arc::clone(g));
+                let mut evaluator_actor = EvaluatorActor::new(Arc::clone(e));
+                if let Some(ref kb) = knowledge_backend {
+                    planner_actor = planner_actor.with_knowledge(kb.clone());
+                    generator_actor = generator_actor.with_knowledge(kb.clone());
+                    evaluator_actor = evaluator_actor.with_knowledge(kb.clone());
+                }
+                if let Some(ref cfg) = self_review {
+                    planner_actor = planner_actor.with_self_review(cfg.clone());
+                    generator_actor = generator_actor.with_self_review(cfg.clone());
+                    evaluator_actor = evaluator_actor.with_self_review(cfg.clone());
+                }
+                if let Some(s) = schema_for(cog_core::roles::PLANNER) {
+                    planner_actor = planner_actor.with_output_schema(s);
+                }
+                if let Some(s) = schema_for(cog_core::roles::GENERATOR) {
+                    generator_actor = generator_actor.with_output_schema(s);
+                }
+                if let Some(s) = schema_for(cog_core::roles::EVALUATOR) {
+                    evaluator_actor = evaluator_actor.with_output_schema(s);
+                }
+                if let Some(ref sk) = planner_skill {
+                    planner_actor = planner_actor.with_prompt_skill(sk.clone());
+                }
+                if let Some(ref sk) = generator_skill {
+                    generator_actor = generator_actor.with_prompt_skill(sk.clone());
+                }
+                if let Some(ref sk) = evaluator_skill {
+                    evaluator_actor = evaluator_actor.with_prompt_skill(sk.clone());
+                }
+                ralph
+                    .run_pipeline(
+                        &squad.config.goal,
+                        squad.config.context.clone(),
+                        &pipeline,
+                        &planner_actor,
+                        &generator_actor,
+                        &evaluator_actor,
+                    )
+                    .await
+            }
+            _ => RalphVerdict::Unrecoverable {
+                reason: format!(
+                    "{}: environment_error: AgentManager not available to create Pipeline agents",
+                    cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX
+                ),
                 iterations: 0,
                 history: Vec::new(),
             },
-            PgeMode::Pipeline => {
-                // No attempt cap: the pipeline leaves on the terminal holding, a
-                // deterministic environment failure, or the stall detector.
-                // The repair loop is what lets the evaluator's feedback reach the
-                // generator without paying for a new plan, so it is set for every
-                // mode rather than only the non-self-evolution ones: the run that
-                // matters most here is the one whose artifact failed a structural
-                // gate that already named what to change.
-                let pipeline_config = PgePipelineConfig {
-                    local_repair_max: deps
-                        .local_repair_max
-                        .unwrap_or(crate::DEFAULT_LOCAL_REPAIR_MAX),
-                    ..Default::default()
-                };
-                let pipeline = archive_generations(PgePipeline::new(pipeline_config), squad, deps);
-                match (planner.as_ref(), generator.as_ref(), evaluator.as_ref()) {
-                    (Some(p), Some(g), Some(e)) => {
-                        let mut planner_actor = PlannerActor::new(Arc::clone(p));
-                        if let Some(reader) = deps.intent_reader.as_ref() {
-                            planner_actor = planner_actor.with_intent_reader(Arc::clone(reader));
-                        }
-                        if let Some(events) = deps.intent_events.as_ref() {
-                            planner_actor = planner_actor.with_intent_writer(Arc::clone(events));
-                        }
-                        let mut generator_actor = GeneratorActor::new(Arc::clone(g));
-                        let mut evaluator_actor = EvaluatorActor::new(Arc::clone(e));
-                        if let Some(ref kb) = knowledge_backend {
-                            planner_actor = planner_actor.with_knowledge(kb.clone());
-                            generator_actor = generator_actor.with_knowledge(kb.clone());
-                            evaluator_actor = evaluator_actor.with_knowledge(kb.clone());
-                        }
-                        if let Some(ref cfg) = self_review {
-                            planner_actor = planner_actor.with_self_review(cfg.clone());
-                            generator_actor = generator_actor.with_self_review(cfg.clone());
-                            evaluator_actor = evaluator_actor.with_self_review(cfg.clone());
-                        }
-                        if let Some(s) = schema_for(cog_core::roles::PLANNER) {
-                            planner_actor = planner_actor.with_output_schema(s);
-                        }
-                        if let Some(s) = schema_for(cog_core::roles::GENERATOR) {
-                            generator_actor = generator_actor.with_output_schema(s);
-                        }
-                        if let Some(s) = schema_for(cog_core::roles::EVALUATOR) {
-                            evaluator_actor = evaluator_actor.with_output_schema(s);
-                        }
-                        if let Some(ref sk) = planner_skill {
-                            planner_actor = planner_actor.with_prompt_skill(sk.clone());
-                        }
-                        if let Some(ref sk) = generator_skill {
-                            generator_actor = generator_actor.with_prompt_skill(sk.clone());
-                        }
-                        if let Some(ref sk) = evaluator_skill {
-                            evaluator_actor = evaluator_actor.with_prompt_skill(sk.clone());
-                        }
-                        ralph
-                            .run_pipeline(
-                                &squad.config.goal,
-                                squad.config.context.clone(),
-                                &pipeline,
-                                &planner_actor,
-                                &generator_actor,
-                                &evaluator_actor,
-                            )
-                            .await
-                    }
-                    _ => RalphVerdict::Unrecoverable {
-                        reason: format!(
-                            "{}: environment_error: AgentManager not available to create Pipeline agents",
-                            cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX
-                        ),
-                        iterations: 0,
-                        history: Vec::new(),
-                    },
-                }
-            }
         }
     }
 

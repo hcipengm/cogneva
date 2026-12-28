@@ -4,33 +4,20 @@
 ///
 /// One name per mode, in [`Self::as_str`]. The serde impls below go through it
 /// rather than through the variant names, which spelled something else again
-/// (`Pipeline` beside `pipeline`, `PlanOnly` beside `plan_only`): a record
+/// (`Pipeline` beside `pipeline`): a record
 /// written by one and counted by the other is a mode nobody selected, and a
 /// topology whose cell is always zero reads the same as one that never ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PgeMode {
     /// Linear Planner → Generator → Evaluator with no feedback loop.
     Pipeline,
-    /// 只跑 Planner：交付物是它产出的原子任务列表，所以这条路径没有生成器也
-    /// 没有评估器，没有 PGE 拓扑可言。
-    ///
-    /// 只有分解任务走这条路径，而它的判据是结构性的（有没有拿到任务列表），
-    /// 不是"某份产物好不好"——这正是不能借用另外两种模式的原因：它们最后都
-    /// 拿一份产物的分数决定成败，而分解的产物是任务列表之外的东西（曾经是
-    /// 生成器写的一份没人读的产物）。选择器不会返回这个值：它不参与"哪种
-    /// 拓扑更适合"的取舍，也就不该出现在那张候选表里。
-    PlanOnly,
 }
 
 impl PgeMode {
     /// Every mode this build can name, so a reader that counts decisions can
     /// publish a cell per mode rather than only the ones it happened to see.
     ///
-    /// `PlanOnly` is in here although the selector never returns it: the
-    /// a mode set directly, and a surface that omitted it could not tell
-    /// "topology selection never chose it, correctly" from "the caller stopped
-    /// naming a mode".
-    pub const ALL: [PgeMode; 2] = [PgeMode::Pipeline, PgeMode::PlanOnly];
+    pub const ALL: [PgeMode; 1] = [PgeMode::Pipeline];
 
     /// 这个模式的名字，用于记录与日志。所有模式都有名字，`None` 只影响学习面。
     ///
@@ -38,7 +25,6 @@ impl PgeMode {
     pub fn as_str(&self) -> &'static str {
         match self {
             PgeMode::Pipeline => "pipeline",
-            PgeMode::PlanOnly => "plan_only",
         }
     }
 
@@ -109,7 +95,7 @@ mod tests {
     #[test]
     fn every_mode_has_one_name_and_it_survives_the_wire() {
         let mut names = std::collections::BTreeSet::new();
-        for mode in [PgeMode::Pipeline, PgeMode::PlanOnly] {
+        for mode in PgeMode::ALL {
             assert!(PgeMode::ALL.contains(&mode));
             assert!(names.insert(mode.as_str()));
             let json = serde_json::to_string(&mode).expect("mode serializes");
