@@ -7,7 +7,7 @@
 //! 进化克隆）全部可重建，不进包。
 //!
 //! 凭证材料**永远不进包**：内部密钥与带外凭证由各自的归属方在恢复时重新生成或
-//! 签发。包级口令只决定包是明文还是密文，不决定凭证进不进包。
+//! 签发。包本身是公开格式的 `tar.zst`，卷上按属主独占保存，异地副本由 restic 加密。
 //!
 //! 包布局：
 //! ```text
@@ -279,11 +279,6 @@ pub struct BackupManifest {
     /// 还没 seed / 打包失败），此时 `lossy_surfaces` 里必须点名这一格。
     #[serde(default)]
     pub evolution_bundle: Option<EvolutionBundleReport>,
-    /// k3s server 写的最新 etcd 快照。`None` = 这个包没带（宿主没有快照目录，
-    /// 或旧包），此时 `lossy_surfaces` 里必须点名这一格。控制面从快照重建是
-    /// 站点级故障的第一步，所以「包里有没有它」要能从清单读出来。
-    #[serde(default)]
-    pub etcd_snapshot: Option<EtcdSnapshotReport>,
     /// Archived PostgreSQL WAL files copied into the package. `None` means
     /// the run was not configured to collect WAL, the archive was empty, or
     /// the object store was unreadable; the package then carries only the
@@ -295,13 +290,6 @@ pub struct BackupManifest {
     /// carries only logical export + WAL segments and names that loss.
     #[serde(default)]
     pub postgres_basebackup: Option<PgBasebackupReport>,
-    /// Rebuild inputs for the control plane: the repository revision and image
-    /// the delivery was rendered from, rather than an etcd copy in the package.
-    #[serde(default)]
-    pub control_plane: Option<ControlPlaneReport>,
-    /// Rendered delivery manifests carried for control-plane recovery.
-    #[serde(default)]
-    pub rendered_manifests: Option<RenderedManifestReport>,
     /// The git mirror's published RPO reading when the bare repository wrote
     /// one for the push that this backup saw.
     #[serde(default)]
@@ -315,14 +303,6 @@ pub struct GitMirrorLagReport {
     pub mirror_lag_seconds: u64,
     #[serde(default)]
     pub mirrored_at: Option<u64>,
-}
-
-/// 包内 etcd 快照的读数：名字、字节数与摘要，恢复端据此核包内实测。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct EtcdSnapshotReport {
-    pub name: String,
-    pub bytes: u64,
-    pub digest: String,
 }
 
 /// The archived WAL tree carried by this package plus the primary's archiver
@@ -349,25 +329,6 @@ pub struct PgBasebackupReport {
     pub bytes: u64,
     pub sha256: String,
     pub generated_at: String,
-}
-
-/// Control-plane rebuild record: revision + rendered input basis. Restore
-/// checks the package revision against the image revision by ancestry, so the
-/// control plane is rebuilt from the same source tree rather than a stale copy.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ControlPlaneReport {
-    pub rebuild_rev: String,
-    pub image_ref: String,
-    pub basis: String,
-}
-
-/// The rendered delivery manifest carried by this package. Restoring the
-/// control plane needs the exact object set the backup was taken against, not
-/// only the revision string that produced it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct RenderedManifestReport {
-    pub bytes: u64,
-    pub sha256: String,
 }
 
 /// 一段数据被取走的时刻。名字用段的身份（`postgres`／`qdrant`／`objects`／
@@ -445,9 +406,6 @@ pub struct BackupConfig {
     /// 备份 Pod 把进化卷**只读**挂进来，并靠同节点亲和避开 RWO 跨节点 attach
     /// 失败。名字是清单里的身份，不能重复、不能叫 `app`（主根的名字）。
     pub extra_data_roots: Vec<(String, PathBuf)>,
-    /// k3s server 的 etcd 快照目录（只读挂载）。`None` = 这次部署没有把它挂进来，
-    /// 包里就不带快照，清单的 `etcd-snapshot` 有损面会点名。
-    pub etcd_snapshot_dir: Option<PathBuf>,
     /// 保留几个包的**部署声明**（`COGNEVA_BACKUP_KEEP`，构造时 `unwrap_or(7)`）。
     ///
     /// 生效值每趟现算：[`effective_keep_count`] 读备份卷的容量和卷上现存包的实测
@@ -584,7 +542,6 @@ impl BackupConfig {
                 BACKUP_EXTRA_DATA_ROOTS_ENV,
                 std::env::var(BACKUP_EXTRA_DATA_ROOTS_ENV).ok(),
             )?,
-            etcd_snapshot_dir: env_path(BACKUP_ETCD_SNAPSHOT_DIR_ENV),
             keep_count,
             rpo_seconds: parsed_env_or(
                 cog_core::env::BACKUP_RPO_SECONDS,
@@ -630,10 +587,6 @@ impl BackupConfig {
 ///
 /// 出包端与恢复端各读一个 env，名字只在这里各写一遍。
 const BACKUP_EXTRA_DATA_ROOTS_ENV: &str = cog_core::env::BACKUP_EXTRA_DATA_ROOTS;
-/// 备份 Pod 里 etcd 快照目录的挂载点（宿主 k3s server 的数据目录，只读）。
-const BACKUP_ETCD_SNAPSHOT_DIR_ENV: &str = cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR;
-/// 恢复端把包内快照写回的目录；不设就只告警（控制面快照由宿主自己恢复）。
-const RESTORE_ETCD_SNAPSHOT_DIR_ENV: &str = "COGNEVA_RESTORE_ETCD_SNAPSHOT_DIR";
 const RESTORE_SEAWEEDFS_DIR_ENV: &str = "COGNEVA_RESTORE_SEAWEEDFS_DIR";
 /// When set, the backup reads the SeaweedFS object store through the S3 API
 /// instead of mounting the volume; restore writes the package tree back the
@@ -648,8 +601,12 @@ pub const RESTORE_SEAWEEDFS_OBJECT_STORE_ENV: &str = "COGNEVA_RESTORE_SEAWEEDFS_
 pub const BACKUP_DRILL_FETCH_OBJECT_ENV: &str = "COGNEVA_BACKUP_DRILL_FETCH_OBJECT";
 /// Object-store namespaces owned by backup machinery itself; the application
 /// object backup must not recurse into them.
-pub(crate) const OBJECT_STORE_INTERNAL_PREFIXES: &[&str] =
-    &["pg-wal/", "pg-basebackup/", "backup-packages/"];
+pub(crate) const OBJECT_STORE_INTERNAL_PREFIXES: &[&str] = &[
+    "pg-wal/",
+    "pg-basebackup/",
+    "backup-packages/",
+    "registry-backups/",
+];
 const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
 
 /// 备份与恢复各读一个 env（[`BACKUP_EXTRA_DATA_ROOTS_ENV`] /
@@ -703,7 +660,7 @@ pub fn package_name(at: chrono::DateTime<Utc>) -> String {
 /// 表名只许小写字母/数字/下划线——标识符要拼进 COPY/TRUNCATE 语句，
 /// 白名单校验挡住畸形包里的注入面。
 /// One path segment that stays inside its parent directory. Manifest-supplied
-/// names (etcd snapshot, etc.) are checked before any join or restore write.
+/// names (WAL segments, etc.) are checked before any join or restore write.
 fn is_plain_file_name(name: &str) -> bool {
     let components: Vec<_> = std::path::Path::new(name).components().collect();
     matches!(components.as_slice(), [std::path::Component::Normal(_)])
@@ -1536,72 +1493,6 @@ fn read_git_mirror_lag(git_remote_dir: Option<&Path>) -> Option<GitMirrorLagRepo
     })
 }
 
-/// Copy the newest etcd snapshot into the package.
-///
-/// k3s writes snapshots under the server's data directory on its own schedule;
-/// there is no hook and no manifest of them, so the newest file by mtime is the
-/// recovery point this package can carry. An absent or empty directory is not
-/// zero bytes of etcd -- it is "this package does not carry one", and the
-/// caller records that as a lossy surface instead of a number.
-fn copy_etcd_snapshot(
-    dir: Option<&Path>,
-    into: &Path,
-) -> Result<Option<EtcdSnapshotReport>, Box<dyn std::error::Error>> {
-    let Some(dir) = dir else {
-        return Ok(None);
-    };
-    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        let meta = entry.metadata()?;
-        if !meta.is_file() {
-            continue;
-        }
-        let modified = match meta.modified() {
-            Ok(modified) => modified,
-            Err(e) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %e,
-                    "etcd 快照修改时间读不出来，跳过这一份"
-                );
-                continue;
-            }
-        };
-        let better = match &newest {
-            None => true,
-            Some((m, previous)) => modified > *m || (modified == *m && path < *previous),
-        };
-        if better {
-            newest = Some((modified, path));
-        }
-    }
-    let Some((_, source)) = newest else {
-        return Ok(None);
-    };
-    std::fs::create_dir_all(into)?;
-    let name = source
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .ok_or("etcd snapshot has no file name")?;
-    let target = into.join(&name);
-    std::fs::copy(&source, &target)?;
-    let bytes = std::fs::metadata(&target)?.len();
-    let digest = package_digest(&target)?;
-    tracing::info!(snapshot = %name, bytes, "etcd snapshot copied into the package");
-    Ok(Some(EtcdSnapshotReport {
-        name,
-        bytes,
-        digest,
-    }))
-}
-
 /// 递归复制目录树，返回（文件数， 总字节）。源不存在时记 0——新装实例
 /// 可能还没有任何 raw 对象，这不是错误。
 pub fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<(u64, u64)> {
@@ -2157,8 +2048,8 @@ pub fn enforce_retention(dir: &Path, keep: usize) -> Vec<PathBuf> {
 }
 
 /// 备份包与暂存树装着整份权威数据面，从落盘那一刻起就只对属主可见：
-/// 默认 umask 给的是 0644，宿主机上任何用户都能把整份数据读走，事后再补加密
-/// 也补不回这一次泄漏；旧版曾把 Secret 清单打进包，载体身份更不能放宽。
+/// 默认 umask 给的是 0644，宿主机上任何用户都能把整份数据读走；卷外与异地
+/// 传输另行负责保护，但落盘权限不能放宽。
 #[cfg(unix)]
 fn restrict_to_owner(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -2170,15 +2061,8 @@ fn restrict_to_owner(_path: &Path, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 打包主体。口令从参数进来而不是在函数里读环境变量：同一趟里「凭证要不要进包」
-/// 与「包是不是密文」必须由同一个答案决定，而两次读环境变量之间插进来的差异，会让
-/// 凭证躺进一个明文包里；测试也才能在不改进程环境的前提下同时验证两条路。
-fn tar_package_with_key(
-    staging: &Path,
-    staging_name: &str,
-    out: &Path,
-    key: Option<&crate::backup_crypto::PackageKey>,
-) -> std::io::Result<()> {
+/// 打包主体：`tar → zstd → 文件`。
+fn tar_package(staging: &Path, staging_name: &str, out: &Path) -> std::io::Result<()> {
     let tmp = out.with_extension("tmp");
     let write_result = (|| -> std::io::Result<()> {
         // 打包是一段读整棵 staging、写整份包的长活：每写出一块记一拍，卡住与「包很大」
@@ -2186,32 +2070,16 @@ fn tar_package_with_key(
         let file = BeatsOnIo::new(std::fs::File::create(&tmp)?);
         // 临时名也可能从上一趟没清掉的残留来，所以不放宽成「只在新建时设」。
         restrict_to_owner(&tmp, SECRET_FILE_MODE)?;
-        match key {
-            Some(key) => {
-                // 链条：tar → zstd → 加密帧 → 文件。加密放在压缩之后，压缩率不受影响；
-                // 放在 zstd 之前会让密文不可压，包会大出一大截。
-                let sealing = key.seal(file)?;
-                let mut encoder = zstd::Encoder::new(sealing, 3)?;
-                encoder.include_checksum(true)?;
-                let mut builder = tar::Builder::new(encoder);
-                builder.append_dir_all(staging_name, staging)?;
-                let encoder = builder.into_inner()?;
-                let sealing = encoder.finish()?;
-                sealing.finish()?;
-            }
-            None => {
-                let mut encoder = zstd::Encoder::new(file, 3)?;
-                // zstd 默认不写内容校验和（frame header 的 `Content_Checksum_flag` 为 0），
-                // 于是 `zstd -t` 只解不校，一个位数翻转的文件仍会被判通过。打开它，让
-                // 压缩帧自带的 xxhash 在校验时被真正算到——只对**这行之后**打出来的包生效，
-                // 已经落盘的旧包没有校验和，改变不了，也不该假装它们有。
-                encoder.include_checksum(true)?;
-                let mut builder = tar::Builder::new(encoder);
-                builder.append_dir_all(staging_name, staging)?;
-                let encoder = builder.into_inner()?;
-                encoder.finish()?;
-            }
-        }
+        let mut encoder = zstd::Encoder::new(file, 3)?;
+        // zstd 默认不写内容校验和（frame header 的 `Content_Checksum_flag` 为 0），
+        // 于是 `zstd -t` 只解不校，一个位数翻转的文件仍会被判通过。打开它，让
+        // 压缩帧自带的 xxhash 在校验时被真正算到——只对**这行之后**打出来的包生效，
+        // 已经落盘的旧包没有校验和，改变不了，也不该假装它们有。
+        encoder.include_checksum(true)?;
+        let mut builder = tar::Builder::new(encoder);
+        builder.append_dir_all(staging_name, staging)?;
+        let encoder = builder.into_inner()?;
+        encoder.finish()?;
         Ok(())
     })();
     if let Err(error) = write_result {
@@ -2226,36 +2094,9 @@ fn tar_package_with_key(
 }
 
 fn untar_package(pkg: &Path, dest: &Path) -> std::io::Result<PathBuf> {
-    let key = crate::backup_crypto::PackageKey::from_env();
-    untar_package_with_key(pkg, dest, key.as_ref())
-}
-
-/// 解包主体。新旧两种包靠文件头分辨：加密包必须有钥匙，旧包在轮换窗口里照常能解。
-/// 「分不出来就当旧包」不成立——那会把一个解密失败伪装成 zstd 损坏。
-fn untar_package_with_key(
-    pkg: &Path,
-    dest: &Path,
-    key: Option<&crate::backup_crypto::PackageKey>,
-) -> std::io::Result<PathBuf> {
-    let encrypted = crate::backup_crypto::package_is_encrypted(pkg)?;
     let file = std::fs::File::open(pkg)?;
-    let reader: Box<dyn std::io::Read> = if encrypted {
-        let key = key.ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "{} 是加密包，但没有 {}：没有口令解不开",
-                    pkg.display(),
-                    crate::backup_crypto::KEY_ENV
-                ),
-            )
-        })?;
-        Box::new(key.open(file)?)
-    } else {
-        Box::new(file)
-    };
     // 解包读的是整份包：每读一块记一拍，解一份大包与解不动在读数面上才分得开。
-    let decoder = zstd::Decoder::new(BeatsOnIo::new(reader))?;
+    let decoder = zstd::Decoder::new(BeatsOnIo::new(file))?;
     let mut archive = tar::Archive::new(decoder);
     std::fs::create_dir_all(dest)?;
     // 解出来的树里有 Secret 清单，包内的条目权限沿用了打包时的 0644；
@@ -2824,8 +2665,6 @@ async fn finish_backup(
     staging: &Path,
     staging_name: &str,
 ) -> Result<LeftBehind, Box<dyn std::error::Error>> {
-    // 口令只决定包是明文还是密文；凭证永远不进包，所以这里一次读取只回答一个问题。
-    let key = crate::backup_crypto::PackageKey::from_env();
     match run_backup_into(cfg, staging).await {
         Ok(manifest) => {
             cog_core::progress::beat(BACKUP_PROGRESS_TASK);
@@ -2836,7 +2675,7 @@ async fn finish_backup(
             std::fs::write(staging.join(MANIFEST_FILE), format!("{manifest_json}\n"))?;
             let package = cfg.backup_dir.join(package_name(now));
             cog_core::progress::beat(BACKUP_PROGRESS_TASK);
-            tar_package_with_key(staging, staging_name, &package, key.as_ref())?;
+            tar_package(staging, staging_name, &package)?;
             std::fs::remove_dir_all(staging)?;
             cog_core::progress::beat(BACKUP_PROGRESS_TASK);
             let deleted = enforce_retention(&cfg.backup_dir, keep_count);
@@ -3122,44 +2961,6 @@ async fn run_backup_into(
     if evolution_bundle.is_some() {
         segments.push(segment_stamp("git-bundle"));
     }
-    // etcd 快照不在任何数据根里：k3s server 把它写在自己的数据目录下，备份 Pod
-    // 只读挂进来。取最新的一份进包；目录没配、不存在或为空，是「这份包没带」，
-    // 由 lossy_surfaces 点名——不记成 0 字节，也不让出包失败（其余状态照旧救得回）。
-    let etcd_snapshot =
-        match copy_etcd_snapshot(cfg.etcd_snapshot_dir.as_deref(), &staging.join(ETCD_DIR)) {
-            Ok(report) => report,
-            Err(e) => {
-                tracing::warn!(error = %e, "备份：etcd 快照拷不进包，这一格按有损面点名");
-                None
-            }
-        };
-    if etcd_snapshot.is_some() {
-        segments.push(segment_stamp("etcd"));
-    }
-    // 渲染清单是控制面恢复所需的声明物：同一套渲染器在同一次备份里产出，
-    // 失败时由有损面点名，而不是把一份旧清单冒充恢复输入。
-    let rendered_manifests = match crate::render_manifests::render_yaml_for_backup() {
-        Ok(yaml) => {
-            let dir = staging.join(RENDER_DIR);
-            std::fs::create_dir_all(&dir)?;
-            let path = dir.join(RENDER_MANIFESTS_FILE);
-            std::fs::write(&path, yaml.as_bytes())?;
-            let digest = package_digest(&path)?;
-            let sha256 = digest
-                .strip_prefix("sha256:")
-                .unwrap_or(&digest)
-                .to_string();
-            segments.push(segment_stamp("rendered-manifests"));
-            Some(RenderedManifestReport {
-                bytes: yaml.len() as u64,
-                sha256,
-            })
-        }
-        Err(error) => {
-            tracing::warn!(%error, "备份：渲染清单不能在备份进程内生成，这一格按有损面点名");
-            None
-        }
-    };
     let git_mirror_lag = read_git_mirror_lag(cfg.git_remote_dir.as_deref());
     let bound = segment_skew_bound(cfg.run_deadline_seconds);
     if let Ok((first, last, skew)) = segment_span(&segments) {
@@ -3187,7 +2988,6 @@ async fn run_backup_into(
     let mut surfaces = lossy_surfaces(
         evolution_bundle.is_some(),
         objects_dir.is_none(),
-        etcd_snapshot.is_some(),
         seaweedfs_absent,
     );
     if postgres_wal.is_none() {
@@ -3204,15 +3004,6 @@ async fn run_backup_into(
             name: "postgres_basebackup".to_string(),
             lost: "PostgreSQL 物理基线备份（这个包没有带 base.tar.gz）".to_string(),
             acceptable_because: "备份 Pod 没有配置物理基线前缀，或对象存储里还没有上传过的基线与索引；此时 WAL 段没有可重放的物理起点，点名它是为了不把「没有物理基线」读成「不需要它」"
-                .to_string(),
-            recovery: SurfaceRecovery::NeedsFollowUp,
-        });
-    }
-    if rendered_manifests.is_none() {
-        surfaces.push(LossySurface {
-            name: "rendered-manifests".to_string(),
-            lost: "渲染后的交付清单（这个包没有带 render/manifests.yaml）".to_string(),
-            acceptable_because: "备份 Pod 没有拿到渲染输入，或渲染器拒绝生成；控制面仍可按 revision 重新渲染，但这张包本身不能证明恢复时的对象集与原包一致"
                 .to_string(),
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
@@ -3236,15 +3027,8 @@ async fn run_backup_into(
         segments,
         max_segment_skew_seconds: bound,
         evolution_bundle,
-        etcd_snapshot,
         postgres_wal,
         postgres_basebackup,
-        control_plane: Some(ControlPlaneReport {
-            rebuild_rev: crate::build_info::GIT_REVISION.to_string(),
-            image_ref: std::env::var(IMAGE_REF_ENV).unwrap_or_default(),
-            basis: "repository revision + deployment render inputs".to_string(),
-        }),
-        rendered_manifests,
         git_mirror_lag,
     })
 }
@@ -3275,12 +3059,6 @@ const EVOLUTION_BUNDLE_FILE: &str = "evolution.bundle";
 
 /// 包里的 PG 段：一份 `pg_dump` 与全部序列的 `setval` 语句。
 const PACKAGE_PG_DIR: &str = "pg";
-const ETCD_DIR: &str = "etcd";
-const RENDER_DIR: &str = "render";
-const RENDER_MANIFESTS_FILE: &str = "manifests.yaml";
-/// Optional directory where restore places the package's rendered delivery
-/// manifests for the control-plane leg; absent means leave them in the package.
-const RESTORE_RENDER_DIR_ENV: &str = "COGNEVA_RESTORE_RENDER_DIR";
 /// Package directory carrying the archived PostgreSQL WAL files.
 const PG_WAL_DIR: &str = "postgres-wal";
 /// Package directory carrying the physical PG basebackup tar.
@@ -3563,13 +3341,7 @@ fn check_segment_skew(manifest: &BackupManifest) -> Result<(), String> {
 /// 不可重建的权威面在 `lossy_surfaces` 里出现即表示这一段没有进包。
 /// 它们是 A23 的拒绝面；`postgres_wal` / `postgres_basebackup` 属于恢复点
 /// 机制而不是状态本身，缺了降低 RPO 但不让逻辑导出失真，由收尾提示跟进。
-pub const AUTHORITATIVE_LOSSY_SURFACES: &[&str] = &[
-    "objects",
-    "seaweedfs",
-    "etcd-snapshot",
-    "rendered-manifests",
-    "evolution-bare-repo",
-];
+pub const AUTHORITATIVE_LOSSY_SURFACES: &[&str] = &["objects", "seaweedfs", "evolution-bare-repo"];
 
 /// 严格无损恢复的门：返回缺失的不可重建面。空表才允许无覆盖恢复。
 pub fn authoritative_surface_gaps(manifest: &BackupManifest) -> Vec<String> {
@@ -3625,15 +3397,6 @@ pub fn authoritative_surface_gaps(manifest: &BackupManifest) -> Vec<String> {
             "evolution bare repo git bundle absent".into(),
         );
     }
-    if manifest.etcd_snapshot.is_none() {
-        push_gap("etcd-snapshot", "etcd snapshot absent".into());
-    }
-    if manifest.rendered_manifests.is_none() {
-        push_gap(
-            "rendered-manifests",
-            "rendered delivery manifests absent".into(),
-        );
-    }
     for surface in &manifest.lossy_surfaces {
         if AUTHORITATIVE_LOSSY_SURFACES.contains(&surface.name.as_str()) {
             push_gap(&surface.name, surface.lost.clone());
@@ -3669,7 +3432,7 @@ pub fn self_rebuilding_surface_plan(manifest: &BackupManifest) -> Result<Vec<Str
         let line = match surface.name.as_str() {
             "nats" => "nats: rebuild via consumers reconnect/replay from PG/object layer; verify NATS ready".to_string(),
             "redis" => "redis: rebuild via restart and re-derive leases/caches; verify Sentinel quorum and clients".to_string(),
-            "meilisearch" => "meilisearch: derived search index; rebuilt by re-ingesting canonical object pages; verify index mirrors object store".to_string(),
+            "meilisearch" => "meilisearch: empty derived index refilled from canonical objects at startup; non-empty index left alone".to_string(),
             "cluster-registry" => "cluster-registry: rebuild via re-pull/rebuild images by digest/rev; verify workload rollout ready".to_string(),
             other => match subdir_policy(other) {
                 Some(row) if row.class == SubdirClass::Discardable => {
@@ -3700,7 +3463,6 @@ pub fn self_rebuilding_surface_plan(manifest: &BackupManifest) -> Result<Vec<Str
 fn lossy_surfaces(
     bundle_present: bool,
     objects_absent: bool,
-    etcd_snapshot_present: bool,
     seaweedfs_absent: bool,
 ) -> Vec<LossySurface> {
     let mut surfaces: Vec<LossySurface> = [
@@ -3719,7 +3481,7 @@ fn lossy_surfaces(
         (
             "meilisearch",
             "搜索索引",
-            "索引由权威数据重建，恢复后按索引任务重跑",
+            "索引由权威对象存储重建；空白索引在启动时从规范对象补齐，非空索引不扫描",
             SurfaceRecovery::SelfRebuilding,
         ),
         (
@@ -3783,18 +3545,6 @@ fn lossy_surfaces(
                  seaweedfs 段整树进包并由恢复端核对文件数与字节数。点名它是为了不把\
                  「一份都没带」读成「本来就没有对象」"
                 .to_string(),
-            recovery: SurfaceRecovery::NeedsFollowUp,
-        });
-    }
-    if !etcd_snapshot_present {
-        surfaces.push(LossySurface {
-            name: "etcd-snapshot".to_string(),
-            lost: "控制面 etcd 的最新快照（这个包没有带）".to_string(),
-            acceptable_because:
-                "出包宿主上有一个只读挂载的 k3s 快照目录；目录没配、为空或挂载失败时包里\
-                 就不带它。站点级故障从快照重建控制面，所以这一格缺席要在恢复之前点名；\
-                 宿主的 DR timer 另存了一份时，快照仍然拿得到"
-                    .to_string(),
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
     }
@@ -4631,71 +4381,6 @@ fn verify_package_against_manifest(
         }
     }
 
-    // etcd：声明的快照必须在包里，字节数与摘要都要对得上——一份被截断的快照
-    // 在文件系统上「在」，在恢复那一刻却不是一个能读的恢复点。
-    if let Some(report) = &manifest.etcd_snapshot {
-        if !is_plain_file_name(&report.name) {
-            problems.push(format!(
-                "etcd: snapshot name {:?} is not a plain file name",
-                report.name
-            ));
-        } else {
-            let path = pkg_dir.join(ETCD_DIR).join(&report.name);
-            match std::fs::symlink_metadata(&path) {
-                Err(_) => problems.push(format!(
-                    "etcd: manifest declares snapshot {:?} but the package does not hold it",
-                    report.name
-                )),
-                Ok(meta) if !meta.file_type().is_file() => problems.push(format!(
-                    "etcd: snapshot {:?} is not a regular file",
-                    report.name
-                )),
-                Ok(meta) if meta.len() != report.bytes => problems.push(format!(
-                    "etcd: snapshot {:?} declared {} byte(s), package holds {}",
-                    report.name,
-                    report.bytes,
-                    meta.len()
-                )),
-                Ok(_) => {
-                    let digest = package_digest(&path)?;
-                    if digest != report.digest {
-                        problems.push(format!(
-                            "etcd: snapshot {:?} digest {} does not match the declared {}",
-                            report.name, digest, report.digest
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some(report) = &manifest.rendered_manifests {
-        let path = pkg_dir.join(RENDER_DIR).join(RENDER_MANIFESTS_FILE);
-        match std::fs::symlink_metadata(&path) {
-            Err(_) => problems.push(
-                "rendered_manifests: manifest declares rendered manifests but the package does not hold render/manifests.yaml"
-                    .to_string(),
-            ),
-            Ok(meta) if !meta.file_type().is_file() => problems.push(
-                "rendered_manifests: render/manifests.yaml is not a regular file".to_string(),
-            ),
-            Ok(meta) if meta.len() != report.bytes => problems.push(format!(
-                "rendered_manifests: declared {} byte(s), package holds {}",
-                report.bytes,
-                meta.len()
-            )),
-            Ok(_) => {
-                let digest = package_digest(&path)?;
-                if digest != format!("sha256:{}", report.sha256) {
-                    problems.push(format!(
-                        "rendered_manifests: digest {digest} does not match the declared {}",
-                        report.sha256
-                    ));
-                }
-            }
-        }
-    }
-
     // secrets：声明里每个键都属于某个对象，包内该对象的 `<对象名>.yaml` 必须在。
     // 只核对象粒度——键的内容是 base64，写进 manifest 的只有键名清单。
     if !manifest.secrets_keys.is_empty() {
@@ -4811,6 +4496,60 @@ async fn existing_rows_for_package(
     Ok(counts)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TableComparison {
+    matched: i32,
+    expected: i32,
+    rows_restored: i64,
+    rows_expected: i64,
+    disagreements: Vec<String>,
+}
+
+/// Read every restored table back and compare its row count with the manifest.
+/// Both the restore job and the drill use this one rule, so "how many rows prove
+/// a restore" cannot drift between the two paths.
+async fn compare_restored_tables(
+    pool: &PgPool,
+    manifest: &BackupManifest,
+    tables_without_a_home: &[String],
+) -> Result<TableComparison, Box<dyn std::error::Error>> {
+    let without_a_home: std::collections::HashSet<&str> =
+        tables_without_a_home.iter().map(String::as_str).collect();
+    let expected = manifest
+        .postgres
+        .tables
+        .iter()
+        .filter(|t| !without_a_home.contains(t.name.as_str()))
+        .count() as i32;
+    let mut comparison = TableComparison {
+        expected,
+        ..Default::default()
+    };
+    for table in &manifest.postgres.tables {
+        if without_a_home.contains(table.name.as_str()) {
+            continue;
+        }
+        validate_table_name(&table.name)?;
+        // count(*) on a large table is not instantaneous; beat per table so the
+        // compare phase does not read as stalled.
+        cog_core::progress::beat(DATA_PROGRESS_TASK);
+        let rows: i64 = sqlx::query_scalar(&cog_core::sql::relation_rows_sql(&table.name))
+            .fetch_one(pool)
+            .await?;
+        comparison.rows_restored += rows;
+        comparison.rows_expected += table.rows;
+        if rows == table.rows {
+            comparison.matched += 1;
+        } else {
+            comparison.disagreements.push(format!(
+                "`{}` 装回 {rows} 行，清单 {} 行",
+                table.name, table.rows
+            ));
+        }
+    }
+    Ok(comparison)
+}
+
 /// 覆盖判据：非空且没有显式接受时，把将被覆盖的表与行数点名。
 fn overwrite_refusal(counts: &[(String, i64)], overwrite: bool) -> Option<String> {
     if overwrite {
@@ -4885,7 +4624,7 @@ pub async fn run_restore_with_options(
     }
     // 所有 SelfRebuilding 声明必须有可执行的重建路径与验证方式。
     let rebuild_plan = self_rebuilding_surface_plan(&manifest)
-        .map_err(|e| format!("rebuildable surfaces are not executable: {e}"))?;
+        .map_err(|e| format!("rebuildable surfaces have no declared rebuild path: {e}"))?;
     // 清单点名过的损失，在动手之前逐条说清。恢复完再报就晚了：那几样是换机之后
     // 要另外补的东西，操作者得在恢复还没开始时就看见。
     for surface in &manifest.lossy_surfaces {
@@ -4901,12 +4640,6 @@ pub async fn run_restore_with_options(
         tracing::info!(plan = %line, "rebuildable surface plan");
     }
 
-    // Control plane first: rendered manifests and the etcd snapshot are laid
-    // down before the data plane so a failure later cannot leave app state
-    // restored onto a control plane that was never put back.
-    restore_rendered_manifests(&pkg_dir, &manifest)?;
-    restore_etcd_snapshot(&pkg_dir, &manifest)?;
-
     let pg_dir = pkg_dir.join(PACKAGE_PG_DIR);
     if pg_dir.exists() {
         let pool = PgPool::connect(&database_url).await?;
@@ -4918,11 +4651,24 @@ pub async fn run_restore_with_options(
             return Err(refusal.into());
         }
         let report = restore_postgres(&pool, &pg_dir).await?;
+        let comparison =
+            compare_restored_tables(&pool, &manifest, &report.tables_without_a_home).await?;
         tracing::info!(
             tables = report.tables.len(),
             recomputed = report.recomputed.len(),
-            "postgres restored"
+            verified_tables = comparison.matched,
+            expected_tables = comparison.expected,
+            rows = comparison.rows_restored,
+            expected_rows = comparison.rows_expected,
+            "postgres restored and read back"
         );
+        if !comparison.disagreements.is_empty() {
+            return Err(format!(
+                "postgres restore verification failed: {}",
+                comparison.disagreements.join("; ")
+            )
+            .into());
+        }
         if !report.tables_without_a_home.is_empty() {
             // 恢复进程的日志是操作者唯一的现场：这些表的数据没有回来，说清是哪几张。
             tracing::warn!(
@@ -4937,6 +4683,8 @@ pub async fn run_restore_with_options(
         let qdrant_http_url = std::env::var(QDRANT_HTTP_URL_ENV)
             .map_err(|_| "package has qdrant snapshots but COGNEVA_QDRANT_HTTP_URL is unset")?;
         let qdrant = QdrantHttp::new(&qdrant_http_url)?;
+        let mut restored_collections = 0usize;
+        let mut restored_points = 0u64;
         for entry in std::fs::read_dir(&qdrant_dir)? {
             let entry = entry?;
             if !entry.file_type()?.is_file() {
@@ -4955,9 +4703,34 @@ pub async fn run_restore_with_options(
                     .into());
                 }
                 qdrant.upload_snapshot(name, &path).await?;
-                tracing::info!(collection = name, "qdrant collection restored");
+                let points = qdrant.points_count(name).await?;
+                if let Some(declared) = manifest
+                    .qdrant
+                    .iter()
+                    .find(|report| report.name == name)
+                    .and_then(|report| report.points)
+                {
+                    if points != declared {
+                        return Err(format!(
+                            "qdrant collection {name} holds {points} point(s) after restore, manifest declared {declared}"
+                        )
+                        .into());
+                    }
+                }
+                restored_collections += 1;
+                restored_points += points;
+                tracing::info!(
+                    collection = name,
+                    points,
+                    "qdrant collection restored and read back"
+                );
             }
         }
+        tracing::info!(
+            collections = restored_collections,
+            points = restored_points,
+            "qdrant restored and read back"
+        );
     }
 
     restore_application_objects(&pkg_dir, &data_dir, &manifest)?;
@@ -4979,151 +4752,6 @@ pub async fn run_restore_with_options(
         cog_core::ignore_lost!(std::fs::remove_dir_all(root));
     }
     tracing::info!("{}", restore_summary(&manifest));
-    Ok(())
-}
-
-/// Restore the rendered delivery manifests before the data plane. The control
-/// plane is rebuilt from the package's etcd snapshot and these manifests, so
-/// they belong to the same early recovery stage as secrets and etcd rather than
-/// after PG/Qdrant.
-fn restore_rendered_manifests(
-    pkg_dir: &Path,
-    manifest: &BackupManifest,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(report) = &manifest.rendered_manifests else {
-        return Ok(());
-    };
-    let src = pkg_dir.join(RENDER_DIR).join(RENDER_MANIFESTS_FILE);
-    if !std::fs::symlink_metadata(&src)?.file_type().is_file() {
-        return Err("rendered_manifests: render/manifests.yaml is not a regular file".into());
-    }
-    let digest = package_digest(&src)?;
-    if digest != format!("sha256:{}", report.sha256) {
-        return Err(format!(
-            "rendered_manifests: digest {digest} does not match the manifest's {}",
-            report.sha256
-        )
-        .into());
-    }
-    let dir = std::env::var(RESTORE_RENDER_DIR_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let Some(dir) = dir else {
-        tracing::info!(
-            path = %src.display(),
-            "rendered manifests stay in the package; name COGNEVA_RESTORE_RENDER_DIR to place them"
-        );
-        return Ok(());
-    };
-    let dir = PathBuf::from(dir);
-    std::fs::create_dir_all(&dir)?;
-    let target = dir.join(RENDER_MANIFESTS_FILE);
-    let partial = dir.join(format!("{RENDER_MANIFESTS_FILE}.partial"));
-    if let Err(error) = std::fs::copy(&src, &partial) {
-        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-        return Err(error.into());
-    }
-    if let Err(error) = restrict_to_owner(&partial, SECRET_FILE_MODE) {
-        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-        return Err(error.into());
-    }
-    let copied = match package_digest(&partial) {
-        Ok(digest) => digest,
-        Err(error) => {
-            cog_core::ignore_lost!(std::fs::remove_file(&partial));
-            return Err(error.into());
-        }
-    };
-    if copied != digest {
-        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-        return Err(format!(
-            "rendered_manifests: restored digest {copied} does not match the package digest {digest}"
-        )
-        .into());
-    }
-    if let Err(error) = std::fs::rename(&partial, &target) {
-        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-        return Err(error.into());
-    }
-    tracing::info!(
-        path = %target.display(),
-        bytes = report.bytes,
-        "rendered manifests restored"
-    );
-    Ok(())
-}
-
-/// Put the package's etcd snapshot back where a server can pick it up.
-///
-/// The control plane is rebuilt from the snapshot by the host, not by this
-/// process; what this leg owns is "the bytes the package carried are now at the
-/// path the operator named, with the digest the manifest recorded". No target
-/// named = not a failure: the package still restores everything else, and the
-/// operator is told which file to place. A package with a declared snapshot
-/// whose bytes do not match would already have been refused by verification.
-fn restore_etcd_snapshot(
-    pkg_dir: &Path,
-    manifest: &BackupManifest,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(report) = &manifest.etcd_snapshot else {
-        return Ok(());
-    };
-    if !is_plain_file_name(&report.name) {
-        return Err(format!(
-            "etcd snapshot name {:?} is not a plain file name",
-            report.name
-        )
-        .into());
-    }
-    let source = pkg_dir.join(ETCD_DIR).join(&report.name);
-    if !std::fs::symlink_metadata(&source)?.file_type().is_file() {
-        return Err(format!("etcd: snapshot {:?} is not a regular file", report.name).into());
-    }
-    let Some(target_dir) = std::env::var(RESTORE_ETCD_SNAPSHOT_DIR_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-    else {
-        tracing::warn!(
-            snapshot = %report.name,
-            bytes = report.bytes,
-            "package carries an etcd snapshot but no restore directory was named; place it by hand"
-        );
-        return Ok(());
-    };
-    std::fs::create_dir_all(&target_dir)?;
-    let target = target_dir.join(&report.name);
-    let partial = target_dir.join(format!("{}.partial", report.name));
-    if let Err(error) = std::fs::copy(&source, &partial) {
-        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-        return Err(error.into());
-    }
-    if let Err(error) = restrict_to_owner(&partial, SECRET_FILE_MODE) {
-        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-        return Err(error.into());
-    }
-    let digest = match package_digest(&partial) {
-        Ok(digest) => digest,
-        Err(error) => {
-            cog_core::ignore_lost!(std::fs::remove_file(&partial));
-            return Err(error.into());
-        }
-    };
-    if digest != report.digest {
-        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-        return Err(format!(
-            "etcd: restored snapshot digest {digest} does not match the manifest's {}",
-            report.digest
-        )
-        .into());
-    }
-    if let Err(error) = std::fs::rename(&partial, &target) {
-        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-        return Err(error.into());
-    }
-    tracing::info!(snapshot = %target.display(), bytes = report.bytes, "etcd snapshot restored");
     Ok(())
 }
 
@@ -5200,7 +4828,7 @@ fn restore_application_objects(
 
 /// Restore the independent SeaweedFS volume tree to the directory the operator
 /// named. A package carrying this segment without a target is not silently
-/// ignored; apply the same rule as etcd (warn with the operator action).
+/// ignored; warn with the operator action.
 async fn restore_seaweedfs(
     pkg_dir: &Path,
     manifest: &BackupManifest,
@@ -7140,54 +6768,13 @@ pub async fn claim_drill_lock(
     }
 }
 
-/// 口令与包的实际状态对不上时，演练不能判绿。
-///
-/// 为什么这由演练来问：它是唯一同时拿着口令、又看得见包头的进程。写端在没拿到口令
-/// 时照写明文、只留一条 warn，于是「加密开关打开了」在部署字段里成立、在盘上不成立
-/// 的那一刻，没有任何读数会红——除非演练在这里拦一下。反过来，包已经是密文而演练
-/// 这一跑没有口令时，它同样证明不了今晚这份装得回去。
-fn encryption_effect_mismatch(keyed: bool, newest_encrypted: bool) -> Option<&'static str> {
-    match (keyed, newest_encrypted) {
-        (true, false) => Some(
-            "演练这一跑带着口令，但卷上最新那份包是明文：写端没拿到 COGNEVA_BACKUP_PACKAGE_KEY，加密没有生效",
-        ),
-        (false, true) => Some(
-            "卷上最新那份包是密文，但演练这一跑没有口令：这一份装不回去，演练证明不了今晚的备份",
-        ),
-        _ => None,
-    }
-}
-
-/// 读最新那份包的头，把「口令在不在」和「包是不是密文」对一遍。读文件这一半单独
-/// 拿出来，是因为「判断写对了」和「判断接上了」是两件事：只测纯函数的话，调用点
-/// 漏掉也照样全绿。
-fn newest_package_key_mismatch(newest: &Path, keyed: bool) -> std::io::Result<Option<String>> {
-    let encrypted = crate::backup_crypto::package_is_encrypted(newest)?;
-    Ok(encryption_effect_mismatch(keyed, encrypted)
-        .map(|reason| format!("{reason}（最新一份：{}）", newest.display())))
-}
-
-/// 包里有没有 Secret 清单。凭证永不进包，与包是否加密无关：明文包里是可读副本，
-/// 密文包里也只是把同样的凭证换了一层封装。写端现在从不导出这两片，这条挡的是旧
-/// 代码写下的、还在保留窗口里的包；拿得到口令时连密文包也一起看。
-fn package_carrying_credentials(
-    pkg: &Path,
-    key: Option<&crate::backup_crypto::PackageKey>,
-) -> std::io::Result<Option<String>> {
-    let encrypted = crate::backup_crypto::package_is_encrypted(pkg)?;
+/// 包里有没有 Secret 清单。凭证永不进包；写端现在从不导出这两片，这条挡的是旧
+/// 代码写下的、还在保留窗口里的包。
+fn package_carrying_credentials(pkg: &Path) -> std::io::Result<Option<String>> {
     let file = std::fs::File::open(pkg)?;
-    let reader: Box<dyn std::io::Read> = if encrypted {
-        match key {
-            Some(key) => Box::new(key.open(file)?),
-            // 没有口令读不开密文包；口径不一致由 newest_package_key_mismatch 先报。
-            None => return Ok(None),
-        }
-    } else {
-        Box::new(file)
-    };
     // 扫整份包找 Secret 清单要把它解压读一遍；每读一块记一拍，否则探针会把
     // 一次正常的整包检查读成静默卡死。
-    let decoder = zstd::Decoder::new(BeatsOnIo::new(reader))?;
+    let decoder = zstd::Decoder::new(BeatsOnIo::new(file))?;
     let mut archive = tar::Archive::new(decoder);
     for entry in archive.entries()? {
         let entry = entry?;
@@ -7199,10 +6786,9 @@ fn package_carrying_credentials(
             .extension()
             .is_some_and(|e| e == std::ffi::OsStr::new("yaml"));
         if in_secrets_dir && is_manifest {
-            let form = if encrypted { "密文" } else { "明文" };
             return Ok(Some(format!(
-                "卷上最新那份包（{form}）里带着 Secret 清单（{}）：凭证不进备份包是终态规则，\
-                 不论包是否加密。写端现在不再导出，盘上这一份是旧代码写的——按已泄漏处理\
+                "卷上最新那份包里带着 Secret 清单（{}）：凭证不进备份包是终态规则。\
+                 写端现在不再导出，盘上这一份是旧代码写的——按已泄漏处理\
                  （轮换相关凭证并清掉旧包），新包不再产生清单（最新一份：{}）",
                 path.display(),
                 pkg.display()
@@ -7222,14 +6808,9 @@ async fn drill_once(
     // 每一步开工先记一拍：静默界量的是「这一步多久没推进」，而判词要点名的是
     // 这一步在干什么。名字写在这里，与 `PassWatch::step` 的文档是同一件事。
     watch.step("核最新那份包");
-    // 问的是卷上最新那份，不是这一趟打开的：轮换窗口里旧包本来就是明文，点名去开
-    // 一份旧包不能替最新那份回答「写端到底用没用口令」。
+    // 问的是卷上最新那份，不是这一趟打开的：点名去开一份旧包不能替最新那份回答
+    //「包是否干净」。
     if let Some(newest) = packages.last() {
-        let key = crate::backup_crypto::PackageKey::from_env();
-        let keyed = key.is_some();
-        if let Some(reason) = newest_package_key_mismatch(newest, keyed)? {
-            return Err(reason.into());
-        }
         // 读包的人与写包的人得是同一个专用 uid，而且不能是 root。这件事没有
         // 别的读数：谁哪天以 root 往卷里写了一份包，下一场演练不会报「属主不对」，
         // 而是要么读不了（报成「包坏了」），要么在 root 上照样读得动、永远沉默。
@@ -7237,8 +6818,8 @@ async fn drill_once(
         if let Some(reason) = package_owner_violation(newest) {
             return Err(reason.into());
         }
-        // 包里带着凭证清单＝包这个载体又成了凭证副本；不论明文还是密文都判红。
-        if let Some(reason) = package_carrying_credentials(newest, key.as_ref())? {
+        // 包里带着凭证清单＝包这个载体又成了凭证副本。
+        if let Some(reason) = package_carrying_credentials(newest)? {
             return Err(reason.into());
         }
     }
@@ -7732,48 +7313,12 @@ async fn restore_and_compare(
     // 被迁移删掉的表由上面的读数点名，它们的行数无从比，也不该被算成"没装上"。
     watch.step("逐表对数");
     let compare_started = std::time::Instant::now();
-    let without_a_home: std::collections::HashSet<&str> = restored
-        .tables_without_a_home
-        .iter()
-        .map(|t| t.as_str())
-        .collect();
-    let mut conn = scratch.acquire().await?;
-    let expected_tables = manifest
-        .postgres
-        .tables
-        .iter()
-        .filter(|t| !without_a_home.contains(t.name.as_str()))
-        .count() as i32;
-    let mut matched_tables = 0i32;
-    let mut rows_restored = 0i64;
-    let mut rows_expected = 0i64;
-    let mut disagreements = Vec::new();
-    for table in &manifest.postgres.tables {
-        if without_a_home.contains(table.name.as_str()) {
-            continue;
-        }
-        validate_table_name(&table.name)?;
-        // 大表的 count(*) 不是瞬时的，逐表记一拍，免得对数这一步被读成停住。
-        cog_core::progress::beat(DATA_PROGRESS_TASK);
-        let rows: i64 = sqlx::query_scalar(&cog_core::sql::relation_rows_sql(&table.name))
-            .fetch_one(&mut *conn)
-            .await?;
-        rows_restored += rows;
-        rows_expected += table.rows;
-        if rows == table.rows {
-            matched_tables += 1;
-        } else {
-            disagreements.push(format!(
-                "`{}` 装回 {rows} 行，清单 {} 行",
-                table.name, table.rows
-            ));
-        }
-    }
-    drop(conn);
-    drill.tables_restored = Some(matched_tables);
-    drill.tables_expected = Some(expected_tables);
-    drill.rows_restored = Some(rows_restored);
-    drill.rows_expected = Some(rows_expected);
+    let comparison =
+        compare_restored_tables(&scratch, manifest, &restored.tables_without_a_home).await?;
+    drill.tables_restored = Some(comparison.matched);
+    drill.tables_expected = Some(comparison.expected);
+    drill.rows_restored = Some(comparison.rows_restored);
+    drill.rows_expected = Some(comparison.rows_expected);
 
     // 账表的逐格比对：只在**装回来之后就是终局**的行上比。包是在它自己那一行
     // 还开着的时候打出来的，那一行随后由运行自己收尾——拿它去比，比到的是
@@ -7805,12 +7350,12 @@ async fn restore_and_compare(
         .into());
     }
 
-    if !disagreements.is_empty() {
+    if !comparison.disagreements.is_empty() {
         return Err(format!(
             "{}/{} 张表的行数与清单不符：{}",
-            expected_tables - matched_tables,
-            expected_tables,
-            disagreements.join("；")
+            comparison.expected - comparison.matched,
+            comparison.expected,
+            comparison.disagreements.join("；")
         )
         .into());
     }
@@ -8464,43 +8009,6 @@ mod tests {
         assert!(default_pass_must_open_the_newest(&packages[0], &packages, true).is_none());
         // 卷上一份都没有时由 choose_package 报，这里不重复判。
         assert!(default_pass_must_open_the_newest(&packages[0], &[], false).is_none());
-    }
-
-    #[test]
-    fn a_drill_that_cannot_match_the_key_to_the_package_refuses_to_judge() {
-        // 「加密开了」最容易被误报成已生效的形状：部署里配了口令，而盘上最新那份
-        // 仍是明文。写端只留一条 warn，这一跑如果照旧判绿，就没人会知道。
-        assert!(encryption_effect_mismatch(true, false).is_some());
-        // 反方向同样是「装不回去」：包是密文，而这台机器没有口令。
-        assert!(encryption_effect_mismatch(false, true).is_some());
-        // 两种对得上：都配了，或都没有——后一种是打开加密之前的老安装。
-        assert!(encryption_effect_mismatch(true, true).is_none());
-        assert!(encryption_effect_mismatch(false, false).is_none());
-
-        // 只有纯函数被调用不算数：调用点读的是**盘上那份文件的头**。这里用真的
-        // 文件走一遍，两个方向都问一次。
-        let dir = tempfile::tempdir().unwrap();
-        let plain = dir.path().join("plain.tar.zst");
-        std::fs::write(&plain, b"not an encrypted package").unwrap();
-        let reason = newest_package_key_mismatch(&plain, true)
-            .unwrap()
-            .expect("口令在、包是明文，演练必须拒绝判绿");
-        assert!(reason.contains("明文"), "reason={reason}");
-        assert!(newest_package_key_mismatch(&plain, false)
-            .unwrap()
-            .is_none());
-
-        let sealed = dir.path().join("sealed.tar.zst");
-        let mut bytes = crate::backup_crypto::MAGIC.to_vec();
-        bytes.extend_from_slice(&[0u8; 16]);
-        std::fs::write(&sealed, &bytes).unwrap();
-        assert!(newest_package_key_mismatch(&sealed, true)
-            .unwrap()
-            .is_none());
-        let reason = newest_package_key_mismatch(&sealed, false)
-            .unwrap()
-            .expect("包是密文、这一跑没口令，演练必须拒绝判绿");
-        assert!(reason.contains("密文"), "reason={reason}");
     }
 
     /// 一份包在写下之后被改过字节，就不是那一晚的备份了。
@@ -9263,13 +8771,7 @@ mod tests {
         let pkg = out_dir
             .path()
             .join("cogneva-backup-20260914T000000Z.tar.zst");
-        tar_package_with_key(
-            staging.path(),
-            "cogneva-backup-20260914T000000Z",
-            &pkg,
-            None,
-        )
-        .unwrap();
+        tar_package(staging.path(), "cogneva-backup-20260914T000000Z", &pkg).unwrap();
 
         let extract = tempfile::tempdir().unwrap();
         let root = untar_package(&pkg, extract.path()).unwrap();
@@ -9285,21 +8787,14 @@ mod tests {
     fn credentials_are_not_a_package_surface() {
         for bundle_present in [false, true] {
             for objects_absent in [false, true] {
-                for etcd_present in [false, true] {
-                    for seaweedfs_absent in [false, true] {
-                        let surfaces = lossy_surfaces(
-                            bundle_present,
-                            objects_absent,
-                            etcd_present,
-                            seaweedfs_absent,
-                        );
-                        assert!(
-                            !surfaces
-                                .iter()
-                                .any(|s| s.name == "credentials" || s.name == "credentials-oob"),
-                            "凭证不进包是设计不是损失：{surfaces:?}"
-                        );
-                    }
+                for seaweedfs_absent in [false, true] {
+                    let surfaces = lossy_surfaces(bundle_present, objects_absent, seaweedfs_absent);
+                    assert!(
+                        !surfaces
+                            .iter()
+                            .any(|s| s.name == "credentials" || s.name == "credentials-oob"),
+                        "凭证不进包是设计不是损失：{surfaces:?}"
+                    );
                 }
             }
         }
@@ -9311,7 +8806,6 @@ mod tests {
     /// 而消失，而保留窗口让它们再躺七晚。
     #[test]
     fn a_plaintext_package_carrying_credential_manifests_is_reported() {
-        use crate::backup_crypto::PackageKey;
         let staging = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(staging.path().join("secrets")).unwrap();
         std::fs::write(
@@ -9324,52 +8818,17 @@ mod tests {
 
         let out = tempfile::tempdir().unwrap();
         let plain = out.path().join("cogneva-backup-20261019T000000Z.tar.zst");
-        tar_package_with_key(
-            staging.path(),
-            "cogneva-backup-20261019T000000Z",
-            &plain,
-            None,
-        )
-        .unwrap();
-        let reason = package_carrying_credentials(&plain, None)
+        tar_package(staging.path(), "cogneva-backup-20261019T000000Z", &plain).unwrap();
+        let reason = package_carrying_credentials(&plain)
             .unwrap()
             .expect("明文包里有 Secret 清单，必须报出来");
         assert!(reason.contains("cogneva-secrets-oob.yaml"), "{reason}");
 
-        // 密文包同样不许带 Secret 清单：能解的人拿到的仍是全部凭证。
-        let sealed = out.path().join("cogneva-backup-20261020T000000Z.tar.zst");
-        let key = PackageKey::from_passphrase(b"a passphrase kept off this machine");
-        tar_package_with_key(
-            staging.path(),
-            "cogneva-backup-20261020T000000Z",
-            &sealed,
-            Some(&key),
-        )
-        .unwrap();
-        let reason = package_carrying_credentials(&sealed, Some(&key))
-            .unwrap()
-            .expect("密文包里带 Secret 清单也必须报出来");
-        assert!(reason.contains("cogneva-secrets-oob.yaml"), "{reason}");
-        assert!(
-            package_carrying_credentials(&sealed, None)
-                .unwrap()
-                .is_none(),
-            "没有口令时读不开密文包，交给口令一致性守卫先报"
-        );
-
         // 干净的业务包（没有凭证可抄）不该被拦。
         std::fs::remove_dir_all(staging.path().join("secrets")).unwrap();
         let clean = out.path().join("cogneva-backup-20261021T000000Z.tar.zst");
-        tar_package_with_key(
-            staging.path(),
-            "cogneva-backup-20261021T000000Z",
-            &clean,
-            None,
-        )
-        .unwrap();
-        assert!(package_carrying_credentials(&clean, None)
-            .unwrap()
-            .is_none());
+        tar_package(staging.path(), "cogneva-backup-20261021T000000Z", &clean).unwrap();
+        assert!(package_carrying_credentials(&clean).unwrap().is_none());
     }
 
     #[cfg(unix)]
@@ -9390,13 +8849,7 @@ mod tests {
         let pkg = out_dir
             .path()
             .join("cogneva-backup-20260914T000000Z.tar.zst");
-        tar_package_with_key(
-            staging.path(),
-            "cogneva-backup-20260914T000000Z",
-            &pkg,
-            None,
-        )
-        .unwrap();
+        tar_package(staging.path(), "cogneva-backup-20260914T000000Z", &pkg).unwrap();
         assert_eq!(
             mode_of(&pkg),
             SECRET_FILE_MODE,
@@ -9533,13 +8986,7 @@ mod tests {
         let pkg = out_dir
             .path()
             .join("cogneva-backup-20260914T000000Z.tar.zst");
-        tar_package_with_key(
-            staging.path(),
-            "cogneva-backup-20260914T000000Z",
-            &pkg,
-            None,
-        )
-        .unwrap();
+        tar_package(staging.path(), "cogneva-backup-20260914T000000Z", &pkg).unwrap();
 
         // zstd frame: 4 字节 magic，第 5 字节是 Frame_Header_Descriptor，其
         // bit2(0x04) 即 Content_Checksum_flag。默认不写，这里必须为 1——否则
@@ -9550,70 +8997,6 @@ mod tests {
             bytes[4] & 0x04,
             0,
             "the zstd frame must set Content_Checksum_flag"
-        );
-    }
-
-    /// 包级加密的验收：盘上的字节离开这台机器后，没有口令就只是一个不透明的文件。
-    ///
-    /// 四条一起量，缺一条都能让「加密了」徒有其名：字节里没有明文、按 zstd 解不开、
-    /// 没钥匙解包明确被拒（而不是解出垃圾）、有钥匙能逐字节还原。
-    #[test]
-    fn a_package_is_not_readable_without_the_key() {
-        use crate::backup_crypto::PackageKey;
-        let staging = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(staging.path().join("secrets")).unwrap();
-        let secret_yaml = b"apiVersion: v1\nkind: Secret\nstringData:\n  pg-password: hunter2\n";
-        std::fs::write(
-            staging.path().join("secrets/cogneva-secrets.yaml"),
-            secret_yaml,
-        )
-        .unwrap();
-
-        let out_dir = tempfile::tempdir().unwrap();
-        let pkg = out_dir
-            .path()
-            .join("cogneva-backup-20260914T000000Z.tar.zst");
-        let key = PackageKey::from_passphrase(b"a passphrase kept off this machine");
-        tar_package_with_key(
-            staging.path(),
-            "cogneva-backup-20260914T000000Z",
-            &pkg,
-            Some(&key),
-        )
-        .unwrap();
-
-        let bytes = std::fs::read(&pkg).unwrap();
-        assert!(
-            bytes.starts_with(crate::backup_crypto::MAGIC),
-            "加密包有自己的文件头"
-        );
-        assert!(
-            !bytes
-                .windows(b"pg-password".len())
-                .any(|w| w == b"pg-password"),
-            "密文里不该出现包内的明文"
-        );
-        // 构造解码器不读帧头，拿它当判据会永远通过；真正要问的是「解出来了吗」。
-        use std::io::Read;
-        let mut decoder = zstd::Decoder::new(std::io::Cursor::new(bytes.as_slice()))
-            .expect("zstd 解码器的构造本身不校验帧头");
-        let mut plain = Vec::new();
-        assert!(
-            decoder.read_to_end(&mut plain).is_err(),
-            "拿 zstd 直接解必须失败，否则「加密」只是换了个文件头"
-        );
-
-        let dest = out_dir.path().join("extract");
-        let err = untar_package_with_key(&pkg, &dest, None).unwrap_err();
-        assert!(
-            err.to_string().contains(crate::backup_crypto::KEY_ENV),
-            "没钥匙要明说是缺哪一项，不能报成包损坏：{err}"
-        );
-
-        let root = untar_package_with_key(&pkg, &dest, Some(&key)).unwrap();
-        assert_eq!(
-            std::fs::read(root.join("secrets/cogneva-secrets.yaml")).unwrap(),
-            secret_yaml
         );
     }
 
@@ -9672,18 +9055,15 @@ mod tests {
             artifacts: Vec::new(),
             image: "registry.example/cogneva:test".into(),
             schema_version: 1,
-            lossy_surfaces: lossy_surfaces(false, true, false, true),
+            lossy_surfaces: lossy_surfaces(false, true, true),
             segments: stamps(&[
                 ("postgres", "2026-10-19T00:00:00Z"),
                 ("artifacts", "2026-10-19T00:00:10Z"),
             ]),
             max_segment_skew_seconds: 300,
             evolution_bundle: None,
-            etcd_snapshot: None,
             postgres_wal: None,
             postgres_basebackup: None,
-            control_plane: None,
-            rendered_manifests: None,
             git_mirror_lag: None,
         }
     }
@@ -9711,109 +9091,6 @@ mod tests {
         assert_eq!(malformed_time.mirrored_at, None);
         std::fs::write(dir.path().join("mirror-lag"), "mirror_lag_seconds=bad\n").unwrap();
         assert_eq!(read_git_mirror_lag(Some(dir.path())), None);
-    }
-
-    #[test]
-    fn rendered_manifests_restore_with_matching_digest() {
-        let pkg = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(pkg.path().join(RENDER_DIR)).unwrap();
-        let body = "apiVersion: v1\nkind: List\n";
-        let src = pkg.path().join(RENDER_DIR).join(RENDER_MANIFESTS_FILE);
-        std::fs::write(&src, body).unwrap();
-        let digest = package_digest(&src).unwrap();
-        let sha256 = digest.strip_prefix("sha256:").unwrap().to_string();
-        let mut manifest = sample_manifest();
-        manifest.rendered_manifests = Some(RenderedManifestReport {
-            bytes: body.len() as u64,
-            sha256: sha256.clone(),
-        });
-        let out = tempfile::tempdir().unwrap();
-        std::env::set_var(RESTORE_RENDER_DIR_ENV, out.path());
-        restore_rendered_manifests(pkg.path(), &manifest).unwrap();
-        std::env::remove_var(RESTORE_RENDER_DIR_ENV);
-        let restored = out.path().join(RENDER_MANIFESTS_FILE);
-        assert_eq!(std::fs::read_to_string(&restored).unwrap(), body);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&restored).unwrap().permissions().mode() & 0o777,
-                SECRET_FILE_MODE,
-                "restored control-plane manifests may carry secret material"
-            );
-        }
-        manifest.rendered_manifests = Some(RenderedManifestReport {
-            bytes: body.len() as u64,
-            sha256: "0".repeat(64),
-        });
-        assert!(restore_rendered_manifests(pkg.path(), &manifest).is_err());
-        assert_eq!(
-            std::fs::read_to_string(out.path().join(RENDER_MANIFESTS_FILE)).unwrap(),
-            body,
-            "a failed restore must leave the previously restored manifests intact"
-        );
-        assert!(
-            !out.path()
-                .join(format!("{RENDER_MANIFESTS_FILE}.partial"))
-                .exists(),
-            "a digest mismatch must not leave a partial manifest behind"
-        );
-    }
-
-    #[test]
-    fn etcd_snapshot_restores_atomically_with_owner_only_permissions() {
-        let pkg = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(pkg.path().join(ETCD_DIR)).unwrap();
-        let body = b"etcd-snapshot-bytes";
-        let source = pkg.path().join(ETCD_DIR).join("snapshot.db");
-        std::fs::write(&source, body).unwrap();
-        let digest = package_digest(&source).unwrap();
-        let mut manifest = sample_manifest();
-        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
-            name: "snapshot.db".into(),
-            bytes: body.len() as u64,
-            digest: digest.clone(),
-        });
-        let out = tempfile::tempdir().unwrap();
-        std::env::set_var(
-            RESTORE_ETCD_SNAPSHOT_DIR_ENV,
-            format!("  {}  ", out.path().display()),
-        );
-        restore_etcd_snapshot(pkg.path(), &manifest).unwrap();
-        std::env::remove_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV);
-        let restored = out.path().join("snapshot.db");
-        assert_eq!(std::fs::read(&restored).unwrap(), body);
-        assert!(!out.path().join("snapshot.db.partial").exists());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&restored).unwrap().permissions().mode() & 0o777,
-                SECRET_FILE_MODE,
-                "etcd snapshot contains cluster secrets"
-            );
-        }
-        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
-            name: "../escape.db".into(),
-            bytes: body.len() as u64,
-            digest,
-        });
-        let out = tempfile::tempdir().unwrap();
-        std::env::set_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV, out.path());
-        assert!(restore_etcd_snapshot(pkg.path(), &manifest).is_err());
-        std::env::remove_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV);
-        assert!(!out.path().parent().unwrap().join("escape.db").exists());
-        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
-            name: "snapshot.db".into(),
-            bytes: body.len() as u64,
-            digest: "sha256:wrong".into(),
-        });
-        let out = tempfile::tempdir().unwrap();
-        std::env::set_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV, out.path());
-        assert!(restore_etcd_snapshot(pkg.path(), &manifest).is_err());
-        std::env::remove_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV);
-        assert!(!out.path().join("snapshot.db").exists());
-        assert!(!out.path().join("snapshot.db.partial").exists());
     }
 
     fn write_package_like(manifest: &BackupManifest, dir: &Path) {
@@ -10101,7 +9378,6 @@ mod tests {
             data_dir: dir.path().to_path_buf(),
             seaweedfs_dir: None,
             extra_data_roots: Vec::new(),
-            etcd_snapshot_dir: None,
             git_remote_dir: None,
             publish_dir: None,
             wal_archive_prefix: None,
@@ -10279,21 +9555,6 @@ mod tests {
         assert!(validate_table_name("evil\"; DROP TABLE x; --").is_err());
         assert!(validate_table_name("Upper").is_err());
         assert!(validate_table_name("").is_err());
-    }
-
-    #[test]
-    fn verify_package_refuses_a_path_bearing_etcd_snapshot_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut manifest = sample_manifest();
-        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
-            name: "../escape.db".into(),
-            bytes: 1,
-            digest: "sha256:0".into(),
-        });
-        write_package_like(&manifest, dir.path());
-        let err = verify_package_against_manifest(dir.path(), &manifest)
-            .expect_err("a path-bearing snapshot name must be rejected");
-        assert!(format!("{err}").contains("not a plain file name"), "{err}");
     }
 
     #[test]
@@ -10570,11 +9831,8 @@ mod tests {
             segments: Vec::new(),
             max_segment_skew_seconds: 0,
             evolution_bundle: None,
-            etcd_snapshot: None,
             postgres_wal: None,
             postgres_basebackup: None,
-            control_plane: None,
-            rendered_manifests: None,
             git_mirror_lag: None,
         }
     }
@@ -10677,68 +9935,6 @@ mod tests {
         assert!(check_provenance_against(&manifest, "def", 42, &wrong_package).is_err());
     }
 
-    #[test]
-    fn equal_mtime_etcd_snapshots_have_a_deterministic_winner() {
-        let dir = tempfile::tempdir().unwrap();
-        let snapshots = dir.path().join("snapshots");
-        std::fs::create_dir_all(&snapshots).unwrap();
-        let same = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-        for name in ["a-snapshot", "b-snapshot"] {
-            let path = snapshots.join(name);
-            std::fs::write(&path, name).unwrap();
-            filetime_set(&path, same);
-        }
-        let into = dir.path().join("pkg-etcd");
-        let report = copy_etcd_snapshot(Some(&snapshots), &into)
-            .unwrap()
-            .expect("one snapshot wins deterministically");
-        assert_eq!(report.name, "a-snapshot");
-    }
-
-    /// The newest snapshot is the recovery point; an absent or empty directory is
-    /// "the package does not carry one", never a zero-byte snapshot.
-    #[test]
-    fn the_etcd_snapshot_taken_is_the_newest_one_and_absence_is_not_zero() {
-        let dir = tempfile::tempdir().unwrap();
-        let snapshots = dir.path().join("snapshots");
-        std::fs::create_dir_all(&snapshots).unwrap();
-        let into = dir.path().join("pkg-etcd");
-
-        // No directory configured, and an empty one: both are absence.
-        assert!(copy_etcd_snapshot(None, &into).unwrap().is_none());
-        assert!(copy_etcd_snapshot(Some(&snapshots), &into)
-            .unwrap()
-            .is_none());
-
-        let older = snapshots.join("etcd-snapshot-old");
-        std::fs::write(&older, b"old").unwrap();
-        let newer = snapshots.join("etcd-snapshot-new");
-        std::fs::write(&newer, b"newer bytes").unwrap();
-        // mtimes decide, not names: set them explicitly so the test does not
-        // depend on how fast the two writes happened.
-        let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-        let new_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000);
-        filetime_set(&older, old_time);
-        filetime_set(&newer, new_time);
-
-        let report = copy_etcd_snapshot(Some(&snapshots), &into)
-            .unwrap()
-            .expect("a snapshot should be copied");
-        assert_eq!(report.name, "etcd-snapshot-new");
-        assert_eq!(report.bytes, b"newer bytes".len() as u64);
-        assert_eq!(
-            std::fs::read(into.join(&report.name)).unwrap(),
-            b"newer bytes"
-        );
-        assert!(report.digest.starts_with("sha256:"));
-    }
-
-    fn filetime_set(path: &Path, at: std::time::SystemTime) {
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-        file.set_times(std::fs::FileTimes::new().set_modified(at))
-            .unwrap();
-    }
-
     /// 有损面每一条都要能回答「丢了什么、为什么可丢」；只有名字的条目等于把
     /// 问题留给下一个读包的人。
     #[test]
@@ -10746,51 +9942,42 @@ mod tests {
         // 两种取值都要说得清：带了就不该再把那一格列成损失，没带才是。
         for bundle_present in [false, true] {
             for objects_absent in [false, true] {
-                for etcd_present in [false, true] {
-                    let surfaces =
-                        lossy_surfaces(bundle_present, objects_absent, etcd_present, true);
-                    assert!(!surfaces.is_empty());
-                    for s in &surfaces {
-                        assert!(!s.name.is_empty());
-                        assert!(!s.lost.is_empty(), "{} 没写丢了什么", s.name);
-                        assert!(
-                            !s.acceptable_because.is_empty(),
-                            "{} 没写为什么可丢",
-                            s.name
-                        );
-                    }
-                    let named = surfaces.iter().any(|s| s.name == "evolution-bare-repo");
-                    assert_eq!(named, !bundle_present, "bundle_present={bundle_present}");
-                    let named = surfaces.iter().any(|s| s.name == "objects");
-                    assert_eq!(named, objects_absent, "objects_absent={objects_absent}");
-                    let named = surfaces.iter().any(|s| s.name == "etcd-snapshot");
-                    assert_eq!(named, !etcd_present, "etcd_present={etcd_present}");
-                    let named = surfaces.iter().any(|s| s.name == "seaweedfs");
-                    assert!(named, "the absent SeaweedFS segment must be named");
-                    // 只有「换机后得有人去做」的面是这样；其余都是平台自己长回来，
-                    // 收尾那句话只点这一份名单。
-                    let mut expected: Vec<&str> = Vec::new();
-                    if !bundle_present {
-                        expected.push("evolution-bare-repo");
-                    }
-                    if objects_absent {
-                        expected.push("objects");
-                    }
-                    expected.push("seaweedfs");
-                    if !etcd_present {
-                        expected.push("etcd-snapshot");
-                    }
-                    let follow_up: Vec<&str> = surfaces
-                        .iter()
-                        .filter(|s| s.recovery == SurfaceRecovery::NeedsFollowUp)
-                        .map(|s| s.name.as_str())
-                        .collect();
-                    assert_eq!(
-                        follow_up, expected,
-                        "bundle_present={bundle_present} objects_absent={objects_absent} \
-                         etcd_present={etcd_present}"
+                let surfaces = lossy_surfaces(bundle_present, objects_absent, true);
+                assert!(!surfaces.is_empty());
+                for s in &surfaces {
+                    assert!(!s.name.is_empty());
+                    assert!(!s.lost.is_empty(), "{} 没写丢了什么", s.name);
+                    assert!(
+                        !s.acceptable_because.is_empty(),
+                        "{} 没写为什么可丢",
+                        s.name
                     );
                 }
+                let named = surfaces.iter().any(|s| s.name == "evolution-bare-repo");
+                assert_eq!(named, !bundle_present, "bundle_present={bundle_present}");
+                let named = surfaces.iter().any(|s| s.name == "objects");
+                assert_eq!(named, objects_absent, "objects_absent={objects_absent}");
+                let named = surfaces.iter().any(|s| s.name == "seaweedfs");
+                assert!(named, "the absent SeaweedFS segment must be named");
+                // 只有「换机后得有人去做」的面是这样；其余都是平台自己长回来，
+                // 收尾那句话只点这一份名单。
+                let mut expected: Vec<&str> = Vec::new();
+                if !bundle_present {
+                    expected.push("evolution-bare-repo");
+                }
+                if objects_absent {
+                    expected.push("objects");
+                }
+                expected.push("seaweedfs");
+                let follow_up: Vec<&str> = surfaces
+                    .iter()
+                    .filter(|s| s.recovery == SurfaceRecovery::NeedsFollowUp)
+                    .map(|s| s.name.as_str())
+                    .collect();
+                assert_eq!(
+                    follow_up, expected,
+                    "bundle_present={bundle_present} objects_absent={objects_absent}"
+                );
             }
         }
     }
@@ -10815,22 +10002,22 @@ mod tests {
         manifest.lossy_surfaces.clear();
         assert_eq!(restore_summary(&manifest), "restore complete");
 
-        // 基础那几项（含数据根下不带走的子目录）都自己长回来，外加包带了对象与快照：
+        // 基础那几项（含数据根下不带走的子目录）都自己长回来，外加包带了对象：
         // 收尾不该点名任何东西。
-        manifest.lossy_surfaces = lossy_surfaces(true, false, true, false);
+        manifest.lossy_surfaces = lossy_surfaces(true, false, false);
         assert!(!manifest.lossy_surfaces.is_empty());
         assert_eq!(restore_summary(&manifest), "restore complete");
 
-        // 没带对象层、没带控制面快照：两样都必须被点名，顺序照清单。
-        manifest.lossy_surfaces = lossy_surfaces(true, true, false, true);
+        // 没带对象层与独立海洋卷：两样都必须被点名，顺序照清单。
+        manifest.lossy_surfaces = lossy_surfaces(true, true, true);
         let summary = restore_summary(&manifest);
         let objects = summary
             .find("objects")
             .unwrap_or_else(|| panic!("{summary}"));
-        let etcd = summary
-            .find("etcd-snapshot")
+        let seaweedfs = summary
+            .find("seaweedfs")
             .unwrap_or_else(|| panic!("{summary}"));
-        assert!(objects < etcd, "{summary}");
+        assert!(objects < seaweedfs, "{summary}");
         for rebuilt in ["nats", "redis", "meilisearch", "cluster-registry"] {
             assert!(
                 !summary.contains(rebuilt),
@@ -12032,16 +11219,7 @@ mod tests {
             head: "refs/heads/main".into(),
             commit: "abc".into(),
         });
-        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
-            name: "snapshot.db".into(),
-            bytes: 8,
-            digest: String::new(),
-        });
-        manifest.rendered_manifests = Some(RenderedManifestReport {
-            bytes: 1,
-            sha256: String::new(),
-        });
-        manifest.lossy_surfaces = lossy_surfaces(true, false, true, false);
+        manifest.lossy_surfaces = lossy_surfaces(true, false, false);
         manifest
     }
 
@@ -12049,24 +11227,6 @@ mod tests {
         write_package_like(manifest, dir);
         std::fs::create_dir_all(dir.join("git")).unwrap();
         std::fs::write(dir.join("git/evolution.bundle"), b"0123456789ab").unwrap();
-        std::fs::create_dir_all(dir.join("etcd")).unwrap();
-        let etcd = b"etcddata";
-        std::fs::write(dir.join("etcd/snapshot.db"), etcd).unwrap();
-        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
-            name: "snapshot.db".into(),
-            bytes: etcd.len() as u64,
-            digest: package_digest(&dir.join("etcd/snapshot.db")).unwrap(),
-        });
-        std::fs::create_dir_all(dir.join("render")).unwrap();
-        std::fs::write(dir.join("render/manifests.yaml"), b"apiVersion: v1\n").unwrap();
-        manifest.rendered_manifests = Some(RenderedManifestReport {
-            bytes: b"apiVersion: v1\n".len() as u64,
-            sha256: package_digest(&dir.join("render/manifests.yaml"))
-                .unwrap()
-                .strip_prefix("sha256:")
-                .unwrap()
-                .to_string(),
-        });
         std::fs::create_dir_all(dir.join("artifacts/app/workspace")).unwrap();
         std::fs::write(dir.join("artifacts/app/workspace/w.txt"), b"work").unwrap();
         std::fs::write(dir.join("manifest.json"), manifest_for(manifest)).unwrap();
@@ -12088,8 +11248,6 @@ mod tests {
             ("objects", "objects"),
             ("workspace", "workspace"),
             ("evolution", "evolution-bare-repo"),
-            ("etcd", "etcd-snapshot"),
-            ("rendered", "rendered-manifests"),
             ("postgres", "postgres"),
             ("qdrant", "qdrant"),
         ] {
@@ -12101,8 +11259,6 @@ mod tests {
                     broken.artifacts[0].workspace_checked = false;
                 }
                 "evolution" => broken.evolution_bundle = None,
-                "etcd" => broken.etcd_snapshot = None,
-                "rendered" => broken.rendered_manifests = None,
                 "postgres" => broken.postgres = PostgresReport::default(),
                 "qdrant" => broken.qdrant.clear(),
                 _ => unreachable!(),
@@ -12196,10 +11352,10 @@ mod tests {
         assert!(err.to_string().contains("objects:"), "{err}");
     }
 
-    /// A25: every SelfRebuilding surface in the manifest has an executable
-    /// rebuild path and verification; no surface is merely labelled.
+    /// A25: every SelfRebuilding surface in the manifest has a declared
+    /// rebuild path; a new label cannot slip into the manifest without one.
     #[test]
-    fn a_restore_rebuilds_every_self_rebuilding_surface() {
+    fn every_self_rebuilding_surface_has_a_declared_rebuild_path() {
         let manifest = complete_lossless_manifest();
         let plan = self_rebuilding_surface_plan(&manifest).unwrap();
         for expected in [
@@ -12246,10 +11402,11 @@ mod tests {
         assert!(err.contains("mystery-consumer"), "{err}");
     }
 
-    /// A26: package + public source revision can rebuild every authoritative
-    /// surface losslessly; no old cluster volume or manual file is assumed.
+    /// A26 code-level check: a complete package leaves no authoritative gap and
+    /// points at a public-repo revision; this does not replace the live blank
+    /// machine drill.
     #[test]
-    fn a_blank_cluster_restores_losslessly_from_package_and_public_repo() {
+    fn a_complete_package_leaves_no_authoritative_gap() {
         let pkg = tempfile::tempdir().unwrap();
         let mut manifest = complete_lossless_manifest();
         manifest.revision = "0123456789abcdef0123456789abcdef01234567".into();
@@ -12262,10 +11419,9 @@ mod tests {
         );
         assert!(lossless_restore_refusal(&manifest, false).is_none());
         assert!(self_rebuilding_surface_plan(&manifest).is_ok());
-        // Rendered manifests digest and revision are enough to identify the
-        // public-repo source side; no editable host file is referenced.
+        // The revision identifies the public-repo source side; no editable
+        // host file is referenced.
         assert_eq!(manifest.revision.len(), 40);
-        assert!(manifest.rendered_manifests.is_some());
         let restored_data = tempfile::tempdir().unwrap();
         restore_application_objects(pkg.path(), restored_data.path(), &manifest).unwrap();
         assert_eq!(

@@ -44,33 +44,23 @@ grep -Fq 'cronjob evolution-standby-reconcile' "${script}" \
     || fail "restore does not suspend the standby reconciler while the primary is down"
 grep -Fq '未能解除 evolution-standby-reconcile 的 suspend' "${script}" \
     || fail "restore silently ignores a failed standby-reconciler unsuspend"
-grep -Fq 'render/manifests.yaml' "${script}" \
-    || fail "restore does not apply the packaged rendered control-plane manifests"
-grep -Fq 'kubectl apply --server-side --force-conflicts -f "$PKG_DIR/render/manifests.yaml"' "${script}" \
-    || fail "restore does not apply rendered manifests with the side-effect-free server-side path"
-grep -Fq 'sha256sum "$PKG_DIR/render/manifests.yaml"' "${script}" \
-    || fail "restore does not verify the rendered manifest digest before applying it"
+if grep -Fq 'render/manifests.yaml' "${script}"; then
+    fail "restore still applies the stale packaged control-plane manifests instead of the rendered install path"
+fi
 grep -Fq 'raise SystemExit(2)' "${script}" \
     || fail "restore does not surface an unreadable manifest when checking credentials loss"
 grep -Fq 'm.get("revision") or ""' "${script}" \
     || fail "restore parses the package revision with sed instead of JSON"
 grep -Fq 'manifest.json 不是合法 JSON' "${script}" \
     || fail "restore does not reject a malformed manifest before applying secrets"
-grep -Fq '拒绝未校验 apply' "${script}" \
-    || fail "restore must refuse a rendered manifest that carries no declared digest"
-grep -Fq '拒绝在控制面清单情况不明时继续恢复' "${script}" \
-    || fail "restore proceeds when manifest.json cannot be parsed"
-grep -Fq '拒绝静默跳过控制面' "${script}" \
-    || fail "restore must refuse a package that declares rendered manifests but omits them"
 manifest_check_at="$(grep -n 'manifest.json 不是合法 JSON' "${script}" | head -1 | cut -d: -f1)"
 secrets_at="$(grep -n 'restore_instance_identity "$PKG_DIR"' "${script}" | head -1 | cut -d: -f1)"
 [ -n "${manifest_check_at}" ] && [ -n "${secrets_at}" ] && [ "${manifest_check_at}" -lt "${secrets_at}" ] \
     || fail "manifest validation must happen before secrets are applied"
 
-control_at="$(grep -n '恢复控制面渲染清单' "${script}" | head -1 | cut -d: -f1)"
 data_at="$(grep -n 'wait_ready_workload deployment/postgres' "${script}" | head -1 | cut -d: -f1)"
-[ -n "${secrets_at}" ] && [ -n "${control_at}" ] && [ -n "${data_at}" ] \
-    || fail "restore stages missing: secrets=${secrets_at:-?} control=${control_at:-?} data=${data_at:-?}"
-[ "${secrets_at}" -lt "${control_at}" ] && [ "${control_at}" -lt "${data_at}" ] \
-    || fail "restore order must be secrets -> control plane manifests -> data plane"
+[ -n "${secrets_at}" ] && [ -n "${data_at}" ] \
+    || fail "restore stages missing: secrets=${secrets_at:-?} data=${data_at:-?}"
+[ "${secrets_at}" -lt "${data_at}" ] \
+    || fail "restore order must be secrets -> data plane"
 echo "restore multi-profile OK"

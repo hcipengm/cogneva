@@ -5,17 +5,16 @@
 # 必须是属主自己点得动的一件事，而不是「进 Pod 里敲 tar」。这条页面就是那条路。
 #
 # 坏起来没有症状：`/api/v1/admin/backup/export` 与 `/packages` 两条路由在、备份额的
-# 单元测试也全绿，而这一屏整块消失、或者少掉「不填口令就是不加密」那句话，都不会
-# 让任何东西失败。少那句话的后果不是难看——是有人把明文整库拷进云盘，还以为自己
-# 导的是密文包。
+# 单元测试也全绿，而这一屏整块消失、或者少掉「没有凭证但装着整库数据」那句警示，
+# 都不会让任何东西失败。少那句警示的后果是有人把整库明文拷进云盘。
 #
 # 判据（读到的是「从入口可达」这件事，不是某个文件里有没有某个串）：
 #   1. 三条路由由 `web/src/api/client.ts` 声明，并且各自有一个导出的取数函数；
 #   2. 设置面 `views/SettingsView.tsx` 从入口 `web/src/main.tsx` 沿 import 图**可达**，
 #      并且它渲染了导出的那一格（`<BackupExportSection />`）——不可达的组件没有读者；
 #   3. 那一格里三个动作都接上了：列表（useResource 取数）、导出、下载/删除；
-#   4. 口令框是 `type="password"`，且旁白写着「不加密」与「整库数据」两件事——
-#      这两句是这一屏唯一告诉人「这个包是明文」的地方；
+#   4. 旁白写着「没有凭证」与「整库数据」两件事，并且不再保留口令输入/传输字段——
+#      包级加密已退场，包本身是明文归档；
 #   5. 有 Job 在跑时「导出」按钮被禁用：不然连点两次会起两趟，两趟各自对备份卷做
 #      保留裁剪，先跑完的那趟会把后跑完那趟刚写的包删掉，而两趟都自报成功。
 #
@@ -102,15 +101,23 @@ for fn in ("listBackupPackages", "startBackupExport", "deleteBackupPackage", "do
     if not re.search(rf"\b{fn}\b", src[SETTINGS]):
         problems.append(f"{SETTINGS}: 没有接上 {fn}——那一格缺一个动作")
 
-# ── 4. 口令框与一句不能少的话 ──
-if not re.search(r'type="password"', src[SETTINGS]):
-    problems.append(f"{SETTINGS}: 口令框不是 type=\"password\"——口令会明文显示在屏幕上")
+# ── 4. 包内容警示，且不再保留口令输入/传输 ──
+section_match = re.search(
+    r"function\s+BackupExportSection\b.*?\n}\n", src[SETTINGS], re.S
+)
+if section_match is None:
+    problems.append(f"{SETTINGS}: 读不到 BackupExportSection 函数体")
+    backup_section = ""
+else:
+    backup_section = section_match.group(0)
 for phrase, why in (
-    ("不加密", "「留空 = 不加密」是这一屏唯一说明包是明文的地方"),
+    ("没有凭证", "必须说明包内没有运行凭证，避免让人误以为包不能恢复业务"),
     ("整库数据", "只说「没有凭证」会让人以为包里没有敏感内容；包里是整库数据"),
 ):
-    if phrase not in src[SETTINGS]:
+    if phrase not in backup_section:
         problems.append(f"{SETTINGS}: 没有写「{phrase}」——{why}")
+if "passphrase" in src[CLIENT] or "passphrase" in backup_section or 'type="password"' in backup_section:
+    problems.append(f"{SETTINGS}/{CLIENT}: 仍保留口令输入/传输——包级加密已退场")
 
 # ── 5. 有 Job 在跑时不能点第二趟 ──
 if not re.search(r"disabled=\{[^}]*\brunning\b[^}]*\}", src[SETTINGS]):
@@ -124,6 +131,6 @@ if problems:
 
 print(
     "ok：三条路由与四个取数函数都在，设置面从入口可达并渲染了这一格，"
-    "口令框是密码框、明文那两句都在，有 Job 在跑时导不出来第二趟"
+    "「没有凭证」「整库数据」两句都在且没有口令框，有 Job 在跑时导不出来第二趟"
 )
 PYEOF

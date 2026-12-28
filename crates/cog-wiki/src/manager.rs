@@ -211,6 +211,39 @@ impl WikiManager {
         Ok(copied)
     }
 
+    /// Refill a blank derived text index from canonical object storage. A
+    /// non-empty index is left alone so normal process startup does not scan
+    /// the object store; a blank index is what a lossless restore leaves behind
+    /// because Meilisearch itself is not carried in the backup package.
+    pub async fn rebuild_text_index_if_empty(&self) -> SFResult<usize> {
+        let Some(index) = self.text_index.as_ref() else {
+            return Ok(0);
+        };
+        if index.document_count().await? > 0 {
+            return Ok(0);
+        }
+        let canonical = self.list_documents().await?;
+        if canonical.is_empty() {
+            return Ok(0);
+        }
+        for doc in &canonical {
+            index.index_page(doc).await?;
+        }
+        let indexed = index.document_count().await?;
+        if indexed != canonical.len() {
+            return Err(SFError::IO(format!(
+                "rebuilt text index holds {} page(s), canonical store has {}",
+                indexed,
+                canonical.len()
+            )));
+        }
+        tracing::info!(
+            documents = canonical.len(),
+            "rebuilt empty derived text index from canonical object store"
+        );
+        Ok(canonical.len())
+    }
+
     /// Put one document into the semantic face, reporting what happened.
     ///
     /// Never fails the ingest. By the time this runs the document is already in
@@ -712,6 +745,39 @@ mod tests {
         assert!(cog_core::WikiBackend::read_document(&wiki, "specs/one.md")
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn an_empty_text_index_is_refilled_once_from_canonical_objects() {
+        let objects = Arc::new(MemoryObjects::default());
+        let index = Arc::new(FakeTextIndex::default());
+        let backend: Arc<dyn ObjectBackend> = objects.clone();
+        backend
+            .put("wiki/specs/one.md", b"# One\n\nbody one")
+            .await
+            .unwrap();
+        backend
+            .put("wiki/concepts/two.md", b"# Two\n\nbody two")
+            .await
+            .unwrap();
+        let wiki = manager_with(objects, index.clone());
+
+        assert_eq!(wiki.rebuild_text_index_if_empty().await.unwrap(), 2);
+        let hits = cog_core::WikiBackend::search(&wiki, "body one", 5)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].document.path, "specs/one.md");
+
+        // A filled index is left alone: startup must not scan canonical storage.
+        assert_eq!(wiki.rebuild_text_index_if_empty().await.unwrap(), 0);
+        index
+            .docs
+            .lock()
+            .unwrap()
+            .insert("obsolete.md".into(), "kept".into());
+        assert_eq!(wiki.rebuild_text_index_if_empty().await.unwrap(), 0);
+        assert!(index.docs.lock().unwrap().contains_key("obsolete.md"));
     }
 
     #[tokio::test]

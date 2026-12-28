@@ -203,6 +203,14 @@ async fn build_wiki_adapter(
                             "adopting legacy index-only wiki documents into canonical storage failed: {e}"
                         ))
                     })?;
+                manager
+                    .rebuild_text_index_if_empty()
+                    .await
+                    .map_err(|e| {
+                        cog_core::SFError::Config(format!(
+                            "rebuilding an empty Meilisearch wiki text index from canonical objects failed: {e}"
+                        ))
+                    })?;
                 tracing::info!(
                     "WikiBackend initialized: provider=object-store+meilisearch host={} index={} semantic={}",
                     host,

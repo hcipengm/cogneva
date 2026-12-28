@@ -6,6 +6,11 @@
 //! `self_evolution.promotion.enabled` inside the `cogneva-json` ConfigMap
 //! and rolls the main app so the new value is loaded. All other gate
 //! settings (quota, breakers, soak, path classes) keep their defaults.
+//!
+//! This live ConfigMap patch is operator configuration, not backup data. A
+//! blank reinstall renders `cogneva-json` from `config/cogneva.json`, so an
+//! emergency gate value must be committed there or re-applied through this
+//! endpoint after reinstall.
 
 use axum::{
     http::StatusCode,

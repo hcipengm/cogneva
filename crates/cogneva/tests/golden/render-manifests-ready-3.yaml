@@ -2475,15 +2475,6 @@ rules:
   - patch
   - update
 - apiGroups:
-  - autoscaling
-  resources:
-  - horizontalpodautoscalers
-  verbs:
-  - get
-  - list
-  - create
-  - patch
-- apiGroups:
   - ''
   resources:
   - configmaps
@@ -2897,12 +2888,6 @@ rules:
   verbs:
   - get
   - list
-- apiGroups:
-  - ''
-  resources:
-  - nodes
-  verbs:
-  - patch
 - apiGroups:
   - ''
   resources:
@@ -4578,7 +4563,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   annotations:
-    cogneva.io/backup-coverage: 1aa9e7c93314281bebbd635e21ff1323184b8c110e1eb3f576cc985b12ce63f8
+    cogneva.io/backup-coverage: 776f900bbfe6f8eafe73f6768ccd081be13d49cb8142a511439102d3a92aca8e
     cogneva.io/backup-offsite-restore-from-restic: null
   labels:
     app.kubernetes.io/component: backup
@@ -4641,16 +4626,12 @@ spec:
                   fieldPath: metadata.namespace
             - name: COGNEVA_IMAGE_REF
               value: registry.example.invalid/cogneva:render-golden
-            - name: COGNEVA_RENDER_INPUTS_JSON
-              value: eyJuYW1lc3BhY2UiOiJjb2duZXZhIiwicHJvZmlsZSI6Ik11bHRpIiwicmVhZHlfc2VydmVycyI6MywiaW1hZ2UiOiJyZWdpc3RyeS5leGFtcGxlLmludmFsaWQvY29nbmV2YTpyZW5kZXItZ29sZGVuIiwic2VjcmV0c19jcmVhdGUiOmZhbHNlLCJnYXRld2F5X21heF9yZXBsaWNhcyI6MSwic2VjdXJpdHlfZ2F0ZXdheV9tYXhfcmVwbGljYXMiOjEsInRvcG9sb2d5Ijp7InRvdGFsX25vZGVzIjo2LCJjbHVzdGVyX2Rpc2tfY2FwYWNpdHlfYnl0ZXMiOjI0Nzc5MTYyODY0NjgsImJhY2t1cF9ycG9fc2Vjb25kcyI6MH0sImNvbmZpZyI6eyJjb2duZXZhX2pzb24iOiIiLCJwcm9tcHRzIjp7ImRlZmF1bHQueWFtbCI6InByb21wdHMifSwiZXZvbHV0aW9uX2NvbmZpZyI6IntcIkNPR05FVkFfU0VMRl9FVk9MVVRJT05fRVhFQ1VUT1JfRU5BQkxFRFwiOlwidHJ1ZVwifSIsImRiX3JvbGVfYm9vdHN0cmFwIjoie1wiZGItcm9sZS1ib290c3RyYXAuc2hcIjpcIiMhL2Jpbi9zaFwifSIsInJlZ2lzdHJ5X3NpdGVzIjoie1wid3JpdGVyU2l0ZVwiOlwic2VydmVyXCIsXCJzaXRlTGFiZWxcIjpcImNvZ25ldmEuaW8vc2l0ZVwiLFwibWlycm9ySG9zdFwiOlwibG9jYWxob3N0OjMwNTAwXCIsXCJzZXJ2ZXJcIjpcImh0dHA6Ly8xMjcuMC4wLjE6MzA1MDBcIn0ifX0=
             - name: COGNEVA_BACKUP_EXTRA_DATA_ROOTS
               value: evolution=/var/lib/cogneva-evolution-data
             - name: COGNEVA_BACKUP_GIT_REMOTE_DIR
               value: /git-remote
             - name: COGNEVA_BACKUP_OFFSITE_DIR
               value: /offsite
-            - name: COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR
-              value: /etcd-snapshots
             - name: COGNEVA_CONFIG_PATH
               value: /etc/cogneva/cogneva.json
             - name: COGNEVA_WAL_ARCHIVE_PREFIX
@@ -4659,12 +4640,6 @@ spec:
               value: pg-basebackup/cogneva-pg2
             - name: COGNEVA_BACKUP_OBJECT_PREFIX
               value: backup-packages
-            - name: COGNEVA_BACKUP_PACKAGE_KEY
-              valueFrom:
-                secretKeyRef:
-                  key: backup-package-key
-                  name: cogneva-secrets
-                  optional: true
             - name: S3_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -4704,9 +4679,6 @@ spec:
               name: backup
             - mountPath: /offsite
               name: offsite
-            - mountPath: /etcd-snapshots
-              name: etcd-snapshots
-              readOnly: true
             - mountPath: /etc/cogneva
               name: cogneva-config
               readOnly: true
@@ -4751,10 +4723,6 @@ spec:
               path: /var/lib/cogneva-offsite
               type: DirectoryOrCreate
             name: offsite
-          - hostPath:
-              path: /var/lib/rancher/k3s/server/db/snapshots
-              type: DirectoryOrCreate
-            name: etcd-snapshots
           - configMap:
               name: cogneva-json
             name: cogneva-config
@@ -5089,12 +5057,6 @@ spec:
                 secretKeyRef:
                   key: backup-password
                   name: cogneva-secrets
-            - name: COGNEVA_BACKUP_PACKAGE_KEY
-              valueFrom:
-                secretKeyRef:
-                  key: backup-package-key
-                  name: cogneva-secrets
-                  optional: true
             - name: COGNEVA_DATABASE_URL
               value: postgres://cog_backup:$(BACKUP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
             - name: COGNEVA_BACKUP_OFFSITE_DIR
@@ -5244,101 +5206,6 @@ spec:
         name: containerd-socket
       - emptyDir: {}
         name: build-workspace
----
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  labels:
-    app.kubernetes.io/component: registry-backup
-    app.kubernetes.io/name: cogneva-registry-backup
-  name: cogneva-registry-backup
-  namespace: cogneva
-spec:
-  concurrencyPolicy: Forbid
-  failedJobsHistoryLimit: 3
-  jobTemplate:
-    spec:
-      backoffLimit: 1
-      template:
-        metadata:
-          annotations:
-            checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
-          labels:
-            app.kubernetes.io/component: registry-backup
-            app.kubernetes.io/name: cogneva-registry-backup
-            cogneva.io/logs: self
-        spec:
-          affinity:
-            podAffinity:
-              requiredDuringSchedulingIgnoredDuringExecution:
-              - labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/component: cluster-registry
-                    app.kubernetes.io/name: cogneva
-                topologyKey: kubernetes.io/hostname
-          containers:
-          - args:
-            - registry-backup
-            env:
-            - name: TZ
-              value: Asia/Shanghai
-            - name: COGNEVA_LOKI_ENABLED
-              value: 'true'
-            - name: COGNEVA_LOKI_ENDPOINT
-              value: http://loki.monitoring.svc.cluster.local:3100
-            - name: COGNEVA_REGISTRY_BACKUP_ROOT
-              value: /registry-data
-            - name: COGNEVA_REGISTRY_BACKUP_CLAIM
-              value: cogneva-registry-pvc
-            - name: COGNEVA_REGISTRY_BACKUP_ID
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.labels['job-name']
-            - name: COGNEVA_REGISTRY_BACKUP_PREFIX
-              value: registry-backups
-            - name: COGNEVA_CONFIG_PATH
-              value: /etc/cogneva/cogneva.json
-            - name: COGNEVA_IMAGE_REF
-              value: registry.example.invalid/cogneva:render-golden
-            - name: S3_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  key: s3-access-key
-                  name: cogneva-secrets
-            - name: S3_SECRET_KEY
-              valueFrom:
-                secretKeyRef:
-                  key: s3-secret-key
-                  name: cogneva-secrets
-            image: registry.example.invalid/cogneva:render-golden
-            imagePullPolicy: Always
-            name: registry-backup
-            volumeMounts:
-            - mountPath: /registry-data
-              name: registry-data
-              readOnly: true
-            - mountPath: /etc/cogneva
-              name: config
-              readOnly: true
-          nodeSelector:
-            cogneva.site: server
-          restartPolicy: Never
-          securityContext:
-            runAsGroup: 1001
-            runAsNonRoot: true
-            runAsUser: 1001
-          volumes:
-          - name: registry-data
-            persistentVolumeClaim:
-              claimName: cogneva-registry-pvc
-              readOnly: true
-          - configMap:
-              name: cogneva-json
-            name: config
-  schedule: 47 3 * * *
-  startingDeadlineSeconds: 1800
-  successfulJobsHistoryLimit: 2
-  timeZone: Etc/UTC
 ---
 apiVersion: v1
 kind: Service

@@ -103,10 +103,6 @@ fn topology_reader(inputs: &Inputs) -> Vec<Value> {
             },
             "rules": [
                 {"apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list"]},
-                // The capacity vector marks a measured-full site's nodes with
-                // `cogneva.io/capacity-drained`; this is the only write it
-                // needs, granted on nodes alone and never on node specs.
-                {"apiGroups": [""], "resources": ["nodes"], "verbs": ["patch"]},
                 {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]},
                 {"apiGroups": ["metrics.k8s.io"], "resources": ["pods"], "verbs": ["get", "list"]},
                 {"apiGroups": ["apps"], "resources": ["deployments", "statefulsets", "daemonsets"], "verbs": ["get", "list"]},
@@ -208,13 +204,13 @@ mod tests {
             assert!(text.contains(resource), "topology reader misses {resource}");
         }
         assert!(
-            rules.iter().any(|rule| {
+            !rules.iter().any(|rule| {
                 rule["resources"] == serde_json::json!(["nodes"])
                     && rule["verbs"]
                         .as_array()
                         .is_some_and(|verbs| verbs.iter().any(|v| v == "patch"))
             }),
-            "capacity vector cannot write the capacity-drained node label without nodes patch"
+            "topology reader must not mutate node labels or specs"
         );
         let binding = docs
             .iter()
@@ -230,7 +226,7 @@ mod tests {
         assert!(
             bound_accounts.contains("cogneva")
                 && bound_accounts.contains("cogneva-evolution"),
-            "both processes that run the capacity vector need the node-label grant: {bound_accounts:?}"
+            "both processes that run the observation loops need the topology read grant: {bound_accounts:?}"
         );
     }
 }

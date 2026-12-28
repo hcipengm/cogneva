@@ -32,12 +32,10 @@ stringData:
   admin-password: ""
   # readers: Deployment/cogneva, Deployment/cogneva-edge, Deployment/cogneva-evolution, Deployment/evolution-standby, Deployment/meilisearch — wiki 检索；meilisearch 自己启动要用
   meili-master-key: ""
-  # readers: Deployment/cogneva, Deployment/cogneva-edge, Deployment/cogneva-evolution, Deployment/evolution-standby, Deployment/seaweedfs, StatefulSet/patroni, CronJob/cogneva-backup, CronJob/cogneva-backup-drill, CronJob/cogneva-registry-backup, CronJob/cogneva-pg-basebackup, CronJob/cogneva-backup-worker-copy, CronJob/cogneva-object-replicator — 对象存储 SigV4 签名；网关启动时用它与下一键派生 S3 身份配置
+  # readers: Deployment/cogneva, Deployment/cogneva-edge, Deployment/cogneva-evolution, Deployment/evolution-standby, Deployment/seaweedfs, StatefulSet/patroni, CronJob/cogneva-backup, CronJob/cogneva-backup-drill, CronJob/cogneva-pg-basebackup, CronJob/cogneva-backup-worker-copy, CronJob/cogneva-object-replicator — 对象存储 SigV4 签名；网关启动时用它与下一键派生 S3 身份配置
   s3-access-key: ""
-  # readers: Deployment/cogneva, Deployment/cogneva-edge, Deployment/cogneva-evolution, Deployment/evolution-standby, Deployment/seaweedfs, StatefulSet/patroni, CronJob/cogneva-backup, CronJob/cogneva-backup-drill, CronJob/cogneva-registry-backup, CronJob/cogneva-pg-basebackup, CronJob/cogneva-backup-worker-copy, CronJob/cogneva-object-replicator — 对象存储 SigV4 签名；网关启动时用它与上一键派生 S3 身份配置
+  # readers: Deployment/cogneva, Deployment/cogneva-edge, Deployment/cogneva-evolution, Deployment/evolution-standby, Deployment/seaweedfs, StatefulSet/patroni, CronJob/cogneva-backup, CronJob/cogneva-backup-drill, CronJob/cogneva-pg-basebackup, CronJob/cogneva-backup-worker-copy, CronJob/cogneva-object-replicator — 对象存储 SigV4 签名；网关启动时用它与上一键派生 S3 身份配置
   s3-secret-key: ""
-  # readers: CronJob/cogneva-backup, CronJob/cogneva-backup-drill — 备份包级加密口令；备份与演练用它加密/解密包
-  backup-package-key: ""
 "#,
     },
     ObservabilityFile {

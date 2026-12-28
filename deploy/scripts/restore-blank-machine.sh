@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 空白机无损重装：公开仓库 + 一个备份包 + 属主手上的字节。
+# 空白机无损重装：公开仓库 + 一个备份包；包不含运行凭证，LLM/GitHub/Gitee
+# 凭证由恢复后的既有管理入口重新注入。
 #
 # 这条腿走的是「宿主上有包」：包由属主带来（或从宿主上的异地副本取回），
 # 不向网关要任何一次性地址、不用任何长期只读凭证。理由不是偏好——空白机上还
@@ -15,17 +16,17 @@
 # 这次给的包不同就停——「这份回执属于另一个包」不是可以接着跑的状态。
 #
 # 包可以由属主直接给文件，也可以从外部 restic 仓库按最新 cogneva-backup 快照取回
-# （--from-restic）；口令当场交互输入、只留在进程环境里，不进回执、不落盘。
+# （--from-restic）；restic 口令当场交互输入、只留在进程环境里，不进回执、不落盘。
 #
 # 用法：deploy/scripts/restore-blank-machine.sh <cogneva-backup-*.tar.zst> [命名空间]
 #       deploy/scripts/restore-blank-machine.sh --from-restic [命名空间]
 # 回执目录：$COGNEVA_RESTORE_RECEIPT（默认 ./restore-receipt）
 set -euo pipefail
 
-# 这条腿要属主手上的东西：包的字节（命令行给），包若加密还要口令（交互输入）。
-# 把它写成回执里的一个字段，是为了事后能回答「这份数据是谁给的」——没这一行，
-# 一份装好的空白机与一份装之前就存在的数据长一个样。数不随步骤变，所以每一段
-# 都带着它，断在哪一段都能看出来这条腿本来要人给东西。
+# 这条腿要属主手上的东西：包的字节（命令行给）。把它写成回执里的一个字段，是为了
+# 事后能回答「这份数据是谁给的」——没这一行，一份装好的空白机与一份装之前就存在
+# 的数据长一个样。数不随步骤变，所以每一段都带着它，断在哪一段都能看出来这条腿
+# 本来要人给东西。
 RESTORE_NEEDS_OWNER_INPUT=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -142,7 +143,6 @@ step_package() {
         echo "    已记录：$PKG ($PKG_SHA)"
         return 0
     fi
-    ensure_package_key
     # 旧格式的包没有 artifacts 段，那是「当年没声明」，不是错；这里只读、不判。
     local expected bundle source_word
     expected="$(pkg_artifacts_expected)"
@@ -152,38 +152,14 @@ step_package() {
     echo "    包 $PKG sha256=$PKG_SHA 来源 $source_word 产物层声明 $expected 项，进化 git bundle ${bundle} 字节"
 }
 
-package_is_encrypted() {
-    python3 -I -c 'import sys; raise SystemExit(0 if open(sys.argv[1], "rb").read(21) == b"COGNEVA-BACKUP-ENC-1\n" else 1)' "$1"
-}
-ensure_package_key() {
-    package_is_encrypted "$PKG" || return 0
-    if [ -z "${COGNEVA_BACKUP_PACKAGE_KEY:-}" ]; then
-        if [ -r /dev/tty ]; then
-            read -r -s -p "COGNEVA_BACKUP_PACKAGE_KEY: " COGNEVA_BACKUP_PACKAGE_KEY </dev/tty
-            echo >&2
-        else
-            echo "包是加密的，需要设置 COGNEVA_BACKUP_PACKAGE_KEY 或在终端交互输入" >&2
-            exit 2
-        fi
-    fi
-    [ -n "${COGNEVA_BACKUP_PACKAGE_KEY:-}" ] || { echo "包口令为空，无法解密" >&2; exit 2; }
-    export COGNEVA_BACKUP_PACKAGE_KEY
-}
-pkg_stream() {
-    if package_is_encrypted "$PKG"; then
-        python3 -I "$ROOT/deploy/scripts/lib/decrypt-backup-package.py" "$PKG"
-    else
-        cat "$PKG"
-    fi
-}
 pkg_artifacts_expected() {
     local entry
-    entry="$(pkg_stream "$PKG" | tar --zstd -tf - | grep -m1 '/manifest.json$' || true)"
+    entry="$(tar --zstd -tf "$PKG" | grep -m1 '/manifest.json$' || true)"
     if [ -z "$entry" ]; then
         echo 0
         return 0
     fi
-    pkg_stream "$PKG" | tar --zstd -xOf - "$entry" | python3 -c '
+    tar --zstd -xOf "$PKG" "$entry" | python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
 n = 0
@@ -200,12 +176,12 @@ print(n)
 # 恢复那一段必须把非零的一份种回去，verify 按这个数对账。
 pkg_bundle_bytes() {
     local entry
-    entry="$(pkg_stream "$PKG" | tar --zstd -tf - | grep -m1 '/manifest.json$' || true)"
+    entry="$(tar --zstd -tf "$PKG" | grep -m1 '/manifest.json$' || true)"
     if [ -z "$entry" ]; then
         echo 0
         return 0
     fi
-    pkg_stream "$PKG" | tar --zstd -xOf - "$entry" | python3 -c '
+    tar --zstd -xOf "$PKG" "$entry" | python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
 bundle = doc.get("evolution_bundle") or {}

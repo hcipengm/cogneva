@@ -68,7 +68,6 @@ pub mod profile_shapes;
 pub mod pvcs;
 pub mod rbac;
 pub mod redis;
-pub mod registry_backup;
 pub mod sandbox;
 mod workload_shapes;
 pub use configmaps::ConfigInputs;
@@ -88,8 +87,6 @@ pub const HA_TARGET: usize = 3;
 
 /// Node label written when a node joins; the placement reading asks for its
 /// `server` value.
-/// Environment key carrying base64 render inputs into backup Jobs.
-pub(crate) const RENDER_INPUTS_JSON_ENV: &str = "COGNEVA_RENDER_INPUTS_JSON";
 pub const PLACEMENT_LABEL: &str = "cogneva.site";
 /// Node label naming one concrete site (for example the worker site or a named
 /// remote site). The class label above matches every worker node; stateful
@@ -171,10 +168,6 @@ const POSTGRES_SESSION_BUDGET: u32 = 213;
 /// from, so it stays a named constant rather than a per-environment value.
 const STATEFUL_VOLUME: &str = "10Gi";
 
-/// The request face's CPU utilisation target. A named fixed: it is the
-/// threshold the HPA's decision is defined over, not a per-environment
-/// setting.
-// cap: fixed — the HPA utilisation target this deployment is sized around; a deployment policy, not a measurement.
 /// The store image is a foreign one: the registry itself, not this platform's
 /// binary. Pinned as a named fixed like the other upstream images.
 const WRITER_REGISTRY_IMAGE: &str = "registry:2";
@@ -607,9 +600,9 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
 
 /// Strip every container-level resource declaration from the rendered set.
 ///
-/// Workloads start with no requests/limits; the measured resource loop owns
-/// those declarations at runtime. The renderer emits none, so a delivery can
-/// never roll a live measurement back to a frozen seed.
+/// Workloads carry no requests/limits: the node allocatable is the only
+/// physical bound. The renderer emits none, so a delivery never writes a
+/// static declaration back onto a workload.
 fn strip_container_resource_declarations(docs: &mut [Value]) {
     fn strip_containers(pod: &mut Value) {
         for field in ["containers", "initContainers", "ephemeralContainers"] {
@@ -696,7 +689,6 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(evolution::render(inputs)?);
     out.extend(evolution::standby_objects(inputs)?);
     out.extend(batch::render(inputs)?);
-    out.extend(registry_backup::render(inputs)?);
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));
     out.extend(pvcs::render(inputs));

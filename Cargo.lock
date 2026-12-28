@@ -1543,7 +1543,6 @@ dependencies = [
  "notify 6.1.1",
  "redis",
  "reqwest 0.12.28",
- "ring 0.17.14",
  "rustls",
  "sd-notify",
  "serde",

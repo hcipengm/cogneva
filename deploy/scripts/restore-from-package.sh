@@ -60,43 +60,7 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-package_is_encrypted() {
-    python3 -I -c 'import sys; raise SystemExit(0 if open(sys.argv[1], "rb").read(21) == b"COGNEVA-BACKUP-ENC-1\n" else 1)' "$1"
-}
-ensure_package_key() {
-    package_is_encrypted "$PKG" || return 0
-    if [ -z "${COGNEVA_BACKUP_PACKAGE_KEY:-}" ]; then
-        COGNEVA_BACKUP_PACKAGE_KEY="$(kubectl -n "$NS" get secret cogneva-secrets \
-            -o jsonpath='{.data.backup-package-key}' 2>/dev/null | base64 -d 2>/dev/null || true)"
-    fi
-    if [ -z "${COGNEVA_BACKUP_PACKAGE_KEY:-}" ]; then
-        echo "包是加密的，但 COGNEVA_BACKUP_PACKAGE_KEY 未设置且集群 Secret 里没有 backup-package-key" >&2
-        exit 1
-    fi
-    export COGNEVA_BACKUP_PACKAGE_KEY
-    # 空白机刚装的集群会生成一把新口令；恢复 Job 与后续演练都要用旧包的这一把，
-    # 所以把操作者给的/本机取到的口令写回集群 Secret（只写有包口令这一把）。
-    local current patch
-    current="$(kubectl -n "$NS" get secret cogneva-secrets \
-        -o jsonpath='{.data.backup-package-key}' 2>/dev/null | base64 -d 2>/dev/null || true)"
-    if [ "$current" != "$COGNEVA_BACKUP_PACKAGE_KEY" ]; then
-        patch="$(PACKAGE_KEY="$COGNEVA_BACKUP_PACKAGE_KEY" python3 -I -c \
-            'import json, os; print(json.dumps({"stringData": {"backup-package-key": os.environ["PACKAGE_KEY"]}}))')"
-        printf '%s' "$patch" \
-            | kubectl -n "$NS" patch secret cogneva-secrets --type merge --patch-file /dev/stdin >/dev/null
-        echo "    已把包口令写回集群 Secret（恢复 Job 与演练用这一把解密旧包）" >&2
-    fi
-}
-extract_package() {
-    if package_is_encrypted "$PKG"; then
-        python3 -I "$ROOT/deploy/scripts/lib/decrypt-backup-package.py" "$PKG" \
-            | tar --zstd -xf - -C "$TMP"
-    else
-        tar --zstd -xf "$PKG" -C "$TMP"
-    fi
-}
-ensure_package_key
-extract_package
+tar --zstd -xf "$PKG" -C "$TMP"
 # 包内顶层目录名 = 包名去掉 .tar.zst 后缀。
 PKG_DIR="$TMP/${BASE%.tar.zst}"
 [ -f "$PKG_DIR/manifest.json" ] || { echo "包内缺少 manifest.json，不是有效备份包" >&2; exit 1; }
@@ -146,32 +110,6 @@ restore_instance_identity() {
 }
 # secret-restore: end
 restore_instance_identity "$PKG_DIR" || exit 1
-
-echo "==> 1b/4 恢复控制面渲染清单"
-if [ -f "$PKG_DIR/render/manifests.yaml" ]; then
-    expected="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print((m.get("rendered_manifests") or {}).get("sha256", ""))' "$PKG_DIR/manifest.json" 2>/dev/null || true)"
-    if [ -z "$expected" ]; then
-        echo "包内有 render/manifests.yaml 但 manifest 没有 rendered_manifests.sha256，拒绝未校验 apply" >&2
-        exit 1
-    fi
-    actual="$(sha256sum "$PKG_DIR/render/manifests.yaml" | awk '{print $1}')"
-    [ "$actual" = "$expected" ] || {
-        echo "render/manifests.yaml sha256 与 manifest 不符：$actual != $expected" >&2
-        exit 1
-    }
-    kubectl apply --server-side --force-conflicts -f "$PKG_DIR/render/manifests.yaml"
-    echo "    render/manifests.yaml 已应用"
-else
-    if ! declared="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(1 if m.get("rendered_manifests") else 0)' "$PKG_DIR/manifest.json")"; then
-        echo "manifest.json 读不出来，拒绝在控制面清单情况不明时继续恢复" >&2
-        exit 1
-    fi
-    if [ "$declared" = 1 ]; then
-        echo "manifest 声明了 rendered_manifests 但包内没有 render/manifests.yaml，拒绝静默跳过控制面" >&2
-        exit 1
-    fi
-    echo "    包内没有 render/manifests.yaml：控制面清单未恢复（manifest 的 rendered-manifests 有损面会点名）"
-fi
 
 echo "==> 2/4 等待正常安装就绪（postgres / qdrant）"
 if ! kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1; then
@@ -542,19 +480,13 @@ $EVOLUTION_AFFINITY
               value: "http://qdrant.$NS.svc.cluster.local:$QDRANT_PORT"
             # 出包那一代的镜像引用，只作对照：同一个 rev 可以有多个构建产物，
             # 拿它当身份会拦住合法恢复。
-            - name: COGNEVA_BACKUP_PACKAGE_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: cogneva-secrets
-                  key: backup-package-key
-                  optional: true
             - name: COGNEVA_IMAGE_REF
               value: "$IMAGE"
             # 跨代恢复要显式接受。默认 0：包与二进制不是一个 rev 就停，让属主
             # 自己说「我知道，装吧」，而不是默认滑过去。
             - name: COGNEVA_RESTORE_ACCEPT_REV_MISMATCH
               value: "${COGNEVA_RESTORE_ACCEPT_REV_MISMATCH:-0}"
-            # 默认 0：缺权威面（对象/wiki、etcd、渲染清单等）的包拒绝恢复；
+            # 默认 0：缺权威面（对象/wiki、PG、Qdrant、workspace、policies、evolution bundle 等）的包拒绝恢复；
             # 只有属主显式接受有损时才允许继续，并会在恢复日志里点名缺了什么。
             - name: COGNEVA_RESTORE_ALLOW_LOSSY
               value: "${COGNEVA_RESTORE_ALLOW_LOSSY:-0}"
