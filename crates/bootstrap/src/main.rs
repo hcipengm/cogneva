@@ -623,36 +623,9 @@ const K3S_CONFIG_PATH: &str = "/etc/rancher/k3s/config.yaml";
 /// exercised without root and without touching the host's real mirrors.
 const K3S_REGISTRIES_PATH: &str = "/etc/rancher/k3s/registries.yaml";
 
-/// The directory K3s hands the kubelet as its config directory. Kubelet merges
-/// the `.conf` files in it in lexical order, later ones winning, on top of its
-/// own defaults and on top of K3s's generated `00-k3s-defaults.conf`. That is
-/// why the name below sorts after that one, and before the `10-cli-config.conf`
-/// K3s copies an operator's `--config` file to: this bound may overrule K3s's
-/// default, never the operator's own setting.
-const K3S_KUBELET_DROPIN_DIR: &str = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d";
-
-/// Write a drop-in this binary owns.
-///
-/// An existing file at our path without our marker belongs to an operator and
-/// is left alone; a file carrying the marker is ours and is updated when the
-/// derived values move (a node replaced or resized). Returns whether the file
-/// was written.
-fn write_managed_dropin(path: &Path, content: &str) -> Result<bool> {
-    if let Ok(existing) = std::fs::read_to_string(path) {
-        if !existing.contains(cogneva_bootstrap::K3S_QOS_DROPIN_MARKER) {
-            warn!("{} 已存在且不是本程序写的，保留不覆盖", path.display());
-            return Ok(false);
-        }
-        if existing == content {
-            return Ok(false);
-        }
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, content)?;
-    Ok(true)
-}
+/// The kubelet drop-in directory constants live in `cog-core` so the installer
+/// and the per-node access agent name the same location.
+use cogneva_bootstrap::K3S_KUBELET_DROPIN_DIR;
 
 /// Write the node's memory QoS settings as a KubeletConfiguration drop-in.
 ///
@@ -667,12 +640,17 @@ fn write_k3s_qos_config(mem_total_mb: u64, cpu_cores: usize) -> Result<()> {
     let path = Path::new(K3S_KUBELET_DROPIN_DIR).join(cogneva_bootstrap::K3S_QOS_DROPIN_FILE);
     let qos = cogneva_bootstrap::node_qos(mem_total_mb, cpu_cores as u32);
     let content = cogneva_bootstrap::k3s_qos_dropin_yaml(&qos);
-    if write_managed_dropin(&path, &content)? {
-        info!(
+    match cogneva_bootstrap::write_managed_dropin(&path, &content)? {
+        cogneva_bootstrap::ManagedWrite::Written => info!(
             "已写入节点内存 QoS 落点（非 Pod 预留 cpu={}m / memory={}MiB，memory.available<{}MiB 触发驱逐）→ {}",
             qos.reserved_cpu_milli, qos.reserved_memory_mb, qos.eviction_memory_mb,
             path.display()
-        );
+        ),
+        cogneva_bootstrap::ManagedWrite::Unchanged => {}
+        cogneva_bootstrap::ManagedWrite::Foreign => warn!(
+            "{} 已存在且不是本程序写的，保留不覆盖",
+            path.display()
+        ),
     }
     Ok(())
 }
@@ -5277,7 +5255,7 @@ mod cn_image_tests {
 
 #[cfg(test)]
 mod node_qos_wiring_tests {
-    use crate::write_managed_dropin;
+    use cogneva_bootstrap::{write_managed_dropin, ManagedWrite};
     /// K3s reads `/etc/rancher/k3s/config.yaml` once, when the service first
     /// starts, so writing it after the install script is the same as never
     /// writing it: the node would come up with no reservation and no memory
@@ -5328,17 +5306,33 @@ mod node_qos_wiring_tests {
         let path = base.join(cogneva_bootstrap::K3S_QOS_DROPIN_FILE);
         let content =
             cogneva_bootstrap::k3s_qos_dropin_yaml(&cogneva_bootstrap::node_qos(31775, 20));
-        assert!(write_managed_dropin(&path, &content).expect("write"));
+        assert_eq!(
+            write_managed_dropin(&path, &content).expect("write"),
+            ManagedWrite::Written
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
 
         // Same derived values again: no rewrite.
-        assert!(!write_managed_dropin(&path, &content).expect("no-op"));
+        assert_eq!(
+            write_managed_dropin(&path, &content).expect("no-op"),
+            ManagedWrite::Unchanged
+        );
 
-        // A different derived value on our managed file updates it.
-        let moved = cogneva_bootstrap::k3s_qos_dropin_yaml(&cogneva_bootstrap::node_qos(31775, 20));
+        // Same derived values after a node resize: our managed file updates.
+        let moved = cogneva_bootstrap::k3s_qos_dropin_yaml(&cogneva_bootstrap::node_qos(64199, 24));
+        assert_eq!(
+            write_managed_dropin(&path, &moved).expect("update"),
+            ManagedWrite::Written
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), moved);
+
+        // A foreign file at another path is preserved.
         let path2 = base.join("05-cogneva-qos-other.conf");
         std::fs::write(&path2, "kind: KubeletConfiguration\n# operator's own\n").unwrap();
-        assert!(!write_managed_dropin(&path2, &moved).expect("preserved"));
+        assert_eq!(
+            write_managed_dropin(&path2, &moved).expect("preserved"),
+            ManagedWrite::Foreign
+        );
         assert_eq!(
             std::fs::read_to_string(&path2).unwrap(),
             "kind: KubeletConfiguration\n# operator's own\n"

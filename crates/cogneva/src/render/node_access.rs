@@ -16,7 +16,7 @@ use cog_core::topology::{
 };
 use serde_json::{json, Value};
 
-use crate::node_access::{host_dir, RANCHER_K3S_DIR, ROOT_HOME_DIR};
+use crate::node_access::{host_dir, K3S_KUBELET_DROPIN_DIR, RANCHER_K3S_DIR, ROOT_HOME_DIR};
 use crate::node_access_discovery::{HEALTH_LIVE_PATH, HEALTH_PORT, HEALTH_READY_PATH};
 
 /// Workload, ServiceAccount, Role and log-stream name for node access.
@@ -147,6 +147,7 @@ fn daemonset(inputs: &Inputs) -> Value {
                 "spec": {
                     "serviceAccountName": WORKLOAD,
                     "automountServiceAccountToken": true,
+                    "hostPID": true,
                     "securityContext": {
                         "runAsNonRoot": false,
                         "runAsUser": 0,
@@ -157,7 +158,8 @@ fn daemonset(inputs: &Inputs) -> Value {
                     "volumes": [
                         {"name": "node-access-root", "hostPath": {"path": host_dir(), "type": "DirectoryOrCreate"}},
                         {"name": "rancher-k3s", "hostPath": {"path": RANCHER_K3S_DIR, "type": "DirectoryOrCreate"}},
-                        {"name": "root-home", "hostPath": {"path": ROOT_HOME_DIR, "type": "DirectoryOrCreate"}}
+                        {"name": "root-home", "hostPath": {"path": ROOT_HOME_DIR, "type": "DirectoryOrCreate"}},
+                        {"name": "kubelet-dropin", "hostPath": {"path": K3S_KUBELET_DROPIN_DIR, "type": "DirectoryOrCreate"}}
                     ],
                     "tolerations": [{"operator": "Exists"}]
                 }
@@ -193,14 +195,14 @@ fn container(inputs: &Inputs) -> Value {
             "failureThreshold": 6, "periodSeconds": 10, "timeoutSeconds": 10
         },
         "securityContext": {
-            "allowPrivilegeEscalation": false,
-            "readOnlyRootFilesystem": true,
-            "capabilities": {"drop": ["ALL"]}
+            "privileged": true,
+            "readOnlyRootFilesystem": true
         },
         "volumeMounts": [
             {"name": "node-access-root", "mountPath": host_dir()},
             {"name": "rancher-k3s", "mountPath": RANCHER_K3S_DIR},
-            {"name": "root-home", "mountPath": ROOT_HOME_DIR}
+            {"name": "root-home", "mountPath": ROOT_HOME_DIR},
+            {"name": "kubelet-dropin", "mountPath": K3S_KUBELET_DROPIN_DIR}
         ]
     })
 }
@@ -248,7 +250,9 @@ mod tests {
             "must schedule on every node"
         );
         assert_eq!(pod["tolerations"], json!([{"operator": "Exists"}]));
+        assert_eq!(pod["hostPID"], true);
         let container = &pod["containers"][0];
+        assert_eq!(container["securityContext"]["privileged"], true);
         assert_eq!(container["args"], json!(["node-access"]));
         assert_eq!(container["image"], inputs(Profile::Multi).image);
         assert!(container["env"]
@@ -285,7 +289,8 @@ mod tests {
             vec![
                 host_dir(),
                 RANCHER_K3S_DIR.to_string(),
-                ROOT_HOME_DIR.to_string()
+                ROOT_HOME_DIR.to_string(),
+                K3S_KUBELET_DROPIN_DIR.to_string()
             ]
         );
         let volumes = pod["volumes"].as_array().unwrap();
@@ -293,6 +298,7 @@ mod tests {
             host_dir(),
             RANCHER_K3S_DIR.to_string(),
             ROOT_HOME_DIR.to_string(),
+            K3S_KUBELET_DROPIN_DIR.to_string(),
         ]) {
             assert_eq!(volume["hostPath"]["path"], expected);
             assert_eq!(volume["hostPath"]["type"], "DirectoryOrCreate");
