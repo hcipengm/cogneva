@@ -3,8 +3,8 @@
 //! These are fixed authority declarations: the verbs and resources name what
 //! each workload is allowed to do, not how much capacity it gets. The only
 //! delivery inputs they read are the namespace and the profile (the standard
-//! profile enables neither autoscaling, Traefik middlewares nor resource
-//! governance, so those grants are not issued there).
+//! profile enables neither Traefik middlewares nor resource governance, so
+//! those grants are not issued there).
 
 use serde_json::{json, Value};
 
@@ -115,9 +115,6 @@ fn evolution_rules(profile: Profile) -> Value {
     let mut rules = vec![
         json!({"apiGroups": ["apps"], "resources": ["deployments", "daemonsets", "statefulsets"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}),
     ];
-    if profile != Profile::Standard {
-        rules.push(json!({"apiGroups": ["autoscaling"], "resources": ["horizontalpodautoscalers"], "verbs": ["get", "list", "create", "patch"]}));
-    }
     rules.push(json!({"apiGroups": [""], "resources": ["configmaps", "services", "serviceaccounts", "persistentvolumeclaims"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}));
     rules.push(json!({"apiGroups": [""], "resources": ["configmaps"], "verbs": ["delete"]}));
     rules.push(json!({"apiGroups": ["networking.k8s.io"], "resources": ["networkpolicies", "ingresses"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}));
@@ -214,7 +211,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("no Role/{name}"))
         };
         let text = serde_json::to_string(find("cogneva-evolution")).unwrap();
-        for word in ["deployments", "horizontalpodautoscalers", "jobs", "delete"] {
+        for word in ["deployments", "jobs", "delete"] {
             assert!(text.contains(word), "evolution role misses {word}");
         }
         let llm = serde_json::to_string(find("cogneva-llm-admin")).unwrap();
@@ -237,7 +234,7 @@ mod tests {
         let rules = role["rules"].as_array().expect("rules");
         assert_eq!(rules.len(), 8);
         let text = serde_json::to_string(role).unwrap();
-        for word in ["horizontalpodautoscalers", "middlewares"] {
+        for word in ["middlewares"] {
             assert!(
                 !text.contains(word),
                 "standard evolution role must not grant {word}"

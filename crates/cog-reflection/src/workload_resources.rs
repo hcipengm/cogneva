@@ -97,7 +97,7 @@ pub const LOOP: &str = "workload_resources";
 /// 本回路不动。
 pub const REPLICA_POLICY_ANNOTATION: &str = "cogneva.io/replica-policy";
 
-/// 副本跟集群节点数走：一副副本落一个失败域。需要按失败域铺开的非 HPA 对象用这条。
+/// 副本跟集群节点数走：一副副本落一个失败域。需要按失败域铺开的对象用这条。
 pub const REPLICA_POLICY_TOPOLOGY: &str = "topology";
 
 /// 副本跟执行器自报的编译队走：几位子、谁占着、谁在等。沙箱执行器用这条。
@@ -108,7 +108,7 @@ pub const REPLICA_POLICY_QUEUE: &str = "queue";
 /// 队列律本身只回答「多少工作在等、一副能跑几个」，它对「哪几个站」没有意见。
 /// 但一台空闲的 worker 站上没有任何副本，就等于这个站没有弹性容量：工作要先
 /// 跨站到 server 站再排队，`cogneva.site=worker` 的读数永远为零。这个标记把
-/// 「每个站一副」写成结构下限（与 HPA 的 min 同类），队列需求在它之上继续涨。
+/// 「每个站一副」写成结构下限，队列需求在它之上继续涨。
 pub const SITE_FLOOR_ANNOTATION: &str = "cogneva.io/site-floor";
 
 /// [`SITE_FLOOR_ANNOTATION`] 的唯一取值：每个有就绪节点的站一副。

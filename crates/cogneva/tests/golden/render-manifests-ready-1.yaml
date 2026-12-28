@@ -2475,15 +2475,6 @@ rules:
   - patch
   - update
 - apiGroups:
-  - autoscaling
-  resources:
-  - horizontalpodautoscalers
-  verbs:
-  - get
-  - list
-  - create
-  - patch
-- apiGroups:
   - ''
   resources:
   - configmaps

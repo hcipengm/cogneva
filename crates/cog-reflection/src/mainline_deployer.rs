@@ -12935,7 +12935,6 @@ pub fn api_resource_of(kind: &str) -> Option<(&'static str, &'static str)> {
         "ScrapeConfig" => ("monitoring.coreos.com", "scrapeconfigs"),
         "PrometheusRule" => ("monitoring.coreos.com", "prometheusrules"),
         "Middleware" => ("traefik.io", "middlewares"),
-        "HorizontalPodAutoscaler" => ("autoscaling", "horizontalpodautoscalers"),
         _ => return None,
     })
 }
