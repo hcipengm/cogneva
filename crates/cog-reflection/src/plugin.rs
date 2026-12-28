@@ -3728,7 +3728,25 @@ async fn merge_verification_inputs(
         } else {
             match landing.check_contribution_allowed(diff) {
                 Ok(()) => None,
-                Err(e) => Some((e.to_string(), cog_core::RejectionCause::ForbiddenPath)),
+                // 只有路径拒绝以 `Validation` 过界：那是这份变更自己碰了禁改路径，
+                // 重跑还会得到同一句判词。读不出路径的 diff 过界时是 `Internal`
+                // （见 `cog-github` 的 `refusal_error` 与 `redriving_repeats_the_refusal`），
+                // 它没有判过这份变更，只是这一问没读懂它。把两者一并归成
+                // `ForbiddenPath`，就会给一条没有文件的 diff 记下「no file named
+                // (a forbidden_path refusal)」并把它退休——下一轮生成既不知道瞄准
+                // 哪个文件，也读不出真正坏的是 diff。让它留在这��轮里，由
+                // `parse_diff` 按 `MalformedDiff` 判它。
+                Err(e @ cog_core::SFError::Validation(_)) => {
+                    Some((e.to_string(), cog_core::RejectionCause::ForbiddenPath))
+                }
+                Err(e) => {
+                    warn!(
+                        change_id = %change.artifact_id,
+                        error = %e,
+                        "Contribution check could not read this change's diff; leaving the verdict to the pipeline"
+                    );
+                    None
+                }
             }
         };
         match refusal {
@@ -5155,6 +5173,9 @@ mod tests {
         /// 通道对"这条变更能不能被贡献"的回答。汇合这一步会问它，所以这个替身不能
         /// 像别的方法那样炸掉：判在沙箱之前正是这一轮要钉住的行为。
         contributable: bool,
+        /// 通道读不出这份 diff 的路径——真实通道把这一态交成 `Internal`，与
+        /// 路径拒绝（`Validation`）分开。
+        unreadable_diff: bool,
     }
 
     #[async_trait::async_trait]
@@ -5182,6 +5203,13 @@ mod tests {
         }
 
         fn check_contribution_allowed(&self, _diff: &str) -> cog_core::SFResult<()> {
+            if self.unreadable_diff {
+                return Err(cog_core::SFError::Internal(
+                    "diff could not be read: Validation error: No file paths found in change \
+                     (expected '--- a/<path>' or '+++ b/<path>' lines)"
+                        .into(),
+                ));
+            }
             if self.contributable {
                 Ok(())
             } else {
@@ -5198,6 +5226,13 @@ mod tests {
             &self,
             _diff: &str,
         ) -> cog_core::SFResult<Vec<std::path::PathBuf>> {
+            if self.unreadable_diff {
+                return Err(cog_core::SFError::Internal(
+                    "diff could not be read: Validation error: No file paths found in change \
+                     (expected '--- a/<path>' or '+++ b/<path>' lines)"
+                        .into(),
+                ));
+            }
             if self.contributable {
                 Ok(Vec::new())
             } else {
@@ -5265,6 +5300,7 @@ mod tests {
             unverified: vec![generated("github-issue-4-abc", "Fix issue 4")],
             readable: true,
             contributable: true,
+            unreadable_diff: false,
         };
 
         let (changes, recorded, refused) =
@@ -5298,6 +5334,7 @@ mod tests {
             unverified: vec![generated("chg-1", "goal from the record")],
             readable: true,
             contributable: true,
+            unreadable_diff: false,
         };
 
         let (changes, recorded, refused) = merge_verification_inputs(
@@ -5334,6 +5371,7 @@ mod tests {
             unverified: vec![generated("chg-1", "goal from the record")],
             readable: true,
             contributable: false,
+            unreadable_diff: false,
         };
 
         assert_eq!(
@@ -5387,6 +5425,7 @@ mod tests {
             unverified: vec![over, exact],
             readable: true,
             contributable: true,
+            unreadable_diff: false,
         };
 
         let (changes, recorded, refused) =
@@ -5424,6 +5463,7 @@ mod tests {
             unverified: Vec::new(),
             readable: true,
             contributable: true,
+            unreadable_diff: false,
         };
         let mut change = queued("chg-1", "goal");
         change.content = diff_of(9);
@@ -5446,6 +5486,7 @@ mod tests {
             unverified: Vec::new(),
             readable: false,
             contributable: true,
+            unreadable_diff: false,
         };
 
         let (changes, recorded, refused) =
@@ -5458,6 +5499,45 @@ mod tests {
         assert!(
             refused.is_empty(),
             "记录读不到只是少一份输入，本地队列那份照样进这一轮，不许变成一次终局拒绝"
+        );
+    }
+
+    /// 读不出路径的 diff 不是一次路径拒绝。
+    ///
+    /// 真实通道把这一态交成 `Internal`（`redriving_repeats_the_refusal` 里
+    /// `UnreadableDiff` 明写着重跑可能变好），只有碰了禁改路径才交成
+    /// `Validation`。汇合这一步把两者一并归成 `ForbiddenPath`，一份读不懂的
+    /// diff 就会带着「没有文件的路径拒绝」那条判词被退休——2026-12-27 那条
+    /// 回流任务正是这么来的：判词说 forbidden_path，却一个文件都点不出来。
+    /// 这里钉的是：读不懂的 diff 不进拒绝清单、不被提前收口，留给流水线按
+    /// `MalformedDiff` 判它。
+    #[tokio::test]
+    async fn an_unreadable_diff_is_not_filed_as_a_forbidden_path_refusal() {
+        let landing = FakeLanding {
+            unverified: vec![generated("chg-1", "goal from the record")],
+            readable: true,
+            contributable: true,
+            unreadable_diff: true,
+        };
+
+        let (changes, recorded, refused) =
+            merge_verification_inputs(Vec::new(), Some(&landing), budget()).await;
+
+        assert!(
+            refused.is_empty(),
+            "读不出路径不是读出了禁改路径：不许按 forbidden_path 拒它"
+        );
+        assert_eq!(
+            changes
+                .iter()
+                .map(|c| c.artifact_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["chg-1"],
+            "它要进这一轮，由流水线那条能说出 MalformedDiff 的路判它"
+        );
+        assert!(
+            recorded.contains_key("chg-1"),
+            "记录也不能被提前摘掉：真正的判词还没到"
         );
     }
 
