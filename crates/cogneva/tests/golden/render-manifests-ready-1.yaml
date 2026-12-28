@@ -2889,6 +2889,14 @@ rules:
   - get
   - list
 - apiGroups:
+  - autoscaling
+  resources:
+  - horizontalpodautoscalers
+  verbs:
+  - get
+  - list
+  - delete
+- apiGroups:
   - ''
   resources:
   - pods

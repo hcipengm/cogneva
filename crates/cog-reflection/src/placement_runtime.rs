@@ -100,6 +100,45 @@ pub fn state_path() -> PathBuf {
         .unwrap_or_else(|| cog_core::paths::data_path(STATE_FILE))
 }
 
+/// Names of HPAs carrying the retired fixed-bound policy marker. Only those
+/// objects are deleted; an HPA without the marker is not ours to retire.
+pub fn legacy_hpas(list: &Value) -> Vec<String> {
+    list.get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item.pointer("/metadata/annotations/cogneva.io~1replica-policy")
+                .and_then(Value::as_str)
+                == Some("hpa")
+        })
+        .filter_map(|item| {
+            item.pointer("/metadata/name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+async fn retire_legacy_hpas(ns: &str) -> usize {
+    let Ok(list) = fetch_json(&["get", "hpa", "-n", ns, "-o", "json"]).await else {
+        return 0;
+    };
+    let mut retired = 0usize;
+    for name in legacy_hpas(&list) {
+        match kubectl(&["delete", "hpa", &name, "-n", ns, "--ignore-not-found"]).await {
+            Ok(_) => {
+                retired += 1;
+                info!(hpa = %name, "placement runtime: retired legacy fixed-bound HPA");
+            }
+            Err(error) => {
+                warn!(hpa = %name, %error, "placement runtime: legacy HPA delete failed")
+            }
+        }
+    }
+    retired
+}
+
 #[derive(Debug, Clone)]
 pub struct CollectedFacts {
     pub hosts: Vec<HostFacts>,
@@ -696,6 +735,7 @@ async fn round(
     readings: &PlacementRuntimeReadings,
 ) -> Result<ReconcileOutcome, String> {
     let ns = cog_core::topology::namespace();
+    let _ = retire_legacy_hpas(ns.as_str()).await;
     let nodes = fetch_json(&["get", "nodes", "-o", "json"]).await?;
     let pods = fetch_json(&["get", "pods", "-n", ns.as_str(), "-o", "json"]).await?;
     let replicasets = fetch_json(&["get", "replicasets", "-n", ns.as_str(), "-o", "json"]).await?;
@@ -914,6 +954,15 @@ mod tests {
         assert!(matches!(outcome, ReconcileOutcome::Unresolved { .. }));
         assert_eq!(state.last_proven.as_ref(), Some(&before));
         assert!(matches!(state.status, RuntimeStatus::Unresolved { .. }));
+    }
+
+    #[test]
+    fn only_marked_legacy_hpas_are_retired() {
+        let list = json!({"items": [
+            {"metadata": {"name": "legacy", "annotations": {"cogneva.io/replica-policy": "hpa"}}},
+            {"metadata": {"name": "foreign", "annotations": {"owner": "user"}}}
+        ]});
+        assert_eq!(legacy_hpas(&list), vec!["legacy".to_string()]);
     }
 
     #[test]
