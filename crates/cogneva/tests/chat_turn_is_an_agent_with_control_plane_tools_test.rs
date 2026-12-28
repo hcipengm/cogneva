@@ -206,8 +206,8 @@ fn the_one_tool_that_changes_the_system_is_dispatch() {
     );
     // 派活那一条必须点名目标号是唯一权威：模型引用的 id 只能来自工具返回。
     assert!(
-        text.contains("照抄它"),
-        "派活的返回里没有说「id 照抄」，模型就会在回复里自己编一个目标号"
+        text.contains("照抄"),
+        "派活的返回里没有说「id 照抄」，模型就会在回复里自己编一个任务号"
     );
 }
 

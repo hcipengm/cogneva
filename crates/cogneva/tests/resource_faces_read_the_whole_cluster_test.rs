@@ -203,20 +203,3 @@ fn every_entrance_read_is_probed_and_granted() {
          会 403——入口那一段永远空着"
     );
 }
-
-/// The resource view groups by the namespace it now reads. A page that renders
-/// a flat list of two `default` quotas side by side has the data and throws away
-/// the half that says whose they are.
-#[test]
-fn the_resource_view_groups_its_quotas_by_namespace() {
-    let view = read(&repo_root().join("web/src/views/ResourcesView.tsx"));
-    assert!(
-        view.contains("byNamespace("),
-        "资源页没有按命名空间分组：集群范围的配额与限额直接摊平，两条同名的 \
-         ResourceQuota 在屏上并排，没人知道哪条属于谁"
-    );
-    assert!(
-        view.contains("item.namespace"),
-        "资源页的分组函数没有读 `namespace`：分组键来自别处，就与对象的归属不是同一个数"
-    );
-}

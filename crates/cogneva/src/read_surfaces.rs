@@ -161,16 +161,6 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "ledger.census(",
     },
     ReadSurface {
-        function: "read_drift",
-        path: "crates/cog-gateway/src/governance.rs",
-        delegates: "state.agent_registry.as_deref(",
-    },
-    ReadSurface {
-        function: "read_faces",
-        path: "crates/cog-gateway/src/governance.rs",
-        delegates: "store.face_nodes(",
-    },
-    ReadSurface {
         function: "read_funnel",
         path: "crates/cog-gateway/src/governance.rs",
         delegates: "ledger.funnel(",

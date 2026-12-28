@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::common::mocks::{
-    MockLLMProvider, MockMetricsBackend, MockObjectBackend, MockStateBackend,
+    MemoryRoundEvents, MockLLMProvider, MockMetricsBackend, MockObjectBackend, MockStateBackend,
 };
 
 // ─── Mock Agent & AgentManager for smoke tests ─────────────────────────────
@@ -355,6 +355,9 @@ impl TestHarnessBuilder {
             let llm: Arc<dyn cog_core::LlmClient> = llm.clone();
             executor = executor.with_llm_provider(llm);
             executor = executor.with_agent_manager(Arc::new(MockAgentManager));
+            executor = executor.with_state_backend(state.clone());
+            executor = executor.with_round_events(Arc::new(MemoryRoundEvents::new()));
+            executor = executor.with_workspace_id("default");
         }
 
         TestHarness {

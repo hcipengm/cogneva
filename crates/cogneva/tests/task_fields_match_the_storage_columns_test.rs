@@ -110,7 +110,7 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
     let fields = task_fields();
     assert_eq!(
         fields.len(),
-        36,
+        35,
         "Task 的字段数变了：加一格就要在 PLACES 里登记它落在哪里"
     );
     let registered: BTreeSet<String> = PLACES.iter().map(|(name, _)| name.to_string()).collect();

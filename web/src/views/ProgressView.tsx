@@ -69,7 +69,7 @@ export function ProgressView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientRef]);
   useKindTickedRefresh(
-    ['tasks', 'projects', resourceKey('governance'), resourceKey('evolution')],
+    ['tasks', 'projects', resourceKey('evolution')],
     [refresh]
   );
   const progress = {

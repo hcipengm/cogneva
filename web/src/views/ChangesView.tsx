@@ -104,7 +104,7 @@ function ChangeHistory({ row, onClose }: { row: ChangeLedgerRow; onClose: () => 
   // 一条变更的状态迁移由任务面推着走：判读、落地、回退都是任务换态。历史是服务端
   // 从账里现读的，帧只说明「该再看一眼了」。
   useKindTickedRefresh(
-    ['tasks', 'projects', resourceKey('governance'), resourceKey('evolution')],
+    ['tasks', 'projects', resourceKey('evolution')],
     timeline.refresh
   );
   const events = timeline.data?.events ?? [];
@@ -207,7 +207,7 @@ function FunnelPanel() {
   }, [clientRef]);
   // 同源派生投影帧到就重取，不再定时轮询 REST。
   useKindTickedRefresh(
-    ['tasks', resourceKey('governance'), resourceKey('evolution')],
+    ['tasks', resourceKey('evolution')],
     [reload]
   );
   const funnel = {
@@ -450,7 +450,7 @@ export function ChangesView() {
   }, [clientRef]);
   // 账、队列、计数、晋级四条读数是同一事件流上的同源派生投影：帧到就一起重取。
   useKindTickedRefresh(
-    ['tasks', 'projects', resourceKey('governance'), resourceKey('evolution')],
+    ['tasks', 'projects', resourceKey('evolution')],
     [reload]
   );
   const meta = {

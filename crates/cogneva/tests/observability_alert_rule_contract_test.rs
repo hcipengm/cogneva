@@ -5506,7 +5506,7 @@ const GAPS_AT_CENSUS: usize = 31;
 /// 生产者里开始写入，规则尚未落地），同一笔里把常数从 32 抬到 34 并在此点名；
 /// 它们只能被画出来、还不能被决定，读者由各自主题的下一批规则补。
 /// 2026-12-27：删除旧 exchange/usage 保留期指标与规则后，已画未决的序列少了一条。
-const DRAWN_ONLY_AT_CENSUS: usize = 33;
+const DRAWN_ONLY_AT_CENSUS: usize = 32;
 
 #[test]
 fn every_series_the_closed_set_publishes_has_a_decided_reader() {
@@ -7108,15 +7108,6 @@ fn a_rule_name_has_one_writer_or_the_second_one_is_declared() {
 /// 一行自己的名字），所以不是第二个写者；列在这里是为了让**新增**的动态写点红，而不是因为
 /// 这几处需要人守。
 const UNRESOLVED_DRAFT_WRITERS: &[(&str, &str)] = &[
-    (
-        "crates/cog-orchestrator/src/action_planner/action_plan_orchestrator.rs",
-        "rule.to_string()",
-    ),
-    (
-        "crates/cog-orchestrator/src/action_planner/action_plan_orchestrator.rs",
-        "row.rule",
-    ),
-    ("crates/cog-orchestrator/src/dag_executor/mod.rs", "rule"),
     // 价目那两行：名字由调用点传进来，而调用点传的是同一文件里的两个常量
     // （`llm_price_book_drift` / `llm_price_page_unreadable`），恢复那一半用同一个
     // 名字关它——静态读不到，不是第二个写者。

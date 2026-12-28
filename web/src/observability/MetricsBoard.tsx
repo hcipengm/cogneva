@@ -22,7 +22,7 @@ export function MetricsBoard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientRef]);
   useKindTickedRefresh(
-    ['tasks', resourceKey('governance'), resourceKey('evolution')],
+    ['tasks', resourceKey('evolution')],
     [reload]
   );
   const m = stored.page?.metrics ?? null;

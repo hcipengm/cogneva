@@ -82,10 +82,6 @@ const NOT_A_FACE: &[(&str, &str)] = &[
         "探针：kubelet 与负载均衡读 /health、/health/live、/health/ready，读者是编排器不是页面",
     ),
     (
-        "governance",
-        "导入写面：POST /api/v1/governance/faces 写入面图；页面只读同源投影 governance_*",
-    ),
-    (
         "raw_logs",
         "运维日志流：e2e 夹具与运维直读原始日志索引；页面存储面走同源投影",
     ),

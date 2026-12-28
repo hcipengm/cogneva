@@ -438,8 +438,6 @@ pub const PROJECTIONS: &[&str] = &[
     "agents",
     "snapshots",
     "traces",
-    "governance_faces",
-    "governance_drift",
     "governance_principles",
     "eval_datasets",
     "eval_reports",
@@ -1252,8 +1250,6 @@ mod tests {
         assert!(validate_projection("agents").is_ok());
         assert!(validate_projection("snapshots").is_ok());
         assert!(validate_projection("traces").is_ok());
-        assert!(validate_projection("governance_faces").is_ok());
-        assert!(validate_projection("governance_drift").is_ok());
         assert!(validate_projection("governance_principles").is_ok());
         assert!(validate_projection("eval_datasets").is_ok());
         assert!(validate_projection("action_plans").is_ok());

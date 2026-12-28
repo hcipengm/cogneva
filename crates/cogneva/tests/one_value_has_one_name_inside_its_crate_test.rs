@@ -119,32 +119,6 @@ const SAME_VALUE_DIFFERENT_THING: &[(&str, &str, &str)] = &[
          不同的东西：改二进制名不该牵动命名空间，改容器名不该牵动 Deployment",
     ),
     (
-        "cog-core",
-        "decision",
-        "任务类型（这一行怎么被认出来）与载荷键（这一行把内容放哪）是两个通道，\
-         读写两侧各读同一个声明即可；取值相同是设计使然，合并不带来约束",
-    ),
-    (
-        "cog-core",
-        "decision_event",
-        "同上：任务类型与载荷键是两个通道，不是同一个词",
-    ),
-    (
-        "cog-core",
-        "face",
-        "同上：任务类型与载荷键是两个通道，不是同一个词",
-    ),
-    (
-        "cog-core",
-        "handover",
-        "同上：任务类型与载荷键是两个通道，不是同一个词",
-    ),
-    (
-        "cog-core",
-        "vote",
-        "同上：任务类型与载荷键是两个通道，不是同一个词",
-    ),
-    (
         "cog-gateway",
         "ok",
         "`OK` 是接口错误码里的成功格，`READ_OK` 是集群读数的一条结局；\
@@ -173,16 +147,6 @@ const SAME_VALUE_DIFFERENT_THING: &[(&str, &str, &str)] = &[
         "change_ledger",
         "循环名、租约角色名与派发任务类型是三个通道；同一个循环在这三处各\
          出现一次是设计使然",
-    ),
-    (
-        "cog-orchestrator",
-        "governance_decision_close",
-        "同上：循环名与租约角色名是两个通道",
-    ),
-    (
-        "cog-orchestrator",
-        "governance_face_drift",
-        "同上：循环名与租约角色名是两个通道",
     ),
     (
         "cog-orchestrator",

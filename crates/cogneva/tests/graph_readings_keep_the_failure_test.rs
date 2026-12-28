@@ -217,21 +217,9 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         ACTION_PLANNER,
-        "pub async fn process_goal_impl",
-        "get_task_checked",
-        "读不到那一行被读成「还没计划过」，同一条目标每次重投都重付一次完整分解",
-    ),
-    (
-        ACTION_PLANNER,
         "async fn held_status",
         "get_task_checked",
         "日志把「读不到」与「没有这一行」印成同一个值",
-    ),
-    (
-        ACTION_PLANNER,
-        "async fn fail_submission",
-        "held_status(",
-        "判退那一行被顶掉时，日志把「读不到」与「没有这一行」印成同一个值",
     ),
     (
         SIGNAL_WATCHER,

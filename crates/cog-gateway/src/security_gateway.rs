@@ -2524,27 +2524,6 @@ async fn record_counter_add(
     }
 }
 
-/// 记一次 histogram 观测。与 counter 同源：写失败只降级为 debug，不碰请求路径。
-async fn record_histogram(
-    state: &AppState,
-    name: cog_core::MetricName,
-    value: f64,
-    labels: &[(&str, &str)],
-) {
-    let map: HashMap<String, String> = labels
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect();
-    if let Err(e) = state
-        .pool_obs
-        .metrics
-        .record_histogram(name, value, map)
-        .await
-    {
-        tracing::debug!(error = %e, metric = %name, "指标写入失败");
-    }
-}
-
 /// 发一条时序明细到 ClickHouse。高吞吐、append-only，正是这类数据的去处；
 /// 未配置后端时静默跳过。
 fn record_event(state: &AppState, event: AnalyticsEvent) {
@@ -2615,16 +2594,6 @@ async fn record_llm_call(
         ("actor", actor),
     ];
     record_counter(state, cog_core::metric_names::LLM_CALLS_TOTAL, &labels).await;
-    // The latency the caller already measured, landed here as well as in the
-    // ClickHouse detail. Without it the per-model latency panel has no series
-    // to read: the detail row is not something PromQL can query.
-    record_histogram(
-        state,
-        cog_core::metric_names::LLM_CALL_LATENCY_MS,
-        latency_ms as f64,
-        &labels,
-    )
-    .await;
     record_event(
         state,
         AnalyticsEvent::new("llm_call")

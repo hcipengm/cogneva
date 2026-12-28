@@ -70,10 +70,6 @@ fn kind_literals(root: &Path) -> Vec<(String, String)> {
 const NOT_EVENT_KINDS: &[(&str, &str)] = &[
     // 任务类型：派发时用它选执行器，不是事件的 kind。
     (
-        "crates/cog-orchestrator/src/dag_executor/mod.rs",
-        "self_signal_project",
-    ),
-    (
         "crates/cog-reflection/src/mainline_deployer.rs",
         "ci_hold_fix",
     ),

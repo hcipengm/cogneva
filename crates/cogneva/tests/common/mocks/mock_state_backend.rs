@@ -1,5 +1,7 @@
 use async_trait::async_trait;
-use cog_core::{AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, TaskCheckpoint};
+use cog_core::{
+    AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, Task, TaskCheckpoint,
+};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -9,6 +11,7 @@ use std::sync::Mutex;
 pub struct MockStateBackend {
     store: Mutex<HashMap<String, serde_json::Value>>,
     state_calls: Mutex<Vec<(String, AgentState)>>,
+    dag_tasks: Mutex<HashMap<String, HashMap<String, Task>>>,
 }
 
 #[allow(dead_code)]
@@ -17,6 +20,7 @@ impl MockStateBackend {
         Self {
             store: Mutex::new(HashMap::new()),
             state_calls: Mutex::new(Vec::new()),
+            dag_tasks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -247,5 +251,48 @@ impl StateBackend for MockStateBackend {
             );
         }
         Ok(())
+    }
+    async fn dag_get_task(&self, workspace_id: &str, task_id: &str) -> SFResult<Option<Task>> {
+        let tasks = self
+            .dag_tasks
+            .lock()
+            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
+        Ok(tasks
+            .get(workspace_id)
+            .and_then(|workspace| workspace.get(task_id).cloned()))
+    }
+
+    async fn dag_set_task(&self, workspace_id: &str, task_id: &str, task: &Task) -> SFResult<()> {
+        let mut tasks = self
+            .dag_tasks
+            .lock()
+            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
+        tasks
+            .entry(workspace_id.to_string())
+            .or_default()
+            .insert(task_id.to_string(), task.clone());
+        Ok(())
+    }
+
+    async fn dag_list_tasks(&self, workspace_id: &str) -> SFResult<Vec<String>> {
+        let tasks = self
+            .dag_tasks
+            .lock()
+            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
+        Ok(tasks
+            .get(workspace_id)
+            .map(|workspace| workspace.keys().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    async fn dag_get_all_tasks(&self, workspace_id: &str) -> SFResult<Vec<Task>> {
+        let tasks = self
+            .dag_tasks
+            .lock()
+            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
+        Ok(tasks
+            .get(workspace_id)
+            .map(|workspace| workspace.values().cloned().collect())
+            .unwrap_or_default())
     }
 }

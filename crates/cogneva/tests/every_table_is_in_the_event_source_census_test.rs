@@ -74,7 +74,7 @@ fn ddl_tables() -> BTreeSet<String> {
 fn every_table_in_the_ddl_is_classified_in_the_census() {
     let found = ddl_tables();
     assert!(
-        found.len() >= 80,
+        found.len() >= 75,
         "只读到 {} 张表：这份普查没有一个题目，任何「每一张都归类了」的断言在\
          空集上都成立",
         found.len()

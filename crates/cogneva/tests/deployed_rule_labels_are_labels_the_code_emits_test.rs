@@ -76,7 +76,6 @@ const WRITTEN_BY_CODE: &[(&str, &str)] = &[
     ("data_dir", "crates/cog-reflection/src/store_readouts.rs"),
     ("dir", "crates/cog-reflection/src/build_gate/mod.rs"),
     ("effect", "crates/cog-agent/src/agent_kernel/runtime.rs"),
-    ("face", "crates/cog-orchestrator/src/face_drift.rs"),
     ("intent", "crates/cog-github/src/landing.rs"),
     ("kind", "crates/cog-orchestrator/src/resource_ledger.rs"),
     ("layer", "crates/cog-core/src/contract/knowledge.rs"),
@@ -106,7 +105,6 @@ const WRITTEN_BY_CODE: &[(&str, &str)] = &[
     // 协作面按来源分组的那个 source：`collab_goal_class_source_total` 在协作层的读数面写。
     ("source", "crates/cog-collaboration/src/observable.rs"),
     ("stage", "crates/cog-collaboration/src/observable.rs"),
-    ("state", "crates/cog-observability/src/config_delivery.rs"),
     (
         "storage_class",
         "crates/cog-reflection/src/volume_capacity.rs",

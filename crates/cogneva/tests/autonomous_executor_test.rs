@@ -20,7 +20,7 @@ use cog_gateway::GatewayState;
 use cog_memory::MemoryMemoryBackend;
 use cog_storage::{MemoryMetricsBackend, MemoryRawLogIndexStore, NoopRawLogger};
 
-use common::mocks::{MockLLMProvider, MockStateBackend};
+use common::mocks::{MemoryRoundEvents, MockLLMProvider, MockStateBackend};
 
 // ─── Test harness for autonomous executor E2E tests ──────────────────
 
@@ -229,7 +229,10 @@ async fn build_test_state() -> Option<AutonomousTestState> {
             SquadExecutor::new()
                 .with_hook_engine(hook_engine.clone())
                 .with_llm_provider(mock_llm.clone())
-                .with_agent_manager(Arc::new(MockAgentManager)),
+                .with_agent_manager(Arc::new(MockAgentManager))
+                .with_state_backend(mock_state.clone())
+                .with_round_events(Arc::new(MemoryRoundEvents::new()))
+                .with_workspace_id("test-workspace"),
         )),
         task_event_rx,
         hook_event_rx,
@@ -526,9 +529,22 @@ async fn submit_goal(state: &AutonomousTestState, goal: &str) -> String {
     let task = Task::new(
         format!("task-{}", uuid::Uuid::new_v4()),
         TaskType::Custom("autonomous".into()),
-        serde_json::json!({"goal": goal}),
+        serde_json::json!({"goal": goal, "touches": ["docs/readme.md"]}),
+    )
+    .with_cells(
+        "the squad runs the goal to a verdict",
+        "the goal has not run yet",
+        "run the goal to a verdict",
     );
     let task_id = task.id.clone();
+    cog_core::StateBackend::dag_set_task(
+        state.mock_state.as_ref(),
+        "test-workspace",
+        &task_id,
+        &task,
+    )
+    .await
+    .expect("task fact should be recorded for the round batch");
 
     let orch = state.gateway_state.orchestrator.clone();
     orch.submit_goal(goal, vec![task])

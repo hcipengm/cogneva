@@ -69,6 +69,7 @@ pub const EMPLOYEE_SEQ_KEY: &str = "cogneva:employees:seq";
 // ─── Redis implementation ───
 
 /// Registry key TTL: the store heartbeat convention, not a tunable.
+// cap: fixed — 注册表的租约 TTL，按心跳约定取（不是资源界，也不是可调旋钮）
 pub const DEFAULT_REGISTRY_TTL_SECONDS: u64 = 30;
 
 /// Redis-backed [`AgentRegistry`].

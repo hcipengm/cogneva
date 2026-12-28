@@ -154,16 +154,6 @@ export default function App() {
         if (page) useTracesStore.getState().apply(page.traces ?? [], at);
         return;
       }
-      if (frame.projection === 'governance_faces') {
-        const page = frame.rows[0] as never;
-        if (page) useGovernanceStore.getState().applyFaces(page, at);
-        return;
-      }
-      if (frame.projection === 'governance_drift') {
-        const page = frame.rows[0] as never;
-        if (page) useGovernanceStore.getState().applyDrift(page, at);
-        return;
-      }
       if (frame.projection === 'governance_principles') {
         const page = frame.rows[0] as never;
         if (page) useGovernanceStore.getState().applyPrinciples(page, at);

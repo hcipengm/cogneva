@@ -51,6 +51,7 @@ pub const DRAINED_NODE_LABEL: &str = "cogneva.io/capacity-drained";
 const LABEL_STORAGE: &str = "storage";
 const LABEL_PEER: &str = "peer";
 const LABEL_TASK_CLASS: &str = "task_class";
+const LABEL_BOUND: &str = "bound";
 /// Port used by the cross-site TCP round-trip probe. Kubelet's secure port is
 /// present on every node that has joined the cluster, so a peer link can be
 /// measured without adding a new DaemonSet or port.
@@ -2138,7 +2139,7 @@ impl Observable for CapacityVectorReadings {
                 RawMetric::new(CAGES_PER_REPLICA_METRIC, capacity.cages as f64)
                     .with_label(crate::LABEL_SITE, site.clone())
                     .with_label(LABEL_TASK_CLASS, task_class.clone())
-                    .with_label("bound", capacity.bound.to_string()),
+                    .with_label(LABEL_BOUND, capacity.bound.to_string()),
             );
         }
         for vector in &vectors {

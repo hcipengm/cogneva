@@ -621,17 +621,6 @@ live_check db 'Live-DB evolution standby lease handover' cargo test -p cogneva -
 # each test builds the schema on the shared database first: run together
 # they create the same types at once and the catalog refuses the second.
 live_check db 'Live-DB task ownership guard' cargo test -p cog-storage --test task_ownership_store -- --ignored --test-threads=1
-# A face is a task row, and every rule the governance layer trusts is a
-# claim about which rows a query selects -- which rows are faces, which
-# are open work for one, and which a handover moves. A read that matches
-# the wrong type returns an empty registry, which reads as "no faces"
-# rather than as a broken query, and a handover that moved a running task
-# would leave its lease and its owner describing two units. Those shapes
-# are invisible without a server, so the statements are run against one.
-# One thread, because each test builds the schema on the shared database
-# first: run together they create the same types at once and the catalog
-# refuses the second.
-live_check db 'Live-DB governance store reads' cargo test -p cog-storage --test governance_store -- --ignored --test-threads=1
 # The gauge read and the retirement pass were written as live tests and
 # then never named by any gate, which is the same as not having them: a
 # scrape pays for the newest-sample read continuously, and the retirement

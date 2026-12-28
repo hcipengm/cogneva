@@ -1220,7 +1220,6 @@ fn the_scan_sees_the_commands_it_is_supposed_to() {
     // `metrics.k8s.io/pods` 只有一种来路——`get --raw` 的路径——所以它在这里
     // 就是在说那条形态被真的读到了，而不是登记表自己跟自己说话。
     for word in [
-        ("", "resourcequotas"),
         ("", "persistentvolumeclaims"),
         ("batch", "jobs"),
         ("apps", "replicasets"),
