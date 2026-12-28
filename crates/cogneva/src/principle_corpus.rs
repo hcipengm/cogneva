@@ -151,60 +151,18 @@ async fn declare_bundle(bundle: &PrincipleBundle) {
 }
 
 pub async fn load_and_install() -> Result<Option<usize>, Box<dyn std::error::Error>> {
-    let (Ok(key), Ok(sha), Ok(pubkey)) = (
-        std::env::var(BUNDLE_KEY_ENV),
-        std::env::var(BUNDLE_SHA_ENV),
-        std::env::var(BUNDLE_PUBKEY_ENV),
-    ) else {
+    let (Ok(key), Ok(sha)) = (std::env::var(BUNDLE_KEY_ENV), std::env::var(BUNDLE_SHA_ENV)) else {
         return Ok(None);
     };
-    // 候选钥匙：流上没被吊销的那几把；环境里点名的那把也加上（首次部署时流上还
-    // 没有密钥事实）。验包时逐个试，验过即用。
-    let mut candidates: Vec<String> = vec![pubkey.clone()];
-    let mut key_rows: Vec<cog_core::KeyRow> = Vec::new();
-    if let Ok(database) = std::env::var(cog_core::env::DATABASE_URL) {
-        if let Ok(pool) = sqlx::PgPool::connect(&database).await {
-            match cog_storage::keys(&pool).await {
-                Ok(rows) => {
-                    candidates.extend(candidate_keys(&rows, chrono::Utc::now()));
-                    key_rows = rows;
-                }
-                Err(error) => {
-                    tracing::warn!(error = %error, "key list unreadable; using the configured key")
-                }
-            }
-        }
-    }
-    candidates.dedup();
-
     let config = crate::config_loader::load();
     let backend = crate::object_store::backend(&config)?;
     let Some(bytes) = backend.get(&key).await? else {
         return Err(format!("principle bundle {key} is not in the object store").into());
     };
-    let mut last_error = String::from("no candidate key opened the bundle");
-    let mut bundle = None;
-    let mut verified_with: Option<String> = None;
-    for key in &candidates {
-        match cog_core::load_bundle(&bytes, key, &sha) {
-            Ok(parsed) => {
-                verified_with = Some(key.clone());
-                bundle = Some(parsed);
-                break;
-            }
-            Err(error) => last_error = error,
-        }
-    }
-    if let Some(ref key) = verified_with {
-        tracing::info!(
-            key_id = %verifier_key_id(&key_rows, key).unwrap_or_else(|| "unlisted".into()),
-            "principle bundle verified with this key"
-        );
-    }
-    let bundle = bundle.ok_or_else(|| format!("principle bundle refused: {last_error}"))?;
+    let bundle = cog_core::contract::principle_bundle::parse_bundle(&bytes, &sha)
+        .map_err(|e| format!("principle bundle refused: {e}"))?;
     let count = bundle.principles.len();
     declare_bundle(&bundle).await;
-    // 装过就不再换：运行中换包会让同一批里前后两条原则来自两个版本。
     cog_core::ignore_lost!(CORPUS.set(Arc::new(bundle)));
     Ok(Some(count))
 }
