@@ -16,8 +16,7 @@ async fn main() -> cog_core::SFResult<()> {
     );
 
     let generator = GeneratorActor::new(MockAgent::json(serde_json::json!({
-        "content": {"review": "lib.rs 第 42 行存在未处理的 None 分支，建议加 .expect(\"msg\")"},
-        "artifacts": []
+        "content": {"review": "lib.rs 第 42 行存在未处理的 None 分支，建议加 .expect(\"msg\")"}
     })));
     let evaluator = EvaluatorActor::new(MockAgent::json(serde_json::json!({
         "verdict": "pass",

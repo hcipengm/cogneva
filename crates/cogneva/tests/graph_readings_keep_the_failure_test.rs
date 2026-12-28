@@ -235,12 +235,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         SIGNAL_WATCHER,
-        "async fn fill_rework_criteria",
-        "get_task_checked",
-        "读不到那一行被读成「这行不在了」，一条回流行永远补不上判据",
-    ),
-    (
-        SIGNAL_WATCHER,
         "async fn submit_intent",
         "get_task_checked",
         "读不到在手的行被读成「库里没有」，同一 id 每拍重投一次、每拍报重复",

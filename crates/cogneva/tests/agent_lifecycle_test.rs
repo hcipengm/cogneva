@@ -331,7 +331,7 @@ async fn two_inbox_prompts_on_one_employee_do_not_share_a_window() {
         ) -> cog_core::SFResult<cog_core::AssistantMessageEventStream> {
             self.calls.lock().unwrap().push(messages.to_vec());
             let (stream, producer) = cog_core::EventStream::with_capacity(4);
-            let text = r#"{"content":"ok","artifacts":[]}"#.to_string();
+            let text = r#"{"content":"ok"}"#.to_string();
             tokio::spawn(async move {
                 let mut producer = producer;
                 let _ = producer
@@ -447,7 +447,7 @@ async fn a_resident_employee_reads_who_sent_the_message() {
             let (stream, producer) = cog_core::EventStream::with_capacity(4);
             tokio::spawn(async move {
                 let mut producer = producer;
-                let text = r#"{"content":"收到","artifacts":[]}"#.to_string();
+                let text = r#"{"content":"收到"}"#.to_string();
                 let _ = producer
                     .push(cog_core::AssistantMessageEvent::TextDelta {
                         content_index: 0,

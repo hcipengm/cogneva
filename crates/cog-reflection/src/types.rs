@@ -136,7 +136,6 @@ use cog_core::Pattern;
 pub struct LearningFilter {
     pub status: Option<LearningStatus>,
     pub priority: Option<Priority>,
-    pub area: Option<Area>,
     pub category: Option<LearningCategory>,
     pub source: Option<LearningSource>,
     pub pattern_key: Option<String>,

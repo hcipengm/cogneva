@@ -336,7 +336,7 @@ fn content_is_blank(content: &serde_json::Value) -> bool {
 /// budget while tool calls were still pending, rendered as the in-band cause the
 /// rest of the chain reads. `None` when the value is a normal role result.
 ///
-/// The sentinel has no `content`, no `artifacts` and no `plan`, so a parser that
+/// The sentinel has no `content` and no `plan`, so a parser that
 /// does not name it hands downstream an empty output that reads exactly like a
 /// role which finished and had nothing to say. The real cause is local — the
 /// budget ran out mid-exploration — and both the operator and the discovery
@@ -506,10 +506,9 @@ impl GeneratorOutput {
     }
 }
 
-/// Cause of a generator that answered with an envelope carrying neither content
-/// nor artifacts, and named no cause of its own. One definition, so every
-/// producer of this feedback — pipeline attempt, local repair, roundtable round
-/// — reports the identical string.
+/// Cause of a generator that answered with an envelope carrying no content,
+/// and named no cause of its own. One definition, so every producer of this
+/// feedback — pipeline attempt or local repair — reports the identical string.
 ///
 /// It is a generation defect, not a transport one: the prompt reached the
 /// upstream and the model replied with a well-formed empty envelope. Naming it
@@ -558,10 +557,10 @@ impl GeneratorOutput {
     /// gate consumes verbatim. The evaluator is an LLM: it can judge whether
     /// the change looks right, but it cannot see that a hunk header's declared
     /// line counts disagree with the hunk body or that the diff's last line is
-    /// unterminated, so it passes artifacts that `git apply` will reject.
+    /// unterminated, so it passes diffs that `git apply` will reject.
     /// Naming the defect here lets the repair loop hand the exact structural
-    /// mistake back to the generator instead of the artifact travelling
-    /// downstream to die as an opaque "corrupt patch".
+    /// mistake back to the generator instead of the diff travelling downstream
+    /// to die as an opaque "corrupt patch".
     pub fn change_artifact_defect(&self, task: &cog_core::Task) -> Option<String> {
         if !task.is_self_evolution() {
             return None;
@@ -572,7 +571,7 @@ impl GeneratorOutput {
     }
 
     /// True when the generator returned an envelope with nothing in it: no
-    /// content and no artifacts. The prompt was answered, so this is the
+    /// content. The prompt was answered, so this is the
     /// generator failing to produce, never the transport failing to deliver.
     pub fn is_empty_envelope(&self) -> bool {
         content_is_blank(&self.content)
@@ -615,11 +614,11 @@ impl GeneratorOutput {
 /// Every repository-relative path the generation's unified diffs name, on
 /// either side of the diff.
 ///
-/// Read from the serialized generation, the same artifact list the change
-/// validation reads, so the two answers cannot disagree about what the change
-/// touched. Both sides of each diff count because a deletion names its file
-/// where the content disappears: a change that removes the artifact a plan
-/// declared still touched it.
+/// Read from the serialized generation, the same content the change validation
+/// reads, so the two answers cannot disagree about what the change touched.
+/// Both sides of each diff count because a deletion names its file where the
+/// content disappears: a change that removes a file a plan declared still
+/// touched it.
 pub fn change_targets(generation: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
     let Some(content) = generation.get("content").and_then(|v| v.as_str()) else {

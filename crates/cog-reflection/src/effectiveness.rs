@@ -135,7 +135,6 @@ impl SkillEffectivenessTracker {
                 let learning = cog_core::Learning::new(
                     cog_core::LearningCategory::BestPractice,
                     cog_core::Priority::High,
-                    cog_core::Area::Config,
                     format!("Skill {} effectiveness high", skill_id),
                     format!(
                         "Effectiveness score warrants strengthening (priority {} -> {})",
@@ -222,7 +221,6 @@ impl SkillEffectivenessTracker {
             let learning = cog_core::Learning::new(
                 cog_core::LearningCategory::Insight,
                 cog_core::Priority::Medium,
-                cog_core::Area::Config,
                 format!("Effectiveness {}:{}", skill_id, task_signature),
                 serde_json::to_string(&record).unwrap_or_default(),
                 "Track skill effectiveness",

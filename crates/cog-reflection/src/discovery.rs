@@ -244,7 +244,6 @@ impl DiscoveryEngine {
                 let learning = cog_core::Learning::new(
                     cog_core::LearningCategory::Insight,
                     cog_core::Priority::High,
-                    cog_core::Area::Config,
                     format!("Discovery: {}", task.hypothesis),
                     format!("Verdict: {}\nNotes: {}", verdict.as_str(), notes),
                     "Extract as new skill or best practice",
@@ -260,7 +259,6 @@ impl DiscoveryEngine {
                 let learning = cog_core::Learning::new(
                     cog_core::LearningCategory::KnowledgeGap,
                     cog_core::Priority::Low,
-                    cog_core::Area::Config,
                     format!("Negative discovery: {}", task.hypothesis),
                     format!("Refuted with notes: {}", notes),
                     "Avoid this combination in future",

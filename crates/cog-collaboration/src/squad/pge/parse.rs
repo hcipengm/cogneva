@@ -1,5 +1,4 @@
-//! Parser helpers shared by planner, generator and evaluator roles, and the
-//! legacy response shapes they still accept.
+//! Parser helpers shared by planner, generator and evaluator roles.
 
 use crate::squad::pge::types::{EvaluationResult, GeneratorOutput, PlannerOutput, Verdict};
 

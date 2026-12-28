@@ -931,7 +931,6 @@ fn learnings_from_evaluation(
     let mut learning = cog_core::Learning::new(
         cog_core::LearningCategory::Correction,
         priority,
-        cog_core::Area::Backend,
         evaluation.feedback.chars().take(200).collect::<String>(),
         bounded_details(format!(
             "{:?}:{}{}",
@@ -966,7 +965,6 @@ fn learning_from_termination(
     let mut learning = cog_core::Learning::new(
         cog_core::LearningCategory::Correction,
         cog_core::Priority::High,
-        cog_core::Area::Backend,
         reason.chars().take(200).collect::<String>(),
         bounded_details(format!("{reason}{context_detail}")),
         bounded_details(reason.to_string()),

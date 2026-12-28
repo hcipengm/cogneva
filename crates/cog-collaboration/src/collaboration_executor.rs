@@ -861,8 +861,8 @@ impl CollaborationExecutor {
         let score = Self::extract_score(&result);
 
         // Extract any change the run produced and hand it to every ChangeSink
-        // (fan-out). Whether a change exists is decided by the artifacts, not a
-        // declaration.
+        // (fan-out). Whether a change exists is decided by the generated content,
+        // not a declaration.
         let mut change_ids = Vec::new();
         if Self::yields_changes(task) {
             let outcome = if self.change_sinks.is_empty() {
@@ -1154,12 +1154,7 @@ impl CollaborationExecutor {
     /// Derive a change's identity from the task that produced it plus a digest
     /// of its content.
     ///
-    /// The artifact is always named `changes.diff`, so using that name as the
-    /// change id made every generated change share one identity: they wrote
-    /// the same file on disk, overwrote each other's engine record, and — once
-    /// the first one landed — every later change looked "already landed" to
-    /// the landing idempotency check and was silently skipped forever. The
-    /// task id keeps the id traceable; the content digest keeps distinct
+    /// The task id keeps the id traceable; the content digest keeps distinct
     /// changes distinct while still collapsing an identical re-submission.
     fn change_id_for(task_id: &str, content: &str) -> String {
         use sha2::{Digest, Sha256};

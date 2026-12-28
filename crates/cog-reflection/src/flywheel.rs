@@ -113,13 +113,12 @@ impl LearningRecorder for WarehouseRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cog_core::{Area, LearningCategory, LearningSource, Priority};
+    use cog_core::{LearningCategory, LearningSource, Priority};
 
     fn sample_learning() -> Learning {
         Learning::new(
             LearningCategory::Insight,
             Priority::Medium,
-            Area::Backend,
             "test summary",
             "details",
             "action",

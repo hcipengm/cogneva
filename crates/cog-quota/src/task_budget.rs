@@ -92,7 +92,7 @@ pub struct TaskBudgetDecision {
     pub spent_today: u64,
     /// 上面那个数是哪一窗的。
     ///
-    /// 带在旁边而不是替掉它：`spent=0` 那一面一个字节都没���，读那一面的人照旧读到
+    /// 带在旁边而不是替掉它：`spent=0` 那一面一个字节都没写，读那一面的人照旧读到
     /// `0`，而分得开两个 `0` 的那句话在这里。
     pub spent_window: SpentWindow,
     /// 还剩多少（按硬上限减已花）。没有预算时没有这个数。

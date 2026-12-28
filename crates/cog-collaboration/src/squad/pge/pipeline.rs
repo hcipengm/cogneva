@@ -2106,7 +2106,6 @@ mod tests {
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "content": {"code": "fn main() { println!(\"hello\"); }", "tests": "", "documentation": ""},
-                "artifacts": [],
             }),
         }));
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
@@ -2151,7 +2150,7 @@ mod tests {
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
+            response: serde_json::json!({"content": {"draft": "attempt output"}}),
         }));
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"verdict": "pass", "score": 92, "feedback": "", "criteria": []}),
@@ -2189,7 +2188,7 @@ mod tests {
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
+            response: serde_json::json!({"content": {"draft": "attempt output"}}),
         }));
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"verdict": "pass", "score": 92, "feedback": "", "criteria": []}),
@@ -2229,7 +2228,7 @@ mod tests {
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
+            response: serde_json::json!({"content": {"draft": "attempt output"}}),
         }));
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"verdict": "pass", "score": 92, "feedback": "", "criteria": []}),
@@ -2268,7 +2267,7 @@ mod tests {
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
+            response: serde_json::json!({"content": {"draft": "attempt output"}}),
         }));
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"verdict": "pass", "score": 92, "feedback": "", "criteria": []}),
@@ -2415,7 +2414,6 @@ mod tests {
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "content": {"code": "fn main() {}"},
-                "artifacts": [],
             }),
         }));
         // Evaluator fails once, then passes.
@@ -2472,7 +2470,7 @@ mod tests {
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
+            response: serde_json::json!({"content": {"draft": "attempt output"}}),
         }));
         // Evaluator always fails.
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
@@ -2523,7 +2521,7 @@ mod tests {
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
+            response: serde_json::json!({"content": {"draft": "attempt output"}}),
         }));
         // Evaluator fails identically every attempt: flat score, flat error
         // class, no artifacts — the definition of a degenerate loop.
@@ -2580,7 +2578,7 @@ mod tests {
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
+            response: serde_json::json!({"content": {"draft": "attempt output"}}),
         }));
         // 每轮多到一条：花掉的钱买到了进展。下一轮在响应池空了之后回到零进展，
         // 那时才判停——停的原因是「进展停了」，不是某个轮数到点。
@@ -2649,7 +2647,7 @@ mod tests {
         });
         let planner = pass_planner();
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": null, "artifacts": []}),
+            response: serde_json::json!({"content": null}),
         }));
         // 评估器一旦被叫到就会给通过：运行若通过，就证明它被叫过。
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
@@ -2693,7 +2691,7 @@ mod tests {
             stall_threshold: 2,
         });
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": "   \n", "artifacts": []}),
+            response: serde_json::json!({"content": "   \n"}),
         }));
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"verdict": "pass", "score": 92, "feedback": "good", "criteria": []}),
@@ -2727,8 +2725,8 @@ mod tests {
         // 首轮交了东西（走评估器），修复轮交了空信封。
         let generator = GeneratorActor::new(std::sync::Arc::new(SequenceMockAgent {
             responses: std::sync::Mutex::new(vec![
-                serde_json::json!({"content": {"draft": "first"}, "artifacts": []}),
-                serde_json::json!({"content": null, "artifacts": []}),
+                serde_json::json!({"content": {"draft": "first"}}),
+                serde_json::json!({"content": null}),
             ]),
         }));
         // 第一次评审判失败触发修复；第二次若被叫到会给通过，从而暴露"修复轮被送去评估"。
@@ -2780,7 +2778,6 @@ mod tests {
         GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "content": {"code": "fn main() {}"},
-                "artifacts": [],
             }),
         }))
     }
@@ -3004,7 +3001,7 @@ mod tests {
         let planner = PlannerActor::new(std::sync::Arc::new(FailingAgent));
         // 生成器若被调用会回一个可辨认的内容，用它证明这轮根本没走到生成。
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": "SHOULD_NOT_RUN", "artifacts": []}),
+            response: serde_json::json!({"content": "SHOULD_NOT_RUN"}),
         }));
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"verdict": "pass", "score": 92, "feedback": "", "criteria": []}),
@@ -3061,7 +3058,7 @@ mod tests {
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
+            response: serde_json::json!({"content": {"draft": "attempt output"}}),
         }));
         // 计划与生成都答得出，只有评委这一格没到上游。
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(FailingAgent));
@@ -3194,8 +3191,7 @@ mod tests {
         // spent its budget, not because there was nothing to judge.
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
-                "content": {"code": "fn main() {}"},
-                "artifacts": []
+                "content": {"code": "fn main() {}"}
             }),
         }));
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {

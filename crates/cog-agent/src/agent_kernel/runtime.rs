@@ -7169,7 +7169,7 @@ mod tests {
         ) -> SFResult<cog_core::AssistantMessageEventStream> {
             self.calls.lock().unwrap().push(messages.to_vec());
             let (stream, producer) = cog_core::EventStream::with_capacity(4);
-            let text = r#"{"content":"ok","artifacts":[]}"#.to_string();
+            let text = r#"{"content":"ok"}"#.to_string();
             tokio::spawn(async move {
                 let mut producer = producer;
                 let _ = producer
@@ -8390,8 +8390,8 @@ mod tests {
     #[tokio::test]
     async fn a_refused_reply_is_rewritten_once_and_then_delivered() {
         let llm = ScriptedReplyLlm::new(&[
-            r#"{"content":"BANNED: the owner should decide","artifacts":[]}"#,
-            r#"{"content":"the run recorded its own verdict","artifacts":[]}"#,
+            r#"{"content":"BANNED: the owner should decide"}"#,
+            r#"{"content":"the run recorded its own verdict"}"#,
         ]);
         let mut runtime = reply_gate_runtime("reply-gate-rewrite");
         let result = runtime
@@ -8677,8 +8677,8 @@ mod tests {
     #[tokio::test]
     async fn a_second_refusal_ends_the_run_instead_of_delivering() {
         let llm = ScriptedReplyLlm::new(&[
-            r#"{"content":"BANNED one","artifacts":[]}"#,
-            r#"{"content":"BANNED again","artifacts":[]}"#,
+            r#"{"content":"BANNED one"}"#,
+            r#"{"content":"BANNED again"}"#,
         ]);
         let mut runtime = reply_gate_runtime("reply-gate-refused");
         let err = runtime

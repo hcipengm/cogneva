@@ -352,21 +352,6 @@ fn named_files(files: &[std::path::PathBuf]) -> String {
     named.join(",")
 }
 
-/// What the record says the refusal was about.
-///
-/// A refusal that named no file says so instead of leaving the field blank: an
-/// empty value reads as "no file was involved", while the fact is that nothing
-/// about this artifact could be read at all — the difference between a defect
-/// in one file and generation emitting something no check can parse.
-fn refusal_subject(cause: cog_core::RejectionCause, files: &[std::path::PathBuf]) -> String {
-    let named = named_files(files);
-    if named.is_empty() {
-        format!("no file named (a {} refusal)", cause.as_str())
-    } else {
-        named
-    }
-}
-
 /// The task id a hand-off is submitted under.
 ///
 /// Named after the refused change when there is one: the point of the id is that
@@ -389,17 +374,6 @@ fn rework_task_id(l: &cog_core::Learning, refused_by_a_gate: bool) -> String {
         sanitize(&l.id)
     };
     format!("rework-{subject}")
-}
-
-/// The surface a handed-back requirement was refused on, as the criterion names
-/// it: the files the gate printed when it named any, the module when it named
-/// none.
-fn rework_surface(l: &cog_core::Learning, named_files: &[String]) -> String {
-    if named_files.is_empty() {
-        format!("{:?} 模块", l.area)
-    } else {
-        named_files.join("、")
-    }
 }
 
 /// 同一个键两次演化触发之间至少隔多久。
@@ -841,17 +815,13 @@ impl ReflectionEngine {
         self.recurrence_readings
             .record(Gate::Hook, l.recurrence_count);
         if l.recurrence_count >= self.hook_recurrence_threshold {
-            let hook_key = format!(
-                "hook:{}:{:?}",
-                l.pattern_key.as_deref().unwrap_or("unknown"),
-                l.area
-            );
+            let hook_key = format!("hook:{}", l.pattern_key.as_deref().unwrap_or("unknown"));
             if self.check_evolution_cooldown(&hook_key).await {
                 if let Some(ref evolution) = self.evolution {
                     let event_pattern = format!("{}: {}", l.summary, l.details);
                     let action_outcomes = vec![
                         l.suggested_action.clone(),
-                        format!("Area: {:?}, Category: {:?}", l.area, l.category),
+                        format!("Category: {:?}", l.category),
                     ];
                     tracing::info!(
                         learning_id = %l.id,
@@ -887,11 +857,7 @@ impl ReflectionEngine {
         if is_code_related
             && (refused_by_a_gate || l.recurrence_count >= self.change_recurrence_threshold)
         {
-            let change_key = format!(
-                "change:{}:{:?}",
-                l.pattern_key.as_deref().unwrap_or("unknown"),
-                l.area
-            );
+            let change_key = format!("change:{}", l.pattern_key.as_deref().unwrap_or("unknown"));
             if self
                 .the_hand_off_takes_its_turn(refused_by_a_gate, &change_key)
                 .await
@@ -950,54 +916,14 @@ impl ReflectionEngine {
             crate::change_rework::Submission::Ready(orchestrator) => orchestrator,
         };
 
-        // The refused files are the requirement when they are known: they are
-        // what the gate said was wrong, and naming them is the difference
-        // between a next attempt that can find the defect and one that searches
-        // a whole crate for it.
-        //
-        // A path refusal is the one case where that reading inverts. The files
-        // it names are the ones this instance may not touch, so an attempt aimed
-        // at them is refused by construction, and the requirement would spend
-        // its budget re-deriving a verdict already in hand. There the names
-        // travel as the surface to stay out of and the aim is the area.
         let named_files: Vec<String> = l.related_files.clone();
-        let aim = if named_files.is_empty() {
-            format!("on the {:?} module", l.area)
-        } else if matches!(
-            l.rejection_cause,
-            Some(cog_core::RejectionCause::ForbiddenPath)
-        ) {
-            format!(
-                "with the goal itself, staying out of the paths that check \
-                 refused: {}",
-                named_files.join(", ")
-            )
-        } else {
-            format!("on {}", named_files.join(", "))
-        };
-        // The first line is the landing header, so it leads with what tells one
-        // rework from another -- the module or files the refused change was
-        // about -- rather than with the sentence every rework shares.
-        let goal = format!(
-            "Rework the change {aim}\n\nFix a defect the {} check reported, {}. Regenerate the \
-             change so that it applies to the current tree and passes the gate that refused \
-             the last attempt. Do not reconstruct the file from the verdict: read \
-             the file as it is.\n\nEvidence:\n{}",
-            l.rejection_cause
-                .map(|c| c.as_str())
-                .unwrap_or("change")
-                .replace('_', " "),
-            aim,
-            l.details
-        );
-
-        // Hung on the row itself rather than left to the goal text: the goal is
-        // read by the generator, this is read by whoever asks whether the
-        // requirement closed. Built before the payload moves the file list.
-        let acceptance = crate::change_rework::rework_acceptance(
-            l.rejection_cause.map(|c| c.as_str()),
-            &rework_surface(l, &named_files),
-        );
+        let refused_change_id = l
+            .related_tasks
+            .first()
+            .cloned()
+            .unwrap_or_else(|| l.id.clone());
+        let cause = l.rejection_cause.map(|c| c.as_str());
+        let goal = refused_change_id.clone();
 
         let task_id = rework_task_id(l, refused_by_a_gate);
         let mut task = cog_core::Task::new(
@@ -1008,15 +934,18 @@ impl ReflectionEngine {
                 (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
                 (cog_core::INPUT_TASK_KIND): crate::change_rework::REWORK_TASK_KIND,
                 "learning_id": l.id,
-                "rejection_cause": l.rejection_cause.map(|c| c.as_str()),
-                // The two things the main flow needs, as fields rather than only
-                // inside the goal text: the digest is what the refused run
-                // actually printed, and the file list is where it printed it.
+                "refused_change_id": refused_change_id,
+                "rejection_cause": cause,
                 "failure_digest": l.details,
                 "named_files": named_files,
+                "source_task_id": l.source_task_id,
+                "producer": l.producer,
             }),
         );
-        task.add_how_it_ends(acceptance);
+        // A row without terminal facts is held by the dispatcher before the
+        // planner can run; the refused change id is the one fact that names
+        // this requirement without writing a verdict into its criterion.
+        task.terminal = refused_change_id;
 
         tracing::info!(
             learning_id = %l.id,
@@ -1256,7 +1185,6 @@ impl ReflectionEngine {
         let mut learning = cog_core::Learning::new(
             category,
             priority,
-            cog_core::Area::Backend,
             summary,
             details,
             "Use this outcome to improve future self-evolution change generation",
@@ -1319,7 +1247,6 @@ impl ReflectionEngine {
         let mut learning = cog_core::Learning::new(
             category,
             priority,
-            cog_core::Area::Backend,
             summary,
             details,
             "Use this outcome to improve future change generation and validation",
@@ -1366,6 +1293,8 @@ impl ReflectionEngine {
         cause: cog_core::RejectionCause,
         files: &[std::path::PathBuf],
         detail: &str,
+        source_task_id: Option<&str>,
+        producer: Option<&str>,
     ) -> cog_core::SFResult<()> {
         // Spend the budget on the diagnosis rather than on the head of the
         // transcript: a `--workspace` run puts its failing tests hundreds of
@@ -1375,37 +1304,22 @@ impl ReflectionEngine {
         let mut learning = cog_core::Learning::new(
             cog_core::LearningCategory::Correction,
             cog_core::Priority::High,
-            cog_core::Area::Backend,
-            format!(
-                "Change {} was refused by the {} check",
-                change_id,
-                cause.as_str()
-            ),
-            format!(
-                "Refused on: {}\nEvidence: {}",
-                refusal_subject(cause, files),
-                digest
-            ),
-            format!(
-                "Read what the {} check reported before generating for this again",
-                cause.as_str()
-            ),
+            change_id,
+            digest,
+            String::new(),
             cog_core::LearningSource::ChangeRefusal,
         );
         learning.pattern_key = Some(refusal_pattern_key(cause, files));
         learning.rejection_cause = Some(cause);
-        // The refused files travel as data, not only inside the prose of
-        // `details`, because they are the target of the generation this record
-        // may trigger: a requirement that says "Backend module" sends the next
-        // attempt looking for the defect anywhere in a crate when the gate
-        // named the file. Sorted and deduplicated the way the pattern key
-        // spells them, so one refusal is one target set.
         learning.related_files = named_files(files)
             .split(',')
             .filter(|file| !file.is_empty())
             .map(str::to_string)
             .collect();
         learning.related_tasks.push(change_id.to_string());
+        learning.source_task_id =
+            source_task_id.map(|unit| unit.strip_prefix("task:").unwrap_or(unit).to_string());
+        learning.producer = producer.map(str::to_string);
         self.matcher.update_recurrence(&mut learning).await?;
         self.recorder.record_learning(learning.clone()).await?;
         self.note_change_skill_outcome(change_id, false).await?;
@@ -1529,7 +1443,7 @@ impl cog_core::ReflectionEngine for ReflectionEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cog_core::{Area, Learning, LearningCategory, LearningSource, Priority, SkillRegistry};
+    use cog_core::{Learning, LearningCategory, LearningSource, Priority, SkillRegistry};
 
     /// 四个构造入口共用的那组数只留一个声明。
     ///
@@ -1572,7 +1486,6 @@ mod tests {
         let learning = Learning::new(
             LearningCategory::Correction,
             Priority::High,
-            Area::Backend,
             "Test correction",
             "Detailed description of the correction",
             "Fix the issue",
@@ -1608,7 +1521,6 @@ mod tests {
         let mut learning = Learning::new(
             LearningCategory::BestPractice,
             Priority::Medium,
-            Area::Tests,
             "A best practice",
             "Details",
             "Action",
@@ -1630,7 +1542,6 @@ mod tests {
         let l1 = Learning::new(
             LearningCategory::Insight,
             Priority::Medium,
-            Area::Backend,
             "Database connection pooling",
             "Use connection pooling for better performance",
             "Implement pool",
@@ -1641,9 +1552,8 @@ mod tests {
         let l2 = Learning::new(
             LearningCategory::Insight,
             Priority::Medium,
-            Area::Backend,
             "Database connection pooling issue",
-            "Connection pooling improves database performance significantly",
+            "Use connection pooling for better database performance",
             "Add pooling",
             LearningSource::Conversation,
         );
@@ -1773,7 +1683,6 @@ mod tests {
         let mut seed = Learning::new(
             LearningCategory::Insight,
             Priority::High,
-            Area::Backend,
             "Self-review critique for agent 'test-agent'",
             "The agent keeps making the same mistake.",
             "Add working-memory reminders",
@@ -1931,7 +1840,6 @@ mod tests {
         let mut seed = Learning::new(
             LearningCategory::Insight,
             Priority::High,
-            Area::Backend,
             "Self-review critique for agent 'test-agent'",
             "The agent keeps making the same mistake.",
             "Add working-memory reminders",
@@ -2085,14 +1993,25 @@ mod tests {
     /// — the observed recurrence was one or two refusals, and the threshold is
     /// five — while the same intent was regenerated from scratch by a path that
     /// knew nothing about the refusal.
+    ///
+    /// The task carries only raw facts for the planner: the refused change id,
+    /// the gate's cause, its digest, the files, and where the change came from.
+    /// No fixed prose, template goal, or hardcoded area is written here.
     #[tokio::test]
-    async fn a_refusal_reaches_the_main_flow_on_the_first_one() {
-        let (mut engine, submissions, goals, _) = engine_that_records_rework();
+    async fn a_refusal_reaches_the_main_flow_with_its_raw_facts() {
+        let (mut engine, submissions, goals, tasks) = engine_that_records_rework();
         engine.set_cooldown_secs(0);
 
         let files = vec![std::path::PathBuf::from("crates/x/src/lib.rs")];
         engine
-            .record_change_refusal("c-1", cog_core::RejectionCause::TestsFailed, &files, "boom")
+            .record_change_refusal(
+                "c-1",
+                cog_core::RejectionCause::TestsFailed,
+                &files,
+                "two tests failed: boom",
+                Some("task:task-origin-7"),
+                Some("alice-0fca56bd"),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -2102,154 +2021,49 @@ mod tests {
         );
 
         let asked = goals.lock().await.join("\n");
-        assert!(
-            asked.contains("crates/x/src/lib.rs"),
-            "the requirement has to name the file the gate refused on, not just \
-             the area it lives in; got:\n{asked}"
-        );
-    }
-
-    /// 路径拒绝是唯一一个把上面那条读法倒过来的判据。
-    ///
-    /// 别的判据点名的文件是**下一轮要瞄准的地方**；`ForbiddenPath` 点名的文件是
-    /// **这份实例碰不得的地方**，照着瞄只会由构造被同一条规则再拒一次，把这笔
-    /// 记录从"给出口"变成"烧预算重推同一句判词"。判据分两半读：这笔要回到主流程
-    /// （否则退休仍是终态），且点名的路径在目标里是**要避开的集合**，不是要修的
-    /// 目标。
-    #[tokio::test]
-    async fn a_path_refusal_aims_away_from_the_files_it_named() {
-        let (mut engine, submissions, goals, _) = engine_that_records_rework();
-        engine.set_cooldown_secs(0);
-
-        let files = vec![
-            std::path::PathBuf::from("deploy/k3s/evolution-configmap.yaml"),
-            std::path::PathBuf::from("deploy/helm/cogneva/values.yaml"),
-        ];
-        engine
-            .record_change_refusal(
-                "c-path",
-                cog_core::RejectionCause::ForbiddenPath,
-                &files,
-                "change touches non-contributable paths",
-            )
-            .await
-            .unwrap();
-
         assert_eq!(
-            *submissions.lock().await,
-            1,
-            "贡献面拒绝也是否决：不回主流程就等于没有出口"
+            asked, "c-1",
+            "the goal carries the refused change id and no invented wording: {asked}"
         );
-        let asked = goals.lock().await.join("\n");
-        assert!(
-            asked.contains("staying out of the paths that check refused"),
-            "点名的文件要说成碰不得的集合：\n{asked}"
-        );
-        assert!(
-            asked.contains("deploy/k3s/evolution-configmap.yaml"),
-            "被判的路径本身要留在目标里，否则下一轮会再去撞一遍：\n{asked}"
-        );
-        assert!(
-            !asked.contains("reported, on deploy/k3s/evolution-configmap.yaml"),
-            "不许把它们拼成要修的目标——那正是这条判据的反面：\n{asked}"
-        );
-    }
-
-    /// 上面那条的对照：换向只对路径判据成立。其余判据点名的文件仍然就是下一轮要
-    /// 瞄准的地方，否则这一改会把"说清楚哪坏了"降成"哪儿都别说"。
-    #[tokio::test]
-    async fn a_content_refusal_still_aims_at_the_files_it_named() {
-        let (mut engine, _, goals, _) = engine_that_records_rework();
-        engine.set_cooldown_secs(0);
-
-        let files = vec![std::path::PathBuf::from("crates/x/src/lib.rs")];
-        engine
-            .record_change_refusal(
-                "c-content",
-                cog_core::RejectionCause::TestsFailed,
-                &files,
-                "two tests failed",
-            )
-            .await
-            .unwrap();
-
-        let asked = goals.lock().await.join("\n");
-        assert!(
-            asked.contains("reported, on crates/x/src/lib.rs"),
-            "内容类判据的目标还是它点名的那个文件：\n{asked}"
-        );
-    }
-
-    /// 交出去的行必须自带「怎样算做完」。
-    ///
-    /// 判据不能只活在目标文本里：目标读的是生成器，而「这条要求关没关」是另一
-    /// 个人按行问的。一行没有判据的返工任务在按状态取行的视图里与一条修好的
-    /// 无差别——它完成得很干净，而拒绝它的那道门下一次照样会拒。
-    #[tokio::test]
-    async fn a_handed_back_requirement_carries_its_own_criterion() {
-        let (mut engine, _, _, tasks) = engine_that_records_rework();
-        engine.set_cooldown_secs(0);
-
-        let files = vec![std::path::PathBuf::from("crates/x/src/lib.rs")];
-        engine
-            .record_change_refusal(
-                "c-criterion",
-                cog_core::RejectionCause::TestsFailed,
-                &files,
-                "two tests failed",
-            )
-            .await
-            .unwrap();
 
         let filed = tasks.lock().await;
         assert_eq!(filed.len(), 1, "一次拒绝交出一次返工");
-        let criteria = &filed[0].how_it_ends();
+        let input = &filed[0].input;
+        assert_eq!(input["refused_change_id"], "c-1");
+        assert_eq!(input["rejection_cause"], "tests_failed");
+        assert_eq!(input["failure_digest"], "two tests failed: boom");
         assert_eq!(
-            criteria.len(),
-            1,
-            "返工行要恰好一条判据，空判据的行读不出怎样算做完"
+            input["named_files"],
+            serde_json::json!(["crates/x/src/lib.rs"])
         );
-        assert!(
-            criteria[0].contains("tests_failed"),
-            "判据要点名拒绝它的那道门，而不是笼统地说「变好」：{}",
-            criteria[0]
-        );
-        assert!(
-            criteria[0].contains("crates/x/src/lib.rs"),
-            "判据要点名被判的面，否则读的人还得回头去翻这一行的负载：{}",
-            criteria[0]
-        );
-    }
+        assert_eq!(input["source_task_id"], "task-origin-7");
+        assert_eq!(input["producer"], "alice-0fca56bd");
+        assert_eq!(filed[0].terminal, "c-1");
+        let payload = input.to_string();
+        for invented in [
+            "Fix a defect",
+            "Regenerate the change",
+            "Backend",
+            "staying out of the paths",
+            "同一道门",
+            "从别的路径达成",
+        ] {
+            assert!(
+                !payload.contains(invented),
+                "the hand-off invented {invented:?} instead of passing raw facts: {payload}"
+            );
+        }
 
-    /// 路径拒绝的判据要跟着上面那条读法一起倒过来：点名的路径不是要再通过的
-    /// 面，而是这次尝试必须绕开的面。判据说成「同一道门放行这个文件」等于让
-    /// 下一个人照着重开同一次拒绝。
-    #[tokio::test]
-    async fn a_path_refusals_criterion_asks_for_another_route() {
-        let (mut engine, _, _, tasks) = engine_that_records_rework();
-        engine.set_cooldown_secs(0);
-
-        let files = vec![std::path::PathBuf::from("deploy/helm/cogneva/values.yaml")];
-        engine
-            .record_change_refusal(
-                "c-path-criterion",
-                cog_core::RejectionCause::ForbiddenPath,
-                &files,
-                "change touches non-contributable paths",
-            )
-            .await
-            .unwrap();
-
-        let filed = tasks.lock().await;
-        let criterion = &filed[0].how_it_ends()[0];
-        assert!(
-            criterion.contains("从别的路径达成"),
-            "路径拒绝的判据要说的是换条路，而不是原路再走一遍：{criterion}"
-        );
-        assert!(
-            !criterion.contains("放行重新生成的变更"),
-            "把路径拒绝读成同面再通过，就是在教下一次去撞同一条规则：{criterion}"
-        );
+        let stored = engine.recorder.list_learnings(None).await.unwrap();
+        let refusal = stored
+            .iter()
+            .find(|learning| learning.source == cog_core::LearningSource::ChangeRefusal)
+            .expect("the refusal learning is stored");
+        assert_eq!(refusal.summary, "c-1");
+        assert_eq!(refusal.details, "two tests failed: boom");
+        assert_eq!(refusal.suggested_action, "");
+        assert_eq!(refusal.source_task_id.as_deref(), Some("task-origin-7"));
+        assert_eq!(refusal.producer.as_deref(), Some("alice-0fca56bd"));
     }
 
     /// The control for the test above: the threshold has not gone away, it just
@@ -2270,7 +2084,6 @@ mod tests {
         let mut learning = cog_core::Learning::new(
             cog_core::LearningCategory::Correction,
             cog_core::Priority::High,
-            cog_core::Area::Backend,
             "a pattern",
             "seen once",
             "look at it",
@@ -2325,6 +2138,8 @@ mod tests {
                     cog_core::RejectionCause::TestsFailed,
                     &files,
                     "boom",
+                    None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -2342,6 +2157,8 @@ mod tests {
                 cog_core::RejectionCause::MalformedDiff,
                 &files,
                 "boom",
+                None,
+                None,
             )
             .await
             .unwrap();
@@ -2362,7 +2179,7 @@ mod tests {
     #[tokio::test]
     async fn the_window_still_holds_back_the_pattern_and_only_the_pattern() {
         let (engine, ..) = engine_that_records_rework();
-        let key = "change:TestsFailed@crates/x/src/lib.rs:Backend";
+        let key = "change:TestsFailed@crates/x/src/lib.rs";
 
         assert!(
             engine.the_hand_off_takes_its_turn(true, key).await,
@@ -2593,6 +2410,8 @@ mod tests {
                 cog_core::RejectionCause::TestsFailed,
                 &files,
                 "boom",
+                None,
+                None,
             )
             .await
             .unwrap();

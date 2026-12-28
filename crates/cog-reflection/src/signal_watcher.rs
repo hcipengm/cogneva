@@ -1145,8 +1145,6 @@ const SIGNAL_SETTLE_BATCH: usize = 250;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct SettledSignals {
     criteria: usize,
-    /// Criterion back-filled onto a rework row this process filed.
-    rework_criteria: usize,
     failed: usize,
     /// Rows still out of shape after this settle. Zero means the next tick has
     /// nothing left to do and the round can stop asking.
@@ -1155,13 +1153,13 @@ struct SettledSignals {
 
 impl SettledSignals {
     fn moved_anything(&self) -> bool {
-        self.criteria > 0 || self.rework_criteria > 0 || self.failed > 0
+        self.criteria > 0 || self.failed > 0
     }
 
     fn line(&self) -> String {
         format!(
-            "settled filings: criteria={} rework_criteria={} failed={} remaining={}",
-            self.criteria, self.rework_criteria, self.failed, self.remaining
+            "settled filings: criteria={} failed={} remaining={}",
+            self.criteria, self.failed, self.remaining
         )
     }
 }
@@ -1267,109 +1265,10 @@ async fn fill_signal_criteria(
     }
 }
 
-/// Give the rework rows filed before their criterion existed the one they would
-/// be filed with today.
-///
-/// Same defect as the signal rows, one kind over: the hand-off now writes the
-/// criterion, but a requirement filed before it did keeps an empty one for the
-/// life of the graph -- the learning that filed it is retired on the verdict,
-/// so nothing files that requirement again.
-///
-/// Re-derived from the payload the row kept (the cause and the files the gate
-/// pointed at), through the same function the hand-off writes with. A row that
-/// kept neither is left alone: there is no honest criterion to write, and a
-/// guess would close the row on a question nobody asked.
-async fn fill_rework_criteria(
-    orch: &Arc<dyn OrchestratorControl>,
-    tasks: &[Task],
-    settled: &mut SettledSignals,
-) {
-    let candidates: Vec<&Task> = tasks
-        .iter()
-        .filter(|task| !task.states_how_it_ends())
-        .filter(|task| task.task_type.kind_key() == crate::change_rework::REWORK_TASK_KIND)
-        .collect();
-    settled.remaining += candidates.len().saturating_sub(SIGNAL_SETTLE_BATCH);
-    for row in candidates.into_iter().take(SIGNAL_SETTLE_BATCH) {
-        // Read again before writing, for the same reason as the signal rows: the
-        // snapshot is a minute old and `replace_task` writes the whole row.
-        let mut filled = match orch.get_task_checked(&row.id).await {
-            Ok(Some(filled)) => filled,
-            Ok(None) => continue,
-            Err(e) => {
-                // Same as the signal rows: a failed read is not "this row is
-                // gone", and the row has to stay a candidate.
-                settled.remaining += 1;
-                warn!(
-                    task = %row.id,
-                    error = %e,
-                    "signal watcher: a rework row could not be read; it is left for the next tick"
-                );
-                continue;
-            }
-        };
-        if filled.states_how_it_ends() {
-            continue;
-        }
-        if filled.status == TaskStatus::Running {
-            settled.remaining += 1;
-            continue;
-        }
-        let cause = filled
-            .input
-            .get("rejection_cause")
-            .and_then(|cause| cause.as_str())
-            .map(str::to_string);
-        let files: Vec<String> = filled
-            .input
-            .get("named_files")
-            .and_then(|files| files.as_array())
-            .map(|files| {
-                files
-                    .iter()
-                    .filter_map(|file| file.as_str())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if cause.is_none() && files.is_empty() {
-            continue;
-        }
-        let surface = if files.is_empty() {
-            "这次被拒的那个面".to_string()
-        } else {
-            files.join("、")
-        };
-        filled.add_how_it_ends(crate::change_rework::rework_acceptance(
-            cause.as_deref(),
-            &surface,
-        ));
-        match orch.replace_task(filled).await {
-            Ok(()) => settled.rework_criteria += 1,
-            Err(e) => {
-                settled.failed += 1;
-                settled.remaining += 1;
-                warn!(
-                    task = %row.id,
-                    error = %e,
-                    "signal watcher: a rework row could not be given its criterion, so it stays \
-                     a work package nobody can close"
-                );
-            }
-        }
-    }
-}
-
-/// Everything one round settles: the signal projects, and the rows this
-/// process files that were written before their kind wrote a criterion.
-///
-/// One entry point because the caller has one flag to keep: a round that still
-/// has rows left to settle asks again on its next tick, and it must not stop
-/// asking just because one of the two halves finished.
+/// Everything one round settles: the signal projects and the rows this
+/// process files that were written before their criterion existed.
 async fn settle_filings(orch: &Arc<dyn OrchestratorControl>, tasks: &[Task]) -> SettledSignals {
-    let mut settled = settle_signal_parents(orch, tasks).await;
-    fill_rework_criteria(orch, tasks, &mut settled).await;
-    settled
+    settle_signal_parents(orch, tasks).await
 }
 
 /// Result of one submission attempt. "Nothing needed doing" and "the intent
@@ -3464,66 +3363,6 @@ mod tests {
         );
     }
 
-    /// 回流行同样是「早于判据写下的行」，同一趟结算要把它补上。
-    ///
-    /// 判据从这一行自己留的负载重算：成因和门点名的文件都在行里，所以补出来的
-    /// 那句与今天提交时会写的完全一样——两处共用同一个函数。没有留下任何可用
-    /// 字段的行不猜：写一句猜的判据，等于让这一行按一个没人问过的问题关闭。
-    #[tokio::test]
-    async fn a_rework_row_written_before_its_criterion_is_given_the_same_one() {
-        let rework = |id: &str, payload: serde_json::Value| {
-            Task::new(
-                id.to_string(),
-                TaskType::Custom(crate::change_rework::REWORK_TASK_KIND.into()),
-                payload,
-            )
-        };
-        let mut running = rework(
-            "rework-running",
-            serde_json::json!({
-                "rejection_cause": "tests_failed",
-                "named_files": ["crates/x/src/lib.rs"],
-            }),
-        );
-        running.status = TaskStatus::Running;
-        let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![
-            rework(
-                "rework-old",
-                serde_json::json!({
-                    "rejection_cause": "tests_failed",
-                    "named_files": ["crates/x/src/lib.rs"],
-                }),
-            ),
-            // 什么也没留下的行：没有诚实的判据可写。
-            rework("rework-bare", serde_json::json!({"goal": "g"})),
-            // 正在跑的这一行下一轮再说：写回快照会盖掉执行器刚设的状态。
-            running,
-        ]));
-
-        let tasks = orch.get_all_tasks().await;
-        let settled = settle_filings(&orch, &tasks).await;
-        assert_eq!(settled.rework_criteria, 1, "{settled:?}");
-        assert_eq!(settled.remaining, 1, "{settled:?}");
-
-        let after = orch.get_all_tasks().await;
-        let filled = after.iter().find(|t| t.id == "rework-old").unwrap();
-        assert_eq!(
-            filled.how_it_ends(),
-            vec![crate::change_rework::rework_acceptance(
-                Some("tests_failed"),
-                "crates/x/src/lib.rs"
-            )],
-            "补上的判据要与提交时写的那一句完全相同"
-        );
-        for untouched in ["rework-bare", "rework-running"] {
-            let task = after.iter().find(|t| t.id == untouched).unwrap();
-            assert!(
-                !task.states_how_it_ends(),
-                "{untouched} 不该被补：它没有可用的现场，或者正在跑"
-            );
-        }
-    }
-
     /// 一轮读不到整份行表，就不是「安静的一轮」。
     ///
     /// 这一轮里每一个信号都从这一次读里派生，读不到就等于图上一个失败、一段积压、
@@ -3638,31 +3477,6 @@ mod tests {
             after[0].how_it_ends().is_empty(),
             "读不到的一行什么都没写，不该凭空长出一条判据"
         );
-    }
-
-    /// 回流行同理：读不出来不是「这行不在了」，留到下一拍。
-    #[tokio::test]
-    async fn a_rework_row_whose_read_fails_is_left_for_the_next_tick() {
-        let mut row = Task::new(
-            "rework-unreadable".to_string(),
-            TaskType::Custom(crate::change_rework::REWORK_TASK_KIND.into()),
-            serde_json::json!({
-                "rejection_cause": "tests_failed",
-                "named_files": ["crates/x/src/lib.rs"],
-            }),
-        );
-        row.status = TaskStatus::Pending;
-        let orch = Arc::new(FilingOrchestrator::holding(vec![row.clone()]));
-        orch.fail_read_of(&row.id);
-        let orch: Arc<dyn OrchestratorControl> = orch;
-        let mut settled = SettledSignals::default();
-
-        fill_rework_criteria(&orch, std::slice::from_ref(&row), &mut settled).await;
-
-        assert_eq!(settled.rework_criteria, 0, "{settled:?}");
-        assert_eq!(settled.remaining, 1, "读不到的行要留到下一拍：{settled:?}");
-        let after = orch.get_all_tasks().await;
-        assert!(after[0].how_it_ends().is_empty(), "读不到的一行什么都没写");
     }
 
     /// 「先读后判」那一问答不上来时，不能当作「库里没有这一行」。

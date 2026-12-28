@@ -154,8 +154,7 @@ fn planner_agent() -> Arc<dyn Agent> {
 fn generator_agent() -> Arc<dyn Agent> {
     Arc::new(MockAgent {
         response: serde_json::json!({
-            "content": {"code": "fn bench() {}"},
-            "artifacts": []
+            "content": {"code": "fn bench() {}"}
         }),
     })
 }

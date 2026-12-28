@@ -602,13 +602,13 @@ impl EvaluatorActor {
             },
         );
 
-        // Self-evolution change validation: ensure generated artifacts are valid
-        // unified diffs naming paths the apply gate will also accept.
+        // Self-evolution change validation: ensure the generated change is a
+        // valid unified diff naming paths the apply gate will also accept.
         let is_self_evolution = task.is_self_evolution();
 
         // For self-evolution tasks the questions with a measurement surface are
-        // whether the generated artifact is a valid unified diff over safe
-        // paths, and whether it touches the paths the plan said it would — the
+        // whether the generated change is a valid unified diff over safe paths,
+        // and whether it touches the paths the plan said it would — the
         // structural criteria, the apply gate, CI and the plan's declared
         // targets all answer those, deterministically. Asking a model to guess
         // an answer that is already measurable adds a second, less reliable

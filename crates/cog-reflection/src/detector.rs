@@ -155,7 +155,6 @@ impl LearningDetector for DefaultLearningDetector {
             learnings.push(Learning::new(
                 LearningCategory::Correction,
                 Priority::High,
-                cog_core::Area::Backend,
                 format!("User correction detected via keyword: {}", keyword),
                 text,
                 "Review the corrected output and update best practices or system prompts accordingly.",
@@ -216,7 +215,6 @@ impl LearningDetector for DefaultLearningDetector {
             learnings.push(Learning::new(
                 LearningCategory::KnowledgeGap,
                 Priority::Medium,
-                cog_core::Area::Docs,
                 format!("Knowledge gap detected via keyword: {}", keyword),
                 text,
                 "Document the missing knowledge or add it to the skill registry / system prompts.",
@@ -266,7 +264,6 @@ impl LearningDetector for DefaultLearningDetector {
                 learnings.push(Learning::new(
                     LearningCategory::Insight,
                     Priority::Medium,
-                    cog_core::Area::Tests,
                     format!("Self-review critique for agent '{}'", agent_id),
                     critique_text.clone(),
                     suggestions
@@ -282,7 +279,6 @@ impl LearningDetector for DefaultLearningDetector {
                 learnings.push(Learning::new(
                     LearningCategory::BestPractice,
                     Priority::Low,
-                    cog_core::Area::Tests,
                     format!("Self-review marginal pass for agent '{}'", agent_id),
                     summary_text.clone(),
                     "Monitor for recurring marginal scores that could indicate systematic issues.",
@@ -325,7 +321,6 @@ impl LearningDetector for DefaultLearningDetector {
                         learnings.push(Learning::new(
                         LearningCategory::Insight,
                         Priority::High,
-                        cog_core::Area::Backend,
                         "Agent appears to be repeating itself",
                         format!("Last assistant message closely resembles an earlier turn. Full context: {}", text),
                         "Add working-memory reminders or steering to break the loop.",
@@ -346,7 +341,6 @@ impl LearningDetector for DefaultLearningDetector {
             learnings.push(Learning::new(
                 LearningCategory::Correction,
                 Priority::High,
-                cog_core::Area::Backend,
                 "Excessive tool retries detected",
                 format!("{} tool results in context window. Context: {}", tool_result_count, text),
                 "Review tool usage pattern; consider adding a tool-use best practice or improving tool descriptions.",

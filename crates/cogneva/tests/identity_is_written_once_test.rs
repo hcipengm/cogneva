@@ -427,7 +427,7 @@ impl cog_core::LlmClient for RecordingLlm {
     ) -> cog_core::SFResult<cog_core::AssistantMessageEventStream> {
         self.calls.lock().unwrap().push(messages.to_vec());
         let (stream, producer) = cog_core::EventStream::with_capacity(4);
-        let text = r#"{"content":"ok","artifacts":[]}"#.to_string();
+        let text = r#"{"content":"ok"}"#.to_string();
         tokio::spawn(async move {
             let mut producer = producer;
             let _ = producer

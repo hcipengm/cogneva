@@ -120,8 +120,8 @@ impl DefaultLearningPromoter {
         let mut md = String::new();
         md.push_str(&format!("# [{}] {}\n\n", learning.id, learning.summary));
         md.push_str(&format!(
-            "**Category**: {:?} | **Priority**: {:?} | **Area**: {:?} | **Status**: {:?}\n\n",
-            learning.category, learning.priority, learning.area, learning.status
+            "**Category**: {:?} | **Priority**: {:?} | **Status**: {:?}\n\n",
+            learning.category, learning.priority, learning.status
         ));
         md.push_str(&format!(
             "**Recurrence**: {} | **Tasks**: {}\n\n",
@@ -191,7 +191,7 @@ impl DefaultLearningPromoter {
             return Err(FallbackCause::LayerAbsent);
         };
 
-        let path = format!("reflections/{}-{:?}.md", learning.id, learning.area);
+        let path = format!("reflections/{}.md", learning.id);
         let content = Self::learning_to_markdown(learning);
 
         adapter
@@ -233,7 +233,7 @@ impl LearningPromoter for DefaultLearningPromoter {
             LearningCategory::BestPractice => {
                 // Promote to SkillConfig best_practices field.
                 let mut registry = self.skill_registry.write().await;
-                let skill_id = format!("bp.{:?}.{}", learning.area, learning.id);
+                let skill_id = format!("bp.{}", learning.id);
                 let config = SkillConfig {
                     skill_id: skill_id.clone(),
                     name: format!("Best Practice: {}", learning.summary),
@@ -252,7 +252,7 @@ impl LearningPromoter for DefaultLearningPromoter {
             LearningCategory::Correction => {
                 // Promote to system prompt adjustment (via SkillConfig).
                 let mut registry = self.skill_registry.write().await;
-                let skill_id = format!("corr.{:?}.{}", learning.area, learning.id);
+                let skill_id = format!("corr.{}", learning.id);
                 let config = SkillConfig {
                     skill_id: skill_id.clone(),
                     name: format!("Correction Rule: {}", learning.summary),
@@ -285,7 +285,7 @@ impl LearningPromoter for DefaultLearningPromoter {
                         );
                         // Fallback: write to SkillRegistry as a documentation skill.
                         let mut registry = self.skill_registry.write().await;
-                        let skill_id = format!("wiki.{:?}.{}", learning.area, learning.id);
+                        let skill_id = format!("wiki.{}", learning.id);
                         let config = SkillConfig {
                             skill_id: skill_id.clone(),
                             name: format!("Wiki: {}", learning.summary),
@@ -322,8 +322,8 @@ mod tests {
     use crate::types::PromotionResult;
     use async_trait::async_trait;
     use cog_core::{
-        Area, Config, Learning, LearningCategory, LearningSource, PluginContext, Priority,
-        SFResult, SkillRegistry,
+        Config, Learning, LearningCategory, LearningSource, PluginContext, Priority, SFResult,
+        SkillRegistry,
     };
     use std::sync::{Arc, Mutex};
 
@@ -356,7 +356,6 @@ mod tests {
         let mut learning = Learning::new(
             LearningCategory::Insight,
             Priority::Medium,
-            Area::Backend,
             "the same read timeout bit us three times",
             "details",
             "raise the read timeout",

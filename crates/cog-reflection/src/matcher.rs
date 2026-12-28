@@ -127,13 +127,10 @@ impl DefaultLearningMatcher {
             }
         }
 
-        // Category + area alignment boosts similarity.
+        // Category alignment boosts similarity.
         let mut score = 0.0f32;
         if std::mem::discriminant(&a.category) == std::mem::discriminant(&b.category) {
             score += 0.2;
-        }
-        if std::mem::discriminant(&a.area) == std::mem::discriminant(&b.area) {
-            score += 0.1;
         }
 
         // Semantic similarity: embedding cosine (primary) or Jaccard (fallback).

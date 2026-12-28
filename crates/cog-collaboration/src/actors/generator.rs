@@ -124,7 +124,7 @@ impl GeneratorActor {
         self
     }
 
-    /// Run the Generator phase: execute the plan and produce artifacts.
+    /// Run the Generator phase: execute the plan and produce its output.
     pub async fn generate(
         &self,
         task: &Task,
@@ -193,7 +193,7 @@ impl GeneratorActor {
         // 原则属于 L1 任务层：同一件任务的重试之间逐字节相同，但不同任务之间
         // 各不相同。放进 L0 系统契约会把每次任务的字节差异顶到最前面，跨任务
         // 的缓存前缀也随之失效。原始数组从 task.input 里移除，只留这一份带
-        // binding 说明的渲染，模���不必读两遍。
+        // binding 说明的渲染，模型不必读两遍。
         if let Some(block) = principles_block(&task.input) {
             ctx["principles"] = block;
         }
@@ -803,8 +803,8 @@ mod tests {
 
     /// A round with no change artifact has no diff whose source could be
     /// counted; counting one anyway reports a choice nobody made. The other
-    /// artifact must also survive verbatim — the swap touches change artifacts
-    /// and nothing else.
+    /// output must also survive verbatim — the swap touches change content and
+    /// nothing else.
     #[test]
     fn a_round_with_no_change_artifact_decides_nothing() {
         let output = GeneratorOutput {

@@ -3663,6 +3663,8 @@ async fn merge_verification_inputs(
         String,
         Vec<std::path::PathBuf>,
         cog_core::RejectionCause,
+        Option<String>,
+        Option<String>,
     )>,
 ) {
     let mut recorded: std::collections::HashMap<String, cog_core::GeneratedChange> =
@@ -3728,16 +3730,14 @@ async fn merge_verification_inputs(
         } else {
             match landing.check_contribution_allowed(diff) {
                 Ok(()) => None,
-                // 只有路径拒绝以 `Validation` 过界：那是这份变更自己碰了禁改路径，
-                // 重跑还会得到同一句判词。读不出路径的 diff 过界时是 `Internal`
-                // （见 `cog-github` 的 `refusal_error` 与 `redriving_repeats_the_refusal`），
-                // 它没有判过这份变更，只是这一问没读懂它。把两者一并归成
-                // `ForbiddenPath`，就会给一条没有文件的 diff 记下「no file named
-                // (a forbidden_path refusal)」并把它退休——下一轮生成既不知道瞄准
-                // 哪个文件，也读不出真正坏的是 diff。让它留在这��轮里，由
-                // `parse_diff` 按 `MalformedDiff` 判它。
-                Err(e @ cog_core::SFError::Validation(_)) => {
-                    Some((e.to_string(), cog_core::RejectionCause::ForbiddenPath))
+                // `refusal_error` has already classified this over the channel
+                // boundary: `Validation` means the landing rules will refuse
+                // this change again, while `Internal` means the check could not
+                // judge the diff at all. Leave the unjudged case to the
+                // pipeline's `MalformedDiff` verdict instead of inventing a
+                // path criterion for it.
+                Err(cog_core::SFError::Validation(reason)) => {
+                    Some((reason, cog_core::RejectionCause::PromotionGateRefused))
                 }
                 Err(e) => {
                     warn!(
@@ -3757,10 +3757,23 @@ async fn merge_verification_inputs(
                 // 判词开始各说各话的方式。连路径都读不出来的 diff 保留拒绝本身，
                 // 只丢掉名字。
                 let files = landing.contribution_refusal_paths(diff).unwrap_or_default();
+                let source = recorded.get(&change.artifact_id);
+                let source_task_id = source
+                    .and_then(|c| c.unit_of_work.as_deref())
+                    .or(change.unit_of_work.as_deref())
+                    .map(|unit| unit.strip_prefix("task:").unwrap_or(unit).to_string());
+                let producer = source.and_then(|c| c.producer.clone());
                 // 记录不留给这一轮的落地：这条变更不会落地。真正的收口（两份载体
                 // 一起退休）由调用方做，见 `run_evolution_cycle_in`。
                 recorded.remove(&change.artifact_id);
-                refused.push((change.artifact_id.clone(), reason, files, cause));
+                refused.push((
+                    change.artifact_id.clone(),
+                    reason,
+                    files,
+                    cause,
+                    source_task_id,
+                    producer,
+                ));
             }
         }
     }
@@ -3789,6 +3802,7 @@ async fn fail_and_retire_change(
     pipeline: &crate::ChangePipeline,
     landing: Option<&dyn cog_core::ChangeLanding>,
     outcome: &crate::change_pipeline::ApplyResult,
+    source: Option<&cog_core::GeneratedChange>,
 ) {
     let change_id = outcome.change_id.as_str();
     let reason = outcome.test_output.as_str();
@@ -3796,8 +3810,19 @@ async fn fail_and_retire_change(
     // 归并的，只留一句英文 dump 的话，两条不同的判据会被算成同一个反复出现的缺陷
     // ——而"反复出现"正是触发再生成的唯一依据。
     if let Some(cause) = outcome.verdict.cause() {
+        let source_task_id = source
+            .and_then(|change| change.unit_of_work.as_deref())
+            .map(|unit| unit.strip_prefix("task:").unwrap_or(unit));
+        let producer = source.and_then(|change| change.producer.as_deref());
         let _ = engine
-            .record_change_refusal(change_id, cause, &outcome.files_changed, reason)
+            .record_change_refusal(
+                change_id,
+                cause,
+                &outcome.files_changed,
+                reason,
+                source_task_id,
+                producer,
+            )
             .await;
     } else {
         // 调用方只在判定类失败上走这条路，没有判据说明调用点错了；记一条不带
@@ -4453,7 +4478,7 @@ async fn run_evolution_cycle_in(
     // 读数。判据是变更自身与这份部署的规则，重跑同一个变更只会得到同一个结论，
     // 所以两条路都只走一次——而"被拒"与"从没生成过"在记录里必须分得开，否则
     // 同一个缺口会一遍遍被重新发现。
-    for (change_id, reason, files, cause) in refused {
+    for (change_id, reason, files, cause, source_task_id, producer) in refused {
         warn!(
             change_id = %change_id,
             reason = %reason,
@@ -4468,7 +4493,9 @@ async fn run_evolution_cycle_in(
                 &change_id,
                 cause,
                 &files,
-                &format!("Refused before the sandbox ran: {reason}"),
+                &reason,
+                source_task_id.as_deref(),
+                producer.as_deref(),
             )
             .await;
         if let Some(m) = evolution_metrics {
@@ -4594,7 +4621,14 @@ async fn consume_executed_change(
             reason = %reason,
             "Change rejected; skipping deploy"
         );
-        fail_and_retire_change(engine, pipeline, landing.map(|l| l.as_ref()), &result).await;
+        fail_and_retire_change(
+            engine,
+            pipeline,
+            landing.map(|l| l.as_ref()),
+            &result,
+            recorded.get(&result.change_id),
+        )
+        .await;
         // 被拒的这一笔与从前的尾部分支同源：一次否决同时进聚合与它自己的判据。
         if let Some(m) = evolution_metrics {
             m.record_event(true).await;
@@ -4743,7 +4777,12 @@ async fn consume_executed_change(
                             &artifact.change_id,
                             cog_core::RejectionCause::PromotionGateRefused,
                             &refused_files,
-                            &format!("Landing refused the change itself: {e}"),
+                            &e.to_string(),
+                            landed
+                                .unit_of_work
+                                .as_deref()
+                                .map(|unit| unit.strip_prefix("task:").unwrap_or(unit)),
+                            landed.producer.as_deref(),
                         )
                         .await;
                     retire_change_everywhere(
@@ -5367,8 +5406,11 @@ mod tests {
     /// 要验证的集合；它被交回调用方收口——静默丢掉与"从没生成过"在记录里长得一样。
     #[tokio::test]
     async fn a_change_outside_the_contributable_surface_never_enters_the_round() {
+        let mut outside = generated("chg-1", "goal from the record");
+        outside.unit_of_work = Some("task:origin-9".into());
+        outside.producer = Some("alice-0fca56bd".into());
         let landing = FakeLanding {
-            unverified: vec![generated("chg-1", "goal from the record")],
+            unverified: vec![outside],
             readable: true,
             contributable: false,
             unreadable_diff: false,
@@ -5406,6 +5448,14 @@ mod tests {
             vec![std::path::PathBuf::from("crates/x/tests/y.rs")],
             "被拒的路径必须随拒绝一起过来，否则归档时只能去拆那句英文"
         );
+        assert_eq!(
+            refused[0].3,
+            cog_core::RejectionCause::PromotionGateRefused,
+            "the terminal refusal comes from the channel's Validation classification; \
+             the caller must not relabel it as a path criterion"
+        );
+        assert_eq!(refused[0].4.as_deref(), Some("origin-9"));
+        assert_eq!(refused[0].5.as_deref(), Some("alice-0fca56bd"));
     }
 
     /// 走不完的那条路先判：落地侧会按行数预算拒掉的变更，不该先花掉 fmt、clippy、
@@ -5505,12 +5555,11 @@ mod tests {
     /// 读不出路径的 diff 不是一次路径拒绝。
     ///
     /// 真实通道把这一态交成 `Internal`（`redriving_repeats_the_refusal` 里
-    /// `UnreadableDiff` 明写着重跑可能变好），只有碰了禁改路径才交成
-    /// `Validation`。汇合这一步把两者一并归成 `ForbiddenPath`，一份读不懂的
-    /// diff 就会带着「没有文件的路径拒绝」那条判词被退休——2026-12-27 那条
-    /// 回流任务正是这么来的：判词说 forbidden_path，却一个文件都点不出来。
-    /// 这里钉的是：读不懂的 diff 不进拒绝清单、不被提前收口，留给流水线按
-    /// `MalformedDiff` 判它。
+    /// `UnreadableDiff` 明写着重跑可能变好），只有终局拒绝才交成
+    /// `Validation`。汇合这一步若把两者一并当成终局拒绝，一份读不懂的 diff
+    /// 就会被提前退休，而下一轮生成既不知道瞄准哪个文件，也读不出真正坏的
+    /// 是 diff。这里钉的是：读不懂的 diff 不进拒绝清单、不被提前收口，留给
+    /// 流水线按 `MalformedDiff` 判它。
     #[tokio::test]
     async fn an_unreadable_diff_is_not_filed_as_a_forbidden_path_refusal() {
         let landing = FakeLanding {

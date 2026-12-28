@@ -26,8 +26,7 @@ async fn main() -> cog_core::SFResult<()> {
     let stages = plan.plan["stages"].as_array().cloned().unwrap_or_default();
     for stage in stages {
         let generator = GeneratorActor::new(MockAgent::json(serde_json::json!({
-            "content": {"stage": stage, "rows_out": 1024},
-            "artifacts": []
+            "content": {"stage": stage, "rows_out": 1024}
         })));
         let output = generator
             .generate(&task, &plan.plan, 1, PreviousAttempt::default(), None)

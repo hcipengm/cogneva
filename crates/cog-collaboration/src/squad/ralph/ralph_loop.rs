@@ -2226,7 +2226,6 @@ mod tests {
     fn pass_generator() -> MockAgent {
         MockAgent::new(serde_json::json!({
             "content": {"code": "fn main() {}", "tests": "", "documentation": ""},
-            "artifacts": [],
         }))
     }
 
@@ -5159,7 +5158,6 @@ mod tests {
         let planner = PlannerActor::new(Arc::new(pass_planner()));
         let generator = GeneratorActor::new(Arc::new(MockAgent::new(serde_json::json!({
             "content": "environment_error: HTTP 503 upstream unavailable",
-            "artifacts": [],
         }))));
 
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
@@ -5212,7 +5210,7 @@ mod tests {
         }))));
         // 若生成器真被调用会回一个可辨认的内容，用它证明这一轮没走到生成。
         let generator = GeneratorActor::new(Arc::new(MockAgent::new(
-            serde_json::json!({"content": "SHOULD_NOT_RUN", "artifacts": []}),
+            serde_json::json!({"content": "SHOULD_NOT_RUN"}),
         )));
 
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {

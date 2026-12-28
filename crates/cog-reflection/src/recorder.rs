@@ -178,7 +178,6 @@ fn matches_learning_filter(learning: &Learning, filter: Option<&LearningFilter>)
     };
     f.status.as_ref().is_none_or(|s| *s == learning.status)
         && f.priority.as_ref().is_none_or(|p| *p == learning.priority)
-        && f.area.as_ref().is_none_or(|a| *a == learning.area)
         && f.category.as_ref().is_none_or(|c| *c == learning.category)
         && f.source.as_ref().is_none_or(|s| *s == learning.source)
         && f.pattern_key
@@ -604,7 +603,7 @@ mod tests {
     };
     // `MetricsBackend` is here so its `query_counter_totals` is in scope, not as
     // an inherent method of the in-memory backend.
-    use cog_core::{Area, LearningCategory, LearningSource, MetricsBackend, Priority};
+    use cog_core::{LearningCategory, LearningSource, MetricsBackend, Priority};
     use std::sync::Mutex;
 
     /// A `MemoryBackend` that only serves the schema layer.
@@ -944,7 +943,6 @@ mod tests {
         let mut l = Learning::new(
             LearningCategory::Insight,
             priority,
-            Area::Infra,
             "summary",
             "details",
             "action",

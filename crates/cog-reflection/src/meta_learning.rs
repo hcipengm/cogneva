@@ -473,7 +473,6 @@ impl MetaLearningEngine {
         let learning = cog_core::Learning::new(
             cog_core::LearningCategory::Insight,
             cog_core::Priority::Medium,
-            cog_core::Area::Config,
             format!("Decision {:?} for {}", category, group),
             serde_json::json!({
                 "category": category,

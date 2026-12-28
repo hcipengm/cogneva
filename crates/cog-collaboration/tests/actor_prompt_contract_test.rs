@@ -253,7 +253,7 @@ async fn review_completion_and_fill_readings_carry_a_stable_contract() {
 async fn two_prompts_from_every_actor() -> Vec<(&'static str, Arc<Recorder>, &'static str)> {
     let task = gate_task();
     let plan = serde_json::json!({"summary": "s", "sub_tasks": []});
-    let generation = serde_json::json!({"content": "c", "artifacts": []});
+    let generation = serde_json::json!({"content": "c"});
 
     let mut roles: Vec<(&'static str, Arc<Recorder>, &'static str)> = Vec::new();
 
@@ -748,7 +748,7 @@ async fn two_rounds_of_one_loop_share_the_request_byte_for_byte() {
 #[tokio::test]
 async fn principles_a_task_carries_reach_the_generators_task_layer() {
     let plan = serde_json::json!({"summary": "s", "sub_tasks": []});
-    let reply = serde_json::json!({"content": "c", "artifacts": []});
+    let reply = serde_json::json!({"content": "c"});
 
     let mut carrying = gate_task();
     carrying.input[cog_core::INPUT_PRINCIPLES] = serde_json::json!([
@@ -797,7 +797,7 @@ async fn principles_a_task_carries_reach_the_generators_task_layer() {
         .evaluate(
             &carrying,
             &plan,
-            &serde_json::json!({"content": "c", "artifacts": []}),
+            &serde_json::json!({"content": "c"}),
             &[],
             &[],
             None,

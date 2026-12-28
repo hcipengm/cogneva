@@ -205,7 +205,7 @@ mod tests {
     use crate::types::PromotionResult;
     use async_trait::async_trait;
     use cog_core::{
-        Area, Config, Learning, LearningCategory, LearningSource, LearningStatus, PluginContext,
+        Config, Learning, LearningCategory, LearningSource, LearningStatus, PluginContext,
         Priority, SFResult, SkillRegistry,
     };
     use std::sync::{Arc, Mutex};
@@ -240,7 +240,6 @@ mod tests {
         let mut learning = Learning::new(
             LearningCategory::Insight,
             Priority::Medium,
-            Area::Backend,
             "the same read timeout bit us three times",
             "details",
             "raise the read timeout",

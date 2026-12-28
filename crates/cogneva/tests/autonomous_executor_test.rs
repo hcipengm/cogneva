@@ -489,7 +489,6 @@ impl cog_core::AgentManager for MockAgentManager {
             }),
             "generator" => serde_json::json!({
                 "content": {"code": "fn main() {}", "tests": "", "documentation": ""},
-                "artifacts": [],
             }),
             "evaluator" => serde_json::json!({
                 "verdict": "pass",

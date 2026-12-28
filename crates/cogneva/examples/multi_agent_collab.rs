@@ -23,8 +23,7 @@ async fn main() -> cog_core::SFResult<()> {
         "sub_tasks": []
     })));
     let generator = GeneratorActor::new(MockAgent::json(serde_json::json!({
-        "content": {"module": "rate_limiter.rs", "algorithm": "token_bucket"},
-        "artifacts": []
+        "content": {"module": "rate_limiter.rs", "algorithm": "token_bucket"}
     })));
     let evaluator = EvaluatorActor::new(MockAgent::json(serde_json::json!({
         "verdict": "pass",

@@ -2155,7 +2155,6 @@ pub struct Learning {
     pub category: LearningCategory,
     pub priority: Priority,
     pub status: LearningStatus,
-    pub area: Area,
     pub summary: String,
     pub details: String,
     pub suggested_action: String,
@@ -2183,6 +2182,12 @@ pub struct Learning {
     /// criterion.
     #[serde(default)]
     pub rejection_cause: Option<RejectionCause>,
+    /// The task that produced the refused change, when the producer recorded it.
+    #[serde(default)]
+    pub source_task_id: Option<String>,
+    /// The employee that produced the refused change, when the producer recorded it.
+    #[serde(default)]
+    pub producer: Option<String>,
 }
 
 impl Learning {
@@ -2198,7 +2203,6 @@ impl Learning {
     pub fn new(
         category: LearningCategory,
         priority: Priority,
-        area: Area,
         summary: impl Into<String>,
         details: impl Into<String>,
         suggested_action: impl Into<String>,
@@ -2210,7 +2214,6 @@ impl Learning {
             category,
             priority,
             status: LearningStatus::Pending,
-            area,
             summary: summary.into(),
             details: details.into(),
             suggested_action: suggested_action.into(),
@@ -2224,6 +2227,8 @@ impl Learning {
             last_seen: now,
             related_tasks: Vec::new(),
             rejection_cause: None,
+            source_task_id: None,
+            producer: None,
         }
     }
 

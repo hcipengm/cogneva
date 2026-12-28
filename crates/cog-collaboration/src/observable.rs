@@ -255,10 +255,10 @@ pub enum ChangeYieldOutcome {
     /// A payload came back in neither shape this build knows: the envelope
     /// contract moved and this reader did not move with it.
     PayloadUnreadable,
-    /// The run's own answer carried no artifacts.
+    /// The run's own answer carried no content.
     NoArtifacts,
-    /// Artifacts came back and not one of them was a diff: the run answered
-    /// the question with something else.
+    /// The content was not a diff naming paths: the run answered the question
+    /// with something else.
     NonChangeArtifacts,
 }
 
