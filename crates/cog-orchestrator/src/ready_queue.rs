@@ -127,18 +127,10 @@ pub fn is_stop_the_line(task: &Task) -> bool {
 
 /// Whether a task is work the dispatcher may start as a run.
 ///
-/// Two things are excluded. A face's standing duty row carries the pair (face,
-/// who is answerable for it) and is what the drift reading counts as the owner
-/// being on the face; it has no body to run. Started as a run it burns its whole
-/// budget, is failed on the degenerate-loop rule, and takes the face's only
-/// evidence of staffing with it -- the face then reads idle and nothing
-/// recreates the row. It stays executable so the owner's own session can still
-/// take it from its queue; only the dispatcher is told to leave it alone.
-///
-/// The other is a row that does not [`states_what_done_means`]. Held is the safe
-/// half of the two: the row stays pending and stays on the board, so a kind that
-/// files one is visible as work that never starts rather than as work that
-/// starts and can never be closed.
+/// A row must [`states_what_done_means`], must not be waiting for a design-doc
+/// projection, and must not carry a criterion-review refusal. Held rows stay
+/// pending and stay on the board, so a kind that files one is visible as work
+/// that never starts rather than as work that starts and can never be closed.
 ///
 /// Being held is not a repair, though: a row filed without a criterion stays
 /// that way until someone gives it one, and the dispatcher was for a while the
@@ -170,8 +162,6 @@ pub fn is_waiting_for_design_doc_projection(task: &Task) -> bool {
 /// run, kept as its own name because the two are read by different callers for
 /// different reasons: the dispatcher asks the first before it starts a row, and
 /// the graph reading asks the second to say how much work is stuck behind it.
-/// Writing the second as `!states_what_done_means(task)` alone would count face
-/// duties and non-executable rows, which are left alone for reasons of their own.
 pub fn held_for_want_of_a_criterion(task: &Task) -> bool {
     !states_what_done_means(task)
 }
