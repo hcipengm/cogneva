@@ -116,19 +116,6 @@ pub struct ActionPlan {
     pub edges: Vec<(String, String)>,
 }
 
-/// A historical decomposition pattern stored for few-shot retrieval.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
-pub struct DecompositionPattern {
-    pub goal_summary: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub goal_embedding: Option<Vec<f32>>,
-    pub decomposition_tree: serde_json::Value,
-    #[serde(default)]
-    pub skill_set: Vec<String>,
-    #[serde(default)]
-    pub success_score: f32,
-}
-
 /// Errors that can occur during DAG validation.
 #[derive(
     Debug, Clone, Serialize, Deserialize, PartialEq, thiserror::Error, schemars::JsonSchema,
