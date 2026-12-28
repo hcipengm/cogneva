@@ -366,7 +366,7 @@ pub(crate) async fn merged_tasks(
 async fn merged_from(
     orchestrator: &dyn cog_core::OrchestratorControl,
 ) -> Result<Vec<cog_core::Task>, cog_core::SFError> {
-    Ok(orchestrator.get_all_tasks_checked().await?)
+    orchestrator.get_all_tasks_checked().await
 }
 
 pub async fn read_progress(state: &GatewayState) -> Result<Progress, ApiError> {

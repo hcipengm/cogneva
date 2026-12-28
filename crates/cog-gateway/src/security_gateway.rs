@@ -4138,6 +4138,7 @@ fn exchange_raw_id(side: &str, sha256: &str) -> String {
 /// 账本之外的 token 计数不在这里累加：那是账本的投影，由
 /// `publish_token_totals_from_ledger` 在池的节拍上重算。这里写一遍、那里再投一遍，
 /// 就是同一个事实两本账。
+#[allow(clippy::too_many_arguments)]
 async fn record_llm_tokens(
     state: &AppState,
     upstream: &LlmUpstream,
@@ -4470,6 +4471,7 @@ fn extract_usage(json: &serde_json::Value) -> ReportedUsage {
 /// 透传响应流的旁路扫描器：逐字节转发不变，只从 SSE `data:` 行里抠 usage。
 /// 非 SSE 响应（application/json 整体 body）在行解析失败后由 `finish`
 /// 兜底解析。扫描永不报错——认不出 usage 就是零，不是故障。
+#[derive(Default)]
 struct UsageScanner {
     line_buf: Vec<u8>,
     /// 整段响应。字节到达就留下，这是这次调用唯一的正文，落进 `llm_call` 事件。
@@ -4519,36 +4521,6 @@ struct UsageScanner {
     /// 只在这条流真的逐帧过的时候才有值（非流式一次给完整 body）。
     first_byte_at: Option<std::time::Instant>,
     first_token_at: Option<std::time::Instant>,
-}
-
-impl Default for UsageScanner {
-    fn default() -> Self {
-        Self {
-            line_buf: Vec::new(),
-            raw: Vec::new(),
-            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
-            seen: 0,
-            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
-            tokens_input: 0,
-            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
-            tokens_output: 0,
-            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
-            tokens_cached: 0,
-            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
-            tokens_cache_created: 0,
-            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
-            tokens_reasoning: 0,
-            saw_reasoning: false,
-            saw_cache_created: false,
-            saw_error: false,
-            saw_usage: false,
-            asked: false,
-            saw_done: false,
-            finish_reason: None,
-            first_byte_at: None,
-            first_token_at: None,
-        }
-    }
 }
 
 impl UsageScanner {

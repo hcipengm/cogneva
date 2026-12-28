@@ -39,9 +39,10 @@ pub fn sink() -> Option<Arc<dyn ProjectAuditLog>> {
     sink_slot().read().ok().and_then(|s| s.clone())
 }
 
-fn memory_entries() -> &'static std::sync::Mutex<Vec<(chrono::DateTime<chrono::Utc>, AuditEntry)>> {
-    static ENTRIES: OnceLock<std::sync::Mutex<Vec<(chrono::DateTime<chrono::Utc>, AuditEntry)>>> =
-        OnceLock::new();
+type MemoryAuditEntries = std::sync::Mutex<Vec<(chrono::DateTime<chrono::Utc>, AuditEntry)>>;
+
+fn memory_entries() -> &'static MemoryAuditEntries {
+    static ENTRIES: OnceLock<MemoryAuditEntries> = OnceLock::new();
     ENTRIES.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 

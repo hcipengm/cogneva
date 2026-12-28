@@ -561,9 +561,7 @@ impl PgePipeline {
         task: &cog_core::Task,
         attempt: u32,
     ) -> Option<ResumedAttempt> {
-        if self.events.is_none() {
-            return None;
-        }
+        self.events.as_ref()?;
         let goal = task
             .input
             .get("goal")
