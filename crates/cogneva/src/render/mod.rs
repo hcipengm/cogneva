@@ -640,7 +640,7 @@ fn add_replica_spread(docs: &mut [Value], profile: Profile) {
             _ => continue,
         };
         let Some(pod) = doc
-            .pointer_mut("/spec/template/spec")
+            .pointer_mut(cog_core::contract::env_supersede::POD_TEMPLATE)
             .and_then(Value::as_object_mut)
         else {
             continue;

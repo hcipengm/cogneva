@@ -11,6 +11,7 @@ use super::{Inputs, Profile};
 
 const NAME: &str = "cogneva-gateway-failover";
 const SCHEDULE: &str = "* * * * *";
+// cap: fixed — retain one completed and one failed reconcile Job so the last attempt's logs remain inspectable; completed reconcile Jobs are not state.
 const HISTORY_LIMIT: i64 = 1;
 
 pub fn objects(inputs: &Inputs) -> Vec<Value> {
