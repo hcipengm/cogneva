@@ -469,7 +469,7 @@ pub fn collect_facts(
             .get(&host.id)
             .copied()
             .unwrap_or((Some(0), Some(0)));
-        if matches!(cpu, None) || matches!(memory, None) {
+        if cpu.is_none() || memory.is_none() {
             unmeasured = Some(format!("pinned peak on {} is absent", host.id));
             host.pinned_peak = BTreeMap::from([
                 ("cpu_millicores".into(), None),
@@ -883,7 +883,7 @@ mod tests {
         );
         assert_eq!(facts.units.len(), 1);
         assert_eq!(facts.units[0].id, "Deployment/gw");
-        assert_eq!(facts.units[0].requirement_cpu(), Some(200));
+        assert_eq!(facts.units[0].demand.get("cpu_millicores"), Some(&200));
         assert_eq!(facts.units[0].demand["memory_bytes"], 200 * 1024 * 1024);
         assert!(facts
             .readings
@@ -992,12 +992,5 @@ mod tests {
             problem.units[0].feasible_hosts,
             BTreeSet::from(["h-b".to_string()])
         );
-    }
-}
-
-impl UnitFacts {
-    #[cfg(test)]
-    fn requirement_cpu(&self) -> Option<u64> {
-        self.demand.get("cpu_millicores").copied()
     }
 }
