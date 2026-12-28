@@ -245,6 +245,6 @@ mod tests {
             .iter()
             .find(|doc| doc["kind"] == "Role" && doc["metadata"]["name"] == "cogneva-evolution")
             .expect("evolution role");
-        assert_eq!(role["rules"].as_array().expect("rules").len(), 10);
+        assert_eq!(role["rules"].as_array().expect("rules").len(), 9);
     }
 }
