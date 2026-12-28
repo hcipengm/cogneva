@@ -9159,9 +9159,6 @@ rule_files:
 # rule: image_store_reclaimed_by_kubelet
 # rule: image_store_over_the_watermark_without_a_gc
 # rule: governance_comparison_unreadable
-# rule: governance_face_not_on_target
-# rule: governance_face_unread
-# rule: governance_face_reading_stopped
 # rule: change_diff_never_harvested
 # rule: change_funnel_never_lands
 # rule: change_funnel_unattributed
@@ -9173,7 +9170,7 @@ evaluation_interval: 1m
 tests:
   # 一切正常：镜像盘占一成、扫描十分钟前、十个分片全读到、kubelet 没回收过、根盘半满；
   # 治理漂移字段为零、没有比较失败、面在岗、读数在写；变更 diff 从树来、漏斗有落地、
-  # 没有归属不明的、落地失败为零、真闸在走。十五条全静。
+  # 没有归属不明的、落地失败为零、真闸在走。十二条全静。
   - interval: 1m
     input_series:
       - series: 'cogneva_image_store_bytes{node="n1"}'
@@ -9194,8 +9191,6 @@ tests:
         values: '1000x60'
       - series: 'cogneva_governance_check_failures_total{namespace="cogneva",reason="api"}'
         values: '0x60'
-      - series: 'cogneva_governance_face_state{face="resource",state="on_target"}'
-        values: '1x60'
       - series: 'collab_change_diff_source_total{source="tree"}'
         values: '0x50 1x10'
       - series: 'cogneva_change_fate_total{intent="fix",fate="retired"}'
@@ -9228,15 +9223,6 @@ tests:
         exp_alerts: []
       - eval_time: 60m
         alertname: governance_comparison_unreadable
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: governance_face_not_on_target
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: governance_face_unread
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: governance_face_reading_stopped
         exp_alerts: []
       - eval_time: 60m
         alertname: change_diff_never_harvested
@@ -9321,16 +9307,11 @@ tests:
         alertname: image_store_over_the_watermark_without_a_gc
         exp_alerts: []
 
-  # 治理面：漂移字段两小时一直是 3、比较失败涨了七次、安全面在 drifted、资源面读不出来。
-  # 四条亮；同一格里 `reading_stopped` 静（读数在写，只是写的是坏消息）。
+  # 治理面比较失败涨了七次：这格只留 `comparison_unreadable` 一条亮。
   - interval: 1m
     input_series:
       - series: 'cogneva_governance_check_failures_total{namespace="cogneva",reason="api"}'
         values: '0x110 7x10'
-      - series: 'cogneva_governance_face_state{face="security",state="drifted"}'
-        values: '1x120'
-      - series: 'cogneva_governance_face_state{face="resource",state="unread"}'
-        values: '1x120'
     alert_rule_test:
       - eval_time: 120m
         alertname: governance_comparison_unreadable
@@ -9339,39 +9320,6 @@ tests:
               severity: warning
               namespace: cogneva
               reason: api
-      - eval_time: 120m
-        alertname: governance_face_not_on_target
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              face: security
-              state: drifted
-      - eval_time: 120m
-        alertname: governance_face_unread
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              face: resource
-      - eval_time: 120m
-        alertname: governance_face_reading_stopped
-        exp_alerts: []
-
-  # 治理面的读数一条都没有：`reading_stopped` 亮，而 `face_unread` / `face_not_on_target`
-  # 静——「没写」与「写的是 unread」是两件事。
-  - interval: 1m
-    input_series: []
-    alert_rule_test:
-      - eval_time: 60m
-        alertname: governance_face_reading_stopped
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-      - eval_time: 60m
-        alertname: governance_face_unread
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: governance_face_not_on_target
-        exp_alerts: []
 
   # 变更流在说坏消息：diff 只从 api 来（树上一份没有）、fix 这个意图只退役没落地、
   # 漏斗里有两个归属不明的、落地失败里有两次 rejected、分档只走 fast 没走真闸。五条亮。
