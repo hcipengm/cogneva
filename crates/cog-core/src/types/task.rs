@@ -1280,37 +1280,6 @@ impl Task {
         }
     }
 
-    /// Whether `owner_unit` was written by dispatch rather than designated by
-    /// the submitter: the owner is this task's own seat address, or it equals
-    /// the claimant the previous attempt wrote into `agent_id`.
-    ///
-    /// One definition for the publisher, the claim gate and the executor's
-    /// claimant resolution: if they disagree about a dispatch-written owner,
-    /// the publisher offers a row the consumer refuses and the row loops
-    /// between `Scheduled` and `Pending` without ever running.
-    pub fn owner_was_written_by_dispatch(&self) -> bool {
-        let Some(owner) = self
-            .owner_unit
-            .as_deref()
-            .map(str::trim)
-            .filter(|owner| !owner.is_empty())
-        else {
-            return false;
-        };
-        if crate::role_of_seat(&self.id, owner).is_some() {
-            return true;
-        }
-        let Some(agent) = self
-            .agent_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|agent| !agent.is_empty())
-        else {
-            return false;
-        };
-        agent == owner || crate::role_of_seat(&self.id, agent).is_some()
-    }
-
     /// 认领者的租约还有没有效。没有效 = 那个人已经不在了，这条行可以再被接走。
     ///
     /// 与 [`Self::lease_expiry`] 分开命名，因为两者答的不是一回事：那个问「这个

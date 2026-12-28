@@ -337,40 +337,6 @@ impl DagExecutor {
             .unwrap_or_else(|e| e.into_inner()) = Some(manager);
     }
 
-    /// Whether `owner` names an employee an executor can claim the row for.
-    ///
-    /// Dispatch writes the resolved person's id into `owner_unit`; a retry
-    /// naming a live employee stays on the shared queue so `claimant_for` can
-    /// name that same owner and the claim gate admits it. A unit with no
-    /// agent of its own is still held for its external claim.
-    pub async fn owner_is_a_live_agent(&self, owner: &str) -> bool {
-        let manager = self
-            .agent_manager
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let Some(manager) = manager else {
-            return false;
-        };
-        matches!(manager.get_agent(owner).await, Ok(Some(_)))
-    }
-
-    /// Whether the roster positively says `owner` is not an agent anymore.
-    ///
-    /// No attached manager and a failed lookup are "unknown", not "gone": a
-    /// row's designation is not rewritten on the strength of a missing reading.
-    pub async fn owner_is_a_known_absent_agent(&self, owner: &str) -> bool {
-        let manager = self
-            .agent_manager
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let Some(manager) = manager else {
-            return false;
-        };
-        matches!(manager.get_agent(owner).await, Ok(None))
-    }
-
     /// 一个名字代表的工号：人形 id 就是他自己，座位形问同一张图上的那件活。
     ///
     /// 座位背后坐谁不是名册上的字段——座位会换人，把它写进名册行就得第二名
@@ -2730,42 +2696,15 @@ impl DagExecutor {
     ///
     /// 返回**认领之后的行**。调用方必须拿它去执行：手里的快照可能已经是一份过期
     /// 的（认领前读到的），照着它跑会让一件刚被接走的活被再跑一遍。
-    /// Whether claiming this row may take it out of a departed owner's hands.
-    ///
-    /// The owner written by dispatch names who last ran the row; when that
-    /// person is no longer on the roster the retry should reach a live worker,
-    /// not sit behind a dead name forever. A designation that came from the
-    /// submitter is never rewritten here.
-    async fn hands_owner_over_on_claim(&self, task: &Task) -> bool {
-        if !crate::ready_queue::carries_an_owner(task)
-            || !crate::ready_queue::owner_was_written_by_dispatch(task)
-        {
-            return false;
-        }
-        let Some(owner) = task
-            .owner_unit
-            .as_deref()
-            .map(str::trim)
-            .filter(|owner| !owner.is_empty())
-        else {
-            return false;
-        };
-        self.owner_is_a_known_absent_agent(owner).await
-    }
-
     pub async fn claim_task(&self, task_id: &str, claimant: &str) -> SFResult<Task> {
         let now = chrono::Utc::now();
         let lease = self.task_lease;
         let expected = [TaskStatus::Pending, TaskStatus::Scheduled];
-        // 认领者代表的那个人：派工写的就是这个人（见下面 `owner_unit` 那一笔）。
         let person = self.claimant_person(claimant).await;
 
         if self.fg().is_some() {
             let be = self.fg().expect("store mode");
-            let mut task = self.store_task(task_id).await?;
-            if self.hands_owner_over_on_claim(&task).await {
-                task.owner_unit = None;
-            }
+            let task = self.store_task(task_id).await?;
             let claimed = crate::ready_queue::approve_claim_for(
                 &task,
                 claimant,
@@ -2774,10 +2713,6 @@ impl DagExecutor {
                 now,
             )
             .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
-            // 派工写人：这一行还没有负责人、而且它是一件会被指定归属的活时，
-            // 接走它的人就是它的负责人。写进同一笔认领里，读面不会看到「有人
-            // 在跑，却没有负责人」的那一瞬。
-            let claimed = with_the_dispatch_person(claimed, person.as_deref());
             be.dag_claim_task(&self.workspace_id, task_id, &expected, &claimed)
                 .await?;
             if claimed.status != task.status {
@@ -2791,11 +2726,6 @@ impl DagExecutor {
         }
 
         self.ensure_task_present(task_id).await?;
-        let snapshot = self.inner.read().await.tasks.get(task_id).cloned();
-        let handover = match snapshot {
-            Some(task) => self.hands_owner_over_on_claim(&task).await,
-            None => false,
-        };
         let mut inner = self.inner.write().await;
         let task = inner
             .tasks
@@ -2804,13 +2734,9 @@ impl DagExecutor {
                 task_id: task_id.into(),
                 reason: "Task not found".into(),
             })?;
-        if handover {
-            task.owner_unit = None;
-        }
         let claimed =
             crate::ready_queue::approve_claim_for(task, claimant, person.as_deref(), lease, now)
                 .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
-        let claimed = with_the_dispatch_person(claimed, person.as_deref());
         let was_pending = task.status == TaskStatus::Pending;
         *task = claimed.clone();
         drop(inner);
@@ -4938,27 +4864,6 @@ fn name_unclosable_kinds(unclosable: &std::collections::BTreeMap<String, Vec<Str
     }
 }
 
-/// 派工写人：这一行还没有负责人时，接走它的人的工号就是负责人。
-///
-/// 只在三个条件同时成立时写：认领者背后答得出一个工号（人形 id 就是他自己；
-/// 座位形 id 问名册行，问不到就没有）；这一行还没有负责人；它不是急件——那一
-/// 列是「谁空谁跑」，在它上面写一个负责人等于给一条谁都能跑的行钉上一把谁都
-/// 看不见的锁，读面还会把「谁跑了它」读成「它属于那个人」。
-///
-/// 已经有负责人的行不动：那一格是别人指定下来的路由决定，或者上一段尝试写下
-/// 的同一个人。认领能走到这里，已经由 [`crate::ready_queue::approve_claim_for`]
-/// 判过「认领者代表得了他」，再写一遍只会把同一个事实写成两种来源。
-fn with_the_dispatch_person(mut claimed: Task, person: Option<&str>) -> Task {
-    let Some(person) = person else {
-        return claimed;
-    };
-    if claimed.owner_unit.is_some() || crate::ready_queue::is_stop_the_line(&claimed) {
-        return claimed;
-    }
-    claimed.owner_unit = Some(person.to_string());
-    claimed
-}
-
 /// 一次被拒的认领，翻成调用方要分得清的那两种错。
 ///
 /// 「别人先接了」「这条行已经跑起来了」是竞争，不是坏掉：读的人该重读一次或者
@@ -5908,107 +5813,6 @@ mod tests {
         task
     }
 
-    /// R17 的判据：同一个人换一把座位再做同一件活，行上写的始终是工号。
-    ///
-    /// 座位名（`squad:<任务>-<座位>`）里没有工号，只有名册行答得出来。第一段
-    /// 尝试失败、行回到待接之后，第二段尝试坐在另一把椅子上：认领必须被批准
-    /// ——那是同一个人——而行上的负责人不能因为他换了椅子就变成那把椅子的名
-    /// 字。两把座位的角色不同（`planner` 对 `generator`），所以这一条判的不是
-    /// 「名字一样」，是「人一样」。
-    #[tokio::test]
-    async fn the_same_person_taking_a_row_twice_keeps_their_number_on_it() {
-        let task_id = "t-person";
-        let first = cog_core::agent_id_for(task_id, cog_core::roles::PLANNER);
-        let second = cog_core::agent_id_for(task_id, cog_core::roles::GENERATOR);
-        assert_ne!(first, second, "这条用例的前提是两把椅子不是一个名字");
-
-        let dag = DagExecutor::new("ws-person".into());
-        let mut row = claimable(task_id);
-        // 这张图上这件活的负责人是 E0412：同一件活的每一把椅子都代表他。
-        row.agent_id = Some("E0412".into());
-        dag.add_task(row).await.unwrap();
-
-        let claimed = dag.claim_task(task_id, &first).await.unwrap();
-        assert_eq!(
-            claimed.owner_unit.as_deref(),
-            Some("E0412"),
-            "派工写人：认领之后行上的负责人是认领者背后的工号，不是座位名"
-        );
-        assert_eq!(claimed.claimed_by(), Some(first.as_str()));
-
-        // 第一段尝试失败，行回到待接：负责人留在行上，租约清掉。
-        let (retried, _, _) = dag.fail_task(task_id, "boom".into(), None).await.unwrap();
-        assert!(retried, "第一次失败还有重试预算，行必须回到待接");
-
-        let again = dag.claim_task(task_id, &second).await.unwrap();
-        assert_eq!(
-            again.owner_unit.as_deref(),
-            Some("E0412"),
-            "换一把椅子的人不是另一个人：行上的工号不能变"
-        );
-        assert_eq!(again.claimed_by(), Some(second.as_str()));
-    }
-
-    /// 派工写下的负责人离开名册后，重试交给活着的员工；提交人指定的单位仍等它自己。
-    #[tokio::test]
-    async fn a_gone_dispatch_owner_hands_the_retry_to_a_live_worker() {
-        struct AbsentRoster;
-        #[async_trait::async_trait]
-        impl cog_core::AgentManager for AbsentRoster {
-            async fn create_agent(
-                &self,
-                _agent_id: &str,
-                _role: &str,
-                _llm: std::sync::Arc<dyn cog_core::LlmClient>,
-                _task_id: Option<&str>,
-            ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
-                Err(cog_core::SFError::NotImplemented("absent roster".into()))
-            }
-            async fn retire_task_agents(&self, _task_id: &str) -> cog_core::SFResult<usize> {
-                Ok(0)
-            }
-            async fn dispatch(&self, _msg: cog_core::InboxMessage) -> cog_core::SFResult<()> {
-                Ok(())
-            }
-            async fn list_workers(&self) -> cog_core::SFResult<Vec<cog_core::WorkerInfo>> {
-                Ok(Vec::new())
-            }
-            async fn shutdown(&self) -> cog_core::SFResult<()> {
-                Ok(())
-            }
-            async fn get_agent(
-                &self,
-                _agent_id: &str,
-            ) -> cog_core::SFResult<Option<std::sync::Arc<dyn cog_core::Agent>>> {
-                Ok(None)
-            }
-        }
-
-        let dag = DagExecutor::new("ws-handover".into());
-        dag.attach_agent_manager(std::sync::Arc::new(AbsentRoster));
-        let mut row = claimable("t-handover");
-        row.owner_unit = Some("alice-0fca56bd".into());
-        row.agent_id = Some("alice-0fca56bd".into());
-        dag.add_task(row).await.unwrap();
-
-        let claimed = dag.claim_task("t-handover", "E0455").await.unwrap();
-        assert_eq!(
-            claimed.owner_unit.as_deref(),
-            Some("E0455"),
-            "前一位负责人已不在名册，派工写下的归属要交到接手的活员工手上"
-        );
-        assert_eq!(claimed.claimed_by(), Some("E0455"));
-
-        let mut designated = claimable("t-designated");
-        designated.owner_unit = Some("unit-6e".into());
-        dag.add_task(designated).await.unwrap();
-        let err = dag.claim_task("t-designated", "E0455").await.unwrap_err();
-        assert!(
-            err.to_string().contains("unit-6e"),
-            "提交人指定的单位没有被改写：{err}"
-        );
-    }
-
     /// 工号不同就是另一个人：座位形认领按名册判，不按名字长得像判。
     #[tokio::test]
     async fn a_seat_of_another_person_cannot_take_an_owned_row() {
@@ -6051,29 +5855,23 @@ mod tests {
         assert_eq!(claimed.claimed_by(), Some(seat.as_str()));
     }
 
-    /// 认领判据比对的是去空白后的名字，写进负责人格的那一格也必须去。
-    ///
-    /// 写进去的与之后比对用的不是同一个字符串，那条行就再也接不走：它有主
-    /// （出不了共享队列），而「` E0412`」与「`E0412`」谁都不是对方。
+    /// 认领判据比对的是去空白后的名字，写进认领格的那一格也必须去。
     #[tokio::test]
-    async fn a_padded_name_is_written_down_without_its_padding() {
+    async fn a_padded_claimant_is_written_down_without_its_padding() {
         let dag = DagExecutor::new("ws-pad".into());
         dag.add_task(claimable("t-pad")).await.unwrap();
 
         let claimed = dag.claim_task("t-pad", "  E0412  ").await.unwrap();
         assert_eq!(
-            claimed.owner_unit.as_deref(),
+            claimed.claimed_by(),
             Some("E0412"),
-            "负责人格上写的必须是之后比对时读得回来的那个名字"
+            "认领格上写的必须是之后比对时读得回来的那个名字"
         );
         let (retried, _, _) = dag.fail_task("t-pad", "boom".into(), None).await.unwrap();
         assert!(retried, "第一次失败还有重试预算，行必须回到待接");
         let again = dag.claim_task("t-pad", "E0412").await.unwrap();
-        assert_eq!(
-            again.owner_unit.as_deref(),
-            Some("E0412"),
-            "同一个人用没带空白的名字接回来，行上那一格必须还是他"
-        );
+        assert_eq!(again.claimed_by(), Some("E0412"));
+        assert_eq!(again.owner_unit, None, "认领不会再反写指定负责人格");
     }
 
     /// 终态双副本：两个 DagExecutor 共享一个支持细粒度 dag_* 的后端，

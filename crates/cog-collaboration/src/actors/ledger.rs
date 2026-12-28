@@ -763,9 +763,9 @@ mod tests {
         ));
         assert!(
             !round_has_no_live_runner(&round("worker", &["A1", "A2"]), &tasks),
-            "a live pending batch member still has work owed"
+            "a foreign actor's round is never closed by another opener"
         );
-        assert!(round_has_no_live_runner(
+        assert!(!round_has_no_live_runner(
             &round("worker", &["A2", "missing"]),
             &tasks
         ));
@@ -975,9 +975,8 @@ fn event_round_for(batch: &[String], code_rev: &str, actor: &str) -> RoundOpened
 /// A round opened by a PGE run names its owning task as `ralph:<task_id>`.
 /// If that task is no longer `Running` (or is gone from the graph), no runner
 /// can close the round any more; leaving it open turns every later opener
-/// into `RoundBusy` until a human closes it. For a round without an owning
-/// task actor, the batch itself is the evidence: once every pinned row is
-/// terminal or absent there is nothing left to wait for.
+/// into `RoundBusy` until a human closes it. A round opened by any other
+/// actor is not ours to steal or close.
 fn round_has_no_live_runner(round: &RoundOpened, tasks: &[Task]) -> bool {
     if let Some(task_id) = round.actor.strip_prefix("ralph:") {
         if task_id.is_empty() {
@@ -988,19 +987,7 @@ fn round_has_no_live_runner(round: &RoundOpened, tasks: &[Task]) -> bool {
             None => true,
         };
     }
-    !round.batch.is_empty()
-        && round
-            .batch
-            .iter()
-            .all(|id| match tasks.iter().find(|task| &task.id == id) {
-                Some(task) => matches!(
-                    task.status,
-                    cog_core::TaskStatus::Completed
-                        | cog_core::TaskStatus::Failed
-                        | cog_core::TaskStatus::Cancelled
-                ),
-                None => true,
-            })
+    false
 }
 
 /// 带内定批与开轮：只读任务事实，先把这一批选出来并钉进事件流，再把同一份

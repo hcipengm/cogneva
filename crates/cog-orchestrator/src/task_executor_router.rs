@@ -1269,33 +1269,24 @@ impl TaskExecutorRouter {
             .as_deref()
             .filter(|_| crate::ready_queue::carries_an_owner(&task))
         {
-            let named_owner = named_claimant.as_deref() == Some(owner.trim());
-            let handover = crate::ready_queue::owner_was_written_by_dispatch(&task)
-                && named_claimant.is_some();
-            if !named_owner && !handover {
-                // Named per message rather than counted into one number: the
-                // question this answers is "which task went where", and a bare
-                // count cannot say it. Each occurrence is a publisher that has not
-                // been updated, so every one of them is worth a line.
-                tracing::warn!(
-                    task_id = %task.id,
-                    owner,
-                    msg_id = %msg_id,
-                    "ready message names an owner and was found on the shared stream; refusing to run it for anyone but that owner"
-                );
-                if let Err(e) = pipe
-                    .task_backend
-                    .ack(
-                        &pipe.ready_stream,
-                        &pipe.group,
-                        std::slice::from_ref(&msg_id),
-                    )
-                    .await
-                {
-                    tracing::warn!(task_id = %task.id, msg_id = %msg_id, "Failed to ack an owned ready message: {e}");
-                }
-                return;
+            tracing::warn!(
+                task_id = %task.id,
+                owner,
+                msg_id = %msg_id,
+                "ready message names an owner and was found on the shared stream; refusing to run it for anyone but that owner"
+            );
+            if let Err(e) = pipe
+                .task_backend
+                .ack(
+                    &pipe.ready_stream,
+                    &pipe.group,
+                    std::slice::from_ref(&msg_id),
+                )
+                .await
+            {
+                tracing::warn!(task_id = %task.id, msg_id = %msg_id, "Failed to ack an owned ready message: {e}");
             }
+            return;
         }
 
         // 接活：先认领，再准入。
