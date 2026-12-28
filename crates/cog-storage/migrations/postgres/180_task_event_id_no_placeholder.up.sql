@@ -10,6 +10,8 @@
 
 BEGIN;
 
+SELECT pg_advisory_xact_lock(hashtext('cogneva_migration_180'));
+
 DO $$
 BEGIN
     IF EXISTS (
@@ -472,7 +474,27 @@ DROP FUNCTION IF EXISTS "task_ledger_cache_sync"();
 DROP FUNCTION IF EXISTS "task_ledger_cache_recompute"(TEXT);
 DROP FUNCTION IF EXISTS "rebuild_task_ledger_cache"();
 DROP FUNCTION IF EXISTS "task_ledger_cache_row"(TEXT);
-DROP TABLE IF EXISTS task_ledger_cache;
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'task_ledger_cache'
+           AND column_name = 'goal_id'
+    ) THEN
+        IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'task_ledger_cache'
+               AND column_name = 'event_id'
+        ) THEN
+            ALTER TABLE task_ledger_cache DROP COLUMN goal_id;
+        ELSE
+            ALTER TABLE task_ledger_cache RENAME COLUMN goal_id TO event_id;
+        END IF;
+    END IF;
+    ALTER TABLE IF EXISTS task_ledger_cache DROP COLUMN IF EXISTS is_executable;
+END $$;
 
 CREATE TABLE IF NOT EXISTS task_ledger_cache (
     "workspace_id" TEXT, "task_id" TEXT, "kind" TEXT, "input" TEXT, "terminal" TEXT, "now" TEXT, "gap" TEXT, "design_docs" TEXT, "created_at" TIMESTAMPTZ, "priority" INTEGER, "max_retries" INTEGER, "declared_duration_seconds" BIGINT, "blocked_by" TEXT[], "agent_id" TEXT, "event_id" TEXT, "parent_task_id" TEXT, "sink_task_id" TEXT, "face_id" TEXT, "venue" TEXT, "owner_unit" TEXT, "bound_by_handover_id" TEXT, "submitted_by" TEXT, "planner_verified" BOOLEAN, "planner_version" TEXT, "planner_note" TEXT, "planner_source" TEXT, "planner_confidence" DOUBLE PRECISION, "planner_at" TIMESTAMPTZ, "to_state" TEXT, "state_at" TIMESTAMPTZ, "not_before" TIMESTAMPTZ, "started_at" TIMESTAMPTZ, "lease_owner" TEXT, "lease_expires_at" TIMESTAMPTZ, "retry_count" INTEGER, "error_code" TEXT, "error_text" TEXT, "attempt_agent" TEXT, "attempt_result" TEXT, "failure_payer" TEXT,

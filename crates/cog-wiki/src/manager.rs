@@ -297,47 +297,6 @@ impl WikiManager {
         self.indexer.generate_indices().await
     }
 
-    /// Rebuild the derived text index from the canonical object store when it
-    /// is missing or partial (for example after a lossless restore on a blank
-    /// cluster where Meilisearch was not carried in the backup package). The
-    /// startup check reads only key names and the Meilisearch document count;
-    /// contents are fetched only when a rebuild is actually needed.
-    pub async fn reconcile_text_index(&self) -> SFResult<usize> {
-        let Some(index) = self.text_index.as_ref() else {
-            return Ok(0);
-        };
-        let prefix = if self.key_prefix.is_empty() {
-            None
-        } else {
-            Some(format!("{}/", self.key_prefix))
-        };
-        let keys = self.object_backend.list(prefix.as_deref()).await?;
-        let canonical_count = keys
-            .iter()
-            .filter(|key| key.ends_with(".md") && !key.ends_with("index.md"))
-            .count();
-        if index.document_count().await? == canonical_count {
-            return Ok(0);
-        }
-        let canonical = self.list_documents().await?;
-        let expected: std::collections::HashSet<&str> =
-            canonical.iter().map(|doc| doc.path.as_str()).collect();
-        let indexed = index.list_pages().await?;
-        for doc in &indexed {
-            if !expected.contains(doc.path.as_str()) {
-                index.delete_page(&doc.path).await?;
-            }
-        }
-        for doc in &canonical {
-            index.index_page(doc).await?;
-        }
-        tracing::info!(
-            documents = canonical.len(),
-            "rebuilt derived text index from canonical object store"
-        );
-        Ok(canonical.len())
-    }
-
     /// Build the BM25 keyword index.
     pub async fn build_index(&mut self) -> SFResult<()> {
         self.indexer.build_bm25_index().await
@@ -737,42 +696,6 @@ mod tests {
             "body"
         );
         assert!(objects.get("wiki/specs/one.md").await.unwrap().is_some());
-    }
-
-    #[tokio::test]
-    async fn restored_empty_text_index_is_rebuilt_from_canonical_objects() {
-        let objects = Arc::new(MemoryObjects::default());
-        let index = Arc::new(FakeTextIndex::default());
-        let backend: Arc<dyn ObjectBackend> = objects.clone();
-        backend
-            .put("wiki/specs/one.md", b"# One\n\nbody one")
-            .await
-            .unwrap();
-        backend
-            .put("wiki/concepts/two.md", b"# Two\n\nbody two")
-            .await
-            .unwrap();
-        let wiki = manager_with(objects.clone(), index.clone());
-        assert_eq!(wiki.reconcile_text_index().await.unwrap(), 2);
-        assert_eq!(
-            index
-                .docs
-                .lock()
-                .unwrap()
-                .get("specs/one.md")
-                .map(String::as_str),
-            Some("# One\n\nbody one")
-        );
-        // A second pass with an already-synced index writes nothing.
-        assert_eq!(wiki.reconcile_text_index().await.unwrap(), 0);
-        // A stale extra page is removed and an emptied index is refilled.
-        index
-            .docs
-            .lock()
-            .unwrap()
-            .insert("obsolete.md".into(), "stale".into());
-        assert_eq!(wiki.reconcile_text_index().await.unwrap(), 2);
-        assert!(!index.docs.lock().unwrap().contains_key("obsolete.md"));
     }
 
     #[tokio::test]

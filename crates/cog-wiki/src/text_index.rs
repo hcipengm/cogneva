@@ -27,12 +27,6 @@ pub trait WikiTextIndex: Send + Sync {
     /// legacy index-only pages into canonical storage.
     async fn list_pages(&self) -> SFResult<Vec<WikiDocument>>;
 
-    /// Cheap page count used by startup reconciliation; implementations with a
-    /// stats endpoint override this instead of reading every document.
-    async fn document_count(&self) -> SFResult<usize> {
-        Ok(self.list_pages().await?.len())
-    }
-
     /// Reconcile the index schema before first use.
     async fn reconcile_schema(&self) -> SFResult<()>;
 }

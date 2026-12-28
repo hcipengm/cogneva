@@ -3669,7 +3669,7 @@ pub fn self_rebuilding_surface_plan(manifest: &BackupManifest) -> Result<Vec<Str
         let line = match surface.name.as_str() {
             "nats" => "nats: rebuild via consumers reconnect/replay from PG/object layer; verify NATS ready".to_string(),
             "redis" => "redis: rebuild via restart and re-derive leases/caches; verify Sentinel quorum and clients".to_string(),
-            "meilisearch" => "meilisearch: rebuild via WikiManager::reconcile_text_index from canonical objects; verify index mirrors object store".to_string(),
+            "meilisearch" => "meilisearch: derived search index; rebuilt by re-ingesting canonical object pages; verify index mirrors object store".to_string(),
             "cluster-registry" => "cluster-registry: rebuild via re-pull/rebuild images by digest/rev; verify workload rollout ready".to_string(),
             other => match subdir_policy(other) {
                 Some(row) if row.class == SubdirClass::Discardable => {
