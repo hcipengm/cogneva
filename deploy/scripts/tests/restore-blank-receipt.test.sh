@@ -30,6 +30,13 @@ case "$args" in
     "-n cogneva get deploy -o name") echo "deployment.apps/cogneva"; exit 0 ;;
     "-n cogneva rollout status "*) exit 0 ;;
     "-n cogneva logs job/"*) cat "$FAKE_JOB_LOG"; exit 0 ;;
+    "-n alt get deployment cogneva")
+        [ -f "$FAKE_ALT_BOOTSTRAPPED" ] && exit 0
+        exit 1
+        ;;
+    "-n alt get deploy -o name") echo "deployment.apps/cogneva"; exit 0 ;;
+    "-n alt rollout status "*) exit 0 ;;
+    "-n alt logs job/"*) cat "$FAKE_JOB_LOG"; exit 0 ;;
     *) echo "fake kubectl: 不认识的调用: $args" >&2; exit 1 ;;
 esac
 SH
@@ -38,9 +45,19 @@ chmod +x "$TMP/bin/kubectl"
 cat >"$TMP/restore.sh" <<'SH'
 #!/usr/bin/env bash
 # 假恢复：只证明调用方把包与 Job 名交了过来。
-printf '%s\n' "$COGNEVA_RESTORE_JOB_NAME $1" >>"$FAKE_RESTORE_CALLS"
+printf '%s\n' "$COGNEVA_RESTORE_JOB_NAME $1 $2" >>"$FAKE_RESTORE_CALLS"
 SH
 chmod +x "$TMP/restore.sh"
+
+cat >"$TMP/bootstrap.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${COGNEVA_NAMESPACE:-}" = "alt" ] || {
+    echo "fake bootstrap: namespace=$COGNEVA_NAMESPACE" >&2
+    exit 1
+}
+touch "$FAKE_ALT_BOOTSTRAPPED"
+SH
+chmod +x "$TMP/bootstrap.sh"
 
 # 一个最小的包：清单声明一个数据根、一个库、一份决策统计 => 产物层 2 项。
 make_pkg() {  # make_pkg <名字> <artifact 行数>
@@ -62,6 +79,7 @@ export COGNEVA_RESTORE_PACKAGE_CMD="$TMP/restore.sh"
 export COGNEVA_RESTORE_RECEIPT="$TMP/receipt"
 export FAKE_RESTORE_CALLS="$TMP/calls"
 export FAKE_JOB_LOG="$TMP/job.log"
+export FAKE_ALT_BOOTSTRAPPED="$TMP/alt-bootstrapped"
 : >"$FAKE_RESTORE_CALLS"
 
 make_pkg good 1 1 # 1 个库 + 1 份统计 = 2 项
@@ -111,5 +129,16 @@ if RESTIC_PASSWORD=ambient bash "$SCRIPT" "$TMP/good.tar.zst" >/dev/null 2>&1; t
     fail "宿主环境里的口令被当成了合法输入"
 fi
 [ ! -e "$TMP/receipt3/package.txt" ] || fail "被拒之后还是写了回执"
+
+# 6. 非默认命名空间：bootstrap、restore、verify 必须沿同一条 namespace 走，
+#    不能 bootstrap 落回默认 cogneva 而后续步骤却去别的 namespace 找部署。
+export COGNEVA_RESTORE_RECEIPT="$TMP/receipt-alt"
+export COGNEVA_BOOTSTRAP_CMD="$TMP/bootstrap.sh"
+printf '%s\n' "artifact restored" "artifact restored" >"$FAKE_JOB_LOG"
+bash "$SCRIPT" "$TMP/good.tar.zst" alt >/dev/null || fail "非默认命名空间恢复没跑通"
+[ -f "$FAKE_ALT_BOOTSTRAPPED" ] || fail "bootstrap 没收到目标命名空间"
+grep -q " alt$" "$FAKE_RESTORE_CALLS" || fail "恢复脚本没收到目标命名空间"
+grep -q "bootstrap via $TMP/bootstrap.sh" "$TMP/receipt-alt/engine.txt" \
+    || fail "bootstrap 后的引擎回执不对"
 
 echo "blank-machine receipt OK"

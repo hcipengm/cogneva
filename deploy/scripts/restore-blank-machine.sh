@@ -203,7 +203,7 @@ step_engine() {
         exit 1
     }
     echo "    跑元启动：$cmd"
-    ( cd "$ROOT" && sh "$cmd" )
+    ( cd "$ROOT" && COGNEVA_NAMESPACE="$NS" sh "$cmd" )
     kubectl -n "$NS" rollout status deployment/cogneva --timeout="${WAIT_BOOTSTRAP_SECS}s"
     record engine "bootstrap via $cmd"
 }
