@@ -489,8 +489,6 @@ mod tests {
             ready_servers: 3,
             image: "localhost:30500/cogneva:rev-42".into(),
             secrets_create: false,
-            gateway_max_replicas: 1,
-            security_gateway_max_replicas: 2,
             topology: Default::default(),
             config: crate::render::fixture_config(),
         }

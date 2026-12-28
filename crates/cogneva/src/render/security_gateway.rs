@@ -95,8 +95,6 @@ mod tests {
             ready_servers: 2,
             image: "registry.example.invalid/cogneva:main-abc123".into(),
             secrets_create: false,
-            gateway_max_replicas: 2,
-            security_gateway_max_replicas: 2,
             topology: Default::default(),
             config: crate::render::fixture_config(),
         }

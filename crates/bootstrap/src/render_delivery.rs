@@ -238,8 +238,6 @@ pub(crate) async fn prepare_profile_dir(
         cluster_disk_capacity_bytes: cap.disk_sum_bytes,
         backup_rpo_seconds: env_u64(cog_core::env::BACKUP_RPO_SECONDS, 0)?,
         config: config_inputs(profile)?,
-        gateway_max_replicas: 1,
-        security_gateway_max_replicas: 1,
     };
     let inputs = readings
         .inputs()

@@ -50,7 +50,7 @@ pub fn shape(
               (cog_core::topology::LABEL_COMPONENT): "gateway",
             },
             "annotations": {
-              "cogneva.io/replica-policy": "hpa",
+              "cogneva.io/replica-policy": "topology",
               "cogneva.io/startup-policy": "measured",
             },
           },
@@ -976,7 +976,7 @@ pub fn shape(
               (cog_core::topology::LABEL_COMPONENT): "gateway",
             },
             "annotations": {
-              "cogneva.io/replica-policy": "hpa",
+              "cogneva.io/replica-policy": "topology",
               "cogneva.io/startup-policy": "measured",
             },
           },
@@ -3115,7 +3115,7 @@ pub fn shape(
               (cog_core::topology::LABEL_COMPONENT): cog_core::topology::COMPONENT_SECURITY_GATEWAY,
             },
             "annotations": {
-              "cogneva.io/replica-policy": "hpa",
+              "cogneva.io/replica-policy": "topology",
             },
           },
           "spec": {
@@ -4022,7 +4022,7 @@ pub fn shape(
               (cog_core::topology::LABEL_COMPONENT): cog_core::topology::COMPONENT_SECURITY_GATEWAY,
             },
             "annotations": {
-              "cogneva.io/replica-policy": "hpa",
+              "cogneva.io/replica-policy": "topology",
             },
           },
           "spec": {
