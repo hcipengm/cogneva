@@ -2900,12 +2900,6 @@ rules:
 - apiGroups:
   - ''
   resources:
-  - nodes
-  verbs:
-  - patch
-- apiGroups:
-  - ''
-  resources:
   - pods
   verbs:
   - get
