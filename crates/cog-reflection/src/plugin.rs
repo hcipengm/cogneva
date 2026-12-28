@@ -2530,6 +2530,91 @@ fn outcome_deadline(declared_secs: u64, period: std::time::Duration) -> std::tim
         + period * OUTCOME_QUEUE_MARGIN_ROUNDS
 }
 
+/// The same window as [`outcome_deadline`], measured from the row's creation
+/// time for rows recovered after a restart or from an earlier process.
+fn discovery_probe_window(declared_secs: u64, period: std::time::Duration) -> std::time::Duration {
+    std::time::Duration::from_secs(declared_secs) + period * OUTCOME_QUEUE_MARGIN_ROUNDS
+}
+
+fn discovery_probe_is_stale(
+    created_at: chrono::DateTime<chrono::Utc>,
+    declared_secs: u64,
+    period: std::time::Duration,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    match now.signed_duration_since(created_at).to_std() {
+        Ok(age) => age > discovery_probe_window(declared_secs, period),
+        Err(_) => false,
+    }
+}
+
+/// Move one expired probe row to its terminal state: it is no longer owed an
+/// outcome, so it must not stay Pending/Scheduled in every queue reading.
+fn mark_discovery_probe_expired(task: &mut cog_core::Task) -> bool {
+    if !matches!(
+        task.status,
+        cog_core::TaskStatus::Pending | cog_core::TaskStatus::Scheduled
+    ) {
+        return false;
+    }
+    task.status = cog_core::TaskStatus::Cancelled;
+    task.gap =
+        "探针超过声明执行契约与排队余量仍无结局，过期退场；需要的组合由发现环重新生成".to_string();
+    true
+}
+
+/// On the first real round after start, retire pending/scheduled probes left
+/// by a previous process. They are not on this process's in-memory books, so
+/// without this sweep an expired probe stays Pending forever.
+async fn retire_orphaned_discovery_probes(
+    orchestrator: &Arc<dyn cog_core::OrchestratorControl>,
+    period: std::time::Duration,
+    now: chrono::DateTime<chrono::Utc>,
+) -> usize {
+    let tasks = match orchestrator.get_all_tasks_checked().await {
+        Ok(tasks) => tasks,
+        Err(e) => {
+            warn!(
+                error = %e,
+                "orphaned discovery probes could not be read; none were retired this round"
+            );
+            return 0;
+        }
+    };
+    let mut retired = 0usize;
+    for mut task in tasks {
+        if task.task_type.kind_key() != "capability_discovery" {
+            continue;
+        }
+        if !matches!(
+            task.status,
+            cog_core::TaskStatus::Pending | cog_core::TaskStatus::Scheduled
+        ) {
+            continue;
+        }
+        if !discovery_probe_is_stale(task.created_at, task.declared_duration_seconds, period, now) {
+            continue;
+        }
+        let task_id = task.id.clone();
+        mark_discovery_probe_expired(&mut task);
+        match orchestrator.replace_task(task).await {
+            Ok(()) => retired += 1,
+            Err(e) => warn!(
+                task_id = %task_id,
+                error = %e,
+                "expired orphaned discovery probe could not be retired"
+            ),
+        }
+    }
+    if retired > 0 {
+        info!(
+            retired,
+            "expired orphaned discovery probes retired on startup"
+        );
+    }
+    retired
+}
+
 /// 执行契约之外多等几轮。见 `outcome_deadline`：它是一段**没有声明**的排队时间
 /// 的覆盖位，所以是一个标了来源的数，而不是一条实测出来的界。
 // cap: fixed — 是 outcome_deadline 那段没有声明的排队时间的覆盖位，所以标来源而不是实测
@@ -2573,15 +2658,18 @@ fn discovery_round_wall(period: std::time::Duration) -> std::time::Duration {
 ///
 /// 结局是什么由引擎判，这里不自己解释载荷：判断的入口只有
 /// `ReflectionEngine::evaluate_discovery_result` 一处，第二处读法就是第二份语法。
-async fn settle_discovery_outcomes<G, FutG>(
+async fn settle_discovery_outcomes<G, FutG, R, FutR>(
     engine: &crate::ReflectionEngine,
     pending: &mut Vec<PendingProbe>,
     readings: &DiscoveryOutcomeReadings,
     fetch: G,
+    retire: R,
 ) -> OutcomeTally
 where
     G: Fn(String) -> FutG,
     FutG: std::future::Future<Output = cog_core::SFResult<Option<cog_core::Task>>>,
+    R: Fn(cog_core::Task) -> FutR,
+    FutR: std::future::Future<Output = cog_core::SFResult<()>>,
 {
     let mut tally = OutcomeTally::default();
     let mut kept: Vec<PendingProbe> = Vec::with_capacity(pending.len());
@@ -2634,10 +2722,23 @@ where
             Some(cog_core::TaskStatus::Failed) | Some(cog_core::TaskStatus::Cancelled) => {
                 tally.run_ended_without_result += 1;
             }
-            // 还在路上（Pending / Scheduled / Running）：到期就作废，否则留着。
+            // 还在路上（Pending / Scheduled / Running）：到期就把还没开跑的
+            // 行落到终态并移出在途，否则留着。
             Some(_) => {
                 if std::time::Instant::now() >= entry.deadline {
                     tally.expired += 1;
+                    if let Some(mut task) = row {
+                        if mark_discovery_probe_expired(&mut task) {
+                            let task_id = task.id.clone();
+                            if let Err(e) = retire(task).await {
+                                warn!(
+                                    task_id = %task_id,
+                                    error = %e,
+                                    "expired discovery probe could not be moved to its terminal state"
+                                );
+                            }
+                        }
+                    }
                 } else {
                     tally.still_open += 1;
                     kept.push(entry);
@@ -2861,6 +2962,7 @@ fn spawn_discovery_loop(
                 // 交出去、结局还没回来的探针。**跨轮**留着，所以声明在 `loop` 外面：
                 // 受理与跑完之间隔着编排器那一整条路，同一拍里收不回来。
                 let mut pending: Vec<PendingProbe> = Vec::new();
+                let mut orphans_swept = false;
                 // 连续被扣住的轮数，这一支**唯一**的时长读数：池闸关着是正常态，
                 // 而「刚关上」与「关了 6 小时」在这一句里长得一模一样。
                 let mut held_rounds: u64 = 0;
@@ -2953,6 +3055,15 @@ fn spawn_discovery_loop(
                             held_rounds = 0;
                         }
 
+                        if !orphans_swept {
+                            orphans_swept = true;
+                            retire_orphaned_discovery_probes(
+                                &orchestrator,
+                                period,
+                                chrono::Utc::now(),
+                            )
+                            .await;
+                        }
                         // 先把已经交出去的探针的结局收回来。**在生成之前**：这一拍要不要再
                         // 生成看的是池子（受理那一刻已过滤），与结局无关；但两件事放在同一拍
                         // 的日志里，读数才在同一个窗口上。
@@ -2966,6 +3077,10 @@ fn spawn_discovery_loop(
                                 // 读失败留成错误：结算那边把它留在在途，而不是读成
                                 // 「这一条没带判词回来」（CC26）。
                                 async move { orchestrator.get_task_checked(&id).await }
+                            },
+                            |task| {
+                                let orchestrator = orchestrator.clone();
+                                async move { orchestrator.replace_task(task).await }
                             },
                         )
                         .await;
@@ -6419,6 +6534,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_expired_pending_probe_reaches_terminal_state() {
+        let period = std::time::Duration::from_secs(60);
+        let now = chrono::Utc::now();
+        let window = discovery_probe_window(DISCOVERY_PROBE_CONTRACT_SECS, period);
+        assert!(discovery_probe_is_stale(
+            now - chrono::Duration::from_std(window).unwrap() - chrono::Duration::seconds(1),
+            DISCOVERY_PROBE_CONTRACT_SECS,
+            period,
+            now,
+        ));
+        assert!(!discovery_probe_is_stale(
+            now - chrono::Duration::from_std(window).unwrap() + chrono::Duration::seconds(1),
+            DISCOVERY_PROBE_CONTRACT_SECS,
+            period,
+            now,
+        ));
+
+        let mut task = task_row("probe-old", cog_core::TaskStatus::Pending, None);
+        assert!(mark_discovery_probe_expired(&mut task));
+        assert_eq!(task.status, cog_core::TaskStatus::Cancelled);
+        assert!(!task.gap.is_empty());
+        assert!(!mark_discovery_probe_expired(&mut task));
+
+        let mut running = task_row("probe-running", cog_core::TaskStatus::Running, None);
+        assert!(!mark_discovery_probe_expired(&mut running));
+        assert_eq!(running.status, cog_core::TaskStatus::Running);
+    }
+
     /// 一条探针的结局在册子上长什么样：一条跑完的任务行。
     fn task_row(
         task_id: &str,
@@ -6502,29 +6646,35 @@ mod tests {
         ];
 
         let readings = DiscoveryOutcomeReadings::new();
-        let tally = settle_discovery_outcomes(&engine, &mut pending, &readings, |id| async move {
-            Ok(match id.as_str() {
-                "p-unmeasured" => Some(task_row(
-                    "p-unmeasured",
-                    cog_core::TaskStatus::Completed,
-                    Some(serde_json::json!({ "output": "codegen finished" })),
-                )),
-                "p-validated" => Some(task_row(
-                    "p-validated",
-                    cog_core::TaskStatus::Completed,
-                    Some(serde_json::json!({
-                        DISCOVERY_VERDICT_FIELD: "validated",
-                        "discovery_notes": "held on 3/3 cases",
-                    })),
-                )),
-                "p-unrecognized" => Some(task_row(
-                    "p-unrecognized",
-                    cog_core::TaskStatus::Completed,
-                    Some(serde_json::json!({ DISCOVERY_VERDICT_FIELD: "looks-good" })),
-                )),
-                _ => Some(task_row("p-running", cog_core::TaskStatus::Running, None)),
-            })
-        })
+        let tally = settle_discovery_outcomes(
+            &engine,
+            &mut pending,
+            &readings,
+            |id| async move {
+                Ok(match id.as_str() {
+                    "p-unmeasured" => Some(task_row(
+                        "p-unmeasured",
+                        cog_core::TaskStatus::Completed,
+                        Some(serde_json::json!({ "output": "codegen finished" })),
+                    )),
+                    "p-validated" => Some(task_row(
+                        "p-validated",
+                        cog_core::TaskStatus::Completed,
+                        Some(serde_json::json!({
+                            DISCOVERY_VERDICT_FIELD: "validated",
+                            "discovery_notes": "held on 3/3 cases",
+                        })),
+                    )),
+                    "p-unrecognized" => Some(task_row(
+                        "p-unrecognized",
+                        cog_core::TaskStatus::Completed,
+                        Some(serde_json::json!({ DISCOVERY_VERDICT_FIELD: "looks-good" })),
+                    )),
+                    _ => Some(task_row("p-running", cog_core::TaskStatus::Running, None)),
+                })
+            },
+            |_task| async { Ok(()) },
+        )
         .await;
 
         assert_eq!(

@@ -19,6 +19,7 @@ pub mod sop;
 pub mod subscribe_backoff;
 pub mod task_executor_router;
 pub mod task_landing;
+pub mod task_retirement;
 pub mod wbs;
 
 /// The label that names which reading a sample is.

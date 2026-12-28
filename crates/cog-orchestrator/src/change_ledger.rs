@@ -1539,9 +1539,9 @@ fn reopen_unverified_completed_task(task: &mut cog_core::Task) -> bool {
     if task.status != cog_core::TaskStatus::Completed {
         return false;
     }
-    // Historical ledgers imported as completed rows carry no completion review;
+    // Historical rows from retired entry models carry no completion review;
     // they are history, not a queue item to re-run through a fresh squad.
-    if task.input.get("imported_from").is_some() {
+    if crate::task_retirement::retirement_reason(task).is_some() {
         return false;
     }
     let has_cells = !task.terminal.trim().is_empty()
@@ -1564,33 +1564,6 @@ fn reopen_unverified_completed_task(task: &mut cog_core::Task) -> bool {
     if task.gap.trim().is_empty() {
         task.gap = "完成时没有独立的编辑改完验证结论，按新规则重新验证".to_string();
     }
-    true
-}
-
-/// Retire a row left by a previous ledger/dispatch model before it reaches the
-/// ready queue: old change-ledger dispatch rows and imported Markdown-ledger
-/// rows are offline history now, not executable work. Their definition stays
-/// in the event stream for offline review; useful facts can be re-filed as
-/// structured tasks with explicit touches.
-fn retire_legacy_ledger_task(task: &mut cog_core::Task) -> bool {
-    let is_legacy_dispatch = task.task_type.kind_key() == "change_ledger";
-    let is_imported_ledger = task.input.get("imported_from").is_some();
-    if !is_legacy_dispatch && !is_imported_ledger {
-        return false;
-    }
-    if !matches!(
-        task.status,
-        cog_core::TaskStatus::Pending | cog_core::TaskStatus::Scheduled
-    ) {
-        return false;
-    }
-    task.status = cog_core::TaskStatus::Cancelled;
-    task.gap = if is_legacy_dispatch {
-        "legacy change-ledger dispatch task retired: the change ledger is a projection, not a work queue"
-    } else {
-        "imported ledger row retired for offline review: re-file a useful item as a structured task with explicit touches"
-    }
-    .to_string();
     true
 }
 
@@ -1622,8 +1595,8 @@ async fn task_projection_pass(
         cog_core::contract::change_ledger::ChangeMeasurement,
     )> = Vec::new();
     for mut task in tasks {
-        let mut dirty =
-            reopen_unverified_completed_task(&mut task) || retire_legacy_ledger_task(&mut task);
+        let mut dirty = reopen_unverified_completed_task(&mut task)
+            || crate::task_retirement::retire_retired_model_task(&mut task);
         if invalidate_verdict_for_baseline_move(&mut task, changed_paths) {
             dirty = true;
         }
@@ -10003,10 +9976,26 @@ diff --git a/x.rs b/x.rs
             serde_json::json!({"goal": "old"}),
         )
         .with_cells("ledger row is landed", "owed", "wait for landing");
-        assert!(retire_legacy_ledger_task(&mut legacy));
+        assert!(crate::task_retirement::retire_retired_model_task(
+            &mut legacy
+        ));
         assert_eq!(legacy.status, cog_core::TaskStatus::Cancelled);
         assert!(legacy.gap.contains("not a work queue"));
-        assert!(!retire_legacy_ledger_task(&mut legacy));
+        assert!(!crate::task_retirement::retire_retired_model_task(
+            &mut legacy
+        ));
+
+        let mut old_completed = cog_core::Task::new(
+            "platform-agent-old",
+            cog_core::TaskType::Custom("platform_agent_task".into()),
+            serde_json::json!({}),
+        )
+        .with_cells("done", "was done", "missing");
+        old_completed.status = cog_core::TaskStatus::Completed;
+        assert!(
+            !reopen_unverified_completed_task(&mut old_completed),
+            "a completed row from a retired model stays history instead of returning as work"
+        );
 
         let mut imported_pending = cog_core::Task::new(
             "work-ledger-pending",
@@ -10014,7 +10003,9 @@ diff --git a/x.rs b/x.rs
             serde_json::json!({"imported_from": "specs/work-ledger-old.md"}),
         )
         .with_cells("done", "not done", "missing");
-        assert!(retire_legacy_ledger_task(&mut imported_pending));
+        assert!(crate::task_retirement::retire_retired_model_task(
+            &mut imported_pending
+        ));
         assert_eq!(imported_pending.status, cog_core::TaskStatus::Cancelled);
         assert!(imported_pending.gap.contains("offline review"));
     }

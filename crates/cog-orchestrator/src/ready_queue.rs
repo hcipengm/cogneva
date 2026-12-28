@@ -140,6 +140,7 @@ pub fn is_stop_the_line(task: &Task) -> bool {
 /// caller had stated -- is how two live rows sat here for a day.
 pub fn is_dispatchable_work(task: &Task) -> bool {
     states_what_done_means(task)
+        && crate::task_retirement::retirement_reason(task).is_none()
         && !is_waiting_for_design_doc_projection(task)
         && !task.is_blocked_out_of_batch()
 }
@@ -1419,7 +1420,7 @@ mod tests {
     fn a_row_that_does_not_say_what_done_means_is_not_dispatched() {
         let mut row = Task::new(
             "work-1",
-            cog_core::TaskType::Custom("change_ledger".into()),
+            cog_core::TaskType::Custom("work".into()),
             serde_json::json!({"goal": "g"}),
         );
         assert!(!is_dispatchable_work(&row), "没有判据的活不该被派发");
