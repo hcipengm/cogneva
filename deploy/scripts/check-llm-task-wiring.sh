@@ -16,8 +16,8 @@
 #   1. 头名只在一处定义：`crates/cog-core` 里的 `LLM_TASK_HEADER`，且整棵树里
 #      没有第二处写出这个字面量——第二个拼法就是第二个值。
 #   2. 网关读它：`security_gateway.rs` 里以 `LLM_TASK_HEADER` 取名。
-#   3. 台账写得下它：`usage_store.rs` 里既有 `ADD COLUMN IF NOT EXISTS task_id`，
-#      又有把 `task_id` 列进 INSERT 的写法。
+#   3. 事件写得下它：`llm_call` 事实带 `task_id`，用量行映射到调用事实时填进这一格，
+#      信封抽出它，事件表把它写进同名列。
 #   4. 有人声明它：树里存在 `with_task(` 调用点，且 agent 运行时里每一条
 #      `ChatOptions {` 都经过 `stamp_task(`——新加一条 LLM 调用路径而不盖任务身份，
 #      在这里红。运行时在没有任务身份时调用 `stamp_task` 是无害的（它原样返回）。
@@ -37,7 +37,10 @@ ROOT = sys.argv[1]
 CRATES = os.path.join(ROOT, "crates")
 CORE_LLM = os.path.join(CRATES, "cog-core/src/contract/llm.rs")
 GATEWAY = os.path.join(CRATES, "cog-gateway/src/security_gateway.rs")
-LEDGER = os.path.join(CRATES, "cog-observability/src/usage_store.rs")
+LLM_CALL_EVENT = os.path.join(CRATES, "cog-core/src/contract/llm_call_event.rs")
+USAGE_CONTRACT = os.path.join(CRATES, "cog-core/src/contract/usage_ledger.rs")
+EVENT_FACT = os.path.join(CRATES, "cog-core/src/contract/event_fact.rs")
+EVENT_STORE = os.path.join(CRATES, "cog-storage/src/postgres/event_log.rs")
 RUNTIME = os.path.join(CRATES, "cog-agent/src/agent_kernel/runtime.rs")
 HEADER_NAME = "x-cogneva-task"
 HEADER_CONST = "LLM_TASK_HEADER"
@@ -85,17 +88,26 @@ need(
     f"这一列就永远是空——而空读作「没声明」，与「这条轴没接」同形",
 )
 
-# 3. 台账写得下它：列与 INSERT 都要有。
-ledger = read(LEDGER)
+# 3. 事件写得下它：调用事实带这一格、行映射填它、信封抽它、事件表写它。
+llm_call_event = read(LLM_CALL_EVENT)
 need(
-    "ADD COLUMN IF NOT EXISTS task_id" in ledger,
-    f"{LEDGER}：没有 task_id 的加列迁移。新装库会从 CREATE 建表拿到它，"
-    f"已装库不会——升级路径丢一列，旧库的账就永远答不了按任务的问题",
+    re.search(r'pub\s+task_id:\s*Option<String>', llm_call_event) is not None,
+    f"{LLM_CALL_EVENT}：LlmCall 没有 task_id 字段，网关读到的任务身份没有地方落",
 )
+usage_contract = read(USAGE_CONTRACT)
 need(
-    re.search(r'INSERT\s+INTO\s+gateway_llm_usage[\s\S]{0,400}?task_id', ledger) is not None,
-    f"{LEDGER}：INSERT 的列里没有 task_id。列建了而写者不填，读者读到的全是 NULL，"
-    f"与「没有人声明过任务」在读数面上完全一样",
+    re.search(r'task_id:\s*self\.task\.clone\(\)', usage_contract) is not None,
+    f"{USAGE_CONTRACT}：用量行映射到 LlmCall 时没有把 task 填进 task_id",
+)
+event_fact = read(EVENT_FACT)
+need(
+    re.search(r'EventPayload::LlmCall\(call\)\s*=>\s*call\.task_id', event_fact) is not None,
+    f"{EVENT_FACT}：信封没有从 LlmCall 抽出 task_id，事件表那一列会一直是空",
+)
+event_store = read(EVENT_STORE)
+need(
+    re.search(r'INSERT INTO cogneva_event\s*\([^)]*\btask_id\b', event_store) is not None,
+    f"{EVENT_STORE}：写事件的列清单里没有 task_id",
 )
 
 # 4. 有人声明它，且运行时每条 LLM 调用路径都盖上。
@@ -121,7 +133,7 @@ if failures:
         print("FAIL: " + f, file=sys.stderr)
     sys.exit(1)
 print(
-    f"LLM TASK WIRING OK：{HEADER_NAME} 只在契约层定义一次；网关读它、台账建有 task_id 列"
-    f"并写它；声明方在 {producers}；运行时 {stamped}/{call_sites} 处调用都盖了任务身份"
+    f"LLM TASK WIRING OK：{HEADER_NAME} 只在契约层定义一次；网关读它、llm_call 事件带有 "
+    f"task_id 并写进信封与事件表；声明方在 {producers}；运行时 {stamped}/{call_sites} 处调用都盖了任务身份"
 )
 PYEOF
