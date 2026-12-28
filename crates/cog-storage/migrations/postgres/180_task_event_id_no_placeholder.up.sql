@@ -31,15 +31,15 @@ UPDATE cogneva_event
 SET attributes = jsonb_set(
         attributes::jsonb,
         '{task}',
-        (attributes::jsonb -> 'task' - 'goal_id')
+        (attributes::jsonb -> 'task'::text) - 'goal_id'::text
         || jsonb_build_object(
             'event_id',
-            attributes::jsonb -> 'task' ->> 'goal_id'
+            (attributes::jsonb -> 'task'::text) ->> 'goal_id'::text
         )
     )::text
 WHERE kind IN ('task_defined', 'task.defined')
-  AND jsonb_typeof(attributes::jsonb -> 'task') = 'object'
-  AND attributes::jsonb -> 'task' ? 'goal_id';
+  AND jsonb_typeof(attributes::jsonb -> 'task'::text) = 'object'
+  AND (attributes::jsonb -> 'task'::text) ? 'goal_id'::text;
 
 DO $$
 BEGIN
