@@ -3,6 +3,7 @@ import { useServices } from '@/shell/context';
 import { useGovernanceStore } from '@/store/governanceStore';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
 import { Note } from '@/ui/Note';
+import { BarList } from '@/ui/plots';
 import { Empty, Loading, Moment, ReadError, Reading, Readings, Table, ViewFrame } from '@/ui/primitives';
 
 /** 治理面：原则语料被判成了什么（面与漂移的读面已随治理面一起删除）。 */
@@ -72,7 +73,19 @@ export function GovernanceView() {
             {principles.data.refusals_total} 次。下表是次数最多的几条，两个总数是全集口径。
           </p>
           {principles.data.refused.length > 0 && (
-            <Table
+            <>
+              <BarList
+                label="被拒次数最多的原则"
+                note="表里是节选；两个总数是全集口径"
+                rows={principles.data.refused.map((r) => ({
+                  id: r.slug,
+                  label: r.lead ?? r.slug,
+                  value: r.refusals,
+                  note: `${r.refusals} 次`,
+                  detail: r.where_red ?? undefined,
+                }))}
+              />
+              <Table
               columns={[
                 { key: 'slug', title: '原则', width: '260px', render: (r) => (
                   <Note className="text-[12px]" text={r.slug}>
@@ -104,9 +117,10 @@ export function GovernanceView() {
                 ) },
                 { key: 'at', title: '最近一次', width: '110px', render: (r) => <Moment iso={r.last_refused_at} /> },
               ]}
-              rows={principles.data.refused}
-              rowKey={(r) => r.slug}
-            />
+                rows={principles.data.refused}
+                rowKey={(r) => r.slug}
+              />
+            </>
           )}
         </section>
       )}
