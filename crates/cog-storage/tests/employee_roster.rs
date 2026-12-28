@@ -15,7 +15,11 @@
 //! 不减的表，退役靠墓碑而不是删除，用例照同一个规矩来，退出之后留下的行在
 //! 一次性 Redis 里认得出来是谁写的。
 
-use cog_core::{AgentRegistration, AgentRegistry, ResourceInfo};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use cog_core::{AgentRegistration, AgentRegistry, EventStore, FactEvent, ResourceInfo, SFResult};
 use cog_storage::RedisAgentRegistry;
 use cog_test_support::redis_url;
 
@@ -114,6 +118,69 @@ async fn a_seat_does_not_enter_the_roster() {
             .number
             .is_some(),
         "座位注册之后，人领不到号"
+    );
+}
+
+/// 座位注册只写寻址记录，不写 employee 事实。
+///
+/// employee 事件流是名册的唯一正本；座位以 `squad:…-planner` 写进去之后，
+/// 流上多出一个没有工号的「员工」，名册重建与用户面都会把它当人。
+#[derive(Default)]
+struct RecordingEvents {
+    events: Mutex<Vec<FactEvent>>,
+    next: AtomicUsize,
+}
+
+#[async_trait]
+impl EventStore for RecordingEvents {
+    fn writer(&self) -> &str {
+        "probe"
+    }
+    fn next_event_id(&self) -> String {
+        format!(
+            "probe-employee-event-{}",
+            self.next.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+    async fn append(&self, event: FactEvent) -> SFResult<()> {
+        self.events.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a throwaway Redis: set COGNEVA_TEST_REDIS_URL"]
+async fn a_seat_registration_writes_no_employee_fact() {
+    let events = Arc::new(RecordingEvents::default());
+    let reg = registry().await.with_events(events.clone());
+    let seat = cog_core::agent_id_for(&format!("{PROBE}:seat-fact"), cog_core::roles::PLANNER);
+    let seat_row = AgentRegistration::new(
+        &seat,
+        "probe-host",
+        "127.0.0.1",
+        "probe",
+        "probe",
+        ResourceInfo::default(),
+    );
+    let person = registration("seat-fact-person");
+
+    reg.register(&seat_row).await.unwrap();
+    reg.register(&person).await.unwrap();
+
+    let registered: Vec<String> = events
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match &event.payload {
+            cog_core::EventPayload::EmployeeRegistered(fact) => Some(fact.agent_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!registered.contains(&seat), "座位被写成了员工注册事实");
+    assert!(
+        registered.contains(&person.agent_id),
+        "真实员工的注册事实也必须在"
     );
 }
 

@@ -375,6 +375,11 @@ impl AgentRegistry for RedisAgentRegistry {
             Some((allocated, number, previous)) => (allocated.then_some(number), previous),
             None => (None, None),
         };
+        // 座位不是员工：注册表里的寻址记录照建，但不写 employee 事实——否则
+        // 座位会以「从未发过号的人」混进员工事件流，名册重建也会把它当人。
+        if cog_core::person_id_for(&registration.agent_id).is_none() {
+            return Ok(());
+        }
         // 注册也是一条事实：谁、什么岗位、在哪一台、几号。「注册过」于是不必只从
         // Redis 那个会过期的键去猜——键过期说明进程不在了，不说明这个人从未来过。
         if let Some(events) = self.events.as_ref() {
