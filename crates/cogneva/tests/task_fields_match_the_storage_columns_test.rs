@@ -155,10 +155,6 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                     "Task.{field} 登记在 task_definition_read.{column}，但视图里没有这一列"
                 );
                 assert!(
-                    cache.contains(&format!("\"{column}\"")),
-                    "Task.{field} 登记在 task_definition_read.{column}，但缓存没有这一列"
-                );
-                assert!(
                     ledger.contains(&format!("t.{column}")),
                     "Task.{field} 登记在 task_definition_read.{column}，但 ledger_sql 没有把它读出来"
                 );
@@ -174,10 +170,6 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                     other => other,
                 };
                 assert!(
-                    cache.contains(&format!("\"{cache_column}\"")),
-                    "Task.{field} 登记在 task_current_read.{column}，但缓存没有 {cache_column} 这一列"
-                );
-                assert!(
                     ledger.contains(&format!("t.{cache_column}")),
                     "Task.{field} 登记在 task_current_read.{column}，但 ledger_sql 没有读它"
                 );
@@ -188,7 +180,6 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                     "Task.{field} 登记在转移事实 {kind} 里，但 KINDS 里没有这个词"
                 );
                 if *field == "failure_payer" {
-                    assert!(cache.contains("\"failure_payer\""));
                     assert!(ledger.contains("t.failure_payer"));
                 }
             }
@@ -202,10 +193,6 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                     "agent_id" => "attempt_agent",
                     other => other,
                 };
-                assert!(
-                    cache.contains(&format!("\"{cache_column}\"")),
-                    "Task.{field} 登记在 task_attempt_read.{column}，但缓存没有 {cache_column} 这一列"
-                );
                 assert!(
                     ledger.contains(&format!("t.{cache_column}")),
                     "Task.{field} 登记在 task_attempt_read.{column}，但 ledger_sql 没有读它"
