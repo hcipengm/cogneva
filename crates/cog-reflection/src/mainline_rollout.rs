@@ -1559,6 +1559,16 @@ fn removed_field_paths(
     }
 }
 
+/// 容器的 `resources` 归实测资源回路（`workload_resources`）写：清单不再声明静态
+/// 请求/上限之后，活对象上的值由回路按窗口写回。它不是这一版 apply 该删的字段，
+/// 留着的值也不算「删除没落地」。
+fn is_measured_container_resources(path: &[FieldStep]) -> bool {
+    matches!(path.last(), Some(FieldStep::Key(key)) if key == "resources")
+        && path
+            .iter()
+            .any(|step| matches!(step, FieldStep::Key(key) if key == "containers" || key == "initContainers"))
+}
+
 /// 相对上一版，清单里哪些对象的 `spec` 少了字段。
 ///
 /// 只认两版都有、名字相同的对象：新出现的对象没有「删除」可言，消失的对象由别的
@@ -1599,6 +1609,7 @@ pub(crate) fn objects_that_lost_fields(
             &mut vec![FieldStep::Key("spec".into())],
             &mut paths,
         );
+        paths.retain(|path| !is_measured_container_resources(path));
         if paths.is_empty() {
             continue;
         }
@@ -6404,6 +6415,43 @@ data:
         assert!(objects_that_lost_fields(current, previous, "cogneva").is_empty());
         // 文档读不出来时给空集，不是给一个"全都删了"的结论。
         assert!(objects_that_lost_fields("kind: [torn", current, "cogneva").is_empty());
+    }
+
+    /// 容器的 `resources` 由实测资源回路写回，不是本版 apply 的删除：上一版还带着
+    /// 静态声明、这一版去掉了它们，不能因此把整轮滚动判成字段删除没落地。
+    #[test]
+    fn measured_container_resources_are_not_deletions_this_apply_must_make() {
+        let old = "\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cogneva
+spec:
+  template:
+    spec:
+      containers:
+      - name: cogneva
+        image: a
+        resources:
+          limits:
+            memory: 1Gi
+";
+        let new = "\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cogneva
+spec:
+  template:
+    spec:
+      containers:
+      - name: cogneva
+        image: b
+";
+        assert!(
+            objects_that_lost_fields(old, new, "cogneva").is_empty(),
+            "container resources are written back by the measured loop; dropping the static declaration is not a removal this apply must land"
+        );
     }
 
     /// 列表按 `name` 对齐，不按下标：一个元素从前面插进来，按下标比会把后面每一样都
