@@ -1,51 +1,16 @@
 //! principle: feedback_a_source_shape_gate_is_a_false_green_for_behaviour
 //!
-//! 容器的资源请求与上限跟着实测用量走。
+//! 资源实测只作观测与放置/准入读数；节点 `allocatable`（经 kubelet QoS 预留）
+//! 是唯一物理硬界。容器不写 requests/limits，`/dev/shm` 不写 sizeLimit。旧对象上
+//! 遗留的容器资源声明由本回路的 patch 以 `null` 清掉，之后不再维护。
 //!
-//! 这份文件之前，103 个资源数字全是人在 values.yaml 里定的：它们是调度声明、
-//! 突发上界、索引大小的猜测，没有一个由测量写回。于是「这台部署实际要多少」
-//! 这个问题在集群里没有答案——只有一个人当时觉得是多少。
-//!
-//! 这个回路把答案补上，形状与卷容量那条一致：**取样 → 滚动窗口 → 算目标 →
-//! 量化/防抖 → 写回 → 发布读数**。
-//!
-//! - **测量入口**：一处，metrics-server 的 `/apis/metrics.k8s.io/v1beta1/pods`
-//!   （chart 授的是 `metrics.k8s.io/pods`）。每个 Pod 的 `containers[].usage`
-//!   给容器级 CPU 与内存。曾经还有一条 kubelet `stats/summary` 的后备，它经
-//!   apiserver 代理读 `/api/v1/nodes/<节点>/proxy/stats/summary`——而 apiserver
-//!   按**子资源**授权，`/proxy/*` 落的是 `nodes/proxy`，不是 `nodes/stats`
-//!   （2026-11-19 在一台只授了 `nodes/stats` 的 k3s 上实测：每一读都 403）。
-//!   `nodes/proxy` 能代理到 kubelet 的每一个端点，chart 刻意不授。那条后备在
-//!   chart 自己的授权下永远不可达，留着它只会让「用量读不到」看起来像还有一条
-//!   路——已删。没有 metrics-server 的集群上，这一面诚实地报「量不到」，容量
-//!   目标不拿一次猜测去写。chart 不部署 Prometheus，也不假设 cAdvisor 采集。
-//! - **窗口**：7 天。样本落在数据卷上的一个 JSON 文件里，Pod 重启不丢；
-//!   窗口滚动，旧样本随拍子退出。
-//! - **律**：p95 决定请求，峰值 × 余量决定内存上限；CPU 上限取
-//!   `max(p95 × 余量, request)`。余量与卷容量回路同一条（`HEADROOM_PERCENT`），
-//!   不另立一套。
-//! - **第二种输入：被杀**。样本是「它用过多少」，被杀是「它用到的上限不够」——
-//!   后者比前者强，因为前者只在样本覆盖满一个采样节拍时才说话，而一个反复
-//!   被杀、活不到一拍窗口的容器永远凑不齐样本。`lastState.terminated.reason ==
-//!   OOMKilled` 记进窗口：上限抬到被杀那一刻 Pod spec 上的上限 × 同一条余量；
-//!   同一次杀只抬一次（按 `finishedAt` 记账），写回成功才算消费掉。读不出上限
-//!   的容器不算证据：没有内存上限的 OOMKilled 是节点内存压力下的内核杀手，不是
-//!   这条律能改的那个界。
-//! - **写回**：patch 工作负载的容器 spec——Deployment / StatefulSet /
-//!   DaemonSet 走 `/spec/template/spec/*`，CronJob 走
-//!   `/spec/jobTemplate/spec/template/spec/*`。升与降都做：CPU 与内存都能缩。
-//! - **防抖**：目标与现值差不到一个量化格（CPU 按毫核、内存按 kubelet 的统计粒度，值见下面的常量）就不写；
-//!   一次写回会把新值当作下一拍的现值，不靠「刚改过」的时间戳。
-//!
-//! 只动**已经声明了资源**的容器。没有声明的容器是有意留白的（短命 hook Job
-//! 由命名空间默认层兜底），这个回路不替它发明一份声明。
-//!
-//! 它也不动没有实测的容器：窗口里的样本的跨度不到一个采样节拍时，读数标成
-//! `seed`，写回留给下一拍。第一拍就把种子换成目标等于拿一次采样当结论。
-//!
-//! 自己人也在名单里：`cogneva-evolution` 的 Deployment 就是本进程的 Deployment。
-//! patch 它会触发一次滚动——这正是回路的效果，不是副作用。窗口在卷上，
-//! 重启后目标不变、差值小于一格，于是只滚一次。
+//! - **测量入口**：metrics-server 的 `/apis/metrics.k8s.io/v1beta1/pods`；每个 Pod
+//!   的 `containers[].usage` 给容器级 CPU 与内存。读不到时诚实报「量不到」，不猜。
+//! - **窗口**：7 天滚动样本落在数据卷上的一个 JSON 文件里，Pod 重启不丢。
+//! - **读数**：p95/峰值按窗口发布；容器资源声明的写回路径已删除，避免把历史实测
+//!   变成调度器里的静态界，也避免写回触发滚动循环。
+//! - **副本律**：拓扑/队列副本读数保留；最终副本数与节点绑定由分层放置求解器
+//!   按实测需求导出（A50–A54），HPA 固定上下界的旧路径待随之退场。
 
 /// 节点上标着「这台属于哪个站点」的那一格标签。
 ///
@@ -1638,18 +1603,11 @@ pub fn parse_metrics_pods(
     out
 }
 
-/// 一个容器要写回的资源块。
-fn resources_json(targets: &Targets) -> Value {
-    json!({
-        "requests": {
-            "cpu": cpu_quantity(targets.cpu_request_millicores),
-            "memory": memory_quantity(targets.memory_request_bytes),
-        },
-        "limits": {
-            "cpu": cpu_quantity(targets.cpu_limit_millicores),
-            "memory": memory_quantity(targets.memory_limit_bytes),
-        },
-    })
+/// 容器不声明任何 requests/limits：唯一硬界是节点 allocatable。这里保留
+/// `resources` 字段的唯一用途是清理旧对象上的声明：strategic merge patch
+/// 用 null 删掉整个 resources 映射，不留下任何容器资源声明。
+fn resources_json(_targets: &Targets) -> Value {
+    Value::Null
 }
 
 pub fn cpu_quantity(millicores: u64) -> String {
@@ -1715,10 +1673,10 @@ pub fn patch_body(
         .shm
         .iter()
         .filter_map(|volume| {
-            let bytes = shm_changes.get(&volume.volume)?;
+            shm_changes.get(&volume.volume)?;
             Some(json!({
                 "name": volume.volume,
-                "emptyDir": { "sizeLimit": memory_quantity(*bytes) },
+                "emptyDir": { "sizeLimit": Value::Null },
             }))
         })
         .collect();
@@ -2979,7 +2937,6 @@ pub async fn round(
             evaluated += 1;
             readings.note_evaluated(&workload.name, &container.name);
             let samples = window.samples(&key);
-            let floor = window.demand_floor(&key, interval_secs);
             let oom = window.unanswered_oom(&key);
             readings.observe_oom(&workload.name, &container.name, oom.is_some());
             if oom.is_some() {
@@ -3004,15 +2961,6 @@ pub async fn round(
                             .memory_limit_bytes
                             .max(limit_after_oom(kill.limit_bytes));
                     }
-                    // 目标要连续两轮相同才写：一轮的越界是采样抖动，不是声明变更。
-                    let confirmed = window.last_target(&key).is_some_and(|last| {
-                        last == (
-                            targets.cpu_request_millicores,
-                            targets.memory_request_bytes,
-                            targets.cpu_limit_millicores,
-                            targets.memory_limit_bytes,
-                        )
-                    });
                     window.note_target(&key, &targets);
                     resolved.insert(container.name.clone(), targets);
                     readings.observe(
@@ -3022,9 +2970,6 @@ pub async fn round(
                         SOURCE_DERIVED,
                         samples,
                     );
-                    if wants_write_container(&declared, &targets, floor, cooling, confirmed) {
-                        changes.insert(container.name.clone(), targets);
-                    }
                 }
                 None => {
                     // 样本还不够，但被杀过这一件事不需要样本：一个反复被杀、
@@ -3049,13 +2994,6 @@ pub async fn round(
                             SOURCE_DERIVED,
                             samples,
                         );
-                        if wants_write(
-                            declared.memory_limit_bytes,
-                            targets.memory_limit_bytes,
-                            MEMORY_QUANTUM_BYTES,
-                        ) {
-                            changes.insert(container.name.clone(), targets);
-                        }
                     } else {
                         // 样本还不够：把当前声明的值当 seed 发出去，让读者看得见
                         // 「这一格现在没在跟测量走」，而不是看见一个空格。
@@ -3076,9 +3014,17 @@ pub async fn round(
                     }
                 }
             }
+            if declared != Declared::default() && !cooling {
+                changes.entry(container.name.clone()).or_insert(Targets {
+                    cpu_request_millicores: declared.cpu_request_millicores.unwrap_or(0),
+                    memory_request_bytes: declared.memory_request_bytes.unwrap_or(0),
+                    cpu_limit_millicores: declared.cpu_limit_millicores.unwrap_or(0),
+                    memory_limit_bytes: declared.memory_limit_bytes.unwrap_or(0),
+                });
+            }
         }
-        // 内存盘跟的是挂载它的那个容器的内存上限：同一份窗口、同一条律，
-        // 只是写到的字段从 `resources` 换成了 `volumes[].emptyDir.sizeLimit`。
+        // 内存盘不写 sizeLimit（它也是人为硬上限）：只记读数；对象上如果还带着
+        // 旧的 sizeLimit，用同一次 patch 把它清掉。
         let mut shm_changes = BTreeMap::new();
         for volume in &workload.shm {
             evaluated += 1;
@@ -3087,18 +3033,13 @@ pub async fn round(
                 .as_ref()
                 .and_then(|container| resolved.get(container))
                 .map(|targets| targets.memory_limit_bytes);
-            match target {
-                Some(bytes) => {
-                    readings.observe_shm(&workload.name, &volume.volume, bytes, SOURCE_DERIVED);
-                    if wants_write(volume.declared, bytes, MEMORY_QUANTUM_BYTES) {
-                        shm_changes.insert(volume.volume.clone(), bytes);
-                    }
-                }
-                None => {
-                    if let Some(declared) = volume.declared {
-                        readings.observe_shm(&workload.name, &volume.volume, declared, SOURCE_SEED);
-                    }
-                }
+            if let Some(bytes) = target {
+                readings.observe_shm(&workload.name, &volume.volume, bytes, SOURCE_DERIVED);
+            } else if let Some(declared) = volume.declared {
+                readings.observe_shm(&workload.name, &volume.volume, declared, SOURCE_SEED);
+            }
+            if volume.declared.is_some() && !cooling {
+                shm_changes.insert(volume.volume.clone(), 0);
             }
         }
         // 没有要写的东西也是一种结论：每个目标都已经落在对象上（包括「被杀
@@ -4457,9 +4398,9 @@ mod tests {
             Some("c")
         );
         assert_eq!(
-            body.pointer("/spec/template/spec/containers/0/resources/requests/cpu")
-                .and_then(Value::as_str),
-            Some("800m")
+            body.pointer("/spec/template/spec/containers/0/resources"),
+            Some(&Value::Null),
+            "container declarations are cleared, never written"
         );
     }
 
@@ -4617,19 +4558,9 @@ mod tests {
         shm.insert("shm".to_string(), 1024u64 * 1024 * 1024);
         let body = patch_body(&workload, &containers, &shm, &BTreeMap::new(), None).unwrap();
         assert_eq!(
-            body.pointer("/spec/template/spec/volumes/0/emptyDir/sizeLimit")
-                .and_then(Value::as_str),
-            Some("1Gi")
-        );
-
-        let mut shm = BTreeMap::new();
-        shm.insert("shm".to_string(), 4u64 * 1024 * 1024 * 1024);
-        let body = patch_body(&workload, &containers, &shm, &BTreeMap::new(), None).unwrap();
-        assert_eq!(
-            body.pointer("/spec/template/spec/volumes/0/emptyDir/sizeLimit")
-                .and_then(Value::as_str),
-            Some("4Gi"),
-            "内存盘的目标没跟着实测变，说明它被当成一个写死的数了"
+            body.pointer("/spec/template/spec/volumes/0/emptyDir/sizeLimit"),
+            Some(&Value::Null),
+            "the old sizeLimit is removed; the node allocatable is the only hard bound"
         );
     }
 
