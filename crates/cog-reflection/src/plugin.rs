@@ -165,6 +165,8 @@ pub struct ReflectionPlugin {
     /// 节点标签与 topology spread 做；这里只把容量向量发出来，让放置决策有读数可
     /// 依。无条件建：没有回路报数的进程上，这一族序列的缺席就是「没人在量」。
     capacity_vector: Arc<crate::capacity_vector::CapacityVectorReadings>,
+    /// Placement runtime observation/solver state readings.
+    placement_runtime: Arc<crate::placement_runtime::PlacementRuntimeReadings>,
 }
 
 impl ReflectionPlugin {
@@ -192,6 +194,7 @@ impl ReflectionPlugin {
                 crate::workload_resources::WorkloadResourcesReadings::new(),
             ),
             capacity_vector: Arc::new(crate::capacity_vector::CapacityVectorReadings::new()),
+            placement_runtime: Arc::new(crate::placement_runtime::PlacementRuntimeReadings::new()),
             pacing: Arc::new(cog_core::pacing::PacingReadings::new()),
         }
     }
@@ -1011,6 +1014,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 // 每站容量/已分配/需求。同样无条件发布；循环挂在有 kubectl 角色的
                 // 那个进程上（与 workload_resources 同一个）。
                 ctx.publish_observable(self.capacity_vector.clone());
+                ctx.publish_observable(self.placement_runtime.clone());
 
                 // 按实测定节拍的回路的读数面。发布无条件：没有回路在这格上
                 // 报出自己的名字，正是「这一条没人在跑」。
@@ -1692,6 +1696,10 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
             // 有读节点/ Pod / metrics-server 的 kubectl RBAC。
             drop(crate::capacity_vector::spawn_capacity_vector_loop(
                 self.capacity_vector.clone(),
+                shutdown.clone(),
+            ));
+            drop(crate::placement_runtime::spawn_placement_runtime_loop(
+                self.placement_runtime.clone(),
                 shutdown.clone(),
             ));
             // A40: a new node's `cogneva.io/site` label becomes a cache without

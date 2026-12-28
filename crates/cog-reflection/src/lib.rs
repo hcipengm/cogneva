@@ -302,6 +302,7 @@ pub const LABEL_WORKFLOW: &str = "workflow";
 
 pub mod landing_evidence;
 pub mod placement;
+pub mod placement_runtime;
 pub mod platform_http;
 pub mod plugin;
 
