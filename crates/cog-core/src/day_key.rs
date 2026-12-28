@@ -1,11 +1,11 @@
 //! The date form a day goes into a name with.
 //!
 //! Two kinds of name carry the day and are read back later: the rotating raw
-//! log file, whose name the tiered migrator parses, and the goal ids that carry
+//! log file, whose name the tiered migrator parses, and the event ids that carry
 //! the day so the same finding is only dispatched once. In both, one component
 //! writes the name and a different one reads it, and neither read fails loudly
 //! when the two stop agreeing — a migrator that finds no file reports a day with
-//! no traffic, and a goal id that no longer matches yesterday's dispatches
+//! no traffic, and an event id that no longer matches yesterday's dispatches
 //! yesterday's finding again, every pass, while every reading looks normal.
 //!
 //! So the form is declared once, here, where every crate that has to build such

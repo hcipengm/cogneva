@@ -844,11 +844,11 @@ impl TaskFilter {
 pub const UNGROUPED_PROJECT: &str = "ungrouped";
 
 impl Task {
-    /// Which project this task belongs to: the goal root it was submitted
-    /// under, or [`UNGROUPED_PROJECT`] when it was submitted outside a goal.
+    /// Which project this task belongs to: the event root it was submitted
+    /// under, or [`UNGROUPED_PROJECT`] when it was submitted outside one.
     ///
     /// The publisher's WIP limits and the project reading both key on this, so
-    /// it is defined once. An empty goal id counts as none: a row written by a
+    /// it is defined once. An empty event id counts as none: a row written by a
     /// path that set the field to `""` was not submitted under a project either,
     /// and treating it as one would invent a project named after nothing.
     pub fn project_key(&self) -> &str {

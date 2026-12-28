@@ -1120,7 +1120,7 @@ fn signal_acceptance(detail: &serde_json::Value, project: Option<&str>) -> Strin
 /// The task type every row this watcher files carries.
 ///
 /// It is what the back-fill reads to decide a row is its own: the type survives
-/// whatever id the filing was given, while the goal id is exactly what the
+/// whatever id the filing was given, while the event id is exactly what the
 /// oldest rows got wrong.
 const SIGNAL_TASK_TYPE: &str = "self_signal";
 
@@ -1193,7 +1193,7 @@ async fn settle_signal_parents(
 /// criterion that admits no answer.
 ///
 /// Which rows are ours is read from the type the filing writes, not from the
-/// goal id it was given. That id is the very thing that went wrong on the rows
+/// event id it was given. That id is the very thing that went wrong on the rows
 /// this pass exists for: before the signal projects existed each filing minted
 /// its own, so the oldest rows sit under a bare uuid. Scoping the repair by
 /// `signal:` therefore selected everyone the defect had already skipped and
@@ -1544,7 +1544,7 @@ async fn submit_intent(
             // mints one id per submission when the task carries none, and this
             // watcher submits one task at a time, so every signal became a
             // project of exactly one task. Measured on 2026-10-27: 1314
-            // self-signal rows, 1314 distinct goal ids. Grouping them by the
+            // self-signal rows, 1314 distinct event ids. Grouping them by the
             // condition that keeps asking is what turns "one thousand and
             // fourteen projects" into "the alert rules that are firing".
             task.event_id = project.clone();

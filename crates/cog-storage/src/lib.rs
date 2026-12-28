@@ -182,7 +182,7 @@ pub use dlq::RedisDeadLetterQueue;
 /// The day key, declared where every crate can read it.
 ///
 /// Re-exported rather than declared here: the same form also names the
-/// day-scoped goal ids, and those are built by crates that do not depend on
+/// day-scoped event ids, and those are built by crates that do not depend on
 /// storage. Two declarations would agree until one of them moved.
 pub use cog_core::DAY_KEY_FORMAT;
 

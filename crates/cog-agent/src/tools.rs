@@ -4420,7 +4420,7 @@ pub mod builtins {
                         .unwrap_or_else(|e| {
                             tracing::warn!(
                                 error = %e,
-                                "the door's receipt is not JSON; the filed goal id is the fallback"
+                                "the door's receipt is not JSON; the filed event id is the fallback"
                             );
                             serde_json::Value::Null
                         });
