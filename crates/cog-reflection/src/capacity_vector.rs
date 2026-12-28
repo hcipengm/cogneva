@@ -2,7 +2,7 @@
 //!
 //! These are observation readings only. The placement solver derives node
 //! bindings and replica counts from measured demand and node allocatable
-//! capacity; this module publishes site-level capacity, allocation and demand
+//! capacity; this module publishes site-level capacity and measured demand
 //! for readers and dashboards without writing placement control state.
 //!
 //! Three rules shape the model:
@@ -64,8 +64,6 @@ const NODE_FILESYSTEM_AVAIL_METRIC: &str = "node_filesystem_avail_bytes";
 
 pub const CAPACITY_CPU_MILLICORES: &str = "cogneva_site_capacity_cpu_millicores";
 pub const CAPACITY_MEMORY_BYTES: &str = "cogneva_site_capacity_memory_bytes";
-pub const ALLOCATED_CPU_MILLICORES: &str = "cogneva_site_allocated_cpu_millicores";
-pub const ALLOCATED_MEMORY_BYTES: &str = "cogneva_site_allocated_memory_bytes";
 pub const DEMAND_CPU_MILLICORES: &str = "cogneva_site_demand_cpu_millicores";
 pub const DEMAND_MEMORY_BYTES: &str = "cogneva_site_demand_memory_bytes";
 /// Ephemeral-storage capacity, the same figure the scheduler admits against.
@@ -135,8 +133,6 @@ impl Source {
 pub struct ComputeCapacity {
     pub allocatable_cpu_millicores: Option<u64>,
     pub allocatable_memory_bytes: Option<u64>,
-    pub requested_cpu_millicores: Option<u64>,
-    pub requested_memory_bytes: Option<u64>,
     pub used_cpu_millicores: Option<u64>,
     pub used_memory_bytes: Option<u64>,
 }
@@ -218,11 +214,6 @@ impl CapacityVector {
             self.compute.allocatable_cpu_millicores,
         );
         push(CAPACITY_MEMORY_BYTES, self.compute.allocatable_memory_bytes);
-        push(
-            ALLOCATED_CPU_MILLICORES,
-            self.compute.requested_cpu_millicores,
-        );
-        push(ALLOCATED_MEMORY_BYTES, self.compute.requested_memory_bytes);
         push(DEMAND_CPU_MILLICORES, self.compute.used_cpu_millicores);
         push(DEMAND_MEMORY_BYTES, self.compute.used_memory_bytes);
         if let Some(capacity) = self.storage.ephemeral_capacity_bytes {
@@ -406,42 +397,6 @@ fn add(slot: &mut Option<u64>, value: Option<u64>) {
     }
 }
 
-/// Requests for one pod, summed over its containers that declare them.
-fn pod_requests(pod: &Value) -> (Option<u64>, Option<u64>, bool) {
-    let mut cpu = None;
-    let mut memory = None;
-    let mut unreadable = false;
-    match pod.pointer("/spec/containers") {
-        Some(Value::Array(containers)) => {
-            for container in containers {
-                if let Some(requests) = container.pointer("/resources/requests") {
-                    if !requests.is_object() {
-                        unreadable = true;
-                        continue;
-                    }
-                    if let Some(value) = requests.get("cpu") {
-                        let parsed = value.as_str().and_then(parse_cpu_millicores);
-                        if parsed.is_none() {
-                            unreadable = true;
-                        }
-                        add(&mut cpu, parsed);
-                    }
-                    if let Some(value) = requests.get("memory") {
-                        let parsed = value.as_str().and_then(parse_bytes);
-                        if parsed.is_none() {
-                            unreadable = true;
-                        }
-                        add(&mut memory, parsed);
-                    }
-                }
-            }
-        }
-        Some(_) => unreadable = true,
-        None => {}
-    }
-    (cpu, memory, unreadable)
-}
-
 /// One pod's observed usage from the metrics-server list.
 fn pod_usage(metrics: &Value) -> (Option<u64>, Option<u64>) {
     let mut cpu = None;
@@ -560,7 +515,6 @@ pub fn capacity_vectors_with_inputs(
     // says which node (and therefore which site) the name belongs to.
     let mut usage_by_pod: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
     let mut sites_with_unread_usage: BTreeSet<String> = BTreeSet::new();
-    let mut sites_with_unread_allocation: BTreeSet<String> = BTreeSet::new();
     if let Some(usage) = usage {
         for item in usage
             .get("items")
@@ -599,18 +553,6 @@ pub fn capacity_vectors_with_inputs(
         let Some(vector) = by_site.get_mut(site) else {
             continue;
         };
-        let (cpu, memory, requests_unreadable) = pod_requests(&pod);
-        add(&mut vector.compute.requested_cpu_millicores, cpu);
-        add(&mut vector.compute.requested_memory_bytes, memory);
-        if requests_unreadable {
-            sites_with_unread_allocation.insert(site.clone());
-        }
-        if !cpu.is_none() || !memory.is_none() {
-            vector
-                .sources
-                .entry("allocation".into())
-                .or_insert(Source::NodeStatus);
-        }
         let pod_name = pod.pointer("/metadata/name").and_then(Value::as_str);
         let usage_reading = pod_name.and_then(|name| usage_by_pod.get(name));
         if let Some((Some(used_cpu), Some(used_memory))) = usage_reading {
@@ -726,30 +668,12 @@ pub fn capacity_vectors_with_inputs(
             .or_insert(Source::Unmeasured);
     }
 
-    // An empty answer is still an answer: a site with no pods was measured at
-    // zero allocation, and a site whose pods all report no usage was measured
-    // at zero demand. Only a source that could not be read at all stays absent.
-    // Without this, "nothing runs here" and "nobody looked" publish the same
-    // (nothing), and a placement decision cannot tell an idle site from an
+    // An empty answer is still an answer: a site whose pods all report no
+    // usage was measured at zero demand. Only a source that could not be read
+    // at all stays absent, so an idle site is distinguishable from an
     // unmeasured one.
-    let pods_read = pods.get("items").and_then(Value::as_array).is_some();
     let usage_read = usage.is_some();
     for vector in by_site.values_mut() {
-        if pods_read && !sites_with_unread_allocation.contains(&vector.site) {
-            vector.compute.requested_cpu_millicores.get_or_insert(0);
-            vector.compute.requested_memory_bytes.get_or_insert(0);
-            vector
-                .sources
-                .entry("allocation".into())
-                .or_insert(Source::NodeStatus);
-        }
-        if sites_with_unread_allocation.contains(&vector.site) {
-            vector.compute.requested_cpu_millicores = None;
-            vector.compute.requested_memory_bytes = None;
-            vector
-                .sources
-                .insert("allocation".into(), Source::Unmeasured);
-        }
         if usage_read && !sites_with_unread_usage.contains(&vector.site) {
             vector.compute.used_cpu_millicores.get_or_insert(0);
             vector.compute.used_memory_bytes.get_or_insert(0);
@@ -766,10 +690,6 @@ pub fn capacity_vectors_with_inputs(
         vector
             .sources
             .entry("compute".into())
-            .or_insert(Source::Unmeasured);
-        vector
-            .sources
-            .entry("allocation".into())
             .or_insert(Source::Unmeasured);
         vector
             .sources
@@ -1663,9 +1583,9 @@ async fn fetch_json(args: &[&str]) -> Result<Value, String> {
 /// One round: read the three sources and publish the vectors.
 ///
 /// Usage is optional on purpose. metrics-server is the only source of observed
-/// demand; when it cannot be read, capacity and allocation are still true
-/// readings and demand stays absent. Failing the whole round would throw away
-/// the two dimensions that did answer.
+/// demand; when it cannot be read, capacity is still a true reading and demand
+/// stays absent. Failing the whole round would throw away the dimension that
+/// did answer.
 async fn round(readings: &CapacityVectorReadings) -> Result<usize, String> {
     let nodes = fetch_json(&["get", "nodes", "-o", "json"]).await?;
     let namespace = cog_core::topology::namespace();
@@ -1895,18 +1815,18 @@ mod tests {
     fn pods() -> Value {
         json!({"items": [
             {"metadata": {"name": "a"}, "spec": {"nodeName": "host-a",
-             "containers": [{"resources": {"requests": {"cpu": "1", "memory": "2Gi"}}}]},
+             "containers": [{"name": "app"}]},
              "status": {"phase": "Running"}},
             {"metadata": {"name": "b"}, "spec": {"nodeName": "host-b",
-             "containers": [{"resources": {"requests": {"cpu": "500m", "memory": "1Gi"}}}]},
+             "containers": [{"name": "app"}]},
              "status": {"phase": "Running"}},
             // Scheduled on the NotReady worker: not room the scheduler can use.
             {"metadata": {"name": "c"}, "spec": {"nodeName": "worker",
-             "containers": [{"resources": {"requests": {"cpu": "8", "memory": "16Gi"}}}]},
+             "containers": [{"name": "app"}]},
              "status": {"phase": "Running"}},
-            // Finished pods keep their requests but no longer consume anything.
+            // Finished pods no longer consume anything.
             {"metadata": {"name": "d"}, "spec": {"nodeName": "host-a",
-             "containers": [{"resources": {"requests": {"cpu": "2"}}}]},
+             "containers": [{"name": "app"}]},
              "status": {"phase": "Succeeded"}}
         ]})
     }
@@ -1930,41 +1850,16 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_request_keeps_the_site_allocation_unmeasured() {
-        let pods = json!({"items": [
-            {"metadata": {"name": "good"}, "spec": {"nodeName": "host-a",
-             "containers": [{"resources": {"requests": {"cpu": "1", "memory": "2Gi"}}}]},
-             "status": {"phase": "Running"}},
-            {"metadata": {"name": "bad"}, "spec": {"nodeName": "host-b",
-             "containers": [{"resources": {"requests": {"cpu": "not-a-quantity", "memory": "1Gi"}}}]},
-             "status": {"phase": "Running"}}
-        ]});
-        let vectors = capacity_vectors(&nodes(), &pods, None);
-        let server = &vectors[0];
-        assert_eq!(server.compute.requested_cpu_millicores, None);
-        assert_eq!(server.compute.requested_memory_bytes, None);
-        assert_eq!(server.sources.get("allocation"), Some(&Source::Unmeasured));
-    }
-
-    #[test]
-    fn a_not_ready_site_takes_no_allocation_and_no_capacity() {
+    fn a_not_ready_site_takes_no_capacity() {
         let vectors = capacity_vectors(&nodes(), &pods(), None);
         assert!(vectors.iter().all(|v| v.site != "worker"));
-        let server = &vectors[0];
-        assert_eq!(server.compute.requested_cpu_millicores, Some(1500));
-        assert_eq!(
-            server.compute.requested_memory_bytes,
-            Some(3 * 1024u64.pow(3))
-        );
+        assert_eq!(vectors.len(), 1);
     }
 
     #[test]
-    fn a_site_with_no_pods_has_a_measured_zero_not_an_absence() {
+    fn a_site_with_no_pods_keeps_unread_demand_absent() {
         let vectors = capacity_vectors(&nodes(), &json!({"items": []}), None);
         let server = &vectors[0];
-        assert_eq!(server.compute.requested_cpu_millicores, Some(0));
-        assert_eq!(server.compute.requested_memory_bytes, Some(0));
-        assert_eq!(server.sources.get("allocation"), Some(&Source::NodeStatus));
         assert_eq!(
             server.compute.used_cpu_millicores, None,
             "usage was not read, so demand stays unmeasured"
@@ -2008,12 +1903,6 @@ mod tests {
         assert!(
             named(&metrics, DEMAND_CPU_MILLICORES, "server").is_none(),
             "no demand series when nothing measured demand"
-        );
-        assert_eq!(
-            named(&metrics, ALLOCATED_CPU_MILLICORES, "server")
-                .expect("allocation series")
-                .value,
-            1500.0
         );
         assert!(metrics.iter().any(|m| {
             m.name == EVALUATIONS_METRIC
