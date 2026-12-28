@@ -984,6 +984,17 @@ impl Default for MainlineDeployerConfig {
             // keep: 删掉后维护环一天可以跑任意多趟，把 API 与日志刷满；由「一天最多四趟」兜住
             registry_maintenance_cooldown_secs: 6 * cog_core::day::SECONDS_PER_HOUR as u64,
             targets: vec![
+                // 进化部署承载着资源/HPA 边界控制回路。它必须先于由 HPA 调的请求面
+                // 滚到新版本：否则旧回路会在这一轮里继续把 HPA 上限写回 CPU 峰值
+                // 导出的高值，新请求面 Pod 一扩就撞上只有单节点本地卷可落的容量。
+                RolloutTargetConfig {
+                    deployment: cog_core::topology::EVOLUTION.into(),
+                    resource: deployment_resource(),
+                    container: cog_core::topology::MAIN_CONTAINER.into(),
+                    component: cog_core::topology::COMPONENT_EVOLUTION.into(),
+                    name: cog_core::topology::EVOLUTION.into(),
+                    manifest: Some("evolution-deployment.yaml".into()),
+                },
                 RolloutTargetConfig {
                     deployment: cog_core::topology::SECURITY_GATEWAY.into(),
                     resource: deployment_resource(),
@@ -1010,14 +1021,6 @@ impl Default for MainlineDeployerConfig {
                     component: cog_core::topology::COMPONENT_GATEWAY.into(),
                     name: cog_core::topology::WORKLOAD_NAME.into(),
                     manifest: Some("deployment.yaml".into()),
-                },
-                RolloutTargetConfig {
-                    deployment: cog_core::topology::EVOLUTION.into(),
-                    resource: deployment_resource(),
-                    container: cog_core::topology::MAIN_CONTAINER.into(),
-                    component: cog_core::topology::COMPONENT_EVOLUTION.into(),
-                    name: cog_core::topology::EVOLUTION.into(),
-                    manifest: Some("evolution-deployment.yaml".into()),
                 },
             ],
         }
@@ -1652,14 +1655,14 @@ mod tests {
         let cfg = MainlineDeployerConfig::default();
         assert!(!cfg.enabled);
         assert_eq!(cfg.targets.len(), 4);
-        // 滚动顺序：网关代理面先行，进化宿主最后。
-        assert_eq!(cfg.targets[0].component, "security-gateway");
-        assert_eq!(cfg.targets[1].component, "sandbox-executor");
-        assert_eq!(cfg.targets[2].component, "gateway");
-        assert_eq!(cfg.targets[3].component, "evolution");
+        // 滚动顺序：进化控制回路先落地，由 HPA 调的请求面随后。
+        assert_eq!(cfg.targets[0].component, "evolution");
+        assert_eq!(cfg.targets[1].component, "security-gateway");
+        assert_eq!(cfg.targets[2].component, "sandbox-executor");
+        assert_eq!(cfg.targets[3].component, "gateway");
         // 主/网关/执行器 name 都是 cogneva，单标签选择器会跨部署误判。
-        assert_eq!(cfg.targets[0].name, "cogneva");
-        assert_eq!(cfg.targets[3].name, "cogneva-evolution");
+        assert_eq!(cfg.targets[0].name, "cogneva-evolution");
+        assert_eq!(cfg.targets[3].name, "cogneva");
     }
 
     #[test]
