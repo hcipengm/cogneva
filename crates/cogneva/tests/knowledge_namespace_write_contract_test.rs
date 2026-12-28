@@ -798,7 +798,6 @@ fn every_namespace_read_is_one_something_writes() {
     // reaching the call sites and the clean result means nothing.
     let seen_reads: BTreeSet<&str> = scan.reads.iter().map(|(_, _, ns, _)| ns.as_str()).collect();
     for expected in [
-        "task_decomposition",
         "implementation",
         "failure_pattern",
         "task_execution",
@@ -809,7 +808,7 @@ fn every_namespace_read_is_one_something_writes() {
             "扫描没看到 `{expected}` 的读取：扫描面漏了，下面的空结果不算数。看到的读取: {seen_reads:?}"
         );
     }
-    for expected in ["task_decomposition", "implementation", "failure_pattern"] {
+    for expected in ["implementation", "failure_pattern"] {
         assert!(
             scan.written.contains(expected),
             "扫描没看到 `{expected}` 的写入。看到的写入: {:?}",

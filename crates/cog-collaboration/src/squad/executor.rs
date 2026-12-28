@@ -533,7 +533,6 @@ impl SquadExecutor {
                 let mut generator_actor = GeneratorActor::new(Arc::clone(g));
                 let mut evaluator_actor = EvaluatorActor::new(Arc::clone(e));
                 if let Some(ref kb) = knowledge_backend {
-                    planner_actor = planner_actor.with_knowledge(kb.clone());
                     generator_actor = generator_actor.with_knowledge(kb.clone());
                     evaluator_actor = evaluator_actor.with_knowledge(kb.clone());
                 }

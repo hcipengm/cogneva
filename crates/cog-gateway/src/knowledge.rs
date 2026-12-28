@@ -186,15 +186,6 @@ mod tests {
             Ok(self.entries.clone())
         }
 
-        async fn retrieve_similar_decompositions(
-            &self,
-            _goal_class: &str,
-            _goal: &str,
-            _top_k: usize,
-        ) -> cog_core::SFResult<Vec<cog_core::TaskDecompositionPattern>> {
-            Ok(Vec::new())
-        }
-
         async fn retrieve_similar_implementations(
             &self,
             _task_type: &str,
@@ -223,14 +214,6 @@ mod tests {
             &self,
             _task: &cog_core::Task,
             _result: &cog_core::TaskResult,
-        ) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
-        async fn archive_decomposition(
-            &self,
-            _task: &cog_core::Task,
-            _sub_task_types: &[String],
         ) -> cog_core::SFResult<()> {
             Ok(())
         }

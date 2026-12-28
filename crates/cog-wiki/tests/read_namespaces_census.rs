@@ -86,7 +86,7 @@ fn first_ns_identifier(text: &str) -> Option<String> {
 fn the_list_names_every_namespace_the_searches_ask_for() {
     let declared = declared_namespaces();
     assert!(
-        declared.len() >= 5,
+        declared.len() >= 4,
         "the constants could not be read out of the source; this test would \
          pass on an empty census: {declared:?}"
     );

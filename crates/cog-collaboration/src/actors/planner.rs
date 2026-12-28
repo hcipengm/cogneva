@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cog_core::{Agent, KnowledgeBackend, Task};
+use cog_core::{Agent, Task};
 
 use crate::squad::pge::types::PlannerOutput;
 
@@ -282,15 +282,13 @@ pub(crate) fn intent_decisions(
 /// [`AgentManager`](cog_core::AgentManager).
 ///
 /// Responsible for:
-/// 1. Querying historical decomposition patterns from [`KnowledgeBackend`].
-/// 2. Constructing Planner context.
-/// 3. Invoking the underlying agent and parsing strict-schema output.
+/// 1. Constructing Planner context.
+/// 2. Invoking the underlying agent and parsing strict-schema output.
 #[derive(Clone)]
 pub struct PlannerActor {
     agent: Arc<dyn Agent>,
     /// 最近一次为本阶段产出落进 `llm_call` 正本的调用身份（自审改写后指向改写那通）。
     last_call_id: Arc<std::sync::Mutex<Option<String>>>,
-    knowledge: Option<Arc<dyn KnowledgeBackend>>,
     self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
@@ -318,7 +316,6 @@ impl PlannerActor {
         Self {
             agent,
             last_call_id: Arc::new(std::sync::Mutex::new(None)),
-            knowledge: None,
             self_review: None,
             output_schema: None,
             prompt_skill: None,
@@ -384,11 +381,6 @@ impl PlannerActor {
                 }
             }
         }
-    }
-
-    pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeBackend>) -> Self {
-        self.knowledge = Some(knowledge);
-        self
     }
 
     /// Enable the unified self-review gate for this actor.
@@ -711,29 +703,6 @@ impl PlannerActor {
                 );
             }
             None => {}
-        }
-
-        // Inject historical decomposition patterns if knowledge backend is wired.
-        if let Some(ref k) = self.knowledge {
-            // The class, not the goal, is what the entries are keyed on, and it
-            // is read from the goal's own carrier: the decomposition loop hands
-            // the planner a synthetic task that holds nothing but the goal text,
-            // so a class taken from this task's type would name the loop instead
-            // of the work and aggregate every goal under one row.
-            let class = cog_core::GoalClass::of(task);
-            crate::observable::global_observable().record_goal_class_source(class.source.as_str());
-            match k
-                .retrieve_similar_decompositions(&class.value, goal, 3)
-                .await
-            {
-                Ok(patterns) if !patterns.is_empty() => {
-                    ctx["historical_decompositions"] = serde_json::json!(patterns);
-                }
-                Err(e) => {
-                    tracing::warn!("Planner knowledge query failed: {}", e);
-                }
-                _ => {}
-            }
         }
 
         // 四个定义是 planner 的输入合同，所有形状（内置、自进化、算子 schema）

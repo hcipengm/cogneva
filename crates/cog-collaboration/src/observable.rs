@@ -412,26 +412,6 @@ pub struct CollaborationObservable {
     /// 已报过的不可达分类。日志只在不成立→成立的那一刻报一次（矛盾是状态，
     /// 不是事件），gauge 则每轮照常打——序列恒 0 的事实必须一直看得见。
     unreachable_reported: Arc<Mutex<HashSet<String>>>,
-    /// Route decisions, keyed by (stage, mode). The stage says which rule
-    /// decided: the deterministic scale verdict, a keyword, the complexity
-    /// score, the Agent, or the fallback. Without the stage, "the shortcut is
-    /// running" and "nothing declares a scope" are the same reading — both
-    /// leave the `direct` cell flat.
-    /// Declared scales, over the closed set of tier names (unknown / none /
-    /// shortcut / deep). This face answers whether the verdict still has an
-    /// input: tiering reads the files and the diff the request declares itself,
-    /// so a day when no request declares anything retires the whole rule — and
-    /// it looks exactly like a day with no small changes.
-    /// Which declarations the routed requests actually carried. The tier face
-    /// says what was decided; this says which inputs could have decided it, so
-    /// a declaration no caller sends is visible as a cell that never moves
-    /// rather than as an inference from reading the tiering's source.
-    /// Where the class a decomposition was retrieved under came from (carried
-    /// with the goal, or the host task's own type). The two are the same string
-    /// only as long as every caller that re-hosts a goal carries the class
-    /// along; when one stops, the rows still come back and only this face says
-    /// they now name the run instead of the work.
-    goal_class_sources: Arc<std::sync::Mutex<HashMap<String, u64>>>,
     /// Self-review verdicts, keyed by (stage, criteria, verdict, decided_by).
     ///
     /// One cell per (stage, outcome, who decided, what it was held to). The
@@ -814,15 +794,6 @@ impl CollaborationObservable {
         *map.entry(outcome.to_string()).or_insert(0) += 1;
     }
 
-    /// Record where one planner's goal class came from.
-    pub fn record_goal_class_source(&self, source: &str) {
-        let mut map = self
-            .goal_class_sources
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *map.entry(source.to_string()).or_insert(0) += 1;
-    }
-
     /// Record which end one generation round's change artifact came from.
     ///
     /// Written to the store for the reason the yield counter is: the ratio of
@@ -1027,23 +998,6 @@ impl Observable for CollaborationObservable {
                 metrics.push(
                     RawMetric::new("ralph_failure_prompt_bytes_total", count as f64)
                         .with_label(crate::LABEL_PART, part),
-                );
-            }
-
-            // Which of the two readings the planner's goal class came from.
-            // Both cells are published: a class always carried and a class
-            // never carried have to look different, and the second is what a
-            // forgotten producer of the field looks like.
-            let sources = self
-                .goal_class_sources
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            for source in cog_core::GoalClassSource::ALL {
-                let count = sources.get(source.as_str()).copied().unwrap_or(0);
-                metrics.push(
-                    RawMetric::new("collab_goal_class_source_total", count as f64)
-                        .with_label(crate::LABEL_SOURCE, source.as_str()),
                 );
             }
 

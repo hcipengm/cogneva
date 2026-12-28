@@ -2086,7 +2086,7 @@ mod tests {
         // 必须读到的形状，没有这四句模型仍会只交一句话，五格就无从落账。
         // 14463 → 14675 是 read_design_doc 的 offset/limit 与分页说明：整份设计文档
         // 塞进一条 tool_result 会撞上下文上限，按行读是唯一的读法。
-        // 14675 → 14677 是 task filing 的工具面把 `goal_id` 改名为 `event_id`
+        // 14675 → 14677 是 task filing 的工具面把提交身份定名为 `event_id`
         // （属性名与说明各长一字节）：一个身份只有 `event_id` 这个拼法。
         const BUDGET: usize = 14_677;
         assert!(

@@ -44,8 +44,7 @@ pub const MEMORY_BUS_CONSUME_LOOP: &str = "memory_ingest_bus_consume";
 ///
 /// `default` is deliberately absent: it is where extraction used to write, and
 /// no production search asks for it.
-const READ_NAMESPACES: [&str; 5] = [
-    "task_decomposition",
+const READ_NAMESPACES: [&str; 4] = [
     "implementation",
     "failure_pattern",
     "task_execution",

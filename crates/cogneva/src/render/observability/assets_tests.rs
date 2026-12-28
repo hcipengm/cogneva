@@ -8320,13 +8320,12 @@ tests:
     },
     ObservabilityFile {
         path: r#"tests/cogneva-json-evolution-routing.test.yaml"#,
-        contents: r#"# 失败分类没记上、目标类没带上、生成的变更被整份丢弃、可观测栈漂移没修好、孤儿没回收、
+        contents: r#"# 失败分类没记上、生成的变更被整份丢弃、可观测栈漂移没修好、孤儿没回收、
 # 镜像落后、网关持久写失败、工具输出归档失败那八条读数的夹具。
 #
 # 形状与各自的腿：
 #   - `declared_failure_class_unrecorded` 只判值（> 0），标签 `class` 就是判据的一部分；
 #     `without` 没点 `class`，所以它就留在告警上。
-#   - `goal_class_not_carried` 是 6 小时里的增量，标签 `source` 落在告警上。
 #   - `generated_change_discarded_in_full` 是「有不忠实的或无私的」unless「有任何忠实的」：
 #     第二格让忠实那一支也在涨，删掉 `unless` 那半这一格会响。
 #   - `observability_stack_drift_not_repaired` 与 `orphans_unreaped` 同形：半小时里一直有值，
@@ -8342,7 +8341,6 @@ rule_files:
   - ../../../../deploy/assets/files/cogneva.json
 
 # rule: declared_failure_class_unrecorded
-# rule: goal_class_not_carried
 # rule: generated_change_discarded_in_full
 # rule: observability_stack_drift_not_repaired
 # rule: orphans_unreaped
@@ -8353,14 +8351,12 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # 一切正常：没有「宣告了失败类却没记上」、目标类没走成宿主类型、生成的与忠实的同步在涨、
+  # 一切正常：没有「宣告了失败类却没记上」、生成的与忠实的同步在涨、
   # 漂移为零、没有孤儿、镜像没被拒、持久写没失败且那份读数新鲜、
   # 没有归档失败。八条全静。
   - interval: 1m
     input_series:
       - series: 'collab_classification_unreachable{class="timeout",pod="p1",container="app",instance="i1"}'
-        values: '0x120'
-      - series: 'collab_goal_class_source_total{source="host_type",job="planner"}'
         values: '0x120'
       - series: 'evolution_generated_change_files_total{job="evolution"}'
         values: '0+10x120'
@@ -8391,9 +8387,6 @@ tests:
         alertname: declared_failure_class_unrecorded
         exp_alerts: []
       - eval_time: 120m
-        alertname: goal_class_not_carried
-        exp_alerts: []
-      - eval_time: 120m
         alertname: generated_change_discarded_in_full
         exp_alerts: []
       - eval_time: 120m
@@ -8412,10 +8405,10 @@ tests:
         alertname: tool_output_archive_failing
         exp_alerts: []
 
-  # 都在说坏消息：`timeout` 这一类在宣告却一直是零、六小时里三次走成宿主类型、
+  # 都在说坏消息：`timeout` 这一类在宣告却一直是零、
   # 生成的文件与 hunk 都在涨而忠实的一个都没有、漂移两行持续两小时、三个孤儿一直没回收、
   # github 拒了两次推送、路由在决定而一条宣告都没有、网关持久写被拒两次且那份读数
-  # 一小时四十分没刷新（心跳的两倍是 3600 秒）、工具输出归档失败。九条全亮。
+  # 一小时四十分没刷新（心跳的两倍是 3600 秒）、工具输出归档失败。八条全亮。
   #
   # 这里的时间戳取 1000 而不是 0：门槛是严格大于 3600 秒，eval 在 7200 秒处，
   # 0 会算出 7200（亮），但这条用例想同时覆盖别的窗口，所以用一个肯定过线的旧值。
@@ -8423,8 +8416,6 @@ tests:
     input_series:
       - series: 'collab_classification_unreachable{class="timeout",pod="p1",container="app",instance="i1"}'
         values: '1x120'
-      - series: 'collab_goal_class_source_total{source="host_type",job="planner"}'
-        values: '0x110 3x10'
       - series: 'evolution_generated_change_files_total{job="evolution"}'
         values: '0+10x120'
       - series: 'evolution_generated_change_files_faithful{job="evolution"}'
@@ -8454,12 +8445,6 @@ tests:
           - exp_labels:
               severity: warning
               class: timeout
-      - eval_time: 120m
-        alertname: goal_class_not_carried
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              source: host_type
       - eval_time: 120m
         alertname: generated_change_discarded_in_full
         exp_alerts:

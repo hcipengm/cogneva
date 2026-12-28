@@ -396,7 +396,7 @@
     "enabled": true,
     "backend_type": "composite",
     "embedding_dimension": 1024,
-    "_comment_auto_ingest": "Off: the pipeline pays a model call for every agent session's transcript and writes the result into the `default` namespace, while every in-process reader queries `knowledge`, `task_decomposition`, `implementation` or `failure_pattern` -- four namespaces that held 11 rows in total when this was measured on 2026-11-05, against 124k extracted rows whose retrieval_count was 0 and last_retrieved_at NULL across the whole table. The cost was CNY 83 a day, the largest single line of LLM spend, and most of the transcripts it read were the platform's own decompose and replan chatter. Manual ingest and browsing what has already been extracted are unaffected; turn this back on when a reader queries `default` or the extractor writes where a reader looks.",
+    "_comment_auto_ingest": "Off: the pipeline pays a model call for every agent session's transcript and writes the result into the `default` namespace, while every in-process reader queries `knowledge`, `implementation` or `failure_pattern` -- three namespaces that held 11 rows in total when this was measured on 2026-11-05, against 124k extracted rows whose retrieval_count was 0 and last_retrieved_at NULL across the whole table. The cost was CNY 83 a day, the largest single line of LLM spend, and most of the transcripts it read were the platform's own decompose and replan chatter. Manual ingest and browsing what has already been extracted are unaffected; turn this back on when a reader queries `default` or the extractor writes where a reader looks.",
     "auto_ingest": false,
     "load_embedding_model": true,
     "load_reranker_model": false,
@@ -802,16 +802,6 @@
           "severity": "warning",
           "summary": "A declared failure class is being announced while its series stays at zero, so the classification is being lost between the producer and the termination record; the class label names which one",
           "face": "读数正确性"
-        },
-        {
-          "name": "goal_class_not_carried",
-          "promql": "sum by (source) (increase(collab_goal_class_source_total{source=\"host_type\"}[6h]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The planner read {value} batch(es) of similar decompositions in the last 6h under the type of whatever task happened to hold the goal, not under the class the goal was submitted with. Every production caller re-hosts a goal onto a synthetic planning task, so that host type names the loop rather than the work: all goals of all classes then collapse onto one row and the retrieval keeps answering with something plausible, which is why nothing else shows this. Usual cause: a re-hosting caller stopped carrying `goal_class` along with the goal The count is summed across the processes that publish it rather than read per process: each process counts only its own, so the sum is what the deployment did, and the row stays keyed on the subject above instead of on a pod the next rollout deletes.",
-          "face": "任务管理"
         },
         {
           "name": "self_evolution_yields_no_change",

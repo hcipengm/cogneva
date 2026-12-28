@@ -330,9 +330,9 @@ POD_SUBJECT = {
 # 留这个概念是为了下一次：真有测试钉住了某条规则的形状时，豁免写在这里、理由写清。
 CONTRACT_PINNED = {}
 
-# 控制集：这 18 条读出来必须是「已收敛」，否则是 lint 自己被改坏了（这类改坏会让
+# 控制集：这 17 条读出来必须是「已收敛」，否则是 lint 自己被改坏了（这类改坏会让
 # 整张表的判词系统性偏松或偏严，而它不会报错）。
-FIXED = ['goal_class_not_carried', 'task_checkpoint_not_persisted', 'task_checkpoint_not_superseded',
+FIXED = ['task_checkpoint_not_persisted', 'task_checkpoint_not_superseded',
          'task_resume_point_unusable', 'verification_stopped_moving', 'deployment_stopped_moving',
          'build_gate_refused', 'background_loop_restarted', 'background_loop_role_probe_failing',
          'registry_store_walk_failing', 'node_disk_usage_high', 'node_disk_usage_critical',
@@ -592,7 +592,7 @@ def main(path, manifests_dir):
             problems.append(f'第二读数的控制集被改坏了：{expr} -> {got}')
 
     # --- manifest 里的 PrometheusRule -------------------------------------------------
-    # 与 chart 同一套判词。区别只在于这里没有控制集（控制集钉的是 chart 那 18 条），
+    # 与 chart 同一套判词。区别只在于这里没有控制集（控制集钉的是 chart 那 17 条），
     # 豁免表照旧按名字匹配；名字与 chart 撞车另算一条——同一个告警名两个来源，身份去重
     # 与冷却记账都分不开它们。
     files, m_rules = manifest_rules(manifests_dir, CHART_ONLY)

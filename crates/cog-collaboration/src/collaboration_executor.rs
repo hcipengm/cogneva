@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use cog_core::{AtomicTask, SFError, SFResult, Task, TaskResult, TaskResultMetadata, TaskType};
+use cog_core::{SFError, SFResult, Task, TaskResult, TaskResultMetadata, TaskType};
 use std::sync::Arc;
 use tracing::info;
 
@@ -959,13 +959,7 @@ impl CollaborationExecutor {
             output,
             metadata,
         };
-        // The pipeline's plan is a decomposition too when it carries sub-tasks:
-        // which topology ran says nothing about whether the goal was split. A
-        // plan without them — the shape self-evolution runs have — passes an
-        // empty list, which the archive does not record.
         self.archive_execution(task, &task_result);
-        let atomic_tasks = Self::extract_atomic_tasks(&result, self.intent_reader.as_ref()).await;
-        self.archive_decomposition(task, Self::sub_task_types(&atomic_tasks));
         Ok(task_result)
     }
     /// The reason archived is the run's own, never `fallback`: `fallback` is a
@@ -1024,47 +1018,15 @@ impl CollaborationExecutor {
         });
     }
 
-    /// Archive a delivered decomposition into the KnowledgeBackend in the
-    /// background, like [`Self::archive_execution`] and for the same reason:
-    /// what the run produced is already in hand, and a knowledge write must
-    /// never decide whether the task is done.
-    fn archive_decomposition(&self, task: &Task, sub_task_types: Vec<String>) {
-        let Some(ref kb) = self.knowledge_backend else {
-            return;
-        };
-        if sub_task_types.is_empty() {
-            // Nothing to say about how this class of goal is split. Recording it
-            // would put a row in the namespace for a run that decomposed nothing.
-            return;
-        }
-        let kb = kb.clone();
-        let task = task.clone();
-        tokio::spawn(async move {
-            if let Err(e) = kb.archive_decomposition(&task, &sub_task_types).await {
-                tracing::warn!(task_id = %task.id, error = %e, "Failed to archive decomposition");
-            }
-        });
-    }
-
-    /// The task input, plus the class of the goal it carries.
-    ///
-    /// The class has to travel with the goal because the pipeline re-hosts the
-    /// goal on tasks of its own making: the decomposition loop plans a synthetic
-    /// task whose only job is to hold the goal text, and that task's type names
-    /// the loop, not the work. A reader that falls back to the host's type still
-    /// gets an answer — under a class that says nothing — so the field is
-    /// written here, where the goal is read off its original carrier.
+    /// The task input, plus the fields downstream actors read on a re-hosted task.
     fn goal_context(task: &Task) -> serde_json::Value {
         let mut context = task.input.clone();
         if !context.is_object() {
             context = serde_json::json!({});
         }
-        context[cog_core::GoalClass::INPUT_FIELD] =
-            serde_json::json!(cog_core::GoalClass::of(task).value);
         // The planner reads the task's cited documents and existing cells from
-        // the task layer. The decomposition loop re-hosts the goal on a task
-        // of its own making; carrying them here is what keeps that synthetic
-        // task from dropping them before the prompt is assembled.
+        // the task layer; carrying them here keeps a re-hosted task from
+        // dropping them before the prompt is assembled.
         if !task.design_docs.is_empty() {
             let mut docs = task.design_docs.clone();
             docs.sort_by(|a, b| a.doc_path.cmp(&b.doc_path));
@@ -1394,177 +1356,6 @@ impl CollaborationExecutor {
         }
         serde_json::Value::Null
     }
-
-    async fn extract_atomic_tasks(
-        squad_result: &crate::squad::SquadResult,
-        reader: Option<&Arc<dyn cog_core::IntentReader>>,
-    ) -> Vec<AtomicTask> {
-        let mut tasks = Vec::new();
-        if let Some(result_val) = Self::pge_payload(squad_result) {
-            // Try to parse as PgePipelineResult first.
-            if let Ok(pipeline) =
-                serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())
-            {
-                for spec in &pipeline.final_plan.sub_tasks {
-                    tasks.push(Self::task_spec_to_atomic(spec));
-                }
-                Self::attach_items(&mut tasks, &pipeline.final_plan, reader).await;
-                return tasks;
-            }
-        }
-        tasks
-    }
-
-    /// 把 planner 给每条待办写下的三格挂到它拆出来的那条原子任务上。
-    ///
-    /// 三格**不是入口交上来的**：意图是模糊的，语义分析之后才知道「做完是什么样、
-    /// 现在什么样、还差什么」。所以它们由 `PlannerOutput.items` 给出，在这里按 id 落到
-    /// 原子任务行的一等字段上——下游（判据审、判定、结果回带）读的就是那三格，
-    /// 而不是再回头去猜。
-    ///
-    /// **五格只随任务这一族进流，不再写第二条事实。** 任务定义（`task_defined`）的
-    /// 载荷带整条 `Task`，这一格就在里面：定义写下去，五格同时有了流上的落点；
-    /// 判完/读树的人更新它时写下一版定义（rev+1），最后一条折出现在与差距。
-    /// 早先这里还额外写一条 `item_defined`，等于把同一件事记了两处——两处一漂开，
-    /// 读的人分不清哪一份是正本。
-    async fn attach_items(
-        tasks: &mut [AtomicTask],
-        plan: &crate::squad::pge::types::PlannerOutput,
-        reader: Option<&Arc<dyn cog_core::IntentReader>>,
-    ) {
-        for item in plan.judged_items() {
-            // 「谁提的」从意图那一行原样搬过来：同一个键、同一个拼法，读面不必按
-            // 入口分叉。取不到那一行（没有读者、或这条待办不是从意图派生的）就
-            // 不写——写一个空壳 `origin` 会让「没人说过是谁提的」与「有人说了、
-            // 但那句话里没有身份」在读数上同形。
-            let origin = match reader {
-                Some(reader) => match reader.by_event_id(&item.id).await {
-                    Ok(Some(row)) => Some(Self::origin_of(&row)),
-                    Ok(None) => None,
-                    Err(e) => {
-                        tracing::warn!(
-                            intent = %item.id,
-                            error = %e,
-                            "意图那一行读不到；这条待办不写 origin，而不是编一个说话的人"
-                        );
-                        None
-                    }
-                },
-                None => None,
-            };
-            // 五格随任务定义进流（`task_defined` 的载荷带整条 `Task`），这里不再
-            // 另写一条 `item_defined`：同一件事两个落点，一漂开就没有正本。
-            for task in tasks.iter_mut() {
-                if task.id != item.id {
-                    continue;
-                }
-                // 三格是任务的一等字段：计划这一层就按名放，不再塞进 `input`。
-                task.terminal = item.terminal.clone();
-                task.now = item.now.clone();
-                task.gap = item.gap.clone();
-                // 意图身份与 origin 仍是输入上的旁注，不是待办的第二份。
-                if !task.input.is_object() {
-                    task.input = serde_json::json!({});
-                }
-                if let Some(obj) = task.input.as_object_mut() {
-                    // 这条任务是谁提的。它与意图的因果关系由接手事实
-                    // （`intent_triaged.causation`）回答，不在输入里再抄一个 id。
-                    if let Some(origin) = origin.clone() {
-                        obj.insert("origin".to_string(), origin);
-                    }
-                }
-            }
-        }
-    }
-
-    /// 意图那一行里的「谁提的」，按平台唯一的那个键写：`origin {source, said_by,
-    /// addressed_to}`。三个值原样搬，不改写、不补缺——`said_by` 是空串时就写空串，
-    /// 那是「这条连接没有身份」这件事本身。
-    fn origin_of(row: &cog_core::IntentRow) -> serde_json::Value {
-        serde_json::json!({
-            "source": row.source,
-            "said_by": row.said_by,
-            "addressed_to": row.addressed_to,
-        })
-    }
-
-    /// The sub-task types a decomposition produced, as the namespace records
-    /// them. The atomic list is the platform's own reading of "what this goal
-    /// was split into", so the pattern is derived from it rather than from the
-    /// plan JSON a second time.
-    fn sub_task_types(atomic_tasks: &[AtomicTask]) -> Vec<String> {
-        atomic_tasks
-            .iter()
-            .filter_map(|task| task.skill_id.clone())
-            .filter(|task_type| !task_type.is_empty())
-            .collect()
-    }
-
-    fn task_spec_to_atomic(spec: &crate::TaskSpec) -> AtomicTask {
-        AtomicTask {
-            id: spec.id.clone(),
-            name: spec.name.clone(),
-            skill_id: Some(spec.task_type.clone()),
-            description: None,
-            estimated_tokens: Self::estimate_tokens(&spec.input),
-            skill_gap: false,
-            blocked_by: spec.blocked_by.clone(),
-            blocks: vec![],
-            input: spec.input.clone(),
-            terminal: String::new(),
-            now: String::new(),
-            gap: String::new(),
-            output_entities: vec![],
-            estimated_seconds: Self::estimate_seconds(&spec.name, &spec.input),
-            // 验收标准随计划一起来：计划说得出每一片怎样算做完，这里就照抄；
-            // 说不出就是空的，分解门按它的判据整份打回——空着从来不是可以蒙过去
-            // 的形状，只是此前计划这一侧根本没有字段能装它。
-            parent_id: None,
-            acceptance: spec.acceptance.clone(),
-        }
-    }
-
-    /// Ceiling on [`Self::estimate_tokens`], so a pathological input cannot
-    /// produce an absurd estimate.
-    ///
-    /// It has to sit above every threshold a boundary rule may declare. The
-    /// estimate is the only reading the `TokenBudget` rule compares against, so
-    /// a cap below a declared threshold makes that threshold unreachable by
-    /// construction: the rule is declared, enabled, evaluated — and can never
-    /// fire, which is indistinguishable from a plan that never exceeded it.
-    /// Twice the largest threshold the shipped configurations declare.
-    // cap: fixed — 取的是出货配置里声明过的最大阈值的两倍：一个实打实等于阈值的估计是看不见的失败，与一个从没超过的计划无法区分
-    // keep: 删掉后一次估计可以超出配置阈值而无人知道，实打实等于阈值的失败与从没超过的计划分不开；由「出厂配置最大阈值的两倍」兜住
-    const TOKEN_ESTIMATE_CAP: u64 = 200_000;
-
-    /// Rough token estimate: ~4 chars per token plus 2 000 token overhead for
-    /// prompt wrapping / reasoning, capped at [`Self::TOKEN_ESTIMATE_CAP`].
-    ///
-    /// The cap is the outer bound, not the expected size: it binds only above
-    /// 792 000 characters of serialized input, and it used to sit at 50 000,
-    /// below the declared budget — which is a cap that saturates exactly in the
-    /// regime the budget is about.
-    fn estimate_tokens(input: &serde_json::Value) -> u64 {
-        let chars = input.to_string().len() as u64;
-        (chars / 4)
-            .saturating_add(2_000)
-            .min(Self::TOKEN_ESTIMATE_CAP)
-    }
-
-    /// Rough time estimate based on task name heuristics and input size.
-    fn estimate_seconds(name: &str, input: &serde_json::Value) -> u64 {
-        let base: u64 = 120;
-        let chars = input.to_string().len() as u64;
-        let size_factor = chars / 100;
-        let type_factor = if name.contains("test") || name.contains("review") {
-            180
-        } else if name.contains("implement") || name.contains("code") {
-            300
-        } else {
-            240
-        };
-        base + size_factor + type_factor
-    }
 }
 
 /// 任务点名的那些路径，从哪里点就从哪里读。
@@ -1781,9 +1572,7 @@ fn collect_strings(value: &serde_json::Value, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::{occupant_employee, CollaborationExecutor, ProducerClass};
-    use async_trait::async_trait;
-    use cog_core::{AtomicTask, SFResult, Task, TaskType};
-    use std::sync::Arc;
+    use cog_core::{Task, TaskType};
 
     /// Keeps the envelopes the archive is handed, so a test can read back how a
     /// run ended without a store behind it.
@@ -1826,29 +1615,6 @@ mod tests {
         assert_eq!(occupant_employee(&task), Some("E0455"));
     }
 
-    /// 计划说得出每一片怎样算做完，这里就照着搬到那一行上。
-    ///
-    /// 这一格此前是写死的空列表，而计划那一侧根本没有字段能装它：每一片入图
-    /// 前都是空验收，分解门按自己的判据整份打回。集群库实测（2026-11-04）六小时
-    /// 里 11 条分解全部死在这一条上，没有一条走到入图——而失败原因读起来像
-    /// 「planner 质量差」，正是因为它被写成了「这一条路不归门管」的谎。
-    #[test]
-    fn a_sub_tasks_own_criteria_travel_onto_the_atomic_task() {
-        let spec = crate::TaskSpec {
-            id: "t1".into(),
-            name: "implement the thing".into(),
-            task_type: "generator".into(),
-            input: serde_json::json!({ "query": "do it" }),
-            blocked_by: Vec::new(),
-            acceptance: vec!["the test covers both branches".into()],
-        };
-        let atomic = CollaborationExecutor::task_spec_to_atomic(&spec);
-        assert_eq!(
-            atomic.acceptance, spec.acceptance,
-            "计划说的验收标准必须原样落到任务行上：丢掉它，分解门就永远说不出来这片怎样算做完"
-        );
-    }
-
     #[async_trait::async_trait]
     impl cog_core::KnowledgeBackend for RecordingArchive {
         async fn retrieve_relevant(
@@ -1857,15 +1623,6 @@ mod tests {
             _query: &str,
             _top_k: usize,
         ) -> cog_core::SFResult<Vec<cog_core::KnowledgeEntry>> {
-            Ok(Vec::new())
-        }
-
-        async fn retrieve_similar_decompositions(
-            &self,
-            _goal_class: &str,
-            _goal: &str,
-            _top_k: usize,
-        ) -> cog_core::SFResult<Vec<cog_core::TaskDecompositionPattern>> {
             Ok(Vec::new())
         }
 
@@ -1901,14 +1658,6 @@ mod tests {
             self.archived.lock().unwrap().push(result.clone());
             Ok(())
         }
-
-        async fn archive_decomposition(
-            &self,
-            _task: &cog_core::Task,
-            _sub_task_types: &[String],
-        ) -> cog_core::SFResult<()> {
-            Ok(())
-        }
     }
 
     fn squad_failure(reason: Option<&str>) -> crate::squad::SquadResult {
@@ -1922,126 +1671,6 @@ mod tests {
             pge_mode: crate::profile::PgeMode::Pipeline,
             reflection: None,
         }
-    }
-
-    /// 收件台上的一句话派生成待办时，「谁提的」跟着过去：同一个键、同一个拼法，
-    /// 与 A2A、内部工具写下的那一条同形，读面不必按入口分叉。
-    ///
-    /// 这一格以前是空的：待办只带 `intent_id`，不带说话的人——按人读「谁提的」
-    /// 在那条路上永远读不到，而它与「没人提过」在读数上同形。
-    #[tokio::test]
-    async fn a_task_derived_from_an_intent_carries_who_said_it() {
-        use crate::squad::pge::types::PlannerOutput;
-        use cog_core::contract::task_cells::{LedgerState, TaskCells};
-
-        struct OneRow(cog_core::IntentRow);
-        #[async_trait]
-        impl cog_core::IntentReader for OneRow {
-            async fn undispatched(&self, _limit: i64) -> SFResult<Vec<cog_core::IntentRow>> {
-                Ok(vec![self.0.clone()])
-            }
-            async fn by_event_id(&self, event_id: &str) -> SFResult<Option<cog_core::IntentRow>> {
-                Ok((self.0.event_id == event_id).then(|| self.0.clone()))
-            }
-        }
-
-        let mut row =
-            cog_core::IntentRow::new("chat", "owner-1", "employee-3", "把界改成实测的", None);
-        row.event_id = "t1".into();
-        let reader: Arc<dyn cog_core::IntentReader> = Arc::new(OneRow(row));
-        let spec = |id: &str| crate::squad::pge::types::TaskSpec {
-            id: id.into(),
-            name: id.into(),
-            task_type: "generate".into(),
-            input: serde_json::json!({}),
-            blocked_by: Vec::new(),
-            acceptance: vec!["x".into()],
-        };
-        let plan = PlannerOutput {
-            definition: None,
-            summary: "s".into(),
-            plan: serde_json::json!({}),
-            sub_tasks: vec![spec("t1")],
-            acceptance_criteria: Vec::new(),
-            targets: Vec::new(),
-            items: vec![TaskCells {
-                id: "t1".into(),
-                terminal: "界跟着实测走".into(),
-                now: "写死的".into(),
-                gap: "缺的是：换输入不跟着变".into(),
-                state: LedgerState::Open,
-            }],
-            design_doc_draft: None,
-        };
-        let mut tasks: Vec<AtomicTask> = plan
-            .sub_tasks
-            .iter()
-            .map(CollaborationExecutor::task_spec_to_atomic)
-            .collect();
-        CollaborationExecutor::attach_items(&mut tasks, &plan, Some(&reader)).await;
-
-        let task = cog_core::Task::new("t1", cog_core::TaskType::Generator, tasks[0].input.clone());
-        assert_eq!(
-            task.said_by(),
-            Some("owner-1"),
-            "从意图派生的待办读不出是谁提的：那条路上按人读账永远是空的"
-        );
-        assert_eq!(
-            tasks[0].input["origin"]["addressed_to"],
-            serde_json::json!("employee-3")
-        );
-    }
-
-    /// planner 拆完才有的三格，落在它拆出来的那条原子任务上（按 id）。
-    #[tokio::test]
-    async fn the_planner_items_land_on_the_atomic_tasks_it_decomposed_into() {
-        use crate::squad::pge::types::PlannerOutput;
-        use cog_core::contract::task_cells::{LedgerState, TaskCells};
-        let item = TaskCells {
-            id: "t1".into(),
-            terminal: "那一处的界跟着实测走".into(),
-            now: "界还是写死的".into(),
-            gap: "缺的是：换输入不会跟着变".into(),
-            state: LedgerState::Open,
-        };
-        let spec = |id: &str| crate::squad::pge::types::TaskSpec {
-            id: id.into(),
-            name: id.into(),
-            task_type: "generate".into(),
-            input: serde_json::json!({}),
-            blocked_by: Vec::new(),
-            acceptance: vec!["x".into()],
-        };
-        let plan = PlannerOutput {
-            definition: None,
-            summary: "s".into(),
-            plan: serde_json::json!({}),
-            sub_tasks: vec![spec("t1"), spec("t2")],
-            acceptance_criteria: Vec::new(),
-            targets: Vec::new(),
-            items: vec![item.clone()],
-            design_doc_draft: None,
-        };
-        let mut tasks: Vec<cog_core::AtomicTask> = plan
-            .sub_tasks
-            .iter()
-            .map(CollaborationExecutor::task_spec_to_atomic)
-            .collect();
-        CollaborationExecutor::attach_items(&mut tasks, &plan, None).await;
-
-        // 三格是任务的一等字段，不是 `input` 里的第二份：`item_defined` 与
-        // 输入里的副本已退场，这条任务自己就是那条待办。
-        assert_eq!(tasks[0].terminal, item.terminal, "t1 没挂上终态");
-        assert_eq!(tasks[0].now, item.now, "t1 没挂上现在");
-        assert_eq!(tasks[0].gap, item.gap, "t1 没挂上差距");
-        assert!(
-            tasks[1].terminal.is_empty() && tasks[1].now.is_empty() && tasks[1].gap.is_empty(),
-            "没有对应待办的那条不该带着别人的三格"
-        );
-        assert!(
-            tasks[0].input.get("cells").is_none(),
-            "三格不该再塞回 input：那正是这次改掉的双写"
-        );
     }
 
     /// A run that failed reaches the archive as a failure, with the reason the
