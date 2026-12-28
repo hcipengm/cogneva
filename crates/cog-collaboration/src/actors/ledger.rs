@@ -728,6 +728,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_round_whose_runner_is_gone_is_reclaimable() {
+        use cog_core::{Task as LedgerTask, TaskStatus, TaskType};
+        let make = |id: &str, status: TaskStatus| {
+            let mut task = LedgerTask::new(id, TaskType::DagNode, serde_json::json!({}));
+            task.status = status;
+            task
+        };
+        let tasks = vec![
+            make("DSC-1", TaskStatus::Pending),
+            make("A1", TaskStatus::Pending),
+            make("A2", TaskStatus::Cancelled),
+        ];
+        let round = |actor: &str, batch: &[&str]| RoundOpened {
+            round: "round-1".into(),
+            ledger_rev: String::new(),
+            code_rev: String::new(),
+            batch: batch.iter().map(|id| (*id).to_string()).collect(),
+            actor: actor.into(),
+            at: chrono::Utc::now(),
+        };
+        assert!(
+            round_has_no_live_runner(&round("ralph:DSC-1", &["A1"]), &tasks),
+            "a pending owning task means its old runner is gone"
+        );
+        let mut running = make("DSC-2", TaskStatus::Running);
+        running.status = TaskStatus::Running;
+        let mut tasks_with_running = tasks.clone();
+        tasks_with_running.push(running);
+        assert!(!round_has_no_live_runner(
+            &round("ralph:DSC-2", &["A1"]),
+            &tasks_with_running
+        ));
+        assert!(
+            !round_has_no_live_runner(&round("worker", &["A1", "A2"]), &tasks),
+            "a live pending batch member still has work owed"
+        );
+        assert!(round_has_no_live_runner(
+            &round("worker", &["A2", "missing"]),
+            &tasks
+        ));
+    }
+
     /// 库连上了而一条也没有 = 0 条（`Ok` 的空视图）；读不到是 `Err`。两者不混。
     #[test]
     fn an_empty_task_graph_is_zero_rows_not_an_unreadable_ledger() {
@@ -927,6 +970,39 @@ fn event_round_for(batch: &[String], code_rev: &str, actor: &str) -> RoundOpened
     }
 }
 
+/// Whether the round's runner is gone, so a new opener may close it.
+///
+/// A round opened by a PGE run names its owning task as `ralph:<task_id>`.
+/// If that task is no longer `Running` (or is gone from the graph), no runner
+/// can close the round any more; leaving it open turns every later opener
+/// into `RoundBusy` until a human closes it. For a round without an owning
+/// task actor, the batch itself is the evidence: once every pinned row is
+/// terminal or absent there is nothing left to wait for.
+fn round_has_no_live_runner(round: &RoundOpened, tasks: &[Task]) -> bool {
+    if let Some(task_id) = round.actor.strip_prefix("ralph:") {
+        if task_id.is_empty() {
+            return false;
+        }
+        return match tasks.iter().find(|task| task.id == task_id) {
+            Some(task) => task.status != cog_core::TaskStatus::Running,
+            None => true,
+        };
+    }
+    !round.batch.is_empty()
+        && round
+            .batch
+            .iter()
+            .all(|id| match tasks.iter().find(|task| &task.id == id) {
+                Some(task) => matches!(
+                    task.status,
+                    cog_core::TaskStatus::Completed
+                        | cog_core::TaskStatus::Failed
+                        | cog_core::TaskStatus::Cancelled
+                ),
+                None => true,
+            })
+}
+
 /// 带内定批与开轮：只读任务事实，先把这一批选出来并钉进事件流，再把同一份
 /// 固定快照交回执行链。没有合格任务时返回 `Ok(None)`，不拿“没有轮”冒充全量。
 pub(crate) async fn open_round_for_workspace(
@@ -970,6 +1046,17 @@ pub(crate) async fn open_round_for_workspace(
         &["rev-parse", "HEAD"],
     );
     let round = event_round_for(&batch, &code_rev, actor);
+    if let Ok(Some(current)) = events.current().await {
+        if current.round != round.round && round_has_no_live_runner(&current, &tasks) {
+            if let Err(e) = events.close(&current.round, actor).await {
+                tracing::warn!(
+                    round = %current.round,
+                    error = %e,
+                    "the open round's runner is gone, but the stale round could not be closed"
+                );
+            }
+        }
+    }
     events.open(&round).await?;
     Ok(Some(PinnedBatch {
         workspace: workspace.to_string(),

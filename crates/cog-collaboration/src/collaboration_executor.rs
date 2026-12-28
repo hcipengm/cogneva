@@ -629,6 +629,13 @@ impl CollaborationExecutor {
         if let Some(id) = named_employee(task) {
             return match manager.get_agent(id).await {
                 Ok(Some(_)) => Some(id.to_string()),
+                // The old claimant is gone. A dispatch-written owner is a
+                // retry note, not a designation, so the row falls through to
+                // a standing worker instead of being refused forever by the
+                // ready consumer.
+                Ok(None) if task.owner_was_written_by_dispatch() => {
+                    self.pick_standing_worker(manager).await
+                }
                 Ok(None) => None,
                 Err(_) => None,
             };
@@ -2406,6 +2413,41 @@ mod employee_dispatch_tests {
 
         assert_eq!(luna.seen().len(), 2, "两轮下来 luna 该接两件");
         assert_eq!(max.seen().len(), 2, "两轮下来 max 该接两件");
+    }
+
+    #[tokio::test]
+    async fn an_absent_dispatch_owner_hands_over_to_a_standing_worker() {
+        let luna = std::sync::Arc::new(RecordingEmployee::new("taken"));
+        let manager = std::sync::Arc::new(RosterManager::new(vec![(
+            "E0412".to_string(),
+            luna.clone(),
+        )]));
+        let executor = CollaborationExecutor::new().with_agent_manager(manager.clone());
+
+        let mut old = Task::new(
+            "old-row",
+            TaskType::Custom("change_ledger".into()),
+            serde_json::json!({"agent_id": "E0538"}),
+        );
+        old.owner_unit = Some("E0538".into());
+        old.agent_id = Some("E0538".into());
+        assert_eq!(
+            executor.claimant_for(manager.as_ref(), &old).await,
+            Some("E0412".to_string()),
+            "a dispatch-written owner who is gone is a retry note, so a standing worker takes it"
+        );
+
+        let mut designated = Task::new(
+            "designated-row",
+            TaskType::Custom("work".into()),
+            serde_json::json!({"agent_id": "face-9"}),
+        );
+        designated.owner_unit = Some("face-9".into());
+        assert_eq!(
+            executor.claimant_for(manager.as_ref(), &designated).await,
+            None,
+            "a submitter-designated owner is not handed over"
+        );
     }
 
     /// 一行被谁认领，它产出的变更就署谁的名。

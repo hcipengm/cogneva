@@ -90,26 +90,7 @@ pub fn carries_an_owner(task: &Task) -> bool {
 /// or face that is neither the row's own seat nor its previous claimant, and
 /// still waits for that unit.
 pub fn owner_was_written_by_dispatch(task: &Task) -> bool {
-    let Some(owner) = task
-        .owner_unit
-        .as_deref()
-        .map(str::trim)
-        .filter(|owner| !owner.is_empty())
-    else {
-        return false;
-    };
-    if cog_core::role_of_seat(&task.id, owner).is_some() {
-        return true;
-    }
-    let Some(agent) = task
-        .agent_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|agent| !agent.is_empty())
-    else {
-        return false;
-    };
-    agent == owner || cog_core::role_of_seat(&task.id, agent).is_some()
+    task.owner_was_written_by_dispatch()
 }
 
 /// Whether this row travels in the lane that runs ahead of the ordinary queue.
