@@ -1792,25 +1792,14 @@ impl AgentRuntime {
 
     /// The actor label this run's calls carry: `agent:<identity>`.
     ///
-    /// 身份优先用这一跑的人（`agent_id`），角色只在没有身份时兜底：花销要能按
-    /// 人读，才能回答「谁在搬」；按角色的那一版会把一个角色下的所有人并成一条，
-    /// 而平台自己的调用面（对话）写的就是 `agent:<employee id>`。
+    /// The identity is the employee who occupies the seat; a seat address is an
+    /// execution location, not a person, so it is never turned into a role label
+    /// here. If no employee reached the runtime the call must not be signed with
+    /// a fabricated role — the caller's refusal is the honest outcome.
     fn actor_label(&self) -> String {
         self.actor_label.clone().unwrap_or_else(|| {
             let id = self.config.agent_id.trim();
-            let role_label = format!("agent:{}", self.config.role);
-            if id.is_empty() {
-                return role_label;
-            }
-            // 名字读的是「谁」，而带冒号的 id 是**组件**（`squad:<任务>-<角色>`），
-            // 不是一个人：把它整条写上，网关会按「不在闭集里」拒付这一跑的每一次调用，
-            // 而组件本身是健康的——2026-12-10 现网：平台自己的修 CI 循环就这么一次也
-            // 开不起来。人（`E0412` 这类）照旧署名，组件署角色，活归任务头。
-            if id.contains(':') {
-                role_label
-            } else {
-                format!("agent:{id}")
-            }
+            format!("agent:{id}")
         })
     }
 
@@ -4827,14 +4816,10 @@ mod ledger_identity_tests {
 
     /// 一次运行的身份与它归属的任务是两件事，账要记在后者上。
     ///
-    /// 署名读的是「谁」，而网关只收短名字：装不下就署角色，不整跑被拒付。
-    ///
-    /// 2026-12-10 现网：squad 的 agent id 是 `squad:<任务>-<角色>`，拼成
-    /// `agent:squad:…` 超过网关的 32 字节上限，平台自己的修 CI 循环每一次调用都
-    /// 被 HTTP 400 拒掉，一次也开不起来。这条用例钉两个方向：短的人名照旧、
-    /// 长到装不下的退到角色；退出后的值一定在上限之内。
+    /// 署名读的是占座的员工，不是岗位：一个座位地址永远不会被改写成
+    /// `agent:planner` 这类角色标签。
     #[test]
-    fn an_actor_label_that_cannot_fit_is_the_role_not_the_whole_task_id() {
+    fn the_actor_label_is_the_employee_never_the_seat_role() {
         let (tx, _rx) = mpsc::channel(1);
         let person = AgentRuntime::new(
             RuntimeConfig {
@@ -4847,18 +4832,18 @@ mod ledger_identity_tests {
         assert_eq!(person.actor_label(), "agent:E0412");
 
         let (tx, _rx) = mpsc::channel(1);
-        let squad = AgentRuntime::new(
+        let seat = AgentRuntime::new(
             RuntimeConfig {
-                agent_id: "squad:ci-red-de5455970bd9-2026-12-10-h1796872174-fix-r4-planner".into(),
+                agent_id: "squad:task-1-planner".into(),
                 role: cog_core::roles::PLANNER.into(),
                 ..Default::default()
             },
             tx,
         );
-        let label = squad.actor_label();
-        assert_eq!(
-            label, "agent:planner",
-            "组件的 id 被整条当成署名：这一跑的每一次调用都会被网关按「不在闭集里」拒付"
+        assert_ne!(
+            seat.actor_label(),
+            "agent:planner",
+            "座位地址被改写成岗位标签，账本上就没有占座的员工"
         );
     }
 

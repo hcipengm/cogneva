@@ -254,6 +254,7 @@ impl Agent for StubAgent {
 struct Seat {
     role: String,
     directions: Vec<String>,
+    employee_id: Option<String>,
 }
 
 struct StubAgentManager {
@@ -334,10 +335,12 @@ impl AgentManager for StubAgentManager {
         llm: Arc<dyn LlmClient>,
         task_id: Option<&str>,
         stated_directions: Vec<String>,
+        employee_id: Option<&str>,
     ) -> cog_core::SFResult<Arc<dyn Agent>> {
         self.seats.lock().unwrap().push(Seat {
             role: role.to_string(),
             directions: stated_directions,
+            employee_id: employee_id.map(str::to_string),
         });
         self.create_agent(agent_id, role, llm, task_id).await
     }
@@ -494,6 +497,7 @@ fn squad_config(goal: &str, task: &Task, pge_mode: PgeMode) -> SquadConfig {
         // routing picked, and a run that escalated would be a third one.
         is_self_evolution: task.is_self_evolution(),
         stated_directions: task.stated_directions(),
+        employee_id: Some("E0412".into()),
         ..Default::default()
     }
 }
@@ -604,6 +608,12 @@ async fn a_direction_stated_about_the_work_reaches_every_seat_that_judges_it() {
             seat.directions.len(),
             1,
             "建 {} 时把方向丢了：它判自己的产出时按的是没人说过的那一份标准",
+            seat.role
+        );
+        assert_eq!(
+            seat.employee_id.as_deref(),
+            Some("E0412"),
+            "{} 座位没有署名占座的员工：这次调用的账会落到座位或角色头上",
             seat.role
         );
         assert!(

@@ -135,6 +135,22 @@ fn named_employee(task: &Task) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// The employee who occupies this task's seats. A seat address is an execution
+/// location, not a person: only a person-shaped id from the task's own
+/// assignment may sign the work. Prefer the claimant, then the owner dispatch
+/// wrote; an old `agent_id` on a row back in the queue is not a live claim.
+fn occupant_employee(task: &Task) -> Option<&str> {
+    named_employee(task)
+        .and_then(cog_core::person_id_for)
+        .or_else(|| {
+            task.owner_unit
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(cog_core::person_id_for)
+        })
+}
+
 /// 一次交出去的活，在它结束之前一直记在这个人名下。
 ///
 /// Drop 里减掉而不是在每个返回点写一遍：这条路上的提前返回有五处，漏掉任何一处
@@ -649,6 +665,13 @@ impl CollaborationExecutor {
         // 预算由调度器按失败原因花：
         // 执行器不再拿任务行上的平铺配额替它判死。预算耗尽时调度器本来就不会再投递
         // 这件活——真正到达这里的任务，就是该跑的那一次。
+        let Some(employee_id) = occupant_employee(task) else {
+            return Err(SFError::Agent(format!(
+                "{}: environment_error: task {} has no employee occupying its seats",
+                cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX,
+                task.id
+            )));
+        };
 
         let goal = task
             .input
@@ -788,6 +811,7 @@ impl CollaborationExecutor {
                     planner_skill_id: None,
                     generator_skill_id: None,
                     evaluator_skill_id: None,
+                    employee_id: Some(employee_id.to_string()),
                 },
             )
             .await;
@@ -1756,7 +1780,7 @@ fn collect_strings(value: &serde_json::Value, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CollaborationExecutor, ProducerClass};
+    use super::{occupant_employee, CollaborationExecutor, ProducerClass};
     use async_trait::async_trait;
     use cog_core::{AtomicTask, SFResult, Task, TaskType};
     use std::sync::Arc;
@@ -1780,6 +1804,26 @@ mod tests {
             }
             panic!("nothing reached the archive");
         }
+    }
+
+    /// 占座的员工从任务行上读：认领者优先，座位地址不算人，负责人兜底；
+    /// 待接行上的旧 `agent_id` 不是活认领，不能拿来署名。
+    #[test]
+    fn the_occupying_employee_is_a_person_never_a_seat_address() {
+        let mut task = Task::new(
+            "t-seat",
+            TaskType::Generator,
+            serde_json::json!({ "agent_id": cog_core::agent_id_for("t-seat", "planner") }),
+        );
+        assert_eq!(occupant_employee(&task), None);
+
+        task.status = cog_core::TaskStatus::Running;
+        task.agent_id = Some(cog_core::agent_id_for("t-seat", "planner"));
+        task.owner_unit = Some("E0412".into());
+        assert_eq!(occupant_employee(&task), Some("E0412"));
+
+        task.agent_id = Some("E0455".into());
+        assert_eq!(occupant_employee(&task), Some("E0455"));
     }
 
     /// 计划说得出每一片怎样算做完，这里就照着搬到那一行上。

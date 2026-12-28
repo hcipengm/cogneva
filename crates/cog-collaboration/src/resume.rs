@@ -52,6 +52,7 @@ pub(crate) async fn create_role_agent(
     task_id: &str,
     role: &str,
     stated_directions: Vec<String>,
+    employee_id: Option<&str>,
 ) -> SFResult<Arc<dyn Agent>> {
     let agent_id = cog_core::agent_id_for(task_id, role);
     let agent = manager
@@ -61,6 +62,7 @@ pub(crate) async fn create_role_agent(
             llm.clone(),
             Some(task_id),
             stated_directions,
+            employee_id,
         )
         .await?;
     resume_if_checkpointed(state, &agent, task_id, role).await;

@@ -654,7 +654,7 @@ impl cog_core::AgentManager for GlobalAgentManager {
         llm: std::sync::Arc<dyn cog_core::LlmClient>,
         task_id: Option<&str>,
     ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
-        self.create_agent_declaring(agent_id, role, llm, task_id, Vec::new())
+        self.create_agent_declaring(agent_id, role, llm, task_id, Vec::new(), None)
             .await
     }
 
@@ -665,6 +665,7 @@ impl cog_core::AgentManager for GlobalAgentManager {
         llm: std::sync::Arc<dyn cog_core::LlmClient>,
         task_id: Option<&str>,
         stated_directions: Vec<String>,
+        employee_id: Option<&str>,
     ) -> cog_core::SFResult<std::sync::Arc<dyn cog_core::Agent>> {
         // 同一个名字只对应一个活的对象。
         //
@@ -685,7 +686,9 @@ impl cog_core::AgentManager for GlobalAgentManager {
             return Ok(existing);
         }
 
-        let mut config = self.runtime_config_for(agent_id, role).await;
+        let mut config = self
+            .runtime_config_for(employee_id.unwrap_or(agent_id), role)
+            .await;
         // 这个 agent 是在替哪件 DAG 任务干活，交给运行时记下来：账本与清点按它
         // 归属，运行自己的 id 只用于这一次执行的归档与沙箱命名。调用方传进来的
         // 就是这个任务的 id（`create_role_agent` 与 roundtable 的角色都是这么建

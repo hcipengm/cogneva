@@ -35,6 +35,9 @@ pub struct SquadConfig {
     pub generator_skill_id: Option<String>,
     /// 通过 Skill ID 指定 Evaluator 角色的 prompt/schema 来源。
     pub evaluator_skill_id: Option<String>,
+    /// 占着本次执行座位的数字员工。座位地址只作执行寻址，模型调用与事件
+    /// 署名读这个工号；None 只用于没有员工的单元夹具。
+    pub employee_id: Option<String>,
 }
 
 impl Default for SquadConfig {
@@ -48,6 +51,7 @@ impl Default for SquadConfig {
             planner_skill_id: None,
             generator_skill_id: None,
             evaluator_skill_id: None,
+            employee_id: None,
         }
     }
 }
@@ -469,6 +473,7 @@ impl SquadExecutor {
                     &squad.task_id,
                     cog_core::roles::PLANNER,
                     squad.config.stated_directions.clone(),
+                    squad.config.employee_id.as_deref(),
                 )
                 .await;
                 let generator = crate::resume::create_role_agent(
@@ -478,6 +483,7 @@ impl SquadExecutor {
                     &squad.task_id,
                     cog_core::roles::GENERATOR,
                     squad.config.stated_directions.clone(),
+                    squad.config.employee_id.as_deref(),
                 )
                 .await;
                 let evaluator = crate::resume::create_role_agent(
@@ -487,6 +493,7 @@ impl SquadExecutor {
                     &squad.task_id,
                     cog_core::roles::EVALUATOR,
                     squad.config.stated_directions.clone(),
+                    squad.config.employee_id.as_deref(),
                 )
                 .await;
                 match (planner, generator, evaluator) {

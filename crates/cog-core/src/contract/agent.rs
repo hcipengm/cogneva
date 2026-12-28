@@ -570,7 +570,9 @@ pub trait AgentManager: Send + Sync {
         task_id: Option<&str>,
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>>;
 
-    /// [`Self::create_agent`], plus the directions a person stated for the work.
+    /// [`Self::create_agent`], plus the directions a person stated for the work
+    /// and the employee who occupies the seat (when `agent_id` is a seat
+    /// address rather than the employee id itself).
     async fn create_agent_declaring(
         &self,
         agent_id: &str,
@@ -578,8 +580,9 @@ pub trait AgentManager: Send + Sync {
         llm: std::sync::Arc<dyn crate::llm::LlmClient>,
         task_id: Option<&str>,
         stated_directions: Vec<String>,
+        employee_id: Option<&str>,
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>> {
-        let _ = stated_directions;
+        let _ = (stated_directions, employee_id);
         self.create_agent(agent_id, role, llm, task_id).await
     }
 

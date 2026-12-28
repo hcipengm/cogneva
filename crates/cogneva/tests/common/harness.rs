@@ -430,6 +430,7 @@ impl TestHarness {
             planner_skill_id: None,
             generator_skill_id: None,
             evaluator_skill_id: None,
+            employee_id: None,
         }
     }
 
