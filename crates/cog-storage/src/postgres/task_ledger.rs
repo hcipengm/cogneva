@@ -296,35 +296,19 @@ def_heads(task_id, rev, at) AS (
       ) n
      WHERE h.task_id IS NOT NULL
 ),
-tr_heads(task_id, seq_expr) AS (
-    (SELECT task_id,
-            COALESCE(NULLIF(attributes::jsonb ->> 'seq', '')::bigint,
-                     NULLIF(substring(idempotency_key, '([0-9]+)$'), '')::bigint,
-                     seq)
-       FROM cogneva_event
-      WHERE kind IN ('task_transition', 'task.transitioned') AND task_id IS NOT NULL
-      ORDER BY task_id,
-               COALESCE(NULLIF(attributes::jsonb ->> 'seq', '')::bigint,
-                        NULLIF(substring(idempotency_key, '([0-9]+)$'), '')::bigint,
-                        seq) DESC,
-               seq DESC
+tr_heads(task_id, to_state, at, not_before, failure_payer, event_seq) AS (
+    (SELECT task_id, to_state, at, not_before, failure_payer, event_seq
+       FROM task_transition_latest
+      ORDER BY task_id, task_seq DESC, event_seq DESC
       LIMIT 1)
   UNION ALL
-    SELECT n.task_id, n.seq_expr
+    SELECT n.task_id, n.to_state, n.at, n.not_before, n.failure_payer, n.event_seq
       FROM tr_heads h
       CROSS JOIN LATERAL (
-        SELECT task_id,
-               COALESCE(NULLIF(attributes::jsonb ->> 'seq', '')::bigint,
-                        NULLIF(substring(idempotency_key, '([0-9]+)$'), '')::bigint,
-                        seq) seq_expr
-          FROM cogneva_event
-         WHERE kind IN ('task_transition', 'task.transitioned')
-           AND task_id IS NOT NULL AND task_id > h.task_id
-         ORDER BY task_id,
-                  COALESCE(NULLIF(attributes::jsonb ->> 'seq', '')::bigint,
-                           NULLIF(substring(idempotency_key, '([0-9]+)$'), '')::bigint,
-                           seq) DESC,
-                  seq DESC
+        SELECT task_id, to_state, at, not_before, failure_payer, event_seq
+          FROM task_transition_latest
+         WHERE task_id > h.task_id
+         ORDER BY task_id, task_seq DESC, event_seq DESC
          LIMIT 1
       ) n
      WHERE h.task_id IS NOT NULL
@@ -342,11 +326,11 @@ SELECT
     d."blocked_by", d."agent_id", d."event_id", d."parent_task_id", d."sink_task_id", d."face_id",
     d."venue", d."owner_unit", d."bound_by_handover_id", d."submitted_by", d."planner_verified",
     d."planner_version", d."planner_note", d."planner_source", d."planner_confidence", d."planner_at",
-    t."to_state", t."at" AS "state_at", t."not_before",
+    th."to_state", th."at" AS "state_at", th."not_before",
     a."started_at", l."lease_owner", l."lease_expires_at",
     GREATEST(COALESCE(a."attempt_no", 0) - 1, 0) AS "retry_count",
     a."error_code", a."error_text", a."agent_id" AS "attempt_agent",
-    a."result" AS "attempt_result", t."failure_payer"
+    a."result" AS "attempt_result", th."failure_payer"
 FROM def_heads dh
 JOIN LATERAL (
     SELECT * FROM task_definition_read d0
@@ -354,16 +338,11 @@ JOIN LATERAL (
      LIMIT 1
 ) d ON TRUE
 JOIN tr_heads th ON th.task_id = dh.task_id
-JOIN LATERAL (
-    SELECT tr.* FROM task_transition_read tr
-     WHERE tr.task_id = th.task_id AND tr.seq = th.seq_expr
-     LIMIT 1
-) t ON TRUE
 LEFT JOIN attempts a ON a.task_id = dh.task_id
 LEFT JOIN LATERAL (
     SELECT tl."lease_owner", tl."lease_expires_at"
       FROM task_leases tl
-     WHERE tl.task_id = dh.task_id AND t."to_state" = 'running'
+     WHERE tl.task_id = dh.task_id AND th."to_state" = 'running'
      ORDER BY tl.seq DESC, tl.at DESC, tl.event_id DESC
      LIMIT 1
 ) l ON TRUE
