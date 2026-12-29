@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use cog_reflection::placement::{discover_placement, solve};
-use cog_reflection::placement_runtime::collect_facts;
+use cog_reflection::placement_runtime::{collect_facts, single_replica_assignments};
 
 fn load(dir: &str, name: &str) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(format!("{dir}/{name}")).unwrap()).unwrap()
@@ -45,12 +45,21 @@ fn live_snapshot_probe() {
     }
     let start = Instant::now();
     match solve(&problem) {
-        Ok(s) => println!(
-            "solved in {:?} slots={} balance={:?}",
-            start.elapsed(),
-            s.slots.len(),
-            s.balance
-        ),
+        Ok(s) => {
+            println!(
+                "solved in {:?} slots={} balance={:?}",
+                start.elapsed(),
+                s.slots.len(),
+                s.balance
+            );
+            for slot in &s.slots {
+                println!(
+                    "slot {} r{} -> {}",
+                    slot.unit_id, slot.replica, slot.host_id
+                );
+            }
+            println!("single {:?}", single_replica_assignments(&s));
+        }
         Err(e) => println!("solve error in {:?}: {e:?}", start.elapsed()),
     }
 }

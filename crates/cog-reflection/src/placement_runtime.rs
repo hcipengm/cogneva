@@ -527,6 +527,7 @@ pub fn collect_facts(
     let mut pod_owner_name = BTreeMap::new();
     let mut pod_demands: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
     let mut workload_missing: BTreeMap<String, bool> = BTreeMap::new();
+    let mut workload_claims: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for pod in pods
         .get("items")
         .and_then(Value::as_array)
@@ -551,6 +552,22 @@ pub fn collect_facts(
             pod_owner_name.insert(name.to_string(), owner.clone());
             let entry = pod_demands.entry(owner.clone()).or_insert((None, None));
             let missing = workload_missing.entry(owner.clone()).or_insert(false);
+            for volume in pod
+                .pointer("/spec/volumes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(claim) = volume
+                    .pointer("/persistentVolumeClaim/claimName")
+                    .and_then(Value::as_str)
+                {
+                    workload_claims
+                        .entry(owner.clone())
+                        .or_default()
+                        .insert(claim.to_string());
+                }
+            }
             match usage_map.get(name) {
                 Some(sample) => {
                     if let Some(cpu) = sample.cpu {
@@ -743,6 +760,15 @@ pub fn collect_facts(
             }
             if let Some(path) = volume.pointer("/hostPath/path").and_then(Value::as_str) {
                 required_volumes.insert(format!("hostPath:{path}"));
+            }
+        }
+        if replicas <= 1 {
+            if let Some(claims) = workload_claims.get(name) {
+                for claim in claims {
+                    if claim_host.contains_key(claim) {
+                        required_volumes.insert(claim.clone());
+                    }
+                }
             }
         }
         let id = format!("{kind}/{name}");
