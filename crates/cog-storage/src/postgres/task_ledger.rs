@@ -136,7 +136,7 @@ pub(crate) struct LedgerRow {
     pub created_at: DateTime<Utc>,
     pub priority: i32,
     pub max_retries: i32,
-    // db-column: task_ledger_read.declared_duration_seconds — not-a-bound — 读视图复制的任务声明时长（输入，不是我们设的界）
+    // db-column: task_ledger_fold.declared_duration_seconds — not-a-bound — 读视图复制的任务声明时长（输入，不是我们设的界）
     // db-column: task_definition_read.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
     pub declared_duration_seconds: i64,
     pub blocked_by: Vec<String>,
@@ -262,8 +262,8 @@ fn planner_source_from_str(text: &str) -> Option<cog_core::ActionPlannerSource> 
 /// Everything a read of the ledger selects, and the only place that knows the
 /// shape of the join.
 ///
-/// The rows come from `task_ledger_read`, a non-materialized view over the
-/// event-stream read views (one row per task). `filter` narrows that set
+/// The rows come from `task_ledger_fold`, a non-materialized set-based view
+/// over the event-stream read views (one row per task). `filter` narrows that set
 /// before the reverse `blocked_by` edges are aggregated, so a filtered read
 /// computes `blocks` over the same rows it returned; `outer` runs last like an
 /// ordinary WHERE.
@@ -276,7 +276,7 @@ pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
     format!(
         r#"
 WITH filtered AS (
-    SELECT * FROM task_ledger_read WHERE {inner}
+    SELECT * FROM task_ledger_fold WHERE {inner}
 ), blocking AS (
     -- 「谁被谁挡」对整批算一次。从前它是逐行一个 LATERAL 子查询，每一行都去扫
     -- 一遍全部定义（`blocked_by @> ARRAY[这一行]`），是任务数的平方：现网一千多个

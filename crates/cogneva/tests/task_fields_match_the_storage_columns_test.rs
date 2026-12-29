@@ -122,7 +122,7 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
     let views = repo_file("crates/cog-storage/migrations/postgres/165_task_read_views.up.sql");
     let ledger = repo_file("crates/cog-storage/src/postgres/task_ledger.rs");
     assert!(
-        ledger.contains("task_ledger_read"),
+        ledger.contains("task_ledger_fold"),
         "ledger_sql must answer from the event-stream view"
     );
     let definition_view = views

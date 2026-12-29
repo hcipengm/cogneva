@@ -1,0 +1,1 @@
+-- 182 down: both views fold the event stream; only the view shapes changed.

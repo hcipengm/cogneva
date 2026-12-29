@@ -22,8 +22,14 @@ const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
 
 async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT to_regclass('task_ledger_read') IS NOT NULL
-            AND to_regclass('task_ledger_cache') IS NULL",
+        "SELECT to_regclass('task_ledger_fold') IS NOT NULL
+            AND EXISTS (
+                SELECT 1 FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema()
+                  AND c.relname = 'task_ledger_cache'
+                  AND c.relkind = 'v'
+            )",
     )
     .fetch_one(conn)
     .await
@@ -88,6 +94,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             .map_err(|e| format!("check task_ledger_cache: {e}"))?
         {
             files.push("181_drop_task_ledger_cache.up.sql");
+            files.push("182_ledger_read_set_based_view.up.sql");
         }
         for file in files {
             let sql =
@@ -150,12 +157,17 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         .await
         .map_err(|e| format!("check task_ledger_cache: {e}"))?
     {
-        let sql = std::fs::read_to_string(dir.join("181_drop_task_ledger_cache.up.sql"))
-            .unwrap_or_else(|e| panic!("181_drop_task_ledger_cache.up.sql: {e}"));
-        sqlx::raw_sql(&sql)
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| format!("apply 181_drop_task_ledger_cache.up.sql: {e}"))?;
+        for file in [
+            "181_drop_task_ledger_cache.up.sql",
+            "182_ledger_read_set_based_view.up.sql",
+        ] {
+            let sql =
+                std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            sqlx::raw_sql(&sql)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| format!("apply {file}: {e}"))?;
+        }
     }
     let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
         .unwrap_or_else(|e| panic!("{INTENT_TRIAGE_MIGRATION}: {e}"));
