@@ -214,13 +214,10 @@ fn pod_is_running(pod: &Value) -> bool {
 }
 
 fn usage_item_names(usage: Option<&Value>) -> BTreeSet<String> {
-    usage
-        .and_then(|u| u.get("items"))
-        .and_then(Value::as_array)
+    usage_by_pod(usage)
         .into_iter()
-        .flatten()
-        .filter_map(|item| item.pointer("/metadata/name").and_then(Value::as_str))
-        .map(str::to_string)
+        .filter(|(_, sample)| sample.cpu.is_some() && sample.memory.is_some())
+        .map(|(name, _)| name)
         .collect()
 }
 
@@ -522,7 +519,6 @@ pub fn collect_facts(
     let mut pod_owner_name = BTreeMap::new();
     let mut pod_demands: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
     let mut workload_missing: BTreeMap<String, bool> = BTreeMap::new();
-    let mut unmeasured: Option<String> = None;
     for pod in pods
         .get("items")
         .and_then(Value::as_array)
@@ -683,7 +679,6 @@ pub fn collect_facts(
             .copied()
             .unwrap_or((Some(0), Some(0)));
         if cpu.is_none() || memory.is_none() {
-            unmeasured = Some(format!("pinned peak on {} is absent", host.id));
             host.pinned_peak = BTreeMap::from([
                 ("cpu_millicores".into(), None),
                 ("memory_bytes".into(), None),
@@ -742,15 +737,24 @@ pub fn collect_facts(
                 required_volumes.insert(format!("hostPath:{path}"));
             }
         }
+        let id = format!("{kind}/{name}");
         let (cpu, memory) = pod_demands.get(name).copied().unwrap_or((None, None));
         let missing = workload_missing.get(name).copied().unwrap_or(false);
         if cpu.is_none() || memory.is_none() || missing {
             if replicas > 0 {
-                unmeasured = Some(format!("workload {name} has no measured demand"));
+                for dimension in ["cpu_millicores", "memory_bytes"] {
+                    readings.push(MeasuredReading {
+                        layer: Layer::Pod,
+                        entity: id.clone(),
+                        dimension: dimension.into(),
+                        kind: ReadingKind::Demand,
+                        value: None,
+                        source: "unmeasured".into(),
+                    });
+                }
             }
             continue;
         }
-        let id = format!("{kind}/{name}");
         units.push(UnitFacts {
             id,
             replicas,
@@ -771,7 +775,7 @@ pub fn collect_facts(
         units,
         paths: BTreeMap::new(),
         readings,
-        unmeasured_reason: unmeasured,
+        unmeasured_reason: None,
     }
 }
 
@@ -1462,5 +1466,42 @@ mod tests {
         assert_eq!(pinned["cpu_millicores"], Some(500));
         assert_eq!(pinned["memory_bytes"], Some(1024 * 1024 * 1024));
         assert_eq!(facts.hosts[1].pinned_peak["cpu_millicores"], Some(0));
+    }
+    #[test]
+    fn missing_workload_demand_is_published_absent_without_blocking_measured_units() {
+        let mut pods = pods();
+        pods["items"].as_array_mut().unwrap().push(json!({
+            "metadata": {
+                "name": "other-1",
+                "ownerReferences": [{"kind": "StatefulSet", "name": "other"}]
+            },
+            "spec": {"nodeName": "h-b", "containers": [{"name": "app"}]},
+            "status": {"phase": "Running"}
+        }));
+        let mut workloads = workloads();
+        workloads["items"].as_array_mut().unwrap().push(json!({
+            "kind": "StatefulSet",
+            "metadata": {"name": "other"},
+            "spec": {"replicas": 1, "template": {"spec": {
+                "nodeSelector": {"cogneva.site": "server"},
+                "volumes": [], "containers": [{"name": "app"}]
+            }}}
+        }));
+        let facts = collect_facts(
+            &nodes(),
+            &pods,
+            &replicasets(),
+            &workloads,
+            &json!({"items": []}),
+            Some(&usage()),
+        );
+        assert_eq!(facts.units.len(), 1);
+        assert_eq!(facts.units[0].id, "Deployment/gw");
+        assert!(facts
+            .readings
+            .iter()
+            .any(|r| r.entity == "StatefulSet/other"
+                && r.value.is_none()
+                && r.source == "unmeasured"));
     }
 }
