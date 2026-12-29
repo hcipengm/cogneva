@@ -2085,12 +2085,17 @@ impl DagExecutor {
 
         let mut results = Vec::new();
         for (t, cause) in reclaimable {
-            // 再确认仍 Running：扫描到此间可能已被执行器完成
-            match be.dag_get_task(&self.workspace_id, &t.id).await {
-                Ok(Some(cur)) if cur.status == TaskStatus::Running => {}
+            // 再确认仍 Running，并且租约此刻仍然过期：扫描那一读可能很慢，
+            // 这期间持有者可能已经续期。只看状态不看租约会拿陈旧快照把一条
+            // 已续期、仍在正常工作的行提前回收，并留下一个还在跑的旧进程。
+            let cur = match be.dag_get_task(&self.workspace_id, &t.id).await {
+                Ok(Some(cur)) if cur.status == TaskStatus::Running => cur,
                 _ => continue,
-            }
-            self.emit_reclaim(&t, &cause).await;
+            };
+            let Some(cause) = reclaim_cause(&cur, self.task_lease, chrono::Utc::now()) else {
+                continue;
+            };
+            self.emit_reclaim(&cur, &cause).await;
             // 这一次尝试结束了，它的信标不该留在进程里等下一轮：下一个尝试
             // 如果没有先打一拍就被读到，读到的会是这一次的时刻，一个刚起来的
             // 尝试会立刻被判成停住。
@@ -5360,6 +5365,11 @@ mod tests {
         /// 条件写答不上来。终态的写被拒之后紧跟着要复核那一行，复核读不出来的
         /// 那一支只有先让写失败才走得到。
         transition_fails: std::sync::atomic::AtomicBool,
+        /// 一次慢读交出的陈旧 Running 列：夹具用它模拟「扫描读到过期快照，
+        /// 期间持有者已经续期」的时序。`None` 时按当前任务表回答。
+        stale_running_column: tokio::sync::Mutex<Option<Vec<Task>>>,
+        /// 条件写被调用了几次，用来断言陈旧快照没有触发回收写。
+        transition_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl CountingTaskStore {
@@ -5548,6 +5558,11 @@ mod tests {
                     "store unavailable: cannot read the {status:?} column"
                 )));
             }
+            if status == TaskStatus::Running {
+                if let Some(stale) = self.stale_running_column.lock().await.clone() {
+                    return Ok(stale);
+                }
+            }
             Ok(self
                 .tasks
                 .lock()
@@ -5632,6 +5647,8 @@ mod tests {
             _expected: &[TaskStatus],
             _updated: &Task,
         ) -> SFResult<()> {
+            self.transition_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if self
                 .transition_fails
                 .swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -8430,6 +8447,46 @@ mod tests {
         assert!(!cog_core::contract::outcome::is_deterministic_failure(
             view.error.as_deref().unwrap()
         ));
+    }
+
+    /// 慢读交出的过期快照不能拿来回收一条随后已经续期的行。
+    ///
+    /// The reclaim pass reads the Running column and then re-reads the row
+    /// before writing. If the first read was taken before a renewal, only
+    /// checking the status lets a stale expiry reclaim a live process and
+    /// leave it writing LLM calls under a requeued row.
+    #[tokio::test]
+    async fn a_stale_expired_read_does_not_reclaim_a_renewed_running_task() {
+        let store = Arc::new(CountingTaskStore::default());
+        let now = chrono::Utc::now();
+        let mut stale = Task::new("t-renewed", TaskType::DagNode, serde_json::json!({}));
+        stale.status = TaskStatus::Running;
+        stale.started_at = Some(now - chrono::Duration::seconds(30));
+        stale.lease_owner = Some("holder".into());
+        stale.lease_expires_at = Some(now - chrono::Duration::seconds(5));
+        stale.declared_duration_seconds = 3600;
+        *store.stale_running_column.lock().await = Some(vec![stale.clone()]);
+
+        let mut fresh = stale.clone();
+        fresh.lease_expires_at = Some(now + chrono::Duration::seconds(60));
+        store.tasks.lock().await.push(fresh);
+
+        let backend: Arc<dyn StateBackend> = store.clone();
+        let dag = DagExecutor::new("ws-stale-lease".into())
+            .with_state_backend(backend)
+            .with_task_lease_secs(60);
+
+        assert!(
+            dag.check_timeouts().await.is_empty(),
+            "a stale expired snapshot must not reclaim a row whose lease was renewed"
+        );
+        assert_eq!(
+            store
+                .transition_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "no transition write may be attempted from a stale expiry snapshot"
+        );
     }
 
     /// 心跳续期在存储行上做 CAS 校验身份：另一个进程即使扫到我的任务也不能替它
