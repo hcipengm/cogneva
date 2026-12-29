@@ -19,7 +19,6 @@ const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
 // cap: fixed — 测试夹具专用的会话咨询锁键，只用于在同一测试库里串行重放迁移；编号本身是约定，换它等于换一把锁
 const MIGRATION_LOCK: i64 = 97_168_001;
 const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
-const LEDGER_FOLD_V2_MIGRATION: &str = "184_task_ledger_fold_recursive.up.sql";
 
 async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
@@ -34,31 +33,6 @@ async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error
     )
     .fetch_one(conn)
     .await
-}
-
-async fn ledger_v2_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT to_regclass('task_ledger_fold_v2') IS NOT NULL")
-        .fetch_one(conn)
-        .await
-}
-
-async fn apply_ledger_fold_v2_if_missing(
-    conn: &mut PgConnection,
-    dir: &std::path::Path,
-) -> Result<(), String> {
-    if ledger_v2_ready(conn)
-        .await
-        .map_err(|e| format!("check task_ledger_fold_v2: {e}"))?
-    {
-        return Ok(());
-    }
-    let sql = std::fs::read_to_string(dir.join(LEDGER_FOLD_V2_MIGRATION))
-        .unwrap_or_else(|e| panic!("{LEDGER_FOLD_V2_MIGRATION}: {e}"));
-    sqlx::raw_sql(&sql)
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| format!("apply {LEDGER_FOLD_V2_MIGRATION}: {e}"))?;
-    Ok(())
 }
 
 async fn has_column(conn: &mut PgConnection, name: &str) -> bool {
@@ -130,7 +104,6 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("apply {file}: {e}"))?;
         }
-        apply_ledger_fold_v2_if_missing(&mut *conn, &dir).await?;
         let has_triage_table: bool =
             sqlx::query_scalar("SELECT to_regclass('cogneva_intent_triage') IS NOT NULL")
                 .fetch_one(&mut *conn)
@@ -196,7 +169,6 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .map_err(|e| format!("apply {file}: {e}"))?;
         }
     }
-    apply_ledger_fold_v2_if_missing(&mut *conn, &dir).await?;
     let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
         .unwrap_or_else(|e| panic!("{INTENT_TRIAGE_MIGRATION}: {e}"));
     sqlx::raw_sql(&sql)
