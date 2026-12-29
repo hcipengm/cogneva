@@ -2084,7 +2084,7 @@ impl DagExecutor {
             .collect();
 
         let mut results = Vec::new();
-        for (t, cause) in reclaimable {
+        for (t, _) in reclaimable {
             // 再确认仍 Running，并且租约此刻仍然过期：扫描那一读可能很慢，
             // 这期间持有者可能已经续期。只看状态不看租约会拿陈旧快照把一条
             // 已续期、仍在正常工作的行提前回收，并留下一个还在跑的旧进程。
