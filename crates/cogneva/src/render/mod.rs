@@ -449,7 +449,10 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         ],
         mount_path: "/qdrant/storage".into(),
         storage: STATEFUL_VOLUME.into(),
-        storage_class: Some(patroni::STORAGE_CLASS.into()),
+        // The multi-site hot disk is a named class whose live claim template is
+        // immutable. Single-node and standard clusters have no such class: their
+        // claims follow the cluster default, which is local-path on K3s.
+        storage_class: (inputs.profile == Profile::Multi).then(|| patroni::STORAGE_CLASS.into()),
         probes: stateful::ProbeSet::stateful_http("/", "http"),
         pod_management_policy: "Parallel".into(),
         anti_affinity: true,
@@ -1641,6 +1644,35 @@ mod tests {
                 ["30Gi", "10Gi", "5Gi"].contains(&storage),
                 "unexpected claim seed {storage}"
             );
+        }
+    }
+
+    /// Qdrant names the hot class only on the multi-site profile whose live
+    /// claim template already carries it. Single-node K3s and standard Kubernetes
+    /// have no `local-path-hot`, so their claims must follow the cluster default.
+    #[test]
+    fn qdrant_storage_class_follows_the_profile() {
+        for (profile, expected) in [
+            (Profile::Single, None),
+            (Profile::Standard, None),
+            (Profile::Multi, Some("local-path-hot")),
+        ] {
+            let docs = render(&inputs(profile, 1)).expect("render");
+            let sts = docs
+                .iter()
+                .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "qdrant-cluster")
+                .unwrap_or_else(|| panic!("missing qdrant StatefulSet for {profile:?}"));
+            let claim = &sts["spec"]["volumeClaimTemplates"][0];
+            match expected {
+                Some(class) => assert_eq!(
+                    claim["spec"]["storageClassName"], class,
+                    "{profile:?} qdrant claim class"
+                ),
+                None => assert!(
+                    claim["spec"].get("storageClassName").is_none(),
+                    "{profile:?} qdrant must follow the cluster default StorageClass"
+                ),
+            }
         }
     }
 
