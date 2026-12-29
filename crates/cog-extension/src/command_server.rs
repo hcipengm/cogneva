@@ -32,6 +32,8 @@ use crate::pressure::{self, Pressure};
 use crate::runtime::cgroup::CgroupFacts;
 use crate::workdir::{self, CarryError, CommandHold, WorkdirRouter};
 
+pub const CAGES_PER_REPLICA_METRIC: &str = "cogneva_cages_per_replica";
+
 #[derive(Clone)]
 struct AppState {
     /// Per-task worktree router; absent when the executor runs without a
@@ -597,7 +599,7 @@ impl CommandMetrics {
         // readout must come from here rather than be recomputed elsewhere.
         let cages_per_replica = IntGaugeVec::new(
             Opts::new(
-                "cogneva_cages_per_replica",
+                CAGES_PER_REPLICA_METRIC,
                 "How many cages one sandbox replica carries for a task class, and the bound that decided it",
             ),
             &["task_class", "bound", "source"],

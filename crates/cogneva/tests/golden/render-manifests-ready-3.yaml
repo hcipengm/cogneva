@@ -2932,6 +2932,7 @@ rules:
   resources:
   - events
   - persistentvolumeclaims
+  - persistentvolumes
   verbs:
   - get
   - list

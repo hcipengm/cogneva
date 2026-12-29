@@ -469,7 +469,7 @@ pub fn collect_facts(
             .get(&host.id)
             .copied()
             .unwrap_or((Some(0), Some(0)));
-        if matches!(cpu, None) || matches!(memory, None) {
+        if cpu.is_none() || memory.is_none() {
             unmeasured = Some(format!("pinned peak on {} is absent", host.id));
             host.pinned_peak = BTreeMap::from([
                 ("cpu_millicores".into(), None),
@@ -500,7 +500,7 @@ pub fn collect_facts(
         let Some(replicas) = workload.pointer("/spec/replicas").and_then(Value::as_u64) else {
             continue;
         };
-        let pod_spec = workload.pointer("/spec/template/spec");
+        let pod_spec = workload.pointer(cog_core::contract::env_supersede::POD_TEMPLATE);
         let required_labels: BTreeMap<String, String> = pod_spec
             .and_then(|p| p.get("nodeSelector"))
             .and_then(Value::as_object)
@@ -797,6 +797,7 @@ pub fn spawn_placement_runtime_loop(
                 loop {
                     beat.beat();
                     tokio::select! {
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {}
                         _ = shutdown.wait() => break,
                     }
@@ -883,7 +884,7 @@ mod tests {
         );
         assert_eq!(facts.units.len(), 1);
         assert_eq!(facts.units[0].id, "Deployment/gw");
-        assert_eq!(facts.units[0].requirement_cpu(), Some(200));
+        assert_eq!(facts.units[0].demand.get("cpu_millicores"), Some(&200));
         assert_eq!(facts.units[0].demand["memory_bytes"], 200 * 1024 * 1024);
         assert!(facts
             .readings
@@ -992,12 +993,5 @@ mod tests {
             problem.units[0].feasible_hosts,
             BTreeSet::from(["h-b".to_string()])
         );
-    }
-}
-
-impl UnitFacts {
-    #[cfg(test)]
-    fn requirement_cpu(&self) -> Option<u64> {
-        self.demand.get("cpu_millicores").copied()
     }
 }

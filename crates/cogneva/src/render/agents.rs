@@ -348,21 +348,10 @@ mod tests {
     use super::*;
     use crate::render::Profile;
 
-    fn inputs() -> Inputs {
-        Inputs {
-            namespace: "delivery-ns".into(),
-            profile: Profile::Multi,
-            ready_servers: 2,
-            image: "localhost:30500/cogneva:rev-42".into(),
-            secrets_create: false,
-            topology: Default::default(),
-            config: crate::render::fixture_config(),
-        }
-    }
-
     #[test]
     fn the_three_per_node_readers_are_one_daemonset_each() {
-        let docs = render(&inputs());
+        let inputs = crate::render::fixture_inputs_delivery(Profile::Multi);
+        let docs = render(&inputs);
         let names: Vec<_> = docs
             .iter()
             .map(|doc| doc["metadata"]["name"].as_str().unwrap())
@@ -380,7 +369,7 @@ mod tests {
             assert_eq!(doc["metadata"]["namespace"], "delivery-ns");
             assert_eq!(
                 doc["spec"]["template"]["spec"]["containers"][0]["image"],
-                "localhost:30500/cogneva:rev-42"
+                inputs.image
             );
             assert_eq!(
                 doc["spec"]["template"]["spec"]["tolerations"][0]["operator"],
@@ -391,7 +380,7 @@ mod tests {
 
     #[test]
     fn the_two_reader_services_are_headless_scrape_endpoints() {
-        let docs = services(&inputs());
+        let docs = services(&crate::render::fixture_inputs_delivery(Profile::Multi));
         let names: Vec<_> = docs
             .iter()
             .map(|doc| doc["metadata"]["name"].as_str().unwrap())
@@ -411,7 +400,7 @@ mod tests {
 
     #[test]
     fn the_claim_store_keeps_only_the_privilege_its_walk_needs() {
-        let docs = render(&inputs());
+        let docs = render(&crate::render::fixture_inputs_delivery(Profile::Multi));
         let claim = docs
             .iter()
             .find(|doc| doc["metadata"]["name"] == "cogneva-claim-store")
@@ -436,7 +425,7 @@ mod tests {
 
     #[test]
     fn the_process_census_reads_host_pids_without_a_service_account() {
-        let docs = render(&inputs());
+        let docs = render(&crate::render::fixture_inputs_delivery(Profile::Multi));
         let census = docs
             .iter()
             .find(|doc| doc["metadata"]["name"] == "cogneva-process-census")
@@ -453,7 +442,7 @@ mod tests {
 
     #[test]
     fn the_host_ledger_mount_is_read_only_and_takes_the_node_name_from_the_api() {
-        let docs = render(&inputs());
+        let docs = render(&crate::render::fixture_inputs_delivery(Profile::Multi));
         let ledger = docs
             .iter()
             .find(|doc| doc["metadata"]["name"] == "cogneva-host-ledger")

@@ -169,21 +169,9 @@ mod tests {
     use super::*;
     use crate::render::Profile;
 
-    fn inputs() -> Inputs {
-        Inputs {
-            namespace: "delivery-ns".into(),
-            profile: Profile::Multi,
-            ready_servers: 2,
-            image: "localhost:30500/cogneva:rev-42".into(),
-            secrets_create: false,
-            topology: Default::default(),
-            config: crate::render::fixture_config(),
-        }
-    }
-
     #[test]
     fn every_role_has_a_binding_in_the_delivery_namespace() {
-        let docs = render(&inputs());
+        let docs = render(&crate::render::fixture_inputs_delivery(Profile::Multi));
         assert_eq!(docs.len(), 10);
         let roles: Vec<_> = docs.iter().filter(|doc| doc["kind"] == "Role").collect();
         let bindings: Vec<_> = docs
@@ -204,7 +192,7 @@ mod tests {
 
     #[test]
     fn the_roles_keep_their_declared_authority() {
-        let docs = render(&inputs());
+        let docs = render(&crate::render::fixture_inputs_delivery(Profile::Multi));
         let find = |name: &str| {
             docs.iter()
                 .find(|doc| doc["kind"] == "Role" && doc["metadata"]["name"] == name)
@@ -224,8 +212,7 @@ mod tests {
 
     #[test]
     fn the_standard_profile_does_not_grant_absent_features() {
-        let mut standard = inputs();
-        standard.profile = Profile::Standard;
+        let standard = crate::render::fixture_inputs_delivery(Profile::Standard);
         let docs = render(&standard);
         let role = docs
             .iter()
@@ -234,13 +221,11 @@ mod tests {
         let rules = role["rules"].as_array().expect("rules");
         assert_eq!(rules.len(), 8);
         let text = serde_json::to_string(role).unwrap();
-        for word in ["middlewares"] {
-            assert!(
-                !text.contains(word),
-                "standard evolution role must not grant {word}"
-            );
-        }
-        let multi = render(&inputs());
+        assert!(
+            !text.contains("middlewares"),
+            "standard evolution role must not grant middlewares"
+        );
+        let multi = render(&crate::render::fixture_inputs_delivery(Profile::Multi));
         let role = multi
             .iter()
             .find(|doc| doc["kind"] == "Role" && doc["metadata"]["name"] == "cogneva-evolution")

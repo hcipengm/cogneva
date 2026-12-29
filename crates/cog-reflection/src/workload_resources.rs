@@ -823,12 +823,11 @@ pub fn patch_body(
     let volumes: Vec<Value> = workload
         .shm
         .iter()
-        .filter_map(|volume| {
-            cleanup_shm.contains(&volume.volume).then(|| {
-                json!({
-                    "name": volume.volume,
-                    "emptyDir": { "sizeLimit": Value::Null },
-                })
+        .filter(|volume| cleanup_shm.contains(&volume.volume))
+        .map(|volume| {
+            json!({
+                "name": volume.volume,
+                "emptyDir": { "sizeLimit": Value::Null },
             })
         })
         .collect();
