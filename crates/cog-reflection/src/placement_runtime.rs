@@ -424,6 +424,14 @@ pub fn collect_facts(
             .into_iter()
             .flatten()
         {
+            if let Some(claim) = volume
+                .pointer("/persistentVolumeClaim/claimName")
+                .and_then(Value::as_str)
+            {
+                claim_host
+                    .entry(claim.to_string())
+                    .or_insert_with(|| node.to_string());
+            }
             if let Some(path) = volume.pointer("/hostPath/path").and_then(Value::as_str) {
                 host_paths
                     .entry(node.to_string())
