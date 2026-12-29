@@ -715,6 +715,22 @@ const PRODUCED: &[(&str, &str)] = &[
         "crates/cog-reflection/src/signal_readings.rs",
     ),
     (
+        "cogneva_placement_solved",
+        "crates/cog-reflection/src/placement_runtime.rs",
+    ),
+    (
+        "cogneva_placement_bindings",
+        "crates/cog-reflection/src/placement_runtime.rs",
+    ),
+    (
+        "cogneva_placement_readings",
+        "crates/cog-reflection/src/placement_runtime.rs",
+    ),
+    (
+        "cogneva_placement_unresolved",
+        "crates/cog-reflection/src/placement_runtime.rs",
+    ),
+    (
         "cogneva_pods_pending",
         "crates/cog-reflection/src/capacity_vector.rs",
     ),
