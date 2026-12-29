@@ -3120,11 +3120,8 @@ mod consumer_ack_tests {
         );
     }
 
-    /// 座位交回的结果算它背后那个人的：行上写的是工号，交活的是座位。
-    ///
-    /// 同一个人的另一把椅子、以及这个人的工号本身都算行上那位；另一个人的
-    /// 座位不算。名册读不到时退回旧口径（名字要比得一模一样），这条用例钉的
-    /// 是读得到的那一半。
+    /// 结果只算在任务行写明的那个 agent 名下：每个 agent id 就是它自己的
+    /// 员工身份，不再由任务行把某个工号映射到任务内座位地址。
     #[tokio::test]
     async fn a_seats_result_counts_as_its_persons() {
         let backend = ScriptedBackend::default();
@@ -3136,18 +3133,16 @@ mod consumer_ack_tests {
             ..DagExecutorConfig::default()
         };
         let runtime = test_runtime_with(backend.clone(), config);
-        // 负责人写在任务行上（`agent_id`）：座位背后是谁由这一格回答。
+        let same_agent = cog_core::agent_id_for("task-seat", cog_core::roles::GENERATOR);
         let mut bound = ready_task("task-seat", serde_json::json!({}));
-        bound.agent_id = Some("E0412".into());
-        bound.owner_unit = Some("E0412".into());
+        bound.agent_id = Some(same_agent.clone());
+        bound.owner_unit = Some(same_agent.clone());
         runtime
             .orchestrator()
             .submit_goal("goal-seat-result", vec![bound])
             .await
             .unwrap();
 
-        // 座位代表谁由它所属的那件活的负责人回答：同一件活的每一把椅子
-        // 都是行上那位；另一件活上的椅子才是别人。
         let mut foreign = ready_task("task-foreign", serde_json::json!({}));
         foreign.agent_id = Some("E0455".into());
         runtime
@@ -3156,29 +3151,28 @@ mod consumer_ack_tests {
             .await
             .unwrap();
 
-        let same_person = cog_core::agent_id_for("task-seat", cog_core::roles::GENERATOR);
-        let other_person = cog_core::agent_id_for("task-foreign", cog_core::roles::EVALUATOR);
+        let other_agent = cog_core::agent_id_for("task-foreign", cog_core::roles::EVALUATOR);
 
         assert!(
             !runtime
-                .result_names_another_owner("task-seat", &same_person)
+                .result_names_another_owner("task-seat", &same_agent)
                 .await
                 .expect("读得到的时候这一问没有第二种答案"),
-            "同一个人换一把椅子交活，交的仍是行上那位的活"
+            "任务行写明的那个 agent 交回结果算数"
         );
         assert!(
             runtime
-                .result_names_another_owner("task-seat", &other_person)
+                .result_names_another_owner("task-seat", &other_agent)
                 .await
                 .expect("读得到的时候这一问没有第二种答案"),
-            "另一个人的座位交的不是行上那位的活"
+            "另一个 agent 交回的结果不算行上那位"
         );
         assert!(
-            !runtime
+            runtime
                 .result_names_another_owner("task-seat", "E0412")
                 .await
                 .expect("读得到的时候这一问没有第二种答案"),
-            "工号本人交活照旧算数"
+            "已删除的 employee_id 别名不能再冒充任务行的 agent 身份"
         );
     }
 

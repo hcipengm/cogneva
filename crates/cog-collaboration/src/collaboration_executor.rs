@@ -2479,25 +2479,23 @@ mod employee_dispatch_tests {
             "真正跑完它的那一位优先于行上写着的认领者"
         );
 
+        let seat = cog_core::agent_id_for("work-seat", "generator");
         let mut seat_only = Task::new(
             "work-seat",
             TaskType::Custom("probe".into()),
-            serde_json::json!({"agent_id": cog_core::agent_id_for("work-seat", "generator")}),
+            serde_json::json!({"agent_id": seat}),
         );
         seat_only.status = cog_core::TaskStatus::Running;
-        seat_only.agent_id = Some(cog_core::agent_id_for("work-seat", "generator"));
+        seat_only.agent_id = Some(seat.clone());
         assert_eq!(
             CollaborationExecutor::producer_from(&seat_only, None),
-            None,
-            "a seat address is an execution location, never the signing employee"
+            Some(seat.as_str()),
+            "each task-scoped agent id is its own employee identity and signs its own work"
         );
         assert_eq!(
-            CollaborationExecutor::producer_from(
-                &seat_only,
-                Some(&cog_core::agent_id_for("work-seat", "generator"))
-            ),
-            None,
-            "a seat address is filtered even when passed in as the executor"
+            CollaborationExecutor::producer_from(&seat_only, Some(&seat)),
+            Some(seat.as_str()),
+            "the executor's agent id signs when it is the named agent"
         );
     }
 
