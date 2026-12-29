@@ -20,7 +20,7 @@ pub fn parse_planner_output(value: &serde_json::Value, goal: &str) -> PlannerOut
             design_doc_draft: None,
         };
     }
-    serde_json::from_value(value.clone()).unwrap_or_else(|_| PlannerOutput {
+    let mut output = serde_json::from_value(value.clone()).unwrap_or_else(|_| PlannerOutput {
         definition: None,
         summary: format!("Plan for: {}", goal),
         plan: value.clone(),
@@ -29,7 +29,19 @@ pub fn parse_planner_output(value: &serde_json::Value, goal: &str) -> PlannerOut
         targets: Vec::new(),
         items: Vec::new(),
         design_doc_draft: None,
-    })
+    });
+    // The contract lists `design_doc_draft` as an object so a draft can ride
+    // the same call; a planner that is not writing a document still emits the
+    // object with every field blank. That is the absence of a draft, not a
+    // malformed writeback proposal.
+    if output
+        .design_doc_draft
+        .as_ref()
+        .is_some_and(|draft| draft.doc_path.trim().is_empty() && draft.content.trim().is_empty())
+    {
+        output.design_doc_draft = None;
+    }
+    output
 }
 
 pub fn parse_generator_output(value: &serde_json::Value) -> GeneratorOutput {
@@ -105,5 +117,29 @@ mod tests {
         assert_eq!(output.items.len(), 1);
         assert_eq!(output.items[0].id, "report");
         assert!(output.plan.is_object());
+    }
+
+    #[test]
+    fn an_all_blank_design_doc_draft_is_no_draft() {
+        let value = serde_json::json!({
+            "summary": "read the cluster",
+            "items": [{
+                "id": "report",
+                "terminal": "the report is committed",
+                "now": "no report exists",
+                "gap": "write the report"
+            }],
+            "design_doc_draft": {
+                "doc_path": "",
+                "content": "",
+                "base_rev": "",
+                "base_sha256": ""
+            }
+        });
+        let output = parse_planner_output(&value, "verify the deployment");
+        assert!(
+            output.design_doc_draft.is_none(),
+            "a planner that writes no document must not trigger a design-doc writeback"
+        );
     }
 }

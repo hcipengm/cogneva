@@ -103,7 +103,7 @@ fn built_in_plan_contract() -> serde_json::Value {
             "task_id": "string: the task id this intent is handled by when decision is task; empty for talk"
         }],
         "design_doc_draft": {
-            "doc_path": "string: optional repository-relative path under internal-docs/ or specs/ when the terminal is hard to state in one sentence",
+            "doc_path": "string: repository-relative path under internal-docs/ or specs/ when the terminal is hard to state in one sentence; omit the whole design_doc_draft key when no draft is written instead of sending blank fields",
             "content": "string: full terminal design document draft written in this same call; the cells above are written from this draft",
             "base_rev": "string: baseline revision the draft was written against; empty for a new document",
             "base_sha256": "string: sha256 of the baseline bytes; empty for a new document"
