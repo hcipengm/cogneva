@@ -52,6 +52,14 @@ impl Default for RuntimeStatus {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CgroupCpuSample {
+    #[serde(default)]
+    pub usage_seconds: f64,
+    #[serde(default)]
+    pub observed_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlacementRuntimeState {
     #[serde(default)]
     pub event_times: Vec<u64>,
@@ -66,6 +74,10 @@ pub struct PlacementRuntimeState {
     /// Single-replica unit bindings already written to workload nodeSelector.
     #[serde(default)]
     pub applied_bindings: BTreeMap<String, String>,
+    /// Last cumulative CPU reading per pod UID from host-ledger cgroups, so a
+    /// later round derives a rate over the actually elapsed interval.
+    #[serde(default)]
+    pub cgroup_cpu_samples: BTreeMap<String, CgroupCpuSample>,
 }
 
 impl PlacementRuntimeState {
@@ -251,77 +263,108 @@ fn missing_running_pods_by_node(
     out
 }
 
-fn usage_from_kubelet_summary(
-    summary: &Value,
-    namespace: &str,
-    wanted: &BTreeSet<String>,
-) -> Vec<Value> {
-    let mut items = Vec::new();
-    for pod in summary
-        .get("pods")
+const HOST_LEDGER_POD_MEMORY_METRIC: &str = "cogneva_pod_cgroup_memory_working_set_bytes";
+const HOST_LEDGER_POD_CPU_SECONDS_METRIC: &str = "cogneva_pod_cgroup_cpu_seconds_total";
+
+fn host_ledger_targets(endpoints: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for subset in endpoints
+        .get("subsets")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
-        let pod_ref = pod.get("podRef");
-        if pod_ref
-            .and_then(|r| r.get("namespace"))
-            .and_then(Value::as_str)
-            != Some(namespace)
-        {
-            continue;
-        }
-        let Some(name) = pod_ref.and_then(|r| r.get("name")).and_then(Value::as_str) else {
+        let port = subset
+            .get("ports")
+            .and_then(Value::as_array)
+            .and_then(|ports| {
+                ports
+                    .iter()
+                    .find(|p| p.get("name").and_then(Value::as_str) == Some("http"))
+                    .or_else(|| ports.first())
+                    .and_then(|p| p.get("port").and_then(Value::as_u64))
+            });
+        let Some(port) = port.and_then(|value| u16::try_from(value).ok()) else {
             continue;
         };
-        if !wanted.contains(name) {
-            continue;
-        }
-        let mut cpu = None;
-        let mut memory = None;
-        for container in pod
-            .get("containers")
+        for address in subset
+            .get("addresses")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
         {
-            if let Some(nano) = container
-                .pointer("/cpu/usageNanoCores")
-                .and_then(Value::as_f64)
-            {
-                let millicores = (nano.max(0.0) / 1_000_000.0).round() as u64;
-                cpu = Some(cpu.unwrap_or(0u64).saturating_add(millicores));
-            }
-            if let Some(bytes) = container
-                .pointer("/memory/workingSetBytes")
-                .and_then(Value::as_f64)
-            {
-                memory = Some(memory.unwrap_or(0u64).saturating_add(bytes.max(0.0) as u64));
-            }
+            let (Some(ip), Some(node)) = (
+                address
+                    .get("ip")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|ip| !ip.is_empty()),
+                address.get("nodeName").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            out.entry(node.to_string())
+                .or_insert_with(|| crate::capacity_vector::host_port(ip, port));
         }
-        if cpu.is_none() && memory.is_none() {
-            continue;
-        }
-        let mut usage = serde_json::Map::new();
-        if let Some(cpu) = cpu {
-            usage.insert("cpu".into(), Value::String(format!("{cpu}m")));
-        }
-        if let Some(memory) = memory {
-            usage.insert("memory".into(), Value::String(memory.to_string()));
-        }
-        items.push(serde_json::json!({
-            "metadata": {"name": name},
-            "containers": [{"usage": usage}],
-            "source": "kubelet-summary",
-        }));
     }
-    items
+    out
 }
 
-async fn usage_with_kubelet_fallback(
+fn parse_pod_cgroup_metric(text: &str, metric: &str) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix(metric) else {
+            continue;
+        };
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let Some(close) = rest.find('}') else {
+            continue;
+        };
+        let labels = &rest[1..close];
+        let Some(uid) = labels.split(',').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key.trim() == "uid").then(|| value.trim().trim_matches('"').to_string())
+        }) else {
+            continue;
+        };
+        let Some(value) = rest[close + 1..]
+            .split_whitespace()
+            .next()
+            .and_then(|raw| raw.parse::<f64>().ok())
+        else {
+            continue;
+        };
+        out.insert(uid, value);
+    }
+    out
+}
+
+fn cgroup_cpu_millicores(
+    previous: Option<&CgroupCpuSample>,
+    current: f64,
+    now: u64,
+) -> Option<u64> {
+    let previous = previous?;
+    let elapsed = now.saturating_sub(previous.observed_at);
+    if elapsed == 0 || current < previous.usage_seconds {
+        return None;
+    }
+    let delta = current - previous.usage_seconds;
+    Some((delta / elapsed as f64 * 1000.0).round().max(0.0) as u64)
+}
+
+async fn usage_with_host_ledger_fallback(
     pods: &Value,
     usage: Option<Value>,
-    namespace: &str,
+    endpoints: Option<&Value>,
+    cpu_samples: &mut BTreeMap<String, CgroupCpuSample>,
+    now: u64,
 ) -> Option<Value> {
     let usage_names = usage_item_names(usage.as_ref());
     let missing = missing_running_pods_by_node(pods, &usage_names);
@@ -334,26 +377,80 @@ async fn usage_with_kubelet_fallback(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let targets = endpoints.map(host_ledger_targets).unwrap_or_default();
+    let mut uid_by_name = BTreeMap::new();
+    let mut name_by_uid = BTreeMap::new();
+    for pod in pods
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !pod_is_running(pod) {
+            continue;
+        }
+        let (Some(name), Some(uid)) = (
+            pod.pointer("/metadata/name").and_then(Value::as_str),
+            pod.pointer("/metadata/uid").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        uid_by_name.insert(name.to_string(), uid.to_string());
+        name_by_uid.insert(uid.to_string(), name.to_string());
+    }
+    let mut seen_uids = BTreeSet::new();
     for (node, wanted) in missing {
-        let path = format!("/api/v1/nodes/{node}/proxy/stats/summary");
-        match kubectl(&["get", "--raw", &path]).await {
-            Ok(body) => match serde_json::from_str::<Value>(&body) {
-                Ok(summary) => {
-                    items.extend(usage_from_kubelet_summary(&summary, namespace, &wanted));
-                }
-                Err(error) => warn!(
-                    node = %node,
-                    %error,
-                    "placement runtime: kubelet summary is not JSON"
-                ),
-            },
-            Err(error) => warn!(
-                node = %node,
-                %error,
-                "placement runtime: kubelet summary unreadable"
-            ),
+        let Some(target) = targets.get(&node) else {
+            warn!(node = %node, "placement runtime: no host-ledger endpoint for node");
+            continue;
+        };
+        let Some(text) = crate::capacity_vector::fetch_http_text(target, "/metrics").await else {
+            warn!(node = %node, "placement runtime: host-ledger metrics unreadable");
+            continue;
+        };
+        let memory = parse_pod_cgroup_metric(&text, HOST_LEDGER_POD_MEMORY_METRIC);
+        let cpu = parse_pod_cgroup_metric(&text, HOST_LEDGER_POD_CPU_SECONDS_METRIC);
+        for name in wanted {
+            let Some(uid) = uid_by_name.get(&name) else {
+                continue;
+            };
+            seen_uids.insert(uid.clone());
+            let memory_bytes = memory.get(uid).map(|value| value.max(0.0) as u64);
+            let cpu_millicores = cpu.get(uid).copied().and_then(|current| {
+                let rate = cgroup_cpu_millicores(cpu_samples.get(uid), current, now);
+                cpu_samples.insert(
+                    uid.clone(),
+                    CgroupCpuSample {
+                        usage_seconds: current,
+                        observed_at: now,
+                    },
+                );
+                rate
+            });
+            if memory_bytes.is_none() && cpu_millicores.is_none() {
+                continue;
+            }
+            let mut pod_usage = serde_json::Map::new();
+            if let Some(cpu) = cpu_millicores {
+                pod_usage.insert("cpu".into(), Value::String(format!("{cpu}m")));
+            }
+            if let Some(memory) = memory_bytes {
+                pod_usage.insert("memory".into(), Value::String(memory.to_string()));
+            }
+            let pod_name = name_by_uid
+                .get(uid)
+                .cloned()
+                .unwrap_or_else(|| name.clone());
+            items.push(serde_json::json!({
+                "metadata": {"name": pod_name},
+                "containers": [{"usage": pod_usage}],
+                "source": "host-ledger-cgroup",
+            }));
         }
     }
+    // Keep only samples from pods still observed in this round so deleted pods
+    // cannot accumulate in the durable state forever.
+    cpu_samples.retain(|uid, _| seen_uids.contains(uid));
     Some(serde_json::json!({"items": items}))
 }
 
@@ -1181,7 +1278,35 @@ async fn round(
             None
         }
     };
-    let usage = usage_with_kubelet_fallback(&pods, usage, ns.as_str()).await;
+    let endpoints = match fetch_json(&[
+        "get",
+        "endpoints",
+        "cogneva-host-ledger",
+        "-n",
+        ns.as_str(),
+        "-o",
+        "json",
+    ])
+    .await
+    {
+        Ok(endpoints) => Some(endpoints),
+        Err(error) => {
+            warn!(%error, "placement runtime: host-ledger endpoints unreadable");
+            None
+        }
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let usage = usage_with_host_ledger_fallback(
+        &pods,
+        usage,
+        endpoints.as_ref(),
+        &mut state.cgroup_cpu_samples,
+        now,
+    )
+    .await;
     let facts = collect_facts(
         &nodes,
         &pods,
@@ -1190,10 +1315,6 @@ async fn round(
         &pvcs,
         usage.as_ref(),
     );
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     let outcome = reconcile(state, path, &facts, now);
     if matches!(outcome, ReconcileOutcome::Solved { .. }) {
         if let Some(solution) = state.last_proven.clone() {
@@ -1481,38 +1602,45 @@ mod tests {
     }
 
     #[test]
-    fn kubelet_summary_items_fill_demand_missing_from_metrics_server() {
-        let wanted = BTreeSet::from(["gw-2".to_string()]);
-        let summary = json!({"pods": [{
-            "podRef": {"name": "gw-2", "namespace": "cogneva"},
-            "containers": [
-                {"cpu": {"usageNanoCores": 100_000_000.0},
-                 "memory": {"workingSetBytes": 100.0 * 1024.0 * 1024.0}},
-                {"cpu": {"usageNanoCores": 150_000_000.0},
-                 "memory": {"workingSetBytes": 200.0 * 1024.0 * 1024.0}}
-            ]
-        }]});
+    fn host_ledger_cgroup_metrics_fill_demand_missing_from_metrics_server() {
+        let metrics =
+            "cogneva_pod_cgroup_memory_working_set_bytes{node=\"h-b\",uid=\"u2\"} 734003200\n\
+cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
+        let memory = parse_pod_cgroup_metric(&metrics, HOST_LEDGER_POD_MEMORY_METRIC);
+        let cpu = parse_pod_cgroup_metric(&metrics, HOST_LEDGER_POD_CPU_SECONDS_METRIC);
+        assert_eq!(memory.get("u2"), Some(&734_003_200.0));
+        assert_eq!(cpu.get("u2"), Some(&12.5));
+        let previous = CgroupCpuSample {
+            usage_seconds: 10.0,
+            observed_at: 100,
+        };
+        assert_eq!(cgroup_cpu_millicores(Some(&previous), 12.5, 110), Some(250));
+        assert_eq!(cgroup_cpu_millicores(None, 12.5, 110), None);
+
         let mut items = vec![json!({
             "metadata": {"name": "gw-1"},
             "containers": [{"usage": {"cpu": "100m", "memory": "100Mi"}}]
         })];
-        items.extend(usage_from_kubelet_summary(&summary, "cogneva", &wanted));
-        let usage = json!({"items": items});
+        items.push(json!({
+            "metadata": {"name": "gw-2"},
+            "containers": [{"usage": {"cpu": "250m", "memory": "700Mi"}}],
+            "source": "host-ledger-cgroup"
+        }));
         let facts = collect_facts(
             &nodes(),
             &pods(),
             &replicasets(),
             &workloads(),
             &json!({"items": []}),
-            Some(&usage),
+            Some(&json!({"items": items})),
         );
         assert_eq!(facts.units.len(), 1);
         assert_eq!(facts.units[0].demand["cpu_millicores"], 250);
-        assert_eq!(facts.units[0].demand["memory_bytes"], 300 * 1024 * 1024);
+        assert_eq!(facts.units[0].demand["memory_bytes"], 700 * 1024 * 1024);
         assert!(facts
             .readings
             .iter()
-            .any(|r| r.entity == "gw-2" && r.source == "kubelet-summary"));
+            .any(|r| r.entity == "gw-2" && r.source == "host-ledger-cgroup"));
     }
 
     #[test]
