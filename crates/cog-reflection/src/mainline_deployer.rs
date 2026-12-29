@@ -9497,6 +9497,15 @@ impl MainlineDeployer {
             // 重开一行——同一件事，换一个还在主线上、能拿这份失败去修的底座。留着的
             // 代价是停线车道只有一个座位（2026-11-05 18:2x 实测：一行追六小时前那
             // 一版，消费组 `idle` 五十四分钟，当前 head 的红连队列都没进）。
+            // Persist the release before touching the task graph: retiring
+            // rows reads the ledger, and a slow/pool-starved database must not
+            // make the next poll load the old hold again and repeat the end.
+            state.ci_hold_ends.push(ended.clone());
+            let excess = state.ci_hold_ends.len().saturating_sub(CI_HOLD_END_KEEP);
+            if excess > 0 {
+                state.ci_hold_ends.drain(..excess);
+            }
+            self.save_state(&state)?;
             if ended.outcome != "rev_no_longer_tracked" {
                 self.retire_ci_hold_rows(&held.rows, &ended).await;
                 // 这一次收的只是**它自己**开出去的那几行（`held.rows`）。更早几次
@@ -9511,12 +9520,6 @@ impl MainlineDeployer {
                         .await;
                 }
             }
-            state.ci_hold_ends.push(ended);
-            let excess = state.ci_hold_ends.len().saturating_sub(CI_HOLD_END_KEEP);
-            if excess > 0 {
-                state.ci_hold_ends.drain(..excess);
-            }
-            self.save_state(&state)?;
         }
 
         let _lock = match self.acquire_lock() {
