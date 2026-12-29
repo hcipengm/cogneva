@@ -802,11 +802,18 @@ async fn apply_single_replica_bindings(
             applied.insert(unit_id, host);
             continue;
         }
-        let resource = kind.to_ascii_lowercase();
+        let resource = match kind {
+            "Deployment" => "deployment",
+            "StatefulSet" => "statefulset",
+            _ => continue,
+        };
+        if crate::mainline_deployer::workload_kind_of_resource(resource).is_none() {
+            continue;
+        }
         let body = binding_patch(&host).to_string();
         match kubectl(&[
             "patch",
-            &resource,
+            resource,
             name,
             "-n",
             ns,

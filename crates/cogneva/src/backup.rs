@@ -607,7 +607,6 @@ pub(crate) const OBJECT_STORE_INTERNAL_PREFIXES: &[&str] = &[
     "backup-packages/",
     "registry-backups/",
 ];
-const OBJECT_STORE_COPY_CONCURRENCY: usize = 32;
 const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
 
 /// 备份与恢复各读一个 env（[`BACKUP_EXTRA_DATA_ROOTS_ENV`] /
@@ -4765,6 +4764,11 @@ async fn copy_object_store_objects(
 ) -> Result<ObjectsReport, Box<dyn std::error::Error>> {
     use futures::{StreamExt, TryStreamExt};
 
+    // Copies are I/O bound; keep as many in flight as this host's measured
+    // parallelism instead of pinning a fixed concurrency to one machine.
+    let copy_concurrency = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     backend.ensure_ready().await?;
     let mut keys = backend.list(None).await?;
     keys.sort();
@@ -4801,7 +4805,7 @@ async fn copy_object_store_objects(
                 Ok::<_, Box<dyn std::error::Error>>((1u64, n))
             }
         })
-        .buffer_unordered(OBJECT_STORE_COPY_CONCURRENCY)
+        .buffer_unordered(copy_concurrency)
         .try_fold((0u64, 0u64), |(files, bytes), (one, n)| async move {
             Ok::<_, Box<dyn std::error::Error>>((files + one, bytes + n))
         })

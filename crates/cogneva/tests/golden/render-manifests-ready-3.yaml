@@ -1416,7 +1416,7 @@ spec:
     metadata:
       annotations:
         checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
-        checksum/patroni-config: 42e0911222486d51aa5f28e98951e15e0311b6afb797e10bd6d28975a93ede46
+        checksum/patroni-config: 6a4d936d0972364efb20c8e01763a8015b00d21e4e3b8c5fd1d8a8c1af8dffd3
       labels:
         application: patroni
         cluster-name: cogneva-pg2
