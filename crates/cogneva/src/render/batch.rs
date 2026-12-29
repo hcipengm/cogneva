@@ -395,6 +395,9 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
     ("data-qdrant-cluster", "serviceExport"),
     ("data-postgres", "serviceExport"),
     ("data-patroni", "serviceExport"),
+    // Object keys are exported through the S3-compatible API on every profile;
+    // the PVC is the backing store, not a mount this Job copies.
+    ("seaweedfs-pvc", "serviceExport"),
     ("data-redis", "discardable"),
     ("data-redis-replica", "discardable"),
     (
@@ -429,10 +432,6 @@ fn coverage_hash(profile: Profile) -> String {
     if profile == Profile::Multi {
         entries.push((EVOLUTION_V2_SANDBOX_CLAIM, "discardable"));
         entries.push(("app-git-remote-new", "discardable"));
-        // Multi-site reads SeaweedFS through its S3 service instead of mounting
-        // the node-local claim in the backup pod; the service-level export is
-        // the carried form, so name that verdict rather than a mount.
-        entries.push(("seaweedfs-pvc", "serviceExport"));
     }
     entries.sort_by_key(|(name, _)| *name);
     let text = entries
@@ -478,7 +477,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &format!("evolution={evolution_data_dir}")),
         value_env(cog_core::env::BACKUP_GIT_REMOTE_DIR, "/git-remote"),
         value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
-        value_env(cog_core::env::BACKUP_SEAWEEDFS_DIR, "/seaweedfs"),
         value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
         value_env(
             crate::pg_wal_archive::WAL_ARCHIVE_PREFIX_ENV,
@@ -494,6 +492,10 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         ),
         secret_env("S3_ACCESS_KEY", "s3-access-key", false),
         secret_env("S3_SECRET_KEY", "s3-secret-key", false),
+        value_env(
+            crate::backup::BACKUP_SEAWEEDFS_OBJECT_STORE_ENV,
+            "1",
+        ),
     ]);
     let mut backup_env = backup_env;
     if inputs.topology.backup_rpo_seconds > 0 {
@@ -502,30 +504,15 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
             &inputs.topology.backup_rpo_seconds.to_string(),
         ));
     }
-    if inputs.profile == Profile::Multi {
-        let env = backup_env.as_array_mut().unwrap();
-        env.retain(|e| e["name"] != cog_core::env::BACKUP_SEAWEEDFS_DIR);
-        env.push(value_env(
-            crate::backup::BACKUP_SEAWEEDFS_OBJECT_STORE_ENV,
-            "1",
-        ));
-    }
-    let mut backup_mounts = json!([
+    let backup_mounts = json!([
         {"name": "data", "mountPath": DATA_DIR, "readOnly": true},
         {"name": "evolution-data", "mountPath": evolution_data_dir, "readOnly": true},
         {"name": "git-remote", "mountPath": "/git-remote", "readOnly": true},
         {"name": "backup", "mountPath": "/backups"},
         {"name": "offsite", "mountPath": "/offsite"},
-        {"name": "seaweedfs", "mountPath": "/seaweedfs", "readOnly": true},
         {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
         {"name": "progress", "mountPath": PROGRESS_DIR},
     ]);
-    if inputs.profile == Profile::Multi {
-        backup_mounts
-            .as_array_mut()
-            .unwrap()
-            .retain(|m| m["name"] != "seaweedfs");
-    }
     let mut backup_volumes = json!([
         {"name": "progress", "emptyDir": {}},
         {"name": "data", "persistentVolumeClaim": {"claimName": data_claim}},
@@ -533,7 +520,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         git_remote_volume,
         {"name": "backup", "persistentVolumeClaim": {"claimName": BACKUP_CLAIM}},
         {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
-        {"name": "seaweedfs", "persistentVolumeClaim": {"claimName": "seaweedfs-pvc"}},
         {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
     ]);
     if inputs.profile == Profile::Multi {
@@ -543,7 +529,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                 *volume = json!({"name": "backup", "emptyDir": {}});
             }
         }
-        volumes.retain(|v| v["name"] != "seaweedfs");
     }
     let doc = json!({
         "apiVersion": "batch/v1",
@@ -1019,11 +1004,11 @@ mod tests {
     fn the_coverage_hash_is_the_same_bytes_the_chart_hashed() {
         assert_eq!(
             coverage_hash(Profile::Single),
-            "439e99159bed20e61eec8d3c6e802ce4e19f70ee73b085911b9cda927391c254"
+            "9a67883b1bc62d9bcd751bdb2ff926bf973ef25b5a8790eb23744d525895a992"
         );
         assert_eq!(
             coverage_hash(Profile::Standard),
-            "439e99159bed20e61eec8d3c6e802ce4e19f70ee73b085911b9cda927391c254"
+            "9a67883b1bc62d9bcd751bdb2ff926bf973ef25b5a8790eb23744d525895a992"
         );
         assert_eq!(
             coverage_hash(Profile::Multi),
@@ -1092,7 +1077,22 @@ mod tests {
         ));
         assert!(!env
             .iter()
-            .any(|e| e["name"] == cog_core::env::BACKUP_SEAWEEDFS_DIR));
+            .any(|e| e["name"] == "COGNEVA_BACKUP_SEAWEEDFS_DIR"));
+
+        let backup_single = by_kind(&single, "CronJob", "cogneva-backup");
+        let single_pod = &backup_single["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+        assert!(single_pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["persistentVolumeClaim"]["claimName"] != "seaweedfs-pvc"));
+        let single_env = single_pod["containers"][0]["env"].as_array().unwrap();
+        assert!(single_env.iter().any(|e| e["name"]
+            == crate::backup::BACKUP_SEAWEEDFS_OBJECT_STORE_ENV
+            && e["value"] == "1"));
+        assert!(!single_env
+            .iter()
+            .any(|e| e["name"] == "COGNEVA_BACKUP_SEAWEEDFS_DIR"));
     }
 
     #[test]

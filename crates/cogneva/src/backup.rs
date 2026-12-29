@@ -394,13 +394,10 @@ pub struct BackupConfig {
     /// cogneva-data-pvc 挂载根；对象子树按约定取其下 `storage/`。
     ///
     /// 「按约定」是因为这一侧只拿得到数据根：`providers.storage.options.base_path`
-    /// 在应用进程的配置里，备份进程读不到。部署把对象放在独立的 SeaweedFS 卷时，
-    /// 那一份由 [`Self::seaweedfs_dir`] 单独进包；两处都读不到时，由清单里的
-    /// `objects` / `seaweedfs` 有损面分别点名。
+    /// 在应用进程的配置里，备份进程读不到。部署把对象放在独立的 SeaweedFS 时，
+    /// 那一份由对象存储接口导出；两处都读不到时，由清单里的 `objects` /
+    /// `seaweedfs` 有损面分别点名。
     pub data_dir: PathBuf,
-    /// 独立的 SeaweedFS 数据卷挂载点；对象与元数据不在 `data_dir/storage` 时
-    /// 由这一份整树进包。
-    pub seaweedfs_dir: Option<PathBuf>,
     /// 主数据根之外、也要取产物层的数据根，形如 `evolution=/var/lib/...`。
     ///
     /// 备份 Pod 把进化卷**只读**挂进来，并靠同节点亲和避开 RWO 跨节点 attach
@@ -537,7 +534,6 @@ impl BackupConfig {
             qdrant_http_url,
             backup_dir: env_path_or(BACKUP_DIR_ENV, "/backups"),
             data_dir: PathBuf::from(cog_core::paths::data_dir()),
-            seaweedfs_dir: env_path(cog_core::env::BACKUP_SEAWEEDFS_DIR),
             extra_data_roots: parse_extra_data_roots(
                 BACKUP_EXTRA_DATA_ROOTS_ENV,
                 std::env::var(BACKUP_EXTRA_DATA_ROOTS_ENV).ok(),
@@ -587,15 +583,11 @@ impl BackupConfig {
 ///
 /// 出包端与恢复端各读一个 env，名字只在这里各写一遍。
 const BACKUP_EXTRA_DATA_ROOTS_ENV: &str = cog_core::env::BACKUP_EXTRA_DATA_ROOTS;
-const RESTORE_SEAWEEDFS_DIR_ENV: &str = "COGNEVA_RESTORE_SEAWEEDFS_DIR";
 /// When set, the backup reads the SeaweedFS object store through the S3 API
-/// instead of mounting the volume; restore writes the package tree back the
-/// same way. This keeps a backup pod on a node that holds the application
-/// volumes and delegates object transport to the shared object store.
+/// instead of mounting the volume; restore writes the package tree back through
+/// the same object API. The package therefore carries logical object keys, not
+/// one cluster's on-disk volume layout, and restores across profiles.
 pub const BACKUP_SEAWEEDFS_OBJECT_STORE_ENV: &str = "COGNEVA_BACKUP_SEAWEEDFS_OBJECT_STORE";
-/// Restore-side counterpart: recreate SeaweedFS objects through S3 instead of
-/// writing into a mounted volume.
-pub const RESTORE_SEAWEEDFS_OBJECT_STORE_ENV: &str = "COGNEVA_RESTORE_SEAWEEDFS_OBJECT_STORE";
 /// Ask a drill to pull the latest package from the shared object store before
 /// verifying it; used where the drill has no persistent local package volume.
 pub const BACKUP_DRILL_FETCH_OBJECT_ENV: &str = "COGNEVA_BACKUP_DRILL_FETCH_OBJECT";
@@ -2911,8 +2903,8 @@ async fn run_backup_into(
     };
     segments.push(segment_stamp("objects"));
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
-    // 独立 SeaweedFS 卷：对象元数据与旧对象不在 data_dir/storage 时，整树进包。
-    // 目录声明了却读不到是损失，由 lossy_surfaces 点名，不静默记成 0。
+    // 独立 SeaweedFS：按逻辑对象键导出，不把某个集群的卷目录布局当格式。
+    // 读不到对象存储是损失，由 lossy_surfaces 点名，不静默记成 0。
     let seaweedfs = if cfg.seaweedfs_object_store {
         match object_backend.as_ref() {
             Some(backend) => {
@@ -2930,14 +2922,7 @@ async fn run_backup_into(
             None => None,
         }
     } else {
-        match cfg.seaweedfs_dir.as_deref() {
-            Some(src) if src.is_dir() => {
-                let (files, bytes) = copy_tree(src, &staging.join(SEAWEEDFS_DIR))?;
-                segments.push(segment_stamp("seaweedfs"));
-                Some(ObjectsReport { files, bytes })
-            }
-            _ => None,
-        }
+        None
     };
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
     let artifacts = collect_artifacts(cfg, staging, Some(&pool)).await?;
@@ -3540,11 +3525,12 @@ fn lossy_surfaces(
     if seaweedfs_absent {
         surfaces.push(LossySurface {
             name: "seaweedfs".to_string(),
-            lost: "SeaweedFS 卷上的对象元数据与旧对象（这个包没有带独立海洋卷）".to_string(),
-            acceptable_because: "备份 Pod 没挂到独立的 seaweedfs 数据卷时无法带走这份卷；挂到后按 \
-                 seaweedfs 段整树进包并由恢复端核对文件数与字节数。点名它是为了不把\
-                 「一份都没带」读成「本来就没有对象」"
-                .to_string(),
+            lost: "SeaweedFS 对象存储里的应用对象（这个包没有带对象键段）".to_string(),
+            acceptable_because:
+                "对象存储接口不可读时取不到逻辑对象键；可读后按 seaweedfs 段导出并在\
+                 恢复端逐对象回灌、核对文件数与字节数。点名它是为了不把「一份都没带」\
+                 读成「本来就没有对象」"
+                    .to_string(),
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
     }
@@ -4845,9 +4831,10 @@ fn restore_application_objects(
     Ok(())
 }
 
-/// Restore the independent SeaweedFS volume tree to the directory the operator
-/// named. A package carrying this segment without a target is not silently
-/// ignored; warn with the operator action.
+/// Restore the independent SeaweedFS object namespace through the object-store
+/// API. The package holds logical keys, so this works on single and multi-site
+/// targets alike; a legacy raw-volume tree is refused rather than uploaded as
+/// bogus keys.
 async fn restore_seaweedfs(
     pkg_dir: &Path,
     manifest: &BackupManifest,
@@ -4855,76 +4842,94 @@ async fn restore_seaweedfs(
     let Some(report) = &manifest.seaweedfs else {
         return Ok(());
     };
-    let source = pkg_dir.join(SEAWEEDFS_DIR);
-    if env_bool(RESTORE_SEAWEEDFS_OBJECT_STORE_ENV, false)? {
-        let config = crate::config_loader::load();
-        let backend = crate::object_store::backend(&config)?;
-        backend.ensure_ready().await?;
-        let mut files = 0u64;
-        let mut bytes = 0u64;
-        fn walk(
-            root: &Path,
-            dir: &Path,
-            out: &mut Vec<(String, PathBuf)>,
-        ) -> Result<(), Box<dyn std::error::Error>> {
-            for entry in std::fs::read_dir(dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if entry.file_type()?.is_dir() {
-                    walk(root, &path, out)?;
-                } else if entry.file_type()?.is_file() {
-                    let rel = path.strip_prefix(root)?;
-                    let key = rel
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                        .join(std::path::MAIN_SEPARATOR_STR);
-                    out.push((key, path));
-                } else if entry.file_type()?.is_symlink() {
-                    tracing::warn!(
-                        path = %path.display(),
-                        "seaweedfs restore: symlink skipped; only regular files are uploaded"
-                    );
-                }
-            }
-            Ok(())
-        }
-        let mut objects = Vec::new();
-        if source.is_dir() {
-            walk(&source, &source, &mut objects)?;
-        }
-        objects.sort_by(|a, b| a.0.cmp(&b.0));
-        for (key, path) in objects {
-            let (n, _) =
-                crate::pg_wal_archive::upload_file_to_object(&backend, &key, &path).await?;
-            files += 1;
-            bytes += n;
-        }
-        if files != report.files || bytes != report.bytes {
-            return Err(format!(
-                "seaweedfs: restored {files} object(s)/{bytes} byte(s), manifest declares {}/{}",
-                report.files, report.bytes
-            )
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    restore_seaweedfs_objects(&pkg_dir.join(SEAWEEDFS_DIR), report, &backend).await
+}
+
+const OBJECT_SINGLE_PUT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+fn is_raw_seaweedfs_volume_tree(source: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    let entries: Vec<String> = std::fs::read_dir(source)?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    let has_filer_store = entries.iter().any(|name| name == "filerldb2");
+    let has_volume_pair = entries.iter().any(|name| name.ends_with(".dat"))
+        && entries.iter().any(|name| name.ends_with(".idx"));
+    Ok(has_filer_store || has_volume_pair)
+}
+
+async fn restore_seaweedfs_objects(
+    source: &Path,
+    report: &ObjectsReport,
+    backend: &std::sync::Arc<dyn cog_core::ObjectBackend>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use futures::{StreamExt, TryStreamExt};
+
+    if source.is_dir() && is_raw_seaweedfs_volume_tree(source)? {
+        return Err("seaweedfs: package contains a raw SeaweedFS volume tree; \
+                    this build restores only the portable object-key layout"
             .into());
-        }
-        tracing::info!(files, bytes, "seaweedfs objects restored through S3");
-        return Ok(());
     }
-    let target = std::env::var(RESTORE_SEAWEEDFS_DIR_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    let Some(target) = target else {
-        return Err(format!(
-            "package carries SeaweedFS data ({} file(s)/{} byte(s)) but no restore directory was named; \
-             mount the seaweedfs volume and set COGNEVA_RESTORE_SEAWEEDFS_DIR",
-            report.files, report.bytes
-        )
-        .into());
-    };
-    std::fs::create_dir_all(&target)?;
-    let (files, bytes) = copy_tree(&source, &target)?;
+    backend.ensure_ready().await?;
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        out: &mut Vec<(String, PathBuf)>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                walk(root, &path, out)?;
+            } else if entry.file_type()?.is_file() {
+                let rel = path.strip_prefix(root)?;
+                let key = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join(std::path::MAIN_SEPARATOR_STR);
+                out.push((key, path));
+            } else if entry.file_type()?.is_symlink() {
+                tracing::warn!(
+                    path = %path.display(),
+                    "seaweedfs restore: symlink skipped; only regular files are uploaded"
+                );
+            }
+        }
+        Ok(())
+    }
+    let mut objects = Vec::new();
+    if source.is_dir() {
+        walk(source, source, &mut objects)?;
+    }
+    objects.sort_by(|a, b| a.0.cmp(&b.0));
+    let copy_concurrency = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let (files, bytes) = futures::stream::iter(objects)
+        .map(|(key, path)| {
+            let backend = backend.clone();
+            async move {
+                let len = std::fs::metadata(&path)?.len();
+                let written = if len <= OBJECT_SINGLE_PUT_MAX_BYTES {
+                    let data = std::fs::read(&path)?;
+                    backend.put(&key, &data).await?;
+                    data.len() as u64
+                } else {
+                    crate::pg_wal_archive::upload_file_to_object(&backend, &key, &path)
+                        .await?
+                        .0
+                };
+                Ok::<_, Box<dyn std::error::Error>>((1u64, written))
+            }
+        })
+        .buffer_unordered(copy_concurrency)
+        .try_fold((0u64, 0u64), |(files, bytes), (one, n)| async move {
+            Ok::<_, Box<dyn std::error::Error>>((files + one, bytes + n))
+        })
+        .await?;
     if files != report.files || bytes != report.bytes {
         return Err(format!(
             "seaweedfs: restored {files} file(s)/{bytes} byte(s), manifest declares {}/{}",
@@ -4932,7 +4937,7 @@ async fn restore_seaweedfs(
         )
         .into());
     }
-    tracing::info!(files, bytes, "seaweedfs restored");
+    tracing::info!(files, bytes, "seaweedfs objects restored through S3");
     Ok(())
 }
 
@@ -9395,7 +9400,6 @@ mod tests {
             qdrant_http_url: "http://qdrant:6333".into(),
             backup_dir: dir.path().to_path_buf(),
             data_dir: dir.path().to_path_buf(),
-            seaweedfs_dir: None,
             extra_data_roots: Vec::new(),
             git_remote_dir: None,
             publish_dir: None,
@@ -11349,16 +11353,24 @@ mod tests {
             b"# Auth\n\nwiki body"
         );
 
-        // SeaweedFS restore leg puts the same wiki page back and verifies counts.
+        // SeaweedFS restore leg writes the same logical keys through the object API.
         let sea_pkg = tempfile::tempdir().unwrap();
         copy_tree(staged.path(), &sea_pkg.path().join("seaweedfs")).unwrap();
-        manifest.seaweedfs = Some(report);
-        let target = tempfile::tempdir().unwrap();
-        std::env::set_var(RESTORE_SEAWEEDFS_DIR_ENV, target.path());
-        restore_seaweedfs(sea_pkg.path(), &manifest).await.unwrap();
-        std::env::remove_var(RESTORE_SEAWEEDFS_DIR_ENV);
+        let restored = std::sync::Arc::new(FakeObjects::default());
+        let restored_backend: std::sync::Arc<dyn cog_core::ObjectBackend> = restored.clone();
+        restore_seaweedfs_objects(
+            &sea_pkg.path().join("seaweedfs"),
+            &report,
+            &restored_backend,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            std::fs::read(target.path().join("wiki/concepts/auth.md")).unwrap(),
+            restored_backend
+                .get("wiki/concepts/auth.md")
+                .await
+                .unwrap()
+                .unwrap(),
             b"# Auth\n\nwiki body"
         );
 
@@ -11518,5 +11530,24 @@ mod tests {
         assert!(!dest.path().join("pg-wal").exists());
         assert!(!dest.path().join("pg-basebackup").exists());
         assert!(!dest.path().join("backup-packages").exists());
+    }
+
+    #[tokio::test]
+    async fn a_raw_seaweedfs_volume_tree_is_refused_instead_of_uploaded_as_keys() {
+        let pkg = tempfile::tempdir().unwrap();
+        let source = pkg.path().join("seaweedfs");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("1.dat"), b"x").unwrap();
+        std::fs::write(source.join("1.idx"), b"y").unwrap();
+        let backend: std::sync::Arc<dyn cog_core::ObjectBackend> =
+            std::sync::Arc::new(FakeObjects::default());
+        let err =
+            restore_seaweedfs_objects(&source, &ObjectsReport { files: 2, bytes: 2 }, &backend)
+                .await
+                .unwrap_err();
+        assert!(
+            err.to_string().contains("raw SeaweedFS volume tree"),
+            "{err}"
+        );
     }
 }

@@ -669,7 +669,6 @@ async fn download_object_to_file_with_mode(
         uuid::Uuid::new_v4()
     );
     let temp = dest.with_file_name(temp_name);
-    backend.ensure_ready().await?;
     let result = cog_storage::backends::object_backends::retry_backend_call(|| {
         download_object_to_file_inner(backend, key, &temp, parallel_ranges)
     })
@@ -703,9 +702,12 @@ pub(crate) async fn download_object_to_file(
     key: &str,
     dest: &std::path::Path,
 ) -> Result<(u64, String), Box<dyn std::error::Error>> {
+    backend.ensure_ready().await?;
     download_object_to_file_with_mode(backend, key, dest, true).await
 }
 
+/// Bulk callers must call [`ObjectBackend::ensure_ready`] once before the first
+/// object; this leg intentionally does not repeat that metadata request per key.
 pub(crate) async fn download_object_to_file_streaming(
     backend: &Arc<dyn ObjectBackend>,
     key: &str,

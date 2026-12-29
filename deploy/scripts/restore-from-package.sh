@@ -239,12 +239,6 @@ resume_writers() {
 }
 # quiesce: end
 
-# 独立 SeaweedFS 卷也归停写者：恢复会写回它，不能让它和恢复 Job 同时碰同一块 RWO 卷。
-if [ "$MULTI" = 0 ] && kubectl -n "$NS" get pvc seaweedfs-pvc >/dev/null 2>&1 \
-    && kubectl -n "$NS" get deploy seaweedfs >/dev/null 2>&1; then
-    APP_DEPLOYMENTS+=("seaweedfs")
-fi
-
 echo "==> 3/4 停写者、上传包到备份卷并跑恢复 Job（镜像 $IMAGE）"
 quiesce_writers
 
@@ -377,16 +371,10 @@ ancestry_proof_env() { # 读 PKG_REV / IMAGE_REV / ROOT：能证明包含关系�
 # ancestry: end
 ANCESTRY_ENV="$(ancestry_proof_env)" || true
 
-# 独立 SeaweedFS：单机 profile 的恢复 Job 把卷挂进来并写回；多站 profile 的
-# SeaweedFS 卷在另一台节点上，恢复 Job 改走同一个 S3 接口把对象写回运行中的
-# SeaweedFS，因此不能把 seaweedfs 部署停掉。两条路都按清单的字节数与文件数对账。
-SEAWEEDFS_ENV=""
-SEAWEEDFS_MOUNTS=""
-SEAWEEDFS_INIT_MOUNTS=""
-SEAWEEDFS_VOLUMES=""
-SEAWEEDFS_CHOWN=""
-if [ "$MULTI" = 1 ]; then
-    SEAWEEDFS_ENV='            - name: COGNEVA_RESTORE_SEAWEEDFS_OBJECT_STORE
+# 独立 SeaweedFS：所有 profile 都通过对象存储接口把包里的逻辑对象键写回运行中的
+# SeaweedFS，所以恢复期间不能停它；包因此也不绑定某个 profile 的卷布局/节点位置。
+# COGNEVA_RESTORE_SEAWEEDFS_OBJECT_STORE 保留给旧镜像（新镜像已无条件走 S3）。
+OBJECT_STORE_ENV='            - name: COGNEVA_RESTORE_SEAWEEDFS_OBJECT_STORE
               value: "1"
             - name: COGNEVA_CONFIG_PATH
               value: /etc/cogneva/cogneva.json
@@ -400,26 +388,12 @@ if [ "$MULTI" = 1 ]; then
                 secretKeyRef:
                   name: cogneva-secrets
                   key: s3-secret-key'
-    SEAWEEDFS_MOUNTS='            - name: cogneva-json
+OBJECT_STORE_MOUNTS='            - name: cogneva-json
               mountPath: /etc/cogneva
               readOnly: true'
-    SEAWEEDFS_VOLUMES='        - name: cogneva-json
+OBJECT_STORE_VOLUMES='        - name: cogneva-json
           configMap:
             name: cogneva-json'
-elif kubectl -n "$NS" get pvc seaweedfs-pvc >/dev/null 2>&1; then
-    SEL_CLAIM_JSON="$(kubectl -n "$NS" get deploy seaweedfs         -o jsonpath='{.spec.template.spec.volumes[?(@.name=="data")].persistentVolumeClaim.claimName}' 2>/dev/null || true)"
-    [ -n "$SEL_CLAIM_JSON" ] || SEL_CLAIM_JSON=seaweedfs-pvc
-    SEAWEEDFS_ENV='            - name: COGNEVA_RESTORE_SEAWEEDFS_DIR
-              value: "/seaweedfs"'
-    SEAWEEDFS_MOUNTS='            - name: seaweedfs
-              mountPath: /seaweedfs'
-    SEAWEEDFS_INIT_MOUNTS='            - name: seaweedfs
-              mountPath: /seaweedfs'
-    SEAWEEDFS_VOLUMES="        - name: seaweedfs
-          persistentVolumeClaim:
-            claimName: $SEL_CLAIM_JSON"
-    SEAWEEDFS_CHOWN=" /seaweedfs"
-fi
 
 kubectl -n "$NS" apply -f - <<EOF
 apiVersion: batch/v1
@@ -447,14 +421,13 @@ spec:
       initContainers:
         - name: own-backups
           image: $IMAGE
-          command: ["/bin/sh", "-c", "chown -R 1001:1001 /backups$SEAWEEDFS_CHOWN"]
+          command: ["/bin/sh", "-c", "chown -R 1001:1001 /backups"]
           securityContext:
             runAsNonRoot: false
             runAsUser: 0
           volumeMounts:
             - name: backup
               mountPath: /backups
-$SEAWEEDFS_INIT_MOUNTS
 $EVOLUTION_AFFINITY
       containers:
         - name: restore
@@ -493,13 +466,13 @@ $EVOLUTION_AFFINITY
 $ANCESTRY_ENV
 $GIT_ENV
 $EVOLUTION_ENV
-$SEAWEEDFS_ENV
+$OBJECT_STORE_ENV
           volumeMounts:
             - name: data
               mountPath: /var/lib/cogneva-data
 $EVOLUTION_MOUNTS
 $GIT_MOUNTS
-$SEAWEEDFS_MOUNTS
+$OBJECT_STORE_MOUNTS
             - name: backup
               mountPath: /backups
       volumes:
@@ -508,7 +481,7 @@ $SEAWEEDFS_MOUNTS
             claimName: $DATA_CLAIM
 $EVOLUTION_VOLUMES
 $GIT_VOLUMES
-$SEAWEEDFS_VOLUMES
+$OBJECT_STORE_VOLUMES
         - name: backup
           emptyDir: {}
 EOF

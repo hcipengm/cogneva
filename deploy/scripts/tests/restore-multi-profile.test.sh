@@ -36,7 +36,10 @@ grep -Fq 'emptyDir: {}' "${script}" \
 grep -Fq 'touch /backups/.restore-ready' "${script}" \
     || fail "restore Job does not wait for the package copied into its pod"
 grep -Fq 'COGNEVA_RESTORE_SEAWEEDFS_OBJECT_STORE' "${script}" \
-    || fail "multi-site restore still mounts the remote SeaweedFS volume"
+    || fail "restore does not write SeaweedFS objects through the object API"
+if grep -Fq 'COGNEVA_RESTORE_SEAWEEDFS_DIR' "${script}"; then
+    fail "restore still copies a raw SeaweedFS volume tree instead of logical object keys"
+fi
 if grep -Fq 'claimName: cogneva-backup-pvc' "${script}"; then
     fail "restore Job still hardcodes the backup claim"
 fi
