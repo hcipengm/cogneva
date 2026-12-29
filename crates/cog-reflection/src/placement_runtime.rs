@@ -1604,4 +1604,64 @@ mod tests {
                 && r.value.is_none()
                 && r.source == "unmeasured"));
     }
+    #[test]
+    fn statefulset_replica_claims_pin_each_replica_and_are_not_charged_twice() {
+        let workloads = json!({"items": [{
+            "kind": "StatefulSet",
+            "metadata": {"name": "db"},
+            "spec": {"replicas": 2, "template": {"spec": {
+                "nodeSelector": {"cogneva.site": "server"},
+                "volumes": [], "containers": [{"name": "db"}]
+            }}}
+        }]});
+        let pods = json!({"items": [
+            {"metadata": {
+                "name": "db-0",
+                "labels": {"apps.kubernetes.io/pod-index": "0"},
+                "ownerReferences": [{"kind": "StatefulSet", "name": "db"}]
+             },
+             "spec": {"nodeName": "h-a", "volumes": [
+                 {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-0"}}
+             ]},
+             "status": {"phase": "Running"}},
+            {"metadata": {
+                "name": "db-1",
+                "labels": {"apps.kubernetes.io/pod-index": "1"},
+                "ownerReferences": [{"kind": "StatefulSet", "name": "db"}]
+             },
+             "spec": {"nodeName": "h-b", "volumes": [
+                 {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-1"}}
+             ]},
+             "status": {"phase": "Running"}}
+        ]});
+        let pvcs = json!({"items": [
+            {"metadata": {"name": "data-db-0",
+                "annotations": {"volume.kubernetes.io/selected-node": "h-a"}}},
+            {"metadata": {"name": "data-db-1",
+                "annotations": {"volume.kubernetes.io/selected-node": "h-b"}}}
+        ]});
+        let usage = json!({"items": [
+            {"metadata": {"name": "db-0"}, "containers": [
+                {"usage": {"cpu": "100m", "memory": "1Gi"}}]},
+            {"metadata": {"name": "db-1"}, "containers": [
+                {"usage": {"cpu": "100m", "memory": "1Gi"}}]}
+        ]});
+        let facts = collect_facts(
+            &nodes(),
+            &pods,
+            &json!({"items": []}),
+            &workloads,
+            &pvcs,
+            Some(&usage),
+        );
+        assert_eq!(
+            facts.units[0].pinned_replicas,
+            BTreeMap::from([(0, "h-a".to_string()), (1, "h-b".to_string())])
+        );
+        let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);
+        let solution = solve(&problem).unwrap();
+        assert_eq!(solution.count("StatefulSet/db", "h-a"), 1);
+        assert_eq!(solution.count("StatefulSet/db", "h-b"), 1);
+        assert!(solution.balance.iter().all(|(_, _, load, _)| *load == 0));
+    }
 }
