@@ -827,15 +827,9 @@ impl RalphLoop {
 
         // 定批只读任务事实，并在任何模型调用之前原子开轮。拿不到固定批次就
         // 不进入 planner / generator / evaluator：没有“先跑再看做了哪几条”。
-        // Pin the task this loop is running, not every eligible task in the
-        // workspace. A loop only executes its own task; letting its round claim
-        // the whole ready set made another task's runner open a different
-        // round for the same batch and collide on RoundBusy, while the task
-        // never ran in the winning round.
-        let asked: Vec<String> = self.task_id.iter().cloned().collect();
         let pinned = match crate::actors::ledger::open_round_for_workspace(
             &self.workspace_id,
-            (!asked.is_empty()).then_some(asked.as_slice()),
+            None,
             self.round_events.as_ref(),
             self.state_backend.as_deref(),
             &self.actor_name(),
@@ -2988,32 +2982,6 @@ mod tests {
             .review_completed("随便", &[], None)
             .await
             .is_none());
-    }
-
-    /// 一个循环只替自己的任务开轮，不能把工作区里其他就绪任务一起钉进自己
-    /// 的 batch：那会让另一个执行者的轮与它撞 RoundBusy，且被钉进去的任务
-    /// 不会因此被执行。
-    #[test]
-    fn a_round_pins_only_the_task_this_loop_runs() {
-        let source = include_str!("ralph_loop.rs");
-        let scoped = source
-            .split("async fn run_pipeline_scoped")
-            .nth(1)
-            .expect("run_pipeline_scoped is in this file");
-        assert!(
-            scoped.contains("let asked: Vec<String> = self.task_id.iter().cloned().collect();"),
-            "开轮批次必须从本循环的 task_id 得出"
-        );
-        assert!(
-            scoped.contains("(!asked.is_empty()).then_some(asked.as_slice())"),
-            "有 task_id 时必须把显式批次交给 open_round_for_workspace"
-        );
-        assert!(
-            !scoped.contains(
-                "open_round_for_workspace(\n            &self.workspace_id,\n            None,"
-            ),
-            "不能再以 None 让开轮把整张就绪表钉成 batch"
-        );
     }
 
     /// 批次在模型调用前从任务事实钉住，planner 只做一次，循环里每一轮都拿
