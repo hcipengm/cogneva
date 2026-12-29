@@ -270,15 +270,7 @@ fn planner_source_from_str(text: &str) -> Option<cog_core::ActionPlannerSource> 
 /// computes `blocks` over the same rows it returned; `outer` runs last like an
 /// ordinary WHERE.
 pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
-    let outer = if outer.trim().is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {outer}")
-    };
-    format!(
-        r#"
-WITH RECURSIVE
-def_heads(task_id, rev, at) AS (
+    const INLINE_CTES: &str = r#"def_heads(task_id, rev, at) AS (
     (SELECT task_id, COALESCE(task_rev, 1::bigint), at
        FROM cogneva_event
       WHERE kind IN ('task_defined', 'task.defined') AND task_id IS NOT NULL
@@ -347,8 +339,50 @@ LEFT JOIN LATERAL (
      LIMIT 1
 ) l ON TRUE
 ),
-filtered AS (
-    SELECT * FROM task_ledger_fold WHERE {inner}
+"#;
+    ledger_sql_with_ctes(
+        Some(INLINE_CTES),
+        &format!("SELECT * FROM task_ledger_fold WHERE {inner}"),
+        outer,
+    )
+}
+
+/// One task's ledger row, folded from that task's own event-stream rows.
+/// Binds `$1` as the workspace and `$2` as the task id, like [`ledger_sql`].
+pub(crate) fn ledger_row_sql(outer: &str) -> String {
+    ledger_sql_from_filtered(
+        "SELECT * FROM task_ledger_fold_v2_row($2) WHERE workspace_id = $1",
+        outer,
+    )
+}
+
+/// A named set of ledger rows, folded one task at a time.
+/// Binds `$1` as the workspace and `$2` as the task id array.
+pub(crate) fn ledger_rows_sql(outer: &str) -> String {
+    ledger_sql_from_filtered(
+        "SELECT r.* FROM unnest($2::text[]) AS id CROSS JOIN LATERAL task_ledger_fold_v2_row(id) r WHERE r.workspace_id = $1",
+        outer,
+    )
+}
+
+fn ledger_sql_from_filtered(filtered: &str, outer: &str) -> String {
+    ledger_sql_with_ctes(None, filtered, outer)
+}
+
+fn ledger_sql_with_ctes(inline_ctes: Option<&str>, filtered: &str, outer: &str) -> String {
+    let outer = if outer.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {outer}")
+    };
+    let with = match inline_ctes {
+        Some(ctes) => format!("WITH RECURSIVE\n{ctes}"),
+        None => "WITH\n".to_string(),
+    };
+    format!(
+        r#"
+{with}filtered AS (
+    {filtered}
 ), blocking AS (
     -- 「谁被谁挡」对整批算一次。从前它是逐行一个 LATERAL 子查询，每一行都去扫
     -- 一遍全部定义（`blocked_by @> ARRAY[这一行]`），是任务数的平方：现网一千多个
@@ -1413,5 +1447,22 @@ mod watermark_tests {
         );
 
         assert!(handover_identities(&serde_json::json!({"goal": "x"})).is_empty());
+    }
+
+    #[test]
+    fn single_task_reads_fold_only_that_task_instead_of_the_whole_ledger() {
+        let one = ledger_row_sql("");
+        assert!(
+            one.contains("task_ledger_fold_v2_row($2)"),
+            "single-task read must use the per-task fold: {one}"
+        );
+        assert!(
+            !one.contains("SELECT * FROM task_ledger_fold_v2 WHERE"),
+            "single-task read must not scan the whole ledger view: {one}"
+        );
+        let many = ledger_rows_sql("");
+        assert!(many.contains("unnest($2::text[])"));
+        assert!(many.contains("task_ledger_fold_v2_row(id)"));
+        assert!(!many.contains("SELECT * FROM task_ledger_fold_v2 WHERE"));
     }
 }

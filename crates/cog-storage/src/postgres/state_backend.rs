@@ -14,7 +14,7 @@ use super::state_reads::{
     agent_state_from_json, checkpoint_from_row, AgentStateRow, CheckpointRow, AGENT_STATE_SQL,
     CHECKPOINT_SQL,
 };
-use super::task_ledger::{self, ledger_sql, LedgerRow};
+use super::task_ledger::{self, ledger_row_sql, ledger_rows_sql, ledger_sql, LedgerRow};
 
 /// The read of one task's event sequence from a position onward.
 ///
@@ -359,7 +359,7 @@ impl PostgresStateBackend {
         workspace_id: &str,
         task_id: &str,
     ) -> SFResult<Option<cog_core::Task>> {
-        let sql = ledger_sql("workspace_id = $1 AND task_id = $2", "");
+        let sql = ledger_row_sql("");
         let row: Option<LedgerRow> = sqlx::query_as(&sql)
             .bind(workspace_id)
             .bind(task_id)
@@ -386,7 +386,7 @@ impl PostgresStateBackend {
         if ids.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
-        let sql = ledger_sql("workspace_id = $1 AND task_id = ANY($2::text[])", "");
+        let sql = ledger_rows_sql("");
         let rows: Vec<LedgerRow> = sqlx::query_as(&sql)
             .bind(workspace_id)
             .bind(ids)
@@ -1046,7 +1046,7 @@ impl StateBackend for PostgresStateBackend {
         workspace_id: &str,
         task_id: &str,
     ) -> SFResult<Option<cog_core::Task>> {
-        let sql = ledger_sql("workspace_id = $1 AND task_id = $2", "");
+        let sql = ledger_row_sql("");
         let row: Option<LedgerRow> = self
             .retry(|| async {
                 sqlx::query_as(&sql)
@@ -1110,7 +1110,7 @@ impl StateBackend for PostgresStateBackend {
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
         task_ledger::lock_workspace(&mut tx, workspace_id).await?;
-        let sql = ledger_sql("workspace_id = $1 AND task_id = $2", "");
+        let sql = ledger_row_sql("");
         let row: Option<LedgerRow> = sqlx::query_as(&sql)
             .bind(workspace_id)
             .bind(task_id)
