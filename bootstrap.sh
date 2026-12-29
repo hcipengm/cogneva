@@ -629,21 +629,27 @@ build_bootstrap() {
 ensure_cc() {
     # git 同样是硬依赖：ensure_git_remote 要对源码做 git clone --bare，
     # tarball 方式取得的源码没有 .git，必须由本函数保证 git 可用
-    if command -v cc >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
+    # cogneva-bootstrap 的传递依赖要在宿主编译 openssl-sys 与 tonic/prost 的
+    # build script，因此 pkg-config、OpenSSL 头文件与 protoc 同样是硬依赖。
+    if command -v cc >/dev/null 2>&1 &&
+        command -v git >/dev/null 2>&1 &&
+        command -v pkg-config >/dev/null 2>&1 &&
+        pkg-config --exists openssl 2>/dev/null &&
+        command -v protoc >/dev/null 2>&1; then
         return
     fi
-    echo "[bootstrap] 未检测到 C 工具链或 git（Rust 链接、依赖与自进化仓库需要），尝试自动安装..."
+    echo "[bootstrap] 未检测到 C/OpenSSL/protobuf 构建依赖或 git（Rust 链接、依赖 build script 与自进化仓库需要），尝试自动安装..."
     if command -v apt-get >/dev/null 2>&1; then
         ensure_apt_mirror
-        $SUDO apt-get update -qq && $SUDO apt-get install -y build-essential git
+        $SUDO apt-get update -qq && $SUDO apt-get install -y build-essential git pkg-config libssl-dev protobuf-compiler
     elif command -v dnf >/dev/null 2>&1; then
-        $SUDO dnf install -y gcc gcc-c++ make git
+        $SUDO dnf install -y gcc gcc-c++ make git pkgconf-pkg-config openssl-devel protobuf-compiler
     elif command -v yum >/dev/null 2>&1; then
-        $SUDO yum install -y gcc gcc-c++ make git
+        $SUDO yum install -y gcc gcc-c++ make git pkgconfig openssl-devel protobuf-compiler
     elif command -v apk >/dev/null 2>&1; then
-        $SUDO apk add build-base git
+        $SUDO apk add build-base git pkgconf openssl-dev protobuf
     else
-        echo "[bootstrap] 不认识的包管理器，请手动安装 gcc 后重试" >&2
+        echo "[bootstrap] 不认识的包管理器，请手动安装 gcc、pkg-config、OpenSSL 头文件与 protoc 后重试" >&2
         exit 1
     fi
 }
