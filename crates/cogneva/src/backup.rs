@@ -2969,12 +2969,9 @@ async fn run_backup_into(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".into());
 
-    let seaweedfs_absent = seaweedfs.is_none();
-    let mut surfaces = lossy_surfaces(
-        evolution_bundle.is_some(),
-        objects_dir.is_none(),
-        seaweedfs_absent,
-    );
+    let seaweedfs_absent = cfg.seaweedfs_object_store && seaweedfs.is_none();
+    let objects_absent = objects_dir.is_none() && seaweedfs.is_none();
+    let mut surfaces = lossy_surfaces(evolution_bundle.is_some(), objects_absent, seaweedfs_absent);
     if postgres_wal.is_none() {
         surfaces.push(LossySurface {
             name: "postgres_wal".to_string(),
@@ -3555,13 +3552,20 @@ fn bundle_evolution(
         return Ok(None);
     }
     // 空仓（init 过但还没有提交）没有可打包的历史；`rev-parse --verify HEAD` 会
-    // 非零退出，那不是错误，只是「还没有东西可带」。
-    if !git_run(dir, &["rev-parse", "--verify", "HEAD"])?
-        .status
-        .success()
-    {
+    // 以 1 退出，那不是错误，只是「还没有东西可带」。其余非零退出是仓库坏了或
+    // 读不到，不能一起吞成「空仓」。
+    let head = git_run(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if head.status.code() == Some(1) {
         tracing::info!(dir = %dir.display(), "进化 bare 仓还没有提交，这个包不带它");
         return Ok(None);
+    }
+    if !head.status.success() {
+        return Err(format!(
+            "git rev-parse --verify --quiet HEAD 失败（{}）：{}",
+            head.status,
+            String::from_utf8_lossy(&head.stderr).trim()
+        )
+        .into());
     }
     std::fs::create_dir_all(out_dir)?;
     let bundle = out_dir.join(EVOLUTION_BUNDLE_FILE);
@@ -3618,11 +3622,15 @@ fn bundle_evolution(
 }
 
 fn git_run(dir: &Path, args: &[&str]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
-    Ok(std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()?)
+    Ok(git_command(dir).args(args).output()?)
+}
+
+fn git_command(dir: &Path) -> std::process::Command {
+    let mut safe_directory = std::ffi::OsString::from("safe.directory=");
+    safe_directory.push(dir.as_os_str());
+    let mut command = std::process::Command::new("git");
+    command.arg("-c").arg(safe_directory).arg("-C").arg(dir);
+    command
 }
 
 fn git_ok(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
@@ -4911,7 +4919,8 @@ async fn restore_seaweedfs_objects(
             let backend = backend.clone();
             async move {
                 let (written, _) =
-                    crate::pg_wal_archive::upload_file_to_object(&backend, &key, &path).await?;
+                    crate::pg_wal_archive::upload_file_to_object_prepared(&backend, &key, &path)
+                        .await?;
                 Ok::<_, Box<dyn std::error::Error>>((1u64, written))
             }
         })
@@ -10064,6 +10073,38 @@ mod tests {
         assert!(err.to_string().contains("package holds 5"), "{err}");
     }
 
+    #[test]
+    fn git_commands_mark_the_backup_repository_safe_for_this_invocation() {
+        let command = git_command(Path::new("/git-remote"));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec!["-c", "safe.directory=/git-remote", "-C", "/git-remote"]
+        );
+    }
+
+    #[test]
+    fn an_evolution_bundle_treats_only_an_unborn_head_as_empty() {
+        let bare = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(bare.path())
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let out = tempfile::tempdir().unwrap();
+        assert!(bundle_evolution(Some(bare.path()), out.path())
+            .unwrap()
+            .is_none());
+
+        std::fs::write(bare.path().join("HEAD"), b"not-a-ref\n").unwrap();
+        let error = bundle_evolution(Some(bare.path()), out.path()).unwrap_err();
+        assert!(error.to_string().contains("rev-parse"), "{error}");
+    }
+
     /// 打包与种子走一遍真 git：打出来的是完整历史，种进空仓后 ref 与 HEAD 都在；
     /// 再种一次不改变任何东西（可重入的恢复会再跑这一段）。
     #[test]
@@ -11303,6 +11344,22 @@ mod tests {
             .iter()
             .any(|g| g == "seaweedfs"));
         assert!(lossless_restore_refusal(&broken, false).is_some());
+    }
+
+    #[test]
+    fn either_object_layout_satisfies_the_object_surface() {
+        let mut manifest = complete_lossless_manifest();
+        manifest.objects = ObjectsReport::default();
+        manifest.seaweedfs = Some(ObjectsReport {
+            files: 70_666,
+            bytes: 777_408_661,
+        });
+        manifest.lossy_surfaces = lossy_surfaces(true, false, false);
+        assert!(
+            authoritative_surface_gaps(&manifest).is_empty(),
+            "{:?}",
+            authoritative_surface_gaps(&manifest)
+        );
     }
 
     /// A24: object namespace incl. wiki docs is copied into the package and

@@ -12,7 +12,7 @@
 //! on one constant is what makes "the archiver wrote it" and "the backup found
 //! it" name the same objects.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -287,9 +287,17 @@ pub async fn upload_file_to_object(
     key: &str,
     path: &std::path::Path,
 ) -> Result<(u64, String), Box<dyn std::error::Error>> {
+    backend.ensure_ready().await?;
+    upload_file_to_object_prepared(backend, key, path).await
+}
+
+pub(crate) async fn upload_file_to_object_prepared(
+    backend: &Arc<dyn ObjectBackend>,
+    key: &str,
+    path: &std::path::Path,
+) -> Result<(u64, String), Box<dyn std::error::Error>> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    backend.ensure_ready().await?;
     let mut file = std::fs::File::open(path)?;
     let mut writer = backend.open_write(key).await?;
     let mut hasher = Sha256::new();
@@ -320,6 +328,34 @@ pub async fn upload_file_to_object(
         .map(|b| format!("{b:02x}"))
         .collect();
     Ok((bytes, digest))
+}
+
+#[derive(Clone)]
+struct StreamingHttpClient {
+    client: reqwest::Client,
+    pool_max_idle_per_host: usize,
+}
+
+fn streaming_http_client() -> Result<StreamingHttpClient, Box<dyn std::error::Error>> {
+    static CLIENT: OnceLock<Result<StreamingHttpClient, String>> = OnceLock::new();
+    match CLIENT.get_or_init(|| {
+        let config = cog_net::HttpClientConfig::load().unwrap_or_else(|e| {
+            tracing::warn!(
+                error = %e,
+                "http_client config unreadable; object download uses defaults"
+            );
+            cog_net::HttpClientConfig::default()
+        });
+        cog_net::build_streaming_client(&config)
+            .map(|client| StreamingHttpClient {
+                client,
+                pool_max_idle_per_host: config.pool_max_idle_per_host,
+            })
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(client) => Ok(client.clone()),
+        Err(error) => Err(error.clone().into()),
+    }
 }
 
 /// Split `total` bytes into contiguous inclusive ranges, at most `max_parts`.
@@ -559,11 +595,8 @@ async fn download_object_to_file_inner(
 ) -> Result<(u64, String), Box<dyn std::error::Error>> {
     let url = backend.presign_url(key, 300).await?;
     if url.starts_with("http://") || url.starts_with("https://") {
-        let config = cog_net::HttpClientConfig::load().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "http_client config unreadable; predownload uses defaults");
-            cog_net::HttpClientConfig::default()
-        });
-        let client = cog_net::build_streaming_client(&config)?;
+        let http = streaming_http_client()?;
+        let client = http.client.clone();
         let send = |with_range: bool| {
             let client = client.clone();
             let url = url.clone();
@@ -607,7 +640,7 @@ async fn download_object_to_file_inner(
                 .and_then(content_range_total)
                 .ok_or_else(|| format!("GET {key}: 206 answered without a usable Content-Range"))?;
             if total > 0 {
-                let ranges = split_byte_ranges(total, config.pool_max_idle_per_host);
+                let ranges = split_byte_ranges(total, http.pool_max_idle_per_host);
                 std::fs::File::create(dest)?.set_len(total)?;
                 let transfers = ranges.into_iter().map(|(start, end)| {
                     let backend = backend.clone();

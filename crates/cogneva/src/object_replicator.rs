@@ -206,7 +206,7 @@ pub async fn restore_objects_to_backend(
             continue;
         }
         let (size, _digest) =
-            crate::pg_wal_archive::upload_file_to_object(backend, &key, &path).await?;
+            crate::pg_wal_archive::upload_file_to_object_prepared(backend, &key, &path).await?;
         uploaded += 1;
         bytes += size;
     }
