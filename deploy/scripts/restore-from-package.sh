@@ -143,9 +143,7 @@ wait_ready_workload deployment/qdrant statefulset/qdrant-cluster
 PG_USER="cog_user"
 PG_PASSWORD_SECRET="cogneva-secrets"
 PG_PASSWORD_KEY="pg-password"
-MULTI=0
 if kubectl -n "$NS" get statefulset patroni >/dev/null 2>&1; then
-    MULTI=1
     PG_USER="${COGNEVA_RESTORE_PG_USER:-postgres}"
     PG_PASSWORD_SECRET="${COGNEVA_RESTORE_PG_PASSWORD_SECRET:-patroni-credentials}"
     PG_PASSWORD_KEY="${COGNEVA_RESTORE_PG_PASSWORD_KEY:-superuser-password}"

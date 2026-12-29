@@ -4847,8 +4847,6 @@ async fn restore_seaweedfs(
     restore_seaweedfs_objects(&pkg_dir.join(SEAWEEDFS_DIR), report, &backend).await
 }
 
-const OBJECT_SINGLE_PUT_MAX_BYTES: u64 = 4 * 1024 * 1024;
-
 fn is_raw_seaweedfs_volume_tree(source: &Path) -> Result<bool, Box<dyn std::error::Error>> {
     let entries: Vec<String> = std::fs::read_dir(source)?
         .filter_map(|entry| entry.ok())
@@ -4912,16 +4910,8 @@ async fn restore_seaweedfs_objects(
         .map(|(key, path)| {
             let backend = backend.clone();
             async move {
-                let len = std::fs::metadata(&path)?.len();
-                let written = if len <= OBJECT_SINGLE_PUT_MAX_BYTES {
-                    let data = std::fs::read(&path)?;
-                    backend.put(&key, &data).await?;
-                    data.len() as u64
-                } else {
-                    crate::pg_wal_archive::upload_file_to_object(&backend, &key, &path)
-                        .await?
-                        .0
-                };
+                let (written, _) =
+                    crate::pg_wal_archive::upload_file_to_object(&backend, &key, &path).await?;
                 Ok::<_, Box<dyn std::error::Error>>((1u64, written))
             }
         })
