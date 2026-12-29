@@ -1606,8 +1606,8 @@ mod tests {
         let metrics =
             "cogneva_pod_cgroup_memory_working_set_bytes{node=\"h-b\",uid=\"u2\"} 734003200\n\
 cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
-        let memory = parse_pod_cgroup_metric(&metrics, HOST_LEDGER_POD_MEMORY_METRIC);
-        let cpu = parse_pod_cgroup_metric(&metrics, HOST_LEDGER_POD_CPU_SECONDS_METRIC);
+        let memory = parse_pod_cgroup_metric(metrics, HOST_LEDGER_POD_MEMORY_METRIC);
+        let cpu = parse_pod_cgroup_metric(metrics, HOST_LEDGER_POD_CPU_SECONDS_METRIC);
         assert_eq!(memory.get("u2"), Some(&734_003_200.0));
         assert_eq!(cpu.get("u2"), Some(&12.5));
         let previous = CgroupCpuSample {
