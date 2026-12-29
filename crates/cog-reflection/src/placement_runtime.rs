@@ -103,45 +103,6 @@ pub fn state_path() -> PathBuf {
         .unwrap_or_else(|| cog_core::paths::data_path(STATE_FILE))
 }
 
-/// Names of HPAs carrying the retired fixed-bound policy marker. Only those
-/// objects are deleted; an HPA without the marker is not ours to retire.
-pub fn legacy_hpas(list: &Value) -> Vec<String> {
-    list.get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|item| {
-            item.pointer("/metadata/annotations/cogneva.io~1replica-policy")
-                .and_then(Value::as_str)
-                == Some("hpa")
-        })
-        .filter_map(|item| {
-            item.pointer("/metadata/name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect()
-}
-
-async fn retire_legacy_hpas(ns: &str) -> usize {
-    let Ok(list) = fetch_json(&["get", "hpa", "-n", ns, "-o", "json"]).await else {
-        return 0;
-    };
-    let mut retired = 0usize;
-    for name in legacy_hpas(&list) {
-        match kubectl(&["delete", "hpa", &name, "-n", ns, "--ignore-not-found"]).await {
-            Ok(_) => {
-                retired += 1;
-                info!(hpa = %name, "placement runtime: retired legacy fixed-bound HPA");
-            }
-            Err(error) => {
-                warn!(hpa = %name, %error, "placement runtime: legacy HPA delete failed")
-            }
-        }
-    }
-    retired
-}
-
 #[derive(Debug, Clone)]
 pub struct CollectedFacts {
     pub hosts: Vec<HostFacts>,
@@ -180,27 +141,15 @@ fn node_is_ready(node: &Value) -> bool {
         })
 }
 
-fn pv_claim_host(pv: &Value) -> Option<(String, String)> {
-    let claim = pv.pointer("/spec/claimRef/name").and_then(Value::as_str)?;
-    let terms = pv
-        .pointer("/spec/nodeAffinity/required/nodeSelectorTerms")
-        .and_then(Value::as_array)?;
-    for term in terms {
-        let exprs = term.get("matchExpressions").and_then(Value::as_array)?;
-        for expr in exprs {
-            if expr.get("key").and_then(Value::as_str) == Some("kubernetes.io/hostname") {
-                if let Some(host) = expr
-                    .get("values")
-                    .and_then(Value::as_array)
-                    .and_then(|v| v.first())
-                    .and_then(Value::as_str)
-                {
-                    return Some((claim.to_string(), host.to_string()));
-                }
-            }
-        }
-    }
-    None
+/// A PVC records the node the scheduler selected for its local volume; that is
+/// the node fact the placement model pins the claim to. Reading it from the
+/// claim keeps placement inside the ServiceAccount's granted object set.
+fn pvc_claim_node(pvc: &Value) -> Option<(String, String)> {
+    let claim = pvc.pointer("/metadata/name").and_then(Value::as_str)?;
+    let node = pvc
+        .pointer("/metadata/annotations/volume.kubernetes.io~1selected-node")
+        .and_then(Value::as_str)?;
+    Some((claim.to_string(), node.to_string()))
 }
 
 fn usage_by_pod(usage: Option<&Value>) -> BTreeMap<String, (Option<u64>, Option<u64>)> {
@@ -274,17 +223,17 @@ pub fn collect_facts(
     pods: &Value,
     replicasets: &Value,
     workloads: &Value,
-    pvs: &Value,
+    pvcs: &Value,
     usage: Option<&Value>,
 ) -> CollectedFacts {
     let mut claim_host = BTreeMap::new();
-    for pv in pvs
+    for pvc in pvcs
         .get("items")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
-        if let Some((claim, host)) = pv_claim_host(pv) {
+        if let Some((claim, host)) = pvc_claim_node(pvc) {
             claim_host.insert(claim, host);
         }
     }
@@ -843,7 +792,6 @@ async fn round(
     readings: &PlacementRuntimeReadings,
 ) -> Result<ReconcileOutcome, String> {
     let ns = cog_core::topology::namespace();
-    let _ = retire_legacy_hpas(ns.as_str()).await;
     let nodes = fetch_json(&["get", "nodes", "-o", "json"]).await?;
     let pods = fetch_json(&["get", "pods", "-n", ns.as_str(), "-o", "json"]).await?;
     let replicasets = fetch_json(&["get", "replicasets", "-n", ns.as_str(), "-o", "json"]).await?;
@@ -856,7 +804,7 @@ async fn round(
         "json",
     ])
     .await?;
-    let pvs = fetch_json(&["get", "pv", "-o", "json"]).await?;
+    let pvcs = fetch_json(&["get", "pvc", "-n", ns.as_str(), "-o", "json"]).await?;
     let usage = match kubectl(&["get", "--raw", "/apis/metrics.k8s.io/v1beta1/pods"]).await {
         Ok(body) => serde_json::from_str::<Value>(&body).ok(),
         Err(e) => {
@@ -869,7 +817,7 @@ async fn round(
         &pods,
         &replicasets,
         &workloads,
-        &pvs,
+        &pvcs,
         usage.as_ref(),
     );
     let now = SystemTime::now()
@@ -1082,15 +1030,6 @@ mod tests {
     }
 
     #[test]
-    fn only_marked_legacy_hpas_are_retired() {
-        let list = json!({"items": [
-            {"metadata": {"name": "legacy", "annotations": {"cogneva.io/replica-policy": "hpa"}}},
-            {"metadata": {"name": "foreign", "annotations": {"owner": "user"}}}
-        ]});
-        assert_eq!(legacy_hpas(&list), vec!["legacy".to_string()]);
-    }
-
-    #[test]
     fn only_single_replica_solutions_become_template_bindings() {
         let solution = PlacementSolution {
             slots: vec![
@@ -1147,13 +1086,10 @@ mod tests {
 
     #[test]
     fn local_volume_constraint_pins_a_unit_to_its_bound_host() {
-        let pvs = json!({"items": [{
-            "metadata": {"name": "pv-data"},
-            "spec": {
-                "claimRef": {"name": "data"},
-                "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [
-                    {"key": "kubernetes.io/hostname", "operator": "In", "values": ["h-b"]}
-                ]}]}}
+        let pvcs = json!({"items": [{
+            "metadata": {
+                "name": "data",
+                "annotations": {"volume.kubernetes.io/selected-node": "h-b"}
             }
         }]});
         let mut workloads = workloads();
@@ -1164,7 +1100,7 @@ mod tests {
             &pods(),
             &replicasets(),
             &workloads,
-            &pvs,
+            &pvcs,
             Some(&usage()),
         );
         let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);

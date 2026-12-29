@@ -103,12 +103,11 @@ fn topology_reader(inputs: &Inputs) -> Vec<Value> {
             },
             "rules": [
                 {"apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list"]},
-                {"apiGroups": ["autoscaling"], "resources": ["horizontalpodautoscalers"], "verbs": ["get", "list", "delete"]},
                 {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]},
                 {"apiGroups": ["metrics.k8s.io"], "resources": ["pods"], "verbs": ["get", "list"]},
                 {"apiGroups": ["apps"], "resources": ["deployments", "statefulsets", "daemonsets"], "verbs": ["get", "list"]},
                 {"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["get", "list"]},
-                {"apiGroups": [""], "resources": ["events", "persistentvolumeclaims", "persistentvolumes"], "verbs": ["get", "list"]},
+                {"apiGroups": [""], "resources": ["events", "persistentvolumeclaims"], "verbs": ["get", "list"]},
                 {"apiGroups": [""], "resources": ["services", "endpoints"], "verbs": ["get", "list"]}
             ]
         }),
@@ -201,23 +200,12 @@ mod tests {
             .expect("cluster role");
         let rules = role["rules"].as_array().expect("rules");
         let text = serde_json::to_string(rules).unwrap();
-        for resource in [
-            "nodes",
-            "pods",
-            "metrics.k8s.io",
-            "horizontalpodautoscalers",
-            "persistentvolumes",
-        ] {
+        for resource in ["nodes", "pods", "metrics.k8s.io", "persistentvolumeclaims"] {
             assert!(text.contains(resource), "topology reader misses {resource}");
         }
         assert!(
-            rules.iter().any(|rule| {
-                rule["resources"] == serde_json::json!(["horizontalpodautoscalers"])
-                    && rule["verbs"]
-                        .as_array()
-                        .is_some_and(|verbs| verbs.iter().any(|v| v == "delete"))
-            }),
-            "placement runtime must be able to retire marked legacy HPAs"
+            !text.contains("horizontalpodautoscalers") && !text.contains("persistentvolumes"),
+            "topology reader must not carry permissions no reader uses"
         );
         assert!(
             !rules.iter().any(|rule| {

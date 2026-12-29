@@ -2895,14 +2895,6 @@ rules:
   - get
   - list
 - apiGroups:
-  - autoscaling
-  resources:
-  - horizontalpodautoscalers
-  verbs:
-  - get
-  - list
-  - delete
-- apiGroups:
   - ''
   resources:
   - pods
@@ -2938,7 +2930,6 @@ rules:
   resources:
   - events
   - persistentvolumeclaims
-  - persistentvolumes
   verbs:
   - get
   - list
