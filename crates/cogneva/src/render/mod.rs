@@ -161,7 +161,7 @@ use self::defaults::CLUSTER_TIMEZONE;
 /// pool's quota, so it is the denominator of an allocation, not a per-pod dial.
 // cap: fixed — the ceiling the projector derives from the pool reading; this is that number, not a dial.
 // cap: fixed — the chart's session budget for this pool shape; the projector derives it, the renderer reads it here.
-const POSTGRES_SESSION_BUDGET: u32 = 213;
+pub(super) const POSTGRES_SESSION_BUDGET: u32 = 213;
 
 /// The volume a stateful member asks for. Directory-backed claims do not
 /// enforce `storage`; the declaration is the seed the capacity loop grows

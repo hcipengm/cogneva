@@ -63,6 +63,9 @@ pub struct PlacementRuntimeState {
     pub status: RuntimeStatus,
     #[serde(default)]
     pub last_unresolved_at: Option<u64>,
+    /// Single-replica unit bindings already written to workload nodeSelector.
+    #[serde(default)]
+    pub applied_bindings: BTreeMap<String, String>,
 }
 
 impl PlacementRuntimeState {
@@ -729,6 +732,104 @@ async fn fetch_json(args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&kubectl(args).await?).map_err(|e| format!("{args:?}: {e}"))
 }
 
+/// Units whose solved assignment is exactly one pod on one host. Multi-replica
+/// bindings need per-replica node binding and are not expressed as a pod
+/// template selector.
+pub fn single_replica_assignments(solution: &PlacementSolution) -> Vec<(String, String)> {
+    let mut by_unit: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for slot in &solution.slots {
+        by_unit
+            .entry(slot.unit_id.as_str())
+            .or_default()
+            .push(slot.host_id.as_str());
+    }
+    by_unit
+        .into_iter()
+        .filter_map(|(unit, hosts)| {
+            (hosts.len() == 1).then(|| (unit.to_string(), hosts[0].to_string()))
+        })
+        .collect()
+}
+
+pub fn unit_target(unit_id: &str) -> Option<(&str, &str)> {
+    let (kind, name) = unit_id.split_once('/')?;
+    matches!(kind, "Deployment" | "StatefulSet").then_some((kind, name))
+}
+
+pub fn binding_patch(host: &str) -> Value {
+    serde_json::json!({
+        "spec": {
+            "template": {
+                "spec": {
+                    "nodeSelector": {
+                        "kubernetes.io/hostname": host
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn workload_already_bound(workloads: &Value, kind: &str, name: &str, host: &str) -> bool {
+    workloads
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|item| {
+            item.get("kind").and_then(Value::as_str) == Some(kind)
+                && item.pointer("/metadata/name").and_then(Value::as_str) == Some(name)
+        })
+        .is_some_and(|item| {
+            item.pointer("/spec/template/spec/nodeSelector/kubernetes.io~1hostname")
+                .and_then(Value::as_str)
+                == Some(host)
+        })
+}
+
+async fn apply_single_replica_bindings(
+    ns: &str,
+    workloads: &Value,
+    solution: &PlacementSolution,
+    applied: &mut BTreeMap<String, String>,
+) -> usize {
+    let mut changed = 0usize;
+    for (unit_id, host) in single_replica_assignments(solution) {
+        let Some((kind, name)) = unit_target(&unit_id) else {
+            continue;
+        };
+        if workload_already_bound(workloads, kind, name, &host) {
+            applied.insert(unit_id, host);
+            continue;
+        }
+        let resource = kind.to_ascii_lowercase();
+        let body = binding_patch(&host).to_string();
+        match kubectl(&[
+            "patch",
+            &resource,
+            name,
+            "-n",
+            ns,
+            "--type",
+            "strategic",
+            "-p",
+            &body,
+        ])
+        .await
+        {
+            Ok(_) => {
+                changed += 1;
+                info!(kind, name, %host, "placement runtime: bound single-replica workload");
+                applied.insert(unit_id, host);
+            }
+            Err(error) => {
+                warn!(kind, name, %host, %error, "placement runtime: binding patch failed")
+            }
+        }
+    }
+    changed
+}
+
 async fn round(
     state: &mut PlacementRuntimeState,
     path: &Path,
@@ -769,6 +870,22 @@ async fn round(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let outcome = reconcile(state, path, &facts, now);
+    if matches!(outcome, ReconcileOutcome::Solved { .. }) {
+        if let Some(solution) = state.last_proven.clone() {
+            let changed = apply_single_replica_bindings(
+                ns.as_str(),
+                &workloads,
+                &solution,
+                &mut state.applied_bindings,
+            )
+            .await;
+            if changed > 0 {
+                if let Err(error) = state.save(path) {
+                    warn!(%error, "placement runtime: bound state save failed");
+                }
+            }
+        }
+    }
     readings.publish(state);
     Ok(outcome)
 }
@@ -964,6 +1081,61 @@ mod tests {
             {"metadata": {"name": "foreign", "annotations": {"owner": "user"}}}
         ]});
         assert_eq!(legacy_hpas(&list), vec!["legacy".to_string()]);
+    }
+
+    #[test]
+    fn only_single_replica_solutions_become_template_bindings() {
+        let solution = PlacementSolution {
+            slots: vec![
+                crate::placement::PlacementSlot {
+                    unit_id: "Deployment/one".into(),
+                    replica: 0,
+                    host_id: "h-a".into(),
+                },
+                crate::placement::PlacementSlot {
+                    unit_id: "Deployment/two".into(),
+                    replica: 0,
+                    host_id: "h-a".into(),
+                },
+                crate::placement::PlacementSlot {
+                    unit_id: "Deployment/two".into(),
+                    replica: 1,
+                    host_id: "h-b".into(),
+                },
+            ],
+            counts: Vec::new(),
+            loss_seconds: 0,
+            balance: Vec::new(),
+            canonical: String::new(),
+        };
+        assert_eq!(
+            single_replica_assignments(&solution),
+            vec![("Deployment/one".to_string(), "h-a".to_string())]
+        );
+        assert_eq!(unit_target("Deployment/one"), Some(("Deployment", "one")));
+        assert_eq!(unit_target("DaemonSet/x"), None);
+        assert_eq!(
+            binding_patch("h-a")["spec"]["template"]["spec"]["nodeSelector"]
+                ["kubernetes.io/hostname"],
+            json!("h-a")
+        );
+        let workloads = json!({"items": [{
+            "kind": "Deployment",
+            "metadata": {"name": "one"},
+            "spec": {"template": {"spec": {"nodeSelector": {"kubernetes.io/hostname": "h-a"}}}}
+        }]});
+        assert!(workload_already_bound(
+            &workloads,
+            "Deployment",
+            "one",
+            "h-a"
+        ));
+        assert!(!workload_already_bound(
+            &workloads,
+            "Deployment",
+            "one",
+            "h-b"
+        ));
     }
 
     #[test]

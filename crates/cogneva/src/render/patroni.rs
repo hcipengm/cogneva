@@ -177,7 +177,7 @@ bootstrap:
     synchronous_mode: true
     postgresql:
       parameters:
-        max_connections: 200
+        max_connections: {budget}
         unix_socket_directories: /tmp
         archive_mode: on
         archive_timeout: {WAL_ARCHIVE_TIMEOUT_SECONDS}
@@ -210,6 +210,7 @@ restapi:
   connect_address: __POD_IP__:{PATRONI_PORT}
 "#,
         namespace = inputs.namespace,
+        budget = super::POSTGRES_SESSION_BUDGET,
     );
     json!({
         "apiVersion": "v1",

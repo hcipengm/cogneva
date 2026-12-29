@@ -1294,7 +1294,7 @@ data:
         synchronous_mode: true
         postgresql:
           parameters:
-            max_connections: 200
+            max_connections: 213
             unix_socket_directories: /tmp
             archive_mode: on
             archive_timeout: 60
