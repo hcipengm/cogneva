@@ -11,19 +11,9 @@ use crate::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
 use crate::squad::classify::{classify, declared_in, PACED_CLASS};
 use crate::squad::pge::pipeline::{PgePipeline, PgePipelineResult, PlanScope};
 use crate::squad::pge::stall::{made_progress, progress_signals_from_evaluation, ProgressSignals};
-use crate::squad::pge::types::{CriterionVerdict, EvaluationResult, PlannerOutput, Verdict};
+use crate::squad::pge::types::{EvaluationResult, PlannerOutput, Verdict};
 use cog_core::{Task, TaskType};
 use std::sync::Arc;
-
-/// Findings that actually refused a criterion. A review that never reached a
-/// model is an environment failure, not a judgment on the terminal; treating it
-/// as a refusal made the loop rewrite a valid plan whenever an upstream blipped.
-fn refused_criteria(findings: &[CriterionVerdict]) -> Vec<&CriterionVerdict> {
-    findings
-        .iter()
-        .filter(|verdict| !verdict.ok && !verdict.unjudged())
-        .collect()
-}
 
 /// 固定批次里所有任务引用的设计文档，按身份去重并稳定排序。判据审与完成判
 /// 读同一份文档集合，不因某条任务没写引用就少给另一条。
@@ -974,56 +964,6 @@ impl RalphLoop {
         };
         plan_owned.items = pinned.items.clone();
 
-        // 判据审对着固定批次，而不是对着 planner 可能缩小的那一段；planner
-        // 为批内条目补充的可观察面也一并校验，批外子任务不能扩大这一面。
-        let mut surfaces: Vec<_> = pinned
-            .tasks
-            .iter()
-            .flat_map(Task::observable_surfaces)
-            .collect();
-        for sub_task in &plan_owned.sub_tasks {
-            if pinned.items.iter().any(|item| item.id == sub_task.id) {
-                surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
-                    &sub_task.input,
-                ));
-            }
-        }
-        let findings = evaluator
-            .review_criteria_with_surfaces(
-                goal,
-                &pinned.items,
-                plan_owned.definition.as_deref(),
-                &surfaces,
-                pipeline.surface_adapters(),
-                &planned_design_docs,
-            )
-            .await;
-        self.sync_criterion_review_refusals(&findings).await;
-        let refusals = refused_criteria(&findings);
-        if !refusals.is_empty() {
-            let refused = refusals
-                .iter()
-                .map(|finding| format!("{}: {}", finding.id, finding.reason))
-                .collect::<Vec<_>>()
-                .join("; ");
-            return self.unrecoverable_verdict(format!(
-                "criterion review refused {} of {} pinned batch items; the batch is not shrunk and no generation ran: {refused}",
-                refusals.len(),
-                pinned.items.len(),
-            ));
-        }
-        let unjudged = findings
-            .iter()
-            .filter(|finding| finding.unjudged())
-            .map(|finding| format!("{}: {}", finding.id, finding.reason))
-            .collect::<Vec<_>>();
-        if !unjudged.is_empty() {
-            return self.unrecoverable_verdict(format!(
-                "criterion review could not judge the pinned batch; no generation ran: {}",
-                unjudged.join("; ")
-            ));
-        }
-
         // 连续多少轮没买到进展；买到一次进展时它被记成一条样本然后清零。
         let mut flat_streak: u32 = 0;
 
@@ -1232,62 +1172,6 @@ impl RalphLoop {
 
     /// 编辑改完验证的收口：把这一轮判词写回任务行，通过且差距为空才收口。
     /// 缺任务行或任务不在这个工作区时不写，但每一种跳过都留下具名原因。
-    /// Keep the task-fact marker `criterion_review_refused` in step with the
-    /// criterion review: a refused item stays out of batches (and unclaimable)
-    /// until a later review passes it, at which point the marker is removed.
-    async fn sync_criterion_review_refusals(
-        &self,
-        verdicts: &[crate::squad::pge::types::CriterionVerdict],
-    ) {
-        let Some(backend) = self.state_backend.as_ref() else {
-            return;
-        };
-        for verdict in verdicts {
-            let task = match backend.dag_get_task(&self.workspace_id, &verdict.id).await {
-                Ok(Some(task)) => task,
-                Ok(None) => continue,
-                Err(e) => {
-                    tracing::warn!(task_id = %verdict.id, error = %e, "criterion review: task row unavailable; marker not synced");
-                    continue;
-                }
-            };
-            let had_marker = task
-                .input
-                .get("criterion_review_refused")
-                .is_some_and(|value| !value.is_null());
-            if verdict.ok && !had_marker {
-                continue;
-            }
-            if verdict.unjudged() {
-                // Review never reached a model: not a verdict on the criterion,
-                // so do not park the row out of every batch.
-                continue;
-            }
-            let mut updated = task;
-            if verdict.ok {
-                if let Some(object) = updated.input.as_object_mut() {
-                    object.remove("criterion_review_refused");
-                }
-            } else {
-                if !updated.input.is_object() {
-                    updated.input = serde_json::json!({});
-                }
-                if let Some(object) = updated.input.as_object_mut() {
-                    object.insert(
-                        "criterion_review_refused".into(),
-                        serde_json::json!({"reason": verdict.reason}),
-                    );
-                }
-            }
-            if let Err(e) = backend
-                .dag_set_task(&self.workspace_id, &verdict.id, &updated)
-                .await
-            {
-                tracing::warn!(task_id = %verdict.id, error = %e, "criterion review: refused marker did not land");
-            }
-        }
-    }
-
     #[cfg(test)]
     async fn record_completion_review(&self, result: &PgePipelineResult, passed: bool) {
         self.record_completion_review_with(
@@ -2504,61 +2388,21 @@ mod tests {
         let evaluator_calls = evaluator_agent.seen();
         assert_eq!(
             evaluator_calls.len(),
-            2,
-            "criterion review then completion review"
+            1,
+            "completion review only; generation runs without a pre-generation semantic gate"
         );
         for call in evaluator_calls {
             assert_eq!(ids(call.get("items")), vec!["t1", "t2"]);
             assert_eq!(
                 doc_paths(call.get("design_docs")),
                 expected_docs,
-                "both evaluator roles must read the same batch design docs"
+                "completion review must read the same batch design docs"
             );
         }
         let opened = rounds.opened();
         assert_eq!(opened.len(), 1);
         assert_eq!(opened[0].batch, vec!["t1", "t2"]);
         assert_eq!(rounds.closed(), vec![opened[0].round.clone()]);
-    }
-
-    #[tokio::test]
-    async fn a_refused_criterion_does_not_shrink_the_batch_or_reach_the_generator() {
-        let backend = Arc::new(BoardMockBackend::new());
-        backend.put_task(runnable_task("t1"));
-        let mut second = runnable_task("t2");
-        second.terminal = "bad terminal".into();
-        backend.put_task(second);
-        let rounds = Arc::new(RecordingRoundEvents::new());
-        let generator_agent = Arc::new(pass_generator());
-        let evaluator_agent = Arc::new(MockAgent::new(serde_json::json!({
-            "verdicts": [
-                {"id": "t1", "ok": true, "reason": "t1 holds"},
-                {"id": "t2", "ok": false, "reason": "terminal names an activity"}
-            ]
-        })));
-        let pipeline = PgePipeline::new(PgePipelineConfig::default());
-        let mut ralph = RalphLoop::new().with_round_events(rounds.clone());
-        ralph.state_backend = Some(backend.clone());
-        let verdict = ralph
-            .run_pipeline(
-                "goal",
-                serde_json::json!({}),
-                &pipeline,
-                &PlannerActor::new(Arc::new(pass_planner())),
-                &GeneratorActor::new(generator_agent.clone()),
-                &EvaluatorActor::new(evaluator_agent),
-            )
-            .await;
-        match verdict {
-            RalphVerdict::Unrecoverable { reason, .. } => {
-                assert!(reason.contains("no generation ran"), "{reason}");
-                assert!(reason.contains("t2"), "{reason}");
-            }
-            other => panic!("expected Unrecoverable, got {other:?}"),
-        }
-        assert!(generator_agent.seen().is_empty());
-        assert!(backend.task("t2").unwrap().is_blocked_out_of_batch());
-        assert_eq!(rounds.closed().len(), 1);
     }
 
     #[tokio::test]
@@ -3019,10 +2863,6 @@ mod tests {
             "planner 又回到循环里了：终态会每轮被重写一次"
         );
         let before_loop = &in_round[planned_at..loop_at];
-        assert!(
-            before_loop.contains("review_criteria_with_surfaces"),
-            "判据审要在循环之前跑：终态写得对不对先问一次，再开始生成"
-        );
         assert!(
             before_loop.contains("plan_owned.items = pinned.items.clone()"),
             "planner 不能靠改写 plan.items 把批次缩成子集"
@@ -4030,10 +3870,6 @@ mod tests {
             self.tasks.lock().unwrap().insert(task.id.clone(), task);
         }
 
-        fn task(&self, id: &str) -> Option<cog_core::Task> {
-            self.tasks.lock().unwrap().get(id).cloned()
-        }
-
         fn rejecting_appends() -> Self {
             Self {
                 reject_appends: true,
@@ -4352,97 +4188,6 @@ mod tests {
         let failed = task_change_measurement("task-7", "the change is missing", false);
         assert_eq!(failed.state, ChangeState::Pending);
         assert_eq!(failed.observation.as_deref(), Some("the change is missing"));
-    }
-
-    #[tokio::test]
-    async fn criterion_review_refusals_mark_tasks_and_clear_when_a_later_review_passes() {
-        use crate::squad::pge::types::CriterionVerdict;
-        let backend = Arc::new(BoardMockBackend::new());
-        let task = Task::new(
-            "item-1",
-            TaskType::Custom("ralph_pipeline_goal".into()),
-            serde_json::json!({"goal": "finish the work"}),
-        );
-        backend.put_task(task);
-        let loop_ = RalphLoop::new()
-            .with_workspace_id("ws")
-            .with_history_store("root".into(), backend.clone());
-        let refused = |ok: bool| CriterionVerdict {
-            id: "item-1".into(),
-            ok,
-            reason: if ok {
-                String::new()
-            } else {
-                "the terminal names an activity, not a finished state".into()
-            },
-            design_docs_read: Vec::new(),
-        };
-
-        loop_
-            .sync_criterion_review_refusals(&[refused(false)])
-            .await;
-        {
-            let task = backend.task("item-1").unwrap();
-            assert_eq!(
-                task.input["criterion_review_refused"]["reason"],
-                "the terminal names an activity, not a finished state"
-            );
-            assert!(task.is_blocked_out_of_batch());
-        }
-
-        loop_.sync_criterion_review_refusals(&[refused(true)]).await;
-        {
-            let task = backend.task("item-1").unwrap();
-            assert!(
-                !task.is_blocked_out_of_batch(),
-                "a later passing review must release the task from the batch block"
-            );
-        }
-
-        let unjudged = CriterionVerdict {
-            id: "item-1".into(),
-            ok: false,
-            reason: format!(
-                "{} process_shutting_down",
-                cog_core::contract::outcome::CRITERION_REVIEW_UNJUDGED_PREFIX
-            ),
-            design_docs_read: Vec::new(),
-        };
-        loop_.sync_criterion_review_refusals(&[unjudged]).await;
-        let task = backend.task("item-1").unwrap();
-        assert!(
-            !task.is_blocked_out_of_batch(),
-            "a review that could not reach a model must not park the task out of every batch"
-        );
-    }
-
-    #[test]
-    fn an_unjudged_review_is_not_a_criterion_refusal() {
-        let unjudged = CriterionVerdict {
-            id: "item-1".into(),
-            ok: false,
-            reason: format!(
-                "{} upstream unavailable",
-                cog_core::contract::outcome::CRITERION_REVIEW_UNJUDGED_PREFIX
-            ),
-            design_docs_read: Vec::new(),
-        };
-        let refused = CriterionVerdict {
-            id: "item-2".into(),
-            ok: false,
-            reason: "the terminal names an activity".into(),
-            design_docs_read: Vec::new(),
-        };
-        let passed = CriterionVerdict {
-            id: "item-3".into(),
-            ok: true,
-            reason: String::new(),
-            design_docs_read: Vec::new(),
-        };
-        let verdicts = [unjudged, refused, passed];
-        let refusals = refused_criteria(&verdicts);
-        assert_eq!(refusals.len(), 1);
-        assert_eq!(refusals[0].id, "item-2");
     }
 
     #[tokio::test]
