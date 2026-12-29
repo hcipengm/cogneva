@@ -391,6 +391,13 @@ pub fn is_deterministic_failure(reason: &str) -> bool {
     if declares(reason, GUARDRAIL_BLOCKED_PREFIX) {
         return true;
     }
+    // A process that was asked to stop during rollout did nothing wrong: the
+    // next dispatch resumes from the journal, so a rerun does buy something.
+    // The shutdown reason is wrapped in the terminal-env envelope by the
+    // executor; the envelope must not turn it into a deterministic failure.
+    if declares(reason, PROCESS_SHUTTING_DOWN_PREFIX) {
+        return false;
+    }
     if !declares(reason, TERMINAL_ENV_FAILURE_PREFIX) {
         return false;
     }
@@ -734,5 +741,18 @@ mod tests {
             assert!(cause.is_environment_failure(), "{cause} 不是这份活的错");
         }
         assert!(FailureCause::Upstream(UpstreamFailure::QuotaExhausted).is_terminal());
+    }
+
+    #[test]
+    fn a_shutdown_inside_the_terminal_env_envelope_is_not_deterministic() {
+        let reason = format!(
+            "{TERMINAL_ENV_FAILURE_PREFIX}: environment_error: {PROCESS_SHUTTING_DOWN_PREFIX}: \
+             the process is shutting down; the attempt is left open and the next dispatch \
+             resumes from its journal"
+        );
+        assert!(
+            !is_deterministic_failure(&reason),
+            "a rollout shutdown is an environment pause, not a deterministic failure: {reason}"
+        );
     }
 }

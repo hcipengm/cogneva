@@ -7100,6 +7100,44 @@ mod tests {
         );
     }
 
+    /// 进程被要求停下时，执行层会把原因包在 terminal_env_failure 信封里；
+    /// 信封不能把它变成“确定性失败”，否则一次滚动就把在飞任务判死。
+    #[tokio::test]
+    async fn a_shutdown_wrapped_in_the_terminal_env_envelope_is_requeued_unpaid() {
+        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
+        let dag = DagExecutor::new("ws-rollout-wrapped".into()).with_state_backend(backend);
+        let task = Task::new(
+            "t-rollout-wrapped",
+            TaskType::DagNode,
+            serde_json::json!({}),
+        );
+        let task_id = task.id.clone();
+        dag.add_task(task).await.unwrap();
+        dag.schedule_task(&task_id).await.unwrap();
+        dag.start_task(&task_id).await.unwrap();
+
+        let stopped = format!(
+            "Agent execution error: {}: environment_error: {}: the process is shutting down; \
+             the attempt is left open and the next dispatch resumes from its journal",
+            cog_core::contract::outcome::TERMINAL_ENV_FAILURE_PREFIX,
+            cog_core::contract::outcome::PROCESS_SHUTTING_DOWN_PREFIX,
+        );
+
+        for i in 0..3 {
+            let (retried, _, _) = dag
+                .fail_task_after(&task_id, stopped.clone(), None, None)
+                .await
+                .unwrap();
+            assert!(retried, "第 {i} 次滚动之后任务必须还在队列里");
+            let view = dag.get_task(&task_id).await.unwrap();
+            assert_eq!(view.status, TaskStatus::Pending, "第 {i} 次滚动之后");
+            assert_eq!(
+                view.retry_count, 0,
+                "滚动是环境的事，不是这件活的账（第 {i} 次）"
+            );
+        }
+    }
+
     /// 池停供不许记到任务账上，且判定必须读类型、不读措辞。
     ///
     /// 这条用例故意把错误文本写成**不带任何声明前缀**的一句话：如果判决还在
