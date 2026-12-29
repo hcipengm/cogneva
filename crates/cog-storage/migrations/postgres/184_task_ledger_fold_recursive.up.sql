@@ -1,8 +1,15 @@
+-- 184: Fold the task ledger heads recursively over the event-stream indexes.
+-- A new view name keeps the old `task_ledger_fold` readable by binaries that
+-- are still running during the rolling update; replacing it in place takes an
+-- AccessExclusive lock on a view an old replica is reading and stalls startup.
+-- No materialized table or trigger is added: the event stream remains the only
+-- source.
+
+BEGIN;
 -- 184: Fold the task ledger from the event-stream indexes without scanning every
 -- historical task_definition row or correlating four subqueries per task. The
 -- event stream stays the only source; no materialized cache or trigger is added.
 
-BEGIN;
 
 CREATE INDEX IF NOT EXISTS "idx_cogneva_event_task_defined_head"
     ON "cogneva_event" USING btree (
@@ -22,11 +29,8 @@ CREATE INDEX IF NOT EXISTS "idx_cogneva_event_task_transition_head"
     ) INCLUDE ("event_id")
     WHERE "task_id" IS NOT NULL AND "kind" IN ('task_transition', 'task.transitioned');
 
-DROP TRIGGER IF EXISTS "cogneva_event_task_definition_head_sync" ON "cogneva_event";
-DROP FUNCTION IF EXISTS "task_definition_head_sync"();
-DROP TABLE IF EXISTS "task_definition_head";
 
-CREATE OR REPLACE VIEW "task_ledger_fold" AS
+CREATE OR REPLACE VIEW "task_ledger_fold_v2" AS
 WITH RECURSIVE
 def_heads(task_id, rev, at) AS (
     (SELECT task_id, COALESCE(task_rev, 1::bigint), at
