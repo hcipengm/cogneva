@@ -1056,6 +1056,7 @@ impl CollaborationExecutor {
         task: &Task,
         audience: PrincipleAudience,
     ) -> Option<serde_json::Value> {
+        let carried = task_carried_principles(task, audience);
         let (paths, themes, include_cross_cutting) = match audience {
             PrincipleAudience::Planner => {
                 let (paths, themes) = planner_principle_queries(task);
@@ -1070,73 +1071,80 @@ impl CollaborationExecutor {
             PrincipleAudience::Generator => {
                 let (paths, themes) = generator_principle_queries(task);
                 if paths.is_empty() && themes.is_empty() {
-                    tracing::info!(
-                        task_id = %task.id,
-                        "no applicable principles: the task names no touch/scope paths"
-                    );
-                    return None;
+                    if carried.is_empty() {
+                        tracing::info!(
+                            task_id = %task.id,
+                            "no applicable principles: the task names no touch/scope paths"
+                        );
+                        return None;
+                    }
+                    (Vec::new(), Vec::new(), false)
+                } else {
+                    (paths, themes, false)
                 }
-                (paths, themes, false)
             }
         };
-        let Some(ledger) = self.principle_ledger.as_ref() else {
+        let mut rows: Vec<serde_json::Value> = Vec::new();
+        if let Some(ledger) = self.principle_ledger.as_ref() {
+            // No fixed per-task cap: the ledger returns every principle whose
+            // declared fields match. A cap was a chosen number, not a measured
+            // capacity; when the set is too large for the window the batch must be
+            // split, never silently truncated.
+            let unbounded = i64::MAX as usize;
+            match ledger
+                .select_principles(&paths, &themes, include_cross_cutting, unbounded)
+                .await
+            {
+                Ok(ledger_rows) => {
+                    for row in ledger_rows {
+                        match serde_json::to_value(&row) {
+                            Ok(value) => rows.push(value),
+                            Err(e) => tracing::warn!(
+                                task_id = %task.id,
+                                error = %e,
+                                "principle row did not serialize"
+                            ),
+                        }
+                    }
+                    tracing::info!(
+                        task_id = %task.id,
+                        principles = rows.len(),
+                        paths = ?paths,
+                        themes = ?themes,
+                        audience = audience.label(),
+                        "matched every principle whose declared fields match; no truncation cap"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        task_id = %task.id,
+                        error = %e,
+                        "the principle account could not be read; falling back to the                          task-carried principles"
+                    );
+                }
+            }
+        } else if carried.is_empty() {
             tracing::info!(
                 task_id = %task.id,
                 "no applicable principles: the principle ledger is not wired in this process"
             );
             return None;
-        };
-        // No fixed per-task cap: the ledger returns every principle whose
-        // declared fields match. A cap was a chosen number, not a measured
-        // capacity; when the set is too large for the window the batch must be
-        // split, never silently truncated.
-        let unbounded = i64::MAX as usize;
-        match ledger
-            .select_principles(&paths, &themes, include_cross_cutting, unbounded)
-            .await
-        {
-            Ok(rows) if rows.is_empty() => {
-                tracing::info!(
-                    task_id = %task.id,
-                    paths = ?paths,
-                    themes = ?themes,
-                    audience = audience.label(),
-                    "no applicable principles: no declared field matches this task"
-                );
-                None
-            }
-            Ok(mut rows) => {
-                rows.sort_by(|a, b| a.slug.cmp(&b.slug));
-                tracing::info!(
-                    task_id = %task.id,
-                    principles = rows.len(),
-                    paths = ?paths,
-                    themes = ?themes,
-                    audience = audience.label(),
-                    "matched every principle whose declared fields match; no truncation cap"
-                );
-                match serde_json::to_value(&rows) {
-                    Ok(value) => Some(value),
-                    Err(e) => {
-                        tracing::warn!(
-                            task_id = %task.id,
-                            error = %e,
-                            "principle rows did not serialize"
-                        );
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    task_id = %task.id,
-                    error = %e,
-                    "the principle account could not be read; this round writes without \
-                     the principles that govern its paths"
-                );
-                None
-            }
         }
+        // A task may carry must-read principles explicitly. The ledger match
+        // is the domain selection, not permission to discard what the submitter
+        // marked binding; merge by slug so those rules always reach the actors.
+        let rows = merge_carried_principles(rows, carried);
+        if rows.is_empty() {
+            tracing::info!(
+                task_id = %task.id,
+                paths = ?paths,
+                themes = ?themes,
+                audience = audience.label(),
+                "no applicable principles: no declared field matches this task"
+            );
+            return None;
+        }
+        Some(serde_json::Value::Array(rows))
     }
 
     fn build_self_evolution_context(mut base: serde_json::Value, goal: &str) -> serde_json::Value {
@@ -1365,6 +1373,62 @@ impl CollaborationExecutor {
 /// 有的，认成路径会让每一次任务都匹配到同一批原则。去重并按字典序排，两轮同一
 /// 件任务问出同一个顺序——提示词的缓存前缀就靠这一点才留得住。
 /// 原则取材的两个角色：选择范围不同，却读同一本原则正本与原则账。
+fn task_carried_principles(task: &Task, audience: PrincipleAudience) -> Vec<serde_json::Value> {
+    let key = match audience {
+        PrincipleAudience::Planner => {
+            let planner = task.input.get(cog_core::INPUT_PLANNER_PRINCIPLES);
+            if planner.is_some_and(serde_json::Value::is_array) {
+                cog_core::INPUT_PLANNER_PRINCIPLES
+            } else {
+                cog_core::INPUT_PRINCIPLES
+            }
+        }
+        PrincipleAudience::Generator => cog_core::INPUT_PRINCIPLES,
+    };
+    task.input
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| {
+                    row.get("slug")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|slug| !slug.trim().is_empty())
+                        && row
+                            .get("statement")
+                            .or_else(|| row.get("lead"))
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|text| !text.trim().is_empty())
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn merge_carried_principles(
+    mut rows: Vec<serde_json::Value>,
+    carried: Vec<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    for row in carried {
+        let slug = row.get("slug").and_then(serde_json::Value::as_str);
+        if slug.is_some_and(|s| {
+            rows.iter()
+                .any(|existing| existing.get("slug").and_then(serde_json::Value::as_str) == Some(s))
+        }) {
+            continue;
+        }
+        rows.push(row);
+    }
+    rows.sort_by_key(|row| {
+        row.get("slug")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    });
+    rows
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PrincipleAudience {
     Planner,
@@ -2682,5 +2746,20 @@ mod employee_dispatch_tests {
             .expect_err("点名的人不在名册上");
         assert!(err.to_string().contains("squad:nobody"), "{err}");
         assert!(luna.seen().is_empty(), "点名的是别人，luna 不该接到");
+    }
+    #[test]
+    fn carried_must_read_principles_survive_ledger_selection() {
+        let ledger = vec![serde_json::json!({"slug": "domain_a", "statement": "rule a"})];
+        let carried = vec![
+            serde_json::json!({"slug": "domain_a", "statement": "duplicate"}),
+            serde_json::json!({"slug": "must_read", "statement": "binding"}),
+        ];
+        let merged = merge_carried_principles(ledger, carried);
+        let slugs: Vec<_> = merged
+            .iter()
+            .map(|row| row["slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(slugs, vec!["domain_a", "must_read"]);
+        assert_eq!(merged[0]["statement"], "rule a");
     }
 }
