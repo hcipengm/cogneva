@@ -4001,8 +4001,9 @@ impl MainlineDeployer {
     /// 后者是还没轮到。见过红就不兜底：那时上游在判、判得出来，没有绿的就说明
     /// 确实没有验过的代码可以进集群。
     ///
-    /// 走第一父链：合并进来的侧枝从不是 main 的头，把侧枝上的提交当成「回去一版」
-    /// 会滚一个从来没打算上线的形状。
+    /// 从 tip 往下走完所有可达提交，取最新的明确判绿的那一版；merge 提交如果
+    /// 自己判红，它合并进来的绿提交仍要继续往回找——只看第一父会把被 merge
+    /// 进来的 main 历史整段跳过，红 merge 后面没有绿目标，主线永远扣住。
     ///
     /// 两种「没有目标」要分开：[`CiPick::target`] 为 `None` 是**走完了**这一路、
     /// 结论是没有一版能滚（见的红在 `newest_red` 里，要扣住、要挂修复行）；返回
@@ -4044,7 +4045,6 @@ impl MainlineDeployer {
                     "--git-dir",
                     &self.cfg.bare_repo,
                     "rev-list",
-                    "--first-parent",
                     "-n",
                     &limit.to_string(),
                     tip,
@@ -19517,6 +19517,70 @@ exit 0
             }),
             "B 就是集群上正跑着的那一版：没有可滚的，但 C 红着要带出去"
         );
+    }
+
+    /// A red merge commit does not hide a green main commit it merged in.
+    #[tokio::test]
+    async fn a_red_merge_commit_does_not_hide_the_green_commit_it_merged() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, rev_b) = setup_repos(root).await;
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let buildah = fake_buildah(&bin_dir, "");
+        let deployed = main_image("localhost:30500", &rev_a);
+        let kubectl = fake_kubectl(&bin_dir, &deployed);
+
+        // Build the shape a merge into main leaves: the merge commit's first
+        // parent is a fix-branch commit with no CI verdict, its second parent
+        // is the older green main commit.
+        real_git(&work, &["checkout", "-b", "fix"]).await;
+        std::fs::write(work.join("fix.rs"), "fn fix() {}\n").unwrap();
+        real_git(&work, &["add", "."]).await;
+        real_git(&work, &["commit", "-m", "fix"]).await;
+        real_git(&work, &["fetch", "local", "main"]).await;
+        real_git(
+            &work,
+            &["merge", "--no-ff", "FETCH_HEAD", "-m", "merge main into fix"],
+        )
+        .await;
+        real_git(&work, &["push", "local", "HEAD:main"]).await;
+        let rev_merge = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+
+        let red = rev_merge.clone();
+        let green = rev_b.clone();
+        let ci = move |path: &str| -> String {
+            if path.contains("/status ") {
+                return HTTP_404.to_string();
+            }
+            if path.contains(&red) {
+                return http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#);
+            }
+            if path.contains(&green) {
+                return http_200(r#"{"check_runs":[{"name":"Test","conclusion":"success"}]}"#);
+            }
+            http_200(r#"{"check_runs":[{"name":"Test","conclusion":null}]}"#)
+        };
+        let (endpoint, _seen) = fake_ci_by_rev(ci).await;
+        let mut cfg = test_config(root, &bare, &buildah, &kubectl);
+        cfg.upstreams = vec![crate::config::UpstreamTrackConfig {
+            platform: crate::config::CodePlatform::Github,
+            repo: "owner/repo".into(),
+            api_base: Some(format!("http://{endpoint}/github")),
+        }];
+        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+
+        let pick = deployer
+            .newest_ci_green_revision(&rev_merge, Some(&rev_a), 12, None)
+            .await
+            .expect("the walk must find the green ancestor");
+        assert_eq!(
+            pick.target,
+            Some(rev_b.clone()),
+            "the red merge must not hide the green main commit on its second parent"
+        );
+        assert_eq!(pick.newest_red, Some(rev_merge));
     }
 
     /// 窗口里见过红就不退到「没验过」的那一版：那时上游在判，没有绿的就是没有。
