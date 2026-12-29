@@ -136,6 +136,9 @@ pub const DEFAULT_ROOT: &str = "/host/cgroup";
 /// A host missing one of them is reported as missing rather than as empty.
 pub const SLICES: [&str; 3] = ["user.slice", "system.slice", "kubepods.slice"];
 
+/// The kernel accounting file read for a slice or pod cgroup.
+const MEMORY_STAT_FILE: &str = "memory.stat";
+
 /// The directories a logical slice's bytes may live under, in the order tried.
 ///
 /// A slice's logical name is the fact this reading states; the path is a
@@ -200,7 +203,7 @@ impl HostLedgerObservable {
 
     /// The two cells out of one directory's `memory.stat`.
     fn read_stat(&self, dir: &str) -> Option<(f64, f64)> {
-        let text = std::fs::read_to_string(self.root.join(dir).join("memory.stat")).ok()?;
+        let text = std::fs::read_to_string(self.root.join(dir).join(MEMORY_STAT_FILE)).ok()?;
         let (mut anon, mut file) = (None, None);
         for line in text.lines() {
             // `anon_thp` and `file_dirty` are different keys, not different
@@ -296,7 +299,7 @@ fn collect_pod_cgroup_dirs(dir: &Path, depth: usize, out: &mut Vec<(String, Path
 }
 
 fn read_memory_stat_key(dir: &Path, wanted: &str) -> Option<u64> {
-    let text = std::fs::read_to_string(dir.join("memory.stat")).ok()?;
+    let text = std::fs::read_to_string(dir.join(MEMORY_STAT_FILE)).ok()?;
     for line in text.lines() {
         let mut fields = line.split_whitespace();
         if fields.next() == Some(wanted) {
