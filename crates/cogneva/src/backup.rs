@@ -11453,11 +11453,45 @@ mod tests {
 
     #[derive(Default)]
     struct FakeObjects {
-        objects: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        objects: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    }
+
+    struct FakeWriter {
+        objects: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+        key: String,
+        buffer: Vec<u8>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::ObjectWrite for FakeWriter {
+        async fn write(&mut self, chunk: &[u8]) -> cog_core::SFResult<()> {
+            self.buffer.extend_from_slice(chunk);
+            Ok(())
+        }
+        async fn finish(self: Box<Self>) -> cog_core::SFResult<String> {
+            self.objects
+                .lock()
+                .unwrap()
+                .insert(self.key.clone(), self.buffer);
+            Ok(format!("fake://{}", self.key))
+        }
+        async fn abort(self: Box<Self>) -> cog_core::SFResult<()> {
+            Ok(())
+        }
     }
 
     #[async_trait::async_trait]
     impl cog_core::ObjectBackend for FakeObjects {
+        async fn open_write(
+            &self,
+            key: &str,
+        ) -> cog_core::SFResult<Box<dyn cog_core::ObjectWrite>> {
+            Ok(Box::new(FakeWriter {
+                objects: self.objects.clone(),
+                key: key.to_string(),
+                buffer: Vec::new(),
+            }))
+        }
         async fn put(&self, key: &str, data: &[u8]) -> cog_core::SFResult<String> {
             self.objects
                 .lock()
