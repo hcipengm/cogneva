@@ -137,6 +137,8 @@ pub(crate) struct LedgerRow {
     pub priority: i32,
     pub max_retries: i32,
     // db-column: task_ledger_fold.declared_duration_seconds — not-a-bound — 读视图复制的任务声明时长（输入，不是我们设的界）
+    // db-column: task_ledger_read.declared_duration_seconds — not-a-bound — 兼容读视图复制的任务声明时长（输入，不是我们设的界）
+    // db-column: task_ledger_cache.declared_duration_seconds — not-a-bound — 兼容读视图复制的任务声明时长（输入，不是我们设的界）
     // db-column: task_definition_read.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
     pub declared_duration_seconds: i64,
     pub blocked_by: Vec<String>,
