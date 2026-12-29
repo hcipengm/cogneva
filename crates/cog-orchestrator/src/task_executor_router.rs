@@ -564,16 +564,20 @@ impl TaskExecutorRouter {
         task_id: &str,
         expected_lease_owner: Option<&str>,
     ) -> bool {
-        let (Some(orch), Some(expected)) = (self.orchestrator.as_ref(), expected_lease_owner)
-        else {
+        let Some(orch) = self.orchestrator.as_ref() else {
             return false;
         };
-        matches!(
-            orch.get_task_checked(task_id).await,
-            Ok(Some(cur))
-                if cur.status != TaskStatus::Running
-                    || cur.lease_owner.as_deref() != Some(expected)
-        )
+        match orch.get_task_checked(task_id).await {
+            Ok(Some(cur)) => {
+                // Leaving Running (cancelled, failed or completed) always ends
+                // this run, even when no lease owner was recorded for it. The
+                // lease is optional; the task state is not.
+                cur.status != TaskStatus::Running
+                    || expected_lease_owner
+                        .is_some_and(|expected| cur.lease_owner.as_deref() != Some(expected))
+            }
+            _ => false,
+        }
     }
 
     pub async fn execute(&self, task: &Task) -> SFResult<TaskResult> {
@@ -3023,6 +3027,25 @@ mod ready_permit_fast_lane_tests {
 
         shutdown.trigger();
         runner.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_task_stops_its_run_even_without_a_lease_owner() {
+        let cancelled = task_in("cancelled");
+        let router =
+            TaskExecutorRouter::new().with_orchestrator(Arc::new(OneRowGraph { task: cancelled }));
+        assert!(
+            router.attempt_was_superseded("t-1", None).await,
+            "a cancelled task must stop its running loop even when no lease owner was recorded"
+        );
+
+        let running = task_in("running");
+        let router =
+            TaskExecutorRouter::new().with_orchestrator(Arc::new(OneRowGraph { task: running }));
+        assert!(
+            !router.attempt_was_superseded("t-1", None).await,
+            "a running task without a lease owner is still running"
+        );
     }
 }
 
