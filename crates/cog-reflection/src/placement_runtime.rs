@@ -404,7 +404,12 @@ async fn usage_with_host_ledger_fallback(
             warn!(node = %node, "placement runtime: no host-ledger endpoint for node");
             continue;
         };
-        let Some(text) = crate::capacity_vector::fetch_http_text(target, "/metrics").await else {
+        let Some(text) = crate::capacity_vector::fetch_http_text(
+            target,
+            cog_core::contract::observability::METRICS_PATH,
+        )
+        .await
+        else {
             warn!(node = %node, "placement runtime: host-ledger metrics unreadable");
             continue;
         };
