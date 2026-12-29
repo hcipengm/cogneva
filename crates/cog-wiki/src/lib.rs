@@ -8,6 +8,7 @@
 //! compared against today -- never from the static fact that the old
 //! document is still on disk.
 
+pub mod brain_docs;
 pub mod design_doc;
 pub mod design_doc_writeback;
 pub mod distiller;
