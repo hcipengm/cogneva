@@ -385,6 +385,37 @@ fn pod_owner(pod: &Value, replicasets: &BTreeMap<String, String>) -> Option<Stri
     }
 }
 
+fn pod_ordinal(pod: &Value) -> Option<u32> {
+    if let Some(index) = pod
+        .pointer("/metadata/labels/apps.kubernetes.io~1pod-index")
+        .and_then(Value::as_str)
+        .and_then(|raw| raw.parse::<u32>().ok())
+    {
+        return Some(index);
+    }
+    pod.pointer("/metadata/labels/statefulset.kubernetes.io~1pod-name")
+        .and_then(Value::as_str)
+        .and_then(|name| name.rsplit_once('-'))
+        .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
+}
+
+fn unique_constraint_host(
+    hosts: &[HostFacts],
+    volumes: &BTreeSet<String>,
+    labels: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut matched = hosts.iter().filter(|host| {
+        volumes
+            .iter()
+            .all(|volume| host.local_volumes.contains(volume))
+            && labels
+                .iter()
+                .all(|(key, wanted)| host.labels.get(key) == Some(wanted))
+    });
+    let first = matched.next()?.id.clone();
+    matched.next().is_none().then_some(first)
+}
+
 /// Build measured host/unit facts and same-round readings from the live snapshot.
 pub fn collect_facts(
     nodes: &Value,
@@ -528,6 +559,7 @@ pub fn collect_facts(
     let mut pod_demands: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
     let mut workload_missing: BTreeMap<String, bool> = BTreeMap::new();
     let mut workload_claims: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut workload_replica_pins: BTreeMap<String, BTreeMap<u32, String>> = BTreeMap::new();
     for pod in pods
         .get("items")
         .and_then(Value::as_array)
@@ -552,6 +584,7 @@ pub fn collect_facts(
             pod_owner_name.insert(name.to_string(), owner.clone());
             let entry = pod_demands.entry(owner.clone()).or_insert((None, None));
             let missing = workload_missing.entry(owner.clone()).or_insert(false);
+            let mut has_local_volume = false;
             for volume in pod
                 .pointer("/spec/volumes")
                 .and_then(Value::as_array)
@@ -562,10 +595,26 @@ pub fn collect_facts(
                     .pointer("/persistentVolumeClaim/claimName")
                     .and_then(Value::as_str)
                 {
+                    has_local_volume = true;
                     workload_claims
                         .entry(owner.clone())
                         .or_default()
                         .insert(claim.to_string());
+                }
+                if volume
+                    .pointer("/hostPath/path")
+                    .and_then(Value::as_str)
+                    .is_some()
+                {
+                    has_local_volume = true;
+                }
+            }
+            if has_local_volume {
+                if let (Some(ordinal), Some(node)) = (pod_ordinal(pod), node.as_ref()) {
+                    workload_replica_pins
+                        .entry(owner.clone())
+                        .or_default()
+                        .insert(ordinal, node.clone());
                 }
             }
             match usage_map.get(name) {
@@ -789,6 +838,22 @@ pub fn collect_facts(
             }
             continue;
         }
+        let mut pinned_replicas = BTreeMap::new();
+        if !required_volumes.is_empty() {
+            if let Some(host) = unique_constraint_host(&hosts, &required_volumes, &required_labels)
+            {
+                for replica in 0..replicas as u32 {
+                    pinned_replicas.insert(replica, host.clone());
+                }
+            }
+        }
+        if let Some(pod_pins) = workload_replica_pins.get(name) {
+            for (replica, host) in pod_pins {
+                if u64::from(*replica) < replicas {
+                    pinned_replicas.insert(*replica, host.clone());
+                }
+            }
+        }
         units.push(UnitFacts {
             id,
             replicas,
@@ -801,6 +866,7 @@ pub fn collect_facts(
             required_labels,
             required_peer: None,
             loss_by_host: BTreeMap::new(),
+            pinned_replicas,
         });
     }
 

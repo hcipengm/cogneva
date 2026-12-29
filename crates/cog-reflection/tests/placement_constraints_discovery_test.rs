@@ -31,6 +31,7 @@ fn constraints_are_discovered_from_devices_volumes_labels_and_measured_paths() {
             max_round_trip_units: 5,
         }),
         loss_by_host: BTreeMap::new(),
+        ..Default::default()
     };
     let mut paths = BTreeMap::new();
     paths.insert(("h-1".into(), "h-2".into()), Some(3));

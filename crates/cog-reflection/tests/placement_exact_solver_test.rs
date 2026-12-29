@@ -26,6 +26,7 @@ fn problem() -> PlacementProblem {
             demand: BTreeMap::from([("cpu".into(), 1)]),
             feasible_hosts: BTreeSet::from(["h-a".into(), "h-b".into()]),
             loss_by_host: BTreeMap::new(),
+            pinned_replicas: BTreeMap::new(),
         }],
     }
 }
