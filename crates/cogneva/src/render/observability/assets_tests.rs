@@ -12716,6 +12716,86 @@ tests:
 "#,
     },
     ObservabilityFile {
+        path: r#"tests/cogneva-json-placement.test.yaml"#,
+        contents: r#"# 放置运行时未收敛的告警夹具。
+#
+# 这一条只在「本轮确实未收敛」且「求解、绑定、读数三路都已上报」时响。缺任何一路
+# 都不响：运行循环还没开始上报，不能被误读成求解失败。
+#
+# RULES_MANIFEST=config/cogneva.json \
+# RULES_CASE=deploy/observability/tests/cogneva-json-placement.test.yaml \
+# bash deploy/scripts/test-acceptance-census-alert-rules.sh
+rule_files:
+  - ../../../../deploy/assets/files/cogneva.json
+
+# rule: placement_unresolved
+
+evaluation_interval: 1m
+
+tests:
+  # 尚未求解，且本轮未收敛：响。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_placement_unresolved'
+        values: '1x10'
+      - series: 'cogneva_placement_solved'
+        values: '0x10'
+      - series: 'cogneva_placement_bindings'
+        values: '0x10'
+      - series: 'cogneva_placement_readings'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: placement_unresolved
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+
+  # 已求解：即使历史上有过未收敛记录，也静。生产上报在 solved 那一拍会把
+  # unresolved 清零；这里同时覆盖两路都还在的竞争窗口。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_placement_unresolved'
+        values: '1x10'
+      - series: 'cogneva_placement_solved'
+        values: '1x10'
+      - series: 'cogneva_placement_bindings'
+        values: '2x10'
+      - series: 'cogneva_placement_readings'
+        values: '4x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: placement_unresolved
+        exp_alerts: []
+
+  # 求解、绑定、读数任意一路缺席：静，不把未初始化当成失败。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_placement_unresolved'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: placement_unresolved
+        exp_alerts: []
+
+  # 没有未收敛记录：静。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_placement_unresolved'
+        values: '0x10'
+      - series: 'cogneva_placement_solved'
+        values: '1x10'
+      - series: 'cogneva_placement_bindings'
+        values: '2x10'
+      - series: 'cogneva_placement_readings'
+        values: '4x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: placement_unresolved
+        exp_alerts: []
+"#,
+    },
+    ObservabilityFile {
         path: r#"tests/cogneva-json-pod-and-sample-limits.test.yaml"#,
         contents: r#"# 三条各自守着一个「数到头了」的读数：容器被 OOM 杀过、重启次数在涨、样本日志已经顶到
 # 容量上限。它们的共同点是**只有界、没有形状**——没有一条结构门会因为界写错而红。

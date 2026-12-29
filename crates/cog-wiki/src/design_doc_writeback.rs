@@ -78,9 +78,10 @@ impl DesignDocWriteback for PendingDesignDocWriteback {
     ) -> SFResult<Vec<DocSyncFact>> {
         if doc_path.starts_with("principles/") {
             record_rejection("path");
-            return Err(SFError::Validation(format!(
+            return Err(SFError::Validation(
                 "principle documents are projected from the brain repository, not written back at runtime"
-            )));
+                    .to_string(),
+            ));
         }
         if let Err(error) = Self::require_doc_root(doc_path) {
             record_rejection("path");
