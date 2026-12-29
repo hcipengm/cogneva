@@ -83,6 +83,20 @@ fn circling_unproductively(progress: &CheckoutProgress) -> bool {
     progress.circling()
 }
 
+/// Whether this role's run is supposed to change the checkout.
+///
+/// The progress guard exists to stop a run that keeps reading and never makes
+/// the edit it owes. Planner and evaluator runs never write the tree by
+/// design: a planner that reads enough to write a plan and an evaluator that
+/// reads the change are doing their job, so the guard must not end them for
+/// the absence of a write they are not supposed to make.
+fn role_writes_the_checkout(role: &str) -> bool {
+    !matches!(
+        role,
+        cog_core::roles::PLANNER | cog_core::roles::EVALUATOR | "reviewer"
+    )
+}
+
 /// What the model is told when the checkout has not moved for a long stretch.
 ///
 /// It says what the reading is and what the two ways out are, without asking
@@ -3105,6 +3119,7 @@ impl AgentRuntime {
         // reads for ten more, and writes again is working, and the note is for
         // the run that has stopped writing altogether.
         let mut progress = CheckoutProgress::default();
+        let tracks_checkout = role_writes_the_checkout(&self.config.role);
         // What this run has already handed the model. Kept here rather than read
         // out of the context window, because the window drops its oldest turns
         // when it fills and that is exactly when a repeat starts looking like a
@@ -3562,7 +3577,9 @@ impl AgentRuntime {
                     (Err(e), None) => serde_json::json!({ "error": e.to_string() }),
                 };
 
-                progress.note_call(&tc.name, &tc.arguments);
+                if tracks_checkout {
+                    progress.note_call(&tc.name, &tc.arguments);
+                }
                 observations.push(observation.clone());
                 tool_result_messages.push(
                     self.tool_result_message(
@@ -3684,10 +3701,12 @@ impl AgentRuntime {
             // next turn: a stretch of reads with nothing written is exactly the
             // transcript the model would otherwise take as evidence that it is
             // getting somewhere.
-            if let Some(note) = progress.take_note() {
-                self.context.add_message(Message::user(note));
-                // 这段提醒也是对话的一部分：续跑把它补回来，模型读到的历史就
-                // 与当时逐字节一致，上游的前缀缓存也命中同一段。
+            if tracks_checkout {
+                if let Some(note) = progress.take_note() {
+                    self.context.add_message(Message::user(note));
+                    // 这段提醒也是对话的一部分：续跑把它补回来，模型读到的历史就
+                    // 与当时逐字节一致，上游的前缀缓存也命中同一段。
+                }
             }
 
             self.emit_event(AgentEvent::TurnEnd {
@@ -3755,7 +3774,7 @@ impl AgentRuntime {
             // 不是在探索，是在绕圈。收住它的判据是调用次数，不是跑了多久——一次长
             // 编译按次只算一次，不会被这一条收走。名字说的是事实：这段调用里一次
             // 都没动过工作树。
-            if circling_unproductively(&progress) {
+            if tracks_checkout && circling_unproductively(&progress) {
                 self.state = RuntimeState::Complete;
                 tracing::warn!(
                     agent_id = %self.config.agent_id,
@@ -9606,6 +9625,15 @@ mod tests {
             serde_json::json!(true),
             "被裁过的结果换了轮次号，也仍然是同一份输出"
         );
+    }
+
+    #[test]
+    fn only_roles_that_write_the_tree_are_held_to_checkout_progress() {
+        assert!(!role_writes_the_checkout(cog_core::roles::PLANNER));
+        assert!(!role_writes_the_checkout(cog_core::roles::EVALUATOR));
+        assert!(!role_writes_the_checkout("reviewer"));
+        assert!(role_writes_the_checkout(cog_core::roles::GENERATOR));
+        assert!(role_writes_the_checkout("alice-0fca56bd"));
     }
 
     fn read_call() -> serde_json::Value {
