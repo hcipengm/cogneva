@@ -841,9 +841,10 @@ fn intent_triage(batch: &[cog_core::IntentRow]) -> (String, serde_json::Value) {
          the sources named beside each one (for example a WebUI conversation or \
          an A2A peer). For each one, decide whether it asks for work — a change, \
          a fix, something to be made or checked — or is a question or remark: \
-         file every message that asks for work as work and see it through, and \
-         say why each of the others asked for none. Do not drop a message for \
-         being short, and do not restate one as a different task: the quoted \
+         file every message that asks for work as a task and leave that task's \
+         execution to its own run: do not implement the work inside this triage \
+         task. Say why each of the others asked for none. Do not drop a message \
+         for being short, and do not restate one as a different task: the quoted \
          text is the requirement exactly as it was stated.{}",
         batch.len(),
         quoted
