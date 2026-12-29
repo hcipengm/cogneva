@@ -19542,7 +19542,13 @@ exit 0
         real_git(&work, &["fetch", "local", "main"]).await;
         real_git(
             &work,
-            &["merge", "--no-ff", "FETCH_HEAD", "-m", "merge main into fix"],
+            &[
+                "merge",
+                "--no-ff",
+                "FETCH_HEAD",
+                "-m",
+                "merge main into fix",
+            ],
         )
         .await;
         real_git(&work, &["push", "local", "HEAD:main"]).await;
