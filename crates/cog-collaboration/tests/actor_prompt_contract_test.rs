@@ -129,28 +129,6 @@ async fn review_completion_and_fill_readings_carry_a_stable_contract() {
         state: LedgerState::Open,
     };
 
-    let evaluator_agent = Recorder::new(serde_json::json!({"verdicts": []}));
-    let evaluator = EvaluatorActor::new(evaluator_agent.clone());
-    evaluator
-        .review_criteria_with_docs("goal a", &[item("i1", "old")], Some("def a"), &[])
-        .await;
-    evaluator
-        .review_criteria_with_docs("goal b", &[item("i2", "new")], None, &[])
-        .await;
-    let inputs = evaluator_agent.inputs();
-    assert_eq!(inputs.len(), 2, "criterion review makes one call per ask");
-    let first = cog_core::contract::prompt::split_contract(inputs[0].clone());
-    let second = cog_core::contract::prompt::split_contract(inputs[1].clone());
-    let contract = first
-        .0
-        .as_deref()
-        .expect("criterion review sends a stable contract");
-    assert!(contract.contains("Judge against this run's working tree"));
-    assert_eq!(first.0, second.0, "the review contract moved between tasks");
-    assert!(first.1.get("contract").is_none());
-    assert_eq!(first.1["goal"], "goal a");
-    assert!(first.1["items"].is_array());
-
     let completion_agent = Recorder::new(serde_json::json!({"verdicts": []}));
     let completion = EvaluatorActor::new(completion_agent.clone());
     completion

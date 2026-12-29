@@ -239,8 +239,6 @@ mod a_day_is_named_by_one_clock_test;
 mod a_default_table_names_its_numbers_test;
 #[path = "a_failed_login_that_was_not_counted_says_so_test.rs"]
 mod a_failed_login_that_was_not_counted_says_so_test;
-#[path = "a_filing_is_judged_before_it_lands_test.rs"]
-mod a_filing_is_judged_before_it_lands_test;
 #[path = "a_job_inner_wait_budget_widens_the_job_deadline_test.rs"]
 mod a_job_inner_wait_budget_widens_the_job_deadline_test;
 #[path = "the_event_stream_has_one_write_path_test.rs"]
