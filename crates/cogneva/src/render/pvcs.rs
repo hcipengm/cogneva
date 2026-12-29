@@ -2,9 +2,9 @@
 //!
 //! The chart still ships these claims; the renderer now emits them from the
 //! same per-profile shapes. Names, labels, keep-policy annotations and the
-//! starting sizes follow the chart's per-profile render. A claim with no
-//! declared starting size omits `resources.requests.storage` on purpose: the
-//! admission layer (LimitRange's PersistentVolumeClaim defaults) supplies it.
+//! starting sizes follow the chart's per-profile render. A claim always names
+//! its starting storage: Kubernetes rejects a PersistentVolumeClaim without a
+//! request, and the renderer no longer installs an admission default.
 
 use super::{Inputs, Profile};
 use cog_core::topology::{
@@ -21,6 +21,9 @@ pub(crate) const APP_DATA_CLAIM_SINGLE: &str = "cogneva-data-pvc";
 pub(crate) const APP_DATA_CLAIM_MULTI: &str = "app-data-new";
 const APP_GIT_REMOTE_MULTI: &str = "app-git-remote-new";
 
+// cap: fixed — the backup claim's declared starting size; the volume loop raises
+// the live claim from measured usage.
+const BACKUP_STORAGE: &str = "14Gi";
 // cap: fixed — the live claim's declared starting size; the volume loop raises
 // the live claim from measured usage and a bound claim cannot shrink.
 const APP_DATA_STORAGE: &str = "24Gi";
@@ -32,6 +35,9 @@ const GIT_STORAGE: &str = "5Gi";
 // claim cannot shrink, so these stay their starting declaration.
 const EVOLUTION_SANDBOX_STORAGE: &str = "30Gi";
 const EVOLUTION_DATA_STORAGE: &str = "10Gi";
+const EVOLUTION_STORAGE: &str = "30Gi";
+const EVOLUTION_SOURCE_STORAGE: &str = "192Gi";
+const EVOLUTION_CLAIM_DATA_STORAGE: &str = "64Gi";
 
 const LOCAL_PATH_CLASS: &str = "local-path";
 const MANAGED_BY: &str = "Helm";
@@ -69,7 +75,7 @@ fn claim(
     labels: Value,
     keep: bool,
     storage_class: Option<&str>,
-    storage: Option<&str>,
+    storage: &str,
 ) -> Value {
     let mut metadata = serde_json::Map::new();
     metadata.insert("name".into(), json!(name));
@@ -86,9 +92,10 @@ fn claim(
     if let Some(class) = storage_class {
         spec.insert("storageClassName".into(), json!(class));
     }
-    if let Some(size) = storage {
-        spec.insert("resources".into(), json!({"requests": {"storage": size}}));
-    }
+    spec.insert(
+        "resources".into(),
+        json!({"requests": {"storage": storage}}),
+    );
     json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
@@ -108,7 +115,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         name_component("backup"),
         true,
         None,
-        None,
+        BACKUP_STORAGE,
     ));
 
     let evolution_class = (inputs.profile != Profile::Standard).then_some(LOCAL_PATH_CLASS);
@@ -119,7 +126,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             helm_labels("evolution"),
             true,
             Some(LOCAL_PATH_CLASS),
-            Some(EVOLUTION_SANDBOX_STORAGE),
+            EVOLUTION_SANDBOX_STORAGE,
         ));
         out.push(claim(
             ns,
@@ -127,7 +134,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             helm_labels("evolution-data"),
             true,
             Some(LOCAL_PATH_CLASS),
-            Some(EVOLUTION_DATA_STORAGE),
+            EVOLUTION_DATA_STORAGE,
         ));
     } else {
         out.push(claim(
@@ -136,7 +143,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             helm_labels("evolution"),
             true,
             evolution_class,
-            None,
+            EVOLUTION_STORAGE,
         ));
         out.push(claim(
             ns,
@@ -144,7 +151,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             helm_labels("evolution-source"),
             true,
             evolution_class,
-            None,
+            EVOLUTION_SOURCE_STORAGE,
         ));
         out.push(claim(
             ns,
@@ -152,7 +159,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             helm_labels("evolution-data"),
             true,
             None,
-            None,
+            EVOLUTION_CLAIM_DATA_STORAGE,
         ));
     }
 
@@ -166,7 +173,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         helm_labels("gateway-data"),
         true,
         None,
-        Some(APP_DATA_STORAGE),
+        APP_DATA_STORAGE,
     ));
 
     out.push(claim(
@@ -175,7 +182,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         helm_labels(COMPONENT_SECURITY_GATEWAY),
         false,
         None,
-        Some(GIT_STORAGE),
+        GIT_STORAGE,
     ));
 
     // k3s-single mounts the host bare repo directly; the pvc mode exists on the
@@ -197,7 +204,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             name_component("evolution"),
             true,
             remote_class,
-            Some(GIT_STORAGE),
+            GIT_STORAGE,
         ));
     }
 
@@ -210,7 +217,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             helm_labels("gateway-git-remote"),
             true,
             Some(LOCAL_PATH_CLASS),
-            Some(GIT_STORAGE),
+            GIT_STORAGE,
         ));
     }
 
@@ -288,6 +295,24 @@ mod tests {
         assert!(named(&single, "cogneva-evolution-data-pvc")["spec"]
             .get("storageClassName")
             .is_none());
+        assert_eq!(
+            named(&single, "cogneva-backup-pvc")["spec"]["resources"]["requests"]["storage"],
+            "14Gi"
+        );
+        assert_eq!(
+            named(&single, "cogneva-evolution-pvc")["spec"]["resources"]["requests"]["storage"],
+            "30Gi"
+        );
+        assert_eq!(
+            named(&single, "cogneva-evolution-source-pvc")["spec"]["resources"]["requests"]
+                ["storage"],
+            "192Gi"
+        );
+        assert_eq!(
+            named(&single, "cogneva-evolution-data-pvc")["spec"]["resources"]["requests"]
+                ["storage"],
+            "64Gi"
+        );
         assert_eq!(
             named(&single, "cogneva-data-pvc")["spec"]["resources"]["requests"]["storage"],
             "24Gi"

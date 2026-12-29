@@ -1108,6 +1108,9 @@ metadata:
 spec:
   accessModes:
   - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -2286,6 +2289,9 @@ metadata:
 spec:
   accessModes:
   - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -5747,6 +5753,9 @@ metadata:
 spec:
   accessModes:
   - ReadWriteOnce
+  resources:
+    requests:
+      storage: 14Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

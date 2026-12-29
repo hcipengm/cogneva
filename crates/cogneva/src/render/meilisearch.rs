@@ -22,6 +22,8 @@ const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const MEILISEARCH_MASTER_KEY: &str = "meili-master-key";
 
 const MEILISEARCH_CLAIM: &str = "meilisearch-pvc";
+// cap: fixed — the live claim's declared starting size; the volume loop raises it.
+const MEILISEARCH_STORAGE: &str = "5Gi";
 
 pub fn render(inputs: &Inputs) -> Vec<Value> {
     let labels = json!(labels("meilisearch", "search"));
@@ -37,6 +39,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         },
         "spec": {
             "accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": MEILISEARCH_STORAGE}},
         },
     });
     let mut deployment = json!({
@@ -127,8 +130,8 @@ mod tests {
             "keep"
         );
         assert!(
-            docs[0]["spec"].get("resources").is_none(),
-            "the chart leaves the index claim's size to the PVC admission default"
+            docs[0]["spec"]["resources"]["requests"]["storage"] == MEILISEARCH_STORAGE,
+            "the index claim must carry its own storage request"
         );
         assert_eq!(docs[1]["kind"], "Deployment");
         assert_eq!(docs[2]["kind"], "Service");

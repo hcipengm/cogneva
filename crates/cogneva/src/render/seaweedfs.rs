@@ -57,6 +57,8 @@ const READINESS_TIMEOUT_SECONDS: u64 = 10;
 const READINESS_FAILURE_THRESHOLD: u64 = 6;
 
 const CLAIM: &str = "seaweedfs-pvc";
+// cap: fixed — the live claim's declared starting size; the volume loop raises it.
+const SEAWEEDFS_STORAGE: &str = "20Gi";
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const S3_ACCESS_KEY_KEY: &str = "s3-access-key";
 const S3_SECRET_KEY_KEY: &str = "s3-secret-key";
@@ -103,7 +105,10 @@ fn claim(inputs: &Inputs) -> Value {
             "labels": labels("seaweedfs", "objectstore"),
             "annotations": {"helm.sh/resource-policy": "keep"},
         },
-        "spec": {"accessModes": ["ReadWriteOnce"]},
+        "spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": SEAWEEDFS_STORAGE}},
+        },
     })
 }
 
@@ -234,6 +239,10 @@ mod tests {
         assert_eq!(
             docs[0]["metadata"]["annotations"]["helm.sh/resource-policy"],
             "keep"
+        );
+        assert_eq!(
+            docs[0]["spec"]["resources"]["requests"]["storage"],
+            SEAWEEDFS_STORAGE
         );
         assert_eq!(docs[1]["kind"], "Deployment");
         assert_eq!(docs[1]["spec"]["strategy"]["type"], "Recreate");

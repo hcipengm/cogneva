@@ -144,7 +144,7 @@ const POSTGRES_EXPORTER_PORT: u16 = 9187;
 /// not a quorum that follows the ready-server reading.
 // cap: fixed — a single-server database; no quorum follows the ready-server reading.
 const POSTGRES_REPLICAS: usize = 1;
-const POSTGRES_STORAGE: &str = "10Gi";
+const POSTGRES_STORAGE: &str = "30Gi";
 const POSTGRES_USER: &str = "cog_user";
 const POSTGRES_DB: &str = "cogneva";
 
@@ -1092,7 +1092,7 @@ mod tests {
 
         let claim = &sts["spec"]["volumeClaimTemplates"][0];
         assert_eq!(claim["metadata"]["name"], "data");
-        assert_eq!(claim["spec"]["resources"]["requests"]["storage"], "10Gi");
+        assert_eq!(claim["spec"]["resources"]["requests"]["storage"], "30Gi");
         assert!(
             !docs.iter().any(
                 |d| d["kind"] == "PersistentVolumeClaim" && d["metadata"]["name"] == "postgres"
@@ -1638,7 +1638,7 @@ mod tests {
                 .as_str()
                 .expect("storage declaration");
             assert!(
-                ["10Gi", "5Gi"].contains(&storage),
+                ["30Gi", "10Gi", "5Gi"].contains(&storage),
                 "unexpected claim seed {storage}"
             );
         }
