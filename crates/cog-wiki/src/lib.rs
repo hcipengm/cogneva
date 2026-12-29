@@ -8,10 +8,10 @@
 //! compared against today -- never from the static fact that the old
 //! document is still on disk.
 
+pub mod design_doc;
+pub mod design_doc_writeback;
 pub mod distiller;
 pub mod doc_bundle;
-pub mod doc_sync;
-pub mod doc_sync_service;
 pub mod indexer;
 pub mod maintainer;
 pub mod manager;
@@ -22,9 +22,9 @@ pub mod text_index;
 pub mod unified_knowledge_backend;
 pub mod vector_index;
 
+pub use design_doc_writeback::PendingDesignDocWriteback;
 pub use distiller::WorkItemDistiller;
 pub use doc_bundle::{BundleDocument, DesignDocBundle, BUNDLE_VERSION};
-pub use doc_sync_service::PendingDocSyncService;
 pub use indexer::{WikiIndexEntry, WikiIndexer};
 pub use maintainer::{report_diagnostic, WikiDiagnostic, WikiDiagnosticKind};
 pub use manager::WikiManager;

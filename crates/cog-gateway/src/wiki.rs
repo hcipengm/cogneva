@@ -409,7 +409,6 @@ pub async fn read_wiki_document(
 mod tests {
     use super::*;
     use crate::test_support::claims;
-    use cog_core::ObjectBackend;
 
     fn doc(path: &str) -> cog_core::WikiDocument {
         cog_core::WikiDocument {
@@ -445,116 +444,6 @@ mod tests {
         assert_eq!(ns_prefix(Some(&c)), Some("ws-alpha/".to_string()));
     }
 
-    struct RecordingSync {
-        calls: std::sync::Mutex<Vec<(String, Vec<u8>, String)>>,
-    }
-
-    #[async_trait::async_trait]
-    impl cog_core::contract::event_doc_sync::DocSyncService for RecordingSync {
-        async fn project_snapshot(
-            &self,
-            _agent_id: Option<&str>,
-            _task_id: Option<&str>,
-        ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
-            Ok(Vec::new())
-        }
-
-        async fn submit_design_writeback(
-            &self,
-            doc_path: &str,
-            content: &str,
-            _base_rev: &str,
-            _base_sha256: &str,
-            object_ref: &str,
-            _agent_id: Option<&str>,
-            _task_id: Option<&str>,
-        ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
-            self.calls.lock().unwrap().push((
-                format!("design:{doc_path}"),
-                content.as_bytes().to_vec(),
-                object_ref.to_string(),
-            ));
-            Ok(Vec::new())
-        }
-
-        async fn submit_principle_writeback(
-            &self,
-            doc_path: &str,
-            sealed_envelope: &[u8],
-            _base_rev: &str,
-            _base_sha256: &str,
-            object_ref: &str,
-            _agent_id: Option<&str>,
-            _task_id: Option<&str>,
-        ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
-            self.calls.lock().unwrap().push((
-                format!("principle:{doc_path}"),
-                sealed_envelope.to_vec(),
-                object_ref.to_string(),
-            ));
-            Ok(Vec::new())
-        }
-    }
-
-    fn pending(
-        doc_path: &str,
-        proposed_sha256: &str,
-        object_ref: &str,
-    ) -> cog_core::contract::event_doc_sync::DocWritebackView {
-        cog_core::contract::event_doc_sync::DocWritebackView {
-            doc_path: doc_path.into(),
-            base_rev: "rev1".into(),
-            base_sha256: "a".repeat(64),
-            proposed_sha256: proposed_sha256.into(),
-            object_ref: object_ref.into(),
-            author: "editor".into(),
-            at: "2026-12-18T00:00:00Z".into(),
-            task_id: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn retry_sends_principles_through_the_sealed_path() {
-        let objects = cog_test_support::MemoryObjectBackend::new();
-        let sealed_key = "doc-sync/sealed/sealedhash";
-        objects.put(sealed_key, b"sealed-bytes").await.unwrap();
-        let service = RecordingSync {
-            calls: std::sync::Mutex::new(Vec::new()),
-        };
-        retry_pending_writeback(
-            &service,
-            &objects,
-            &pending("principles/no-hardcoding.md", "contenthash", sealed_key),
-        )
-        .await
-        .unwrap();
-        let calls = service.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "principle:principles/no-hardcoding.md");
-        assert_eq!(calls[0].1, b"sealed-bytes");
-    }
-
-    #[tokio::test]
-    async fn retry_sends_design_documents_through_the_plain_path() {
-        let objects = cog_test_support::MemoryObjectBackend::new();
-        let key = "doc-sync/contenthash";
-        objects.put(key, b"design body").await.unwrap();
-        let service = RecordingSync {
-            calls: std::sync::Mutex::new(Vec::new()),
-        };
-        retry_pending_writeback(
-            &service,
-            &objects,
-            &pending("specs/design.md", "contenthash", key),
-        )
-        .await
-        .unwrap();
-        let calls = service.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "design:specs/design.md");
-        assert_eq!(calls[0].1, b"design body");
-    }
-
     #[test]
     fn strip_ns_removes_only_matching_prefix() {
         let prefix = Some("ws-alpha/".to_string());
@@ -569,47 +458,5 @@ mod tests {
         let mut legacy = doc("concepts/auth.md");
         strip_ns(&None, &mut legacy);
         assert_eq!(legacy.path, "concepts/auth.md");
-    }
-
-    #[tokio::test]
-    async fn a_writeback_needs_an_authenticated_principal_with_write_permission() {
-        let none: Option<axum::Extension<cog_core::Claims>> = None;
-        assert_eq!(
-            authorized_writeback_agent(&none, "specs/design.md")
-                .unwrap_err()
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let mut visitor = claims(&[]);
-        visitor.roles = vec![cog_core::Role::Visitor];
-        visitor.permissions = vec![cog_core::Permission::AgentRead];
-        let visitor = Some(axum::Extension(visitor));
-        assert_eq!(
-            authorized_writeback_agent(&visitor, "specs/design.md")
-                .unwrap_err()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
-        let mut writer = claims(&[]);
-        writer.permissions = vec![cog_core::Permission::AgentWrite];
-        let writer = Some(axum::Extension(writer));
-        assert_eq!(
-            authorized_writeback_agent(&writer, "specs/design.md").unwrap(),
-            "u1"
-        );
-        let mut scoped = claims(&[]);
-        scoped.permissions = vec![cog_core::Permission::AgentWrite];
-        scoped.doc_write_paths = vec!["specs/**".into()];
-        let scoped = Some(axum::Extension(scoped));
-        assert_eq!(
-            authorized_writeback_agent(&scoped, "specs/design.md").unwrap(),
-            "u1"
-        );
-        assert_eq!(
-            authorized_writeback_agent(&scoped, "internal-docs/design.md")
-                .unwrap_err()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
     }
 }

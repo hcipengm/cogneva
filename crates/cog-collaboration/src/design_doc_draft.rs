@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use cog_core::contract::event_doc_sync::{DocSyncFact, DocSyncService};
+use cog_core::contract::event_doc_sync::{DesignDocWriteback, DocSyncFact};
 use cog_core::{DesignDocRef, ObjectBackend, SFError, SFResult, StateBackend, Task};
 
 use crate::squad::pge::types::DesignDocDraft;
@@ -13,7 +13,7 @@ pub(crate) const WAIT_REASON: &str = "awaiting_design_doc_projection";
 /// Submit one planner draft as a design-document writeback proposal.
 pub(crate) async fn submit_proposal(
     objects: &Arc<dyn ObjectBackend>,
-    service: &Arc<dyn DocSyncService>,
+    service: &Arc<dyn DesignDocWriteback>,
     task_id: &str,
     agent: &str,
     draft: &DesignDocDraft,
@@ -88,7 +88,7 @@ pub(crate) fn writeback_agent(task: &Task) -> String {
 #[derive(Clone)]
 pub(crate) struct AtomicDesignDocDraftHandler {
     objects: Arc<dyn ObjectBackend>,
-    service: Arc<dyn DocSyncService>,
+    service: Arc<dyn DesignDocWriteback>,
     state_backend: Arc<dyn StateBackend>,
     workspace_id: String,
     task_id: String,
@@ -98,7 +98,7 @@ pub(crate) struct AtomicDesignDocDraftHandler {
 impl AtomicDesignDocDraftHandler {
     pub(crate) fn for_task(
         objects: Arc<dyn ObjectBackend>,
-        service: Arc<dyn DocSyncService>,
+        service: Arc<dyn DesignDocWriteback>,
         state_backend: Arc<dyn StateBackend>,
         workspace_id: String,
         task: &Task,
@@ -207,14 +207,7 @@ mod tests {
     struct Proposals(Mutex<Vec<String>>);
 
     #[async_trait::async_trait]
-    impl DocSyncService for Proposals {
-        async fn project_snapshot(
-            &self,
-            _agent_id: Option<&str>,
-            _task_id: Option<&str>,
-        ) -> SFResult<Vec<DocSyncFact>> {
-            Ok(Vec::new())
-        }
+    impl DesignDocWriteback for Proposals {
         async fn submit_design_writeback(
             &self,
             doc_path: &str,
@@ -241,18 +234,6 @@ mod tests {
                 task_id: task_id.map(str::to_string),
                 agent_id: Some("planner".into()),
             }])
-        }
-        async fn submit_principle_writeback(
-            &self,
-            _doc_path: &str,
-            _sealed_envelope: &[u8],
-            _base_rev: &str,
-            _base_sha256: &str,
-            _object_ref: &str,
-            _agent_id: Option<&str>,
-            _task_id: Option<&str>,
-        ) -> SFResult<Vec<DocSyncFact>> {
-            Ok(Vec::new())
         }
     }
 

@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use cog_core::contract::event_doc_sync::DocSyncFact;
 use cog_core::{SFError, SFResult, StateBackend, WikiBackend};
+use cog_wiki::design_doc::{project_document, RepoDocument};
 use cog_wiki::doc_bundle::DesignDocBundle;
-use cog_wiki::doc_sync::{project_document, RepoDocument};
 
 pub const USAGE: &str = "\
 cogneva wiki <SUBCOMMAND>

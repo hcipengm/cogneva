@@ -806,12 +806,12 @@ mod tests {
         let objects = Arc::new(MemoryObjects::default());
         let index = Arc::new(FakeTextIndex::default());
         let wiki = manager_with(objects.clone(), index);
-        let doc = crate::doc_sync::RepoDocument {
+        let doc = crate::design_doc::RepoDocument {
             doc_path: "specs/one.md".into(),
             source_rev: "rev1".into(),
             content: "# One".into(),
         };
-        let fact = crate::doc_sync::project_document(&wiki, &doc, None, None)
+        let fact = crate::design_doc::project_document(&wiki, &doc, None, None)
             .await
             .unwrap();
         assert_eq!(fact.action, "projected");

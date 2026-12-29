@@ -271,9 +271,6 @@ pub struct GatewayState {
     /// it instead of treating a non-empty reference list as verified.
     pub design_doc_status:
         Option<Arc<dyn cog_core::contract::event_doc_sync::DesignDocStatusReader>>,
-    /// Production document-sync coordinator: projects the private repository
-    /// into the wiki and accepts controlled wiki writebacks.
-    pub doc_sync_service: Option<Arc<dyn cog_core::contract::event_doc_sync::DocSyncService>>,
     /// Turns a source posted into the wiki into a page an employee wrote.
     /// `None` when no distiller was published; a document posted then is still
     /// stored, it just does not get a page that says what it is about.

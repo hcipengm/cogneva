@@ -56,18 +56,8 @@ impl cog_core::SystemPlugin for WikiPlugin {
             // repository where it lives and feeds a self-verifying bundle to the
             // runtime. The runtime only keeps the writeback proposal intake.
             if let Some(events) = ctx.consume_service::<dyn cog_core::EventStore>() {
-                let mut service = crate::PendingDocSyncService::new(events);
-                if let Ok(key) = std::env::var(cog_core::env::PRINCIPLE_VERIFY_KEY_B64) {
-                    if !key.trim().is_empty() {
-                        service = service.with_principle_key(key);
-                    }
-                }
-                if let Ok(key_id) = std::env::var(cog_core::env::PRINCIPLE_KEY_ID) {
-                    if !key_id.trim().is_empty() {
-                        service = service.with_principle_key_id(key_id);
-                    }
-                }
-                let service: Arc<dyn cog_core::contract::event_doc_sync::DocSyncService> =
+                let service = crate::PendingDesignDocWriteback::new(events);
+                let service: Arc<dyn cog_core::contract::event_doc_sync::DesignDocWriteback> =
                     Arc::new(service);
                 ctx.publish_service(service);
                 info!("WikiPlugin design-document writeback intake published");

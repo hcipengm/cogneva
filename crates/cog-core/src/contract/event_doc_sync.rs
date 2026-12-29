@@ -308,34 +308,16 @@ pub trait DesignDocStatusReader: Send + Sync {
     async fn pending_writebacks(&self) -> crate::SFResult<Vec<DocWritebackView>>;
 }
 
-/// Production entry for the bidirectional synchronization protocol. The
-/// private repository transport stays behind the implementation; callers pass
-/// only stable paths, revisions, hashes, and the proposed bytes.
+/// The runtime side of the design-document writeback path: callers pass only
+/// stable paths, revisions, hashes, and the proposed bytes; the private
+/// repository transport stays behind the implementation.
 #[async_trait::async_trait]
-pub trait DocSyncService: Send + Sync {
-    async fn project_snapshot(
-        &self,
-        agent_id: Option<&str>,
-        task_id: Option<&str>,
-    ) -> crate::SFResult<Vec<DocSyncFact>>;
-
+pub trait DesignDocWriteback: Send + Sync {
     #[allow(clippy::too_many_arguments)]
     async fn submit_design_writeback(
         &self,
         doc_path: &str,
         content: &str,
-        base_rev: &str,
-        base_sha256: &str,
-        object_ref: &str,
-        agent_id: Option<&str>,
-        task_id: Option<&str>,
-    ) -> crate::SFResult<Vec<DocSyncFact>>;
-
-    #[allow(clippy::too_many_arguments)]
-    async fn submit_principle_writeback(
-        &self,
-        doc_path: &str,
-        sealed_envelope: &[u8],
         base_rev: &str,
         base_sha256: &str,
         object_ref: &str,

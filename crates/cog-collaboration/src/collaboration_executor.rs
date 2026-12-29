@@ -83,7 +83,7 @@ pub struct CollaborationExecutor {
     change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
     /// Design-document writeback intake. Planner drafts enter the event stream
     /// as proposals and tasks wait until the host runner commits and projects.
-    doc_sync_service: Option<Arc<dyn cog_core::contract::event_doc_sync::DocSyncService>>,
+    design_doc_writeback: Option<Arc<dyn cog_core::contract::event_doc_sync::DesignDocWriteback>>,
     /// 员工名册。有它，这一行日志、变更账上的署名与 git 作者才读得出「谁干的
     /// 活」；没有它，同一个 id 在这些地方只剩一个机器码，而两处各拼一次名字时，
     /// 同一个人在账上与名单上会顶着两个名字。
@@ -214,7 +214,7 @@ impl CollaborationExecutor {
             round_events: None,
             principle_ledger: None,
             change_ledger: None,
-            doc_sync_service: None,
+            design_doc_writeback: None,
             roster: None,
             live_takes: std::sync::Mutex::new(std::collections::HashMap::new()),
             take_cursor: std::sync::Mutex::new(0),
@@ -245,11 +245,11 @@ impl CollaborationExecutor {
         self
     }
 
-    pub fn with_doc_sync_service(
+    pub fn with_design_doc_writeback(
         mut self,
-        service: Arc<dyn cog_core::contract::event_doc_sync::DocSyncService>,
+        service: Arc<dyn cog_core::contract::event_doc_sync::DesignDocWriteback>,
     ) -> Self {
-        self.doc_sync_service = Some(service);
+        self.design_doc_writeback = Some(service);
         self
     }
 
@@ -743,7 +743,7 @@ impl CollaborationExecutor {
         }
         if let (Some(objects), Some(service), Some(backend)) = (
             self.object_backend.as_ref(),
-            self.doc_sync_service.as_ref(),
+            self.design_doc_writeback.as_ref(),
             self.state_backend.as_ref(),
         ) {
             let workspace = workspace_for(task);

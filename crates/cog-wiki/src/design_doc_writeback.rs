@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use cog_core::contract::event_doc_sync::{DocSyncFact, DocSyncService};
+use cog_core::contract::event_doc_sync::{DesignDocWriteback, DocSyncFact};
 use cog_core::contract::event_fact::{EventPayload, EventStore, FactEvent};
 use cog_core::{SFError, SFResult};
 
@@ -18,29 +18,13 @@ pub use cog_core::contract::event_doc_sync::{
     record_rejection, rejection_readings, DOC_WRITEBACK_REJECTED_TOTAL, REJECTION_REASONS,
 };
 
-pub struct PendingDocSyncService {
+pub struct PendingDesignDocWriteback {
     events: Arc<dyn EventStore>,
-    principle_verify_key_b64: Option<String>,
-    principle_key_id: Option<String>,
 }
 
-impl PendingDocSyncService {
+impl PendingDesignDocWriteback {
     pub fn new(events: Arc<dyn EventStore>) -> Self {
-        Self {
-            events,
-            principle_verify_key_b64: None,
-            principle_key_id: None,
-        }
-    }
-
-    pub fn with_principle_key(mut self, key_b64: impl Into<String>) -> Self {
-        self.principle_verify_key_b64 = Some(key_b64.into());
-        self
-    }
-
-    pub fn with_principle_key_id(mut self, key_id: impl Into<String>) -> Self {
-        self.principle_key_id = Some(key_id.into());
-        self
+        Self { events }
     }
 
     /// 设计文档回写只允许私有文档仓的登记根：根外路径无权回写。
@@ -81,19 +65,7 @@ impl PendingDocSyncService {
 }
 
 #[async_trait]
-impl DocSyncService for PendingDocSyncService {
-    async fn project_snapshot(
-        &self,
-        _agent_id: Option<&str>,
-        _task_id: Option<&str>,
-    ) -> SFResult<Vec<DocSyncFact>> {
-        Err(SFError::Config(
-            "design-document projection is driven by the host-side bundle projector \
-             (`cogneva wiki project-bundle`); no repository is mounted in the runtime"
-                .into(),
-        ))
-    }
-
+impl DesignDocWriteback for PendingDesignDocWriteback {
     async fn submit_design_writeback(
         &self,
         doc_path: &str,
@@ -107,7 +79,7 @@ impl DocSyncService for PendingDocSyncService {
         if doc_path.starts_with("principles/") {
             record_rejection("path");
             return Err(SFError::Validation(format!(
-                "principle document {doc_path} must go through the sealed-bundle writeback path"
+                "principle documents are projected from the brain repository, not written back at runtime"
             )));
         }
         if let Err(error) = Self::require_doc_root(doc_path) {
@@ -127,77 +99,9 @@ impl DocSyncService for PendingDocSyncService {
                 "a design writeback proposal needs non-blank content".into(),
             ));
         }
-        let proposal = crate::doc_sync::propose_writeback(
+        let proposal = crate::design_doc::propose_writeback(
             doc_path,
             content,
-            base_rev,
-            base_sha256,
-            object_ref,
-            Some(agent_id),
-            task_id,
-        )?;
-        self.record(vec![proposal]).await
-    }
-
-    async fn submit_principle_writeback(
-        &self,
-        doc_path: &str,
-        sealed_envelope: &[u8],
-        base_rev: &str,
-        base_sha256: &str,
-        object_ref: &str,
-        agent_id: Option<&str>,
-        task_id: Option<&str>,
-    ) -> SFResult<Vec<DocSyncFact>> {
-        if !doc_path.starts_with("principles/") {
-            record_rejection("path");
-            return Err(SFError::Validation(format!(
-                "sealed-bundle writeback only applies to principles/, got {doc_path}"
-            )));
-        }
-        if let Err(error) = Self::require_doc_root(doc_path) {
-            record_rejection("path");
-            return Err(error);
-        }
-        let agent_id = match Self::require_agent_id(agent_id) {
-            Ok(agent_id) => agent_id,
-            Err(error) => {
-                record_rejection("identity");
-                return Err(error);
-            }
-        };
-        let key = self.principle_verify_key_b64.as_deref().unwrap_or_default();
-        if let Some(expected) = self.principle_key_id.as_deref() {
-            let sealed: cog_core::SealedBundle =
-                serde_json::from_slice(sealed_envelope).map_err(|e| {
-                    record_rejection("sealed");
-                    SFError::Validation(format!("sealed bundle is not JSON: {e}"))
-                })?;
-            if sealed.key_id != expected {
-                record_rejection("sealed");
-                return Err(SFError::Validation(format!(
-                    "sealed bundle key_id {:?} does not match expected {expected:?}",
-                    sealed.key_id
-                )));
-            }
-        }
-        let payload = cog_core::open_sealed(sealed_envelope, key).map_err(|e| {
-            record_rejection("sealed");
-            SFError::Validation(format!("sealed principle writeback refused: {e}"))
-        })?;
-        let content = String::from_utf8(payload).map_err(|e| {
-            record_rejection("sealed");
-            SFError::Validation(format!("sealed bundle payload is not UTF-8: {e}"))
-        })?;
-        if content.trim().is_empty() {
-            record_rejection("blank");
-            return Err(SFError::Validation(
-                "a principle writeback proposal needs non-blank content".into(),
-            ));
-        }
-        let proposal = crate::doc_sync::propose_writeback(
-            doc_path,
-            &content,
             base_rev,
             base_sha256,
             object_ref,
@@ -211,7 +115,7 @@ impl DocSyncService for PendingDocSyncService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc_sync::sha256_hex;
+    use crate::design_doc::sha256_hex;
     use std::sync::Mutex;
 
     struct RecordingEvents {
@@ -232,25 +136,12 @@ mod tests {
         }
     }
 
-    fn sealed_envelope(key: &ed25519_dalek::SigningKey, payload: &[u8], key_id: &str) -> Vec<u8> {
-        use base64::Engine as _;
-        use ed25519_dalek::Signer;
-        let sealed = cog_core::SealedBundle {
-            alg: "ed25519".into(),
-            key_id: key_id.into(),
-            payload: base64::engine::general_purpose::STANDARD.encode(payload),
-            signature: base64::engine::general_purpose::STANDARD
-                .encode(key.sign(payload).to_bytes()),
-        };
-        serde_json::to_vec(&sealed).unwrap()
-    }
-
     #[tokio::test]
     async fn a_design_writeback_outside_registered_roots_is_refused() {
         let events = Arc::new(RecordingEvents {
             events: Mutex::new(Vec::new()),
         });
-        let service = PendingDocSyncService::new(events.clone());
+        let service = PendingDesignDocWriteback::new(events.clone());
         let error = service
             .submit_design_writeback(
                 "src/main.rs",
@@ -273,7 +164,7 @@ mod tests {
         let events = Arc::new(RecordingEvents {
             events: Mutex::new(Vec::new()),
         });
-        let service = PendingDocSyncService::new(events.clone());
+        let service = PendingDesignDocWriteback::new(events.clone());
         let chain = service
             .submit_design_writeback(
                 "internal-docs/design.md",
@@ -296,7 +187,7 @@ mod tests {
         let events = Arc::new(RecordingEvents {
             events: Mutex::new(Vec::new()),
         });
-        let service = PendingDocSyncService::new(events.clone());
+        let service = PendingDesignDocWriteback::new(events.clone());
         for agent in [None, Some(""), Some("   ")] {
             let error = service
                 .submit_design_writeback(
@@ -317,65 +208,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_service_refuses_an_unverified_principle_bundle() {
-        let events = Arc::new(RecordingEvents {
-            events: Mutex::new(Vec::new()),
-        });
-        let service = PendingDocSyncService::new(events);
-        let error = service
-            .submit_principle_writeback(
-                "principles/no-hardcoding.md",
-                b"not a sealed bundle",
-                "rev1",
-                &sha256_hex(b"old principle"),
-                "doc-sync/sealed",
-                Some("editor"),
-                None,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("sealed principle writeback refused"),
-            "{error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn pending_service_records_a_verified_principle_proposal() {
-        use base64::Engine as _;
-        let key = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
-        let key_b64 =
-            base64::engine::general_purpose::STANDARD.encode(key.verifying_key().to_bytes());
-        let events = Arc::new(RecordingEvents {
-            events: Mutex::new(Vec::new()),
-        });
-        let service = PendingDocSyncService::new(events)
-            .with_principle_key(key_b64)
-            .with_principle_key_id("principle-key");
-        let chain = service
-            .submit_principle_writeback(
-                "principles/no-hardcoding.md",
-                &sealed_envelope(&key, b"new principle", "principle-key"),
-                "rev1",
-                &sha256_hex(b"old principle"),
-                "doc-sync/sealed",
-                Some("editor"),
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(chain.len(), 1);
-        assert_eq!(chain[0].action, "writeback_proposed");
-        assert_eq!(chain[0].proposed_sha256, Some(sha256_hex(b"new principle")));
-    }
-
-    #[tokio::test]
     async fn a_blank_design_writeback_is_refused_and_counted() {
         let events = Arc::new(RecordingEvents {
             events: Mutex::new(Vec::new()),
         });
-        let service = PendingDocSyncService::new(events.clone());
+        let service = PendingDesignDocWriteback::new(events.clone());
         let before = super::rejection_readings()
             .iter()
             .find(|m| m.labels.get("reason").map(String::as_str) == Some("blank"))

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use cog_core::{SFError, SFResult};
 
-use crate::doc_sync::safe_doc_path;
+use crate::design_doc::safe_doc_path;
 
 /// Bundle format version. Unknown versions are refused rather than guessed.
 // cap: fixed — 协议版本号：文件格式的版本由这个包自己的 schema 约定，不是可衡量后调整的界
