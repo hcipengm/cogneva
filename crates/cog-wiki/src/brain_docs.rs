@@ -62,8 +62,8 @@ fn git_show(mirror: &Path, rev: &str, path: &str) -> SFResult<Option<String>> {
     }
 }
 
-/// Fetch the brain mirror at `remote_url`, project its internal-docs/specs/
-/// principles files through `wiki`, and record projected facts.
+/// Fetch the mirrored source at `remote_url`, project its design, specification
+/// and principle markdown files through `wiki`, and record projected facts.
 pub async fn sync_brain_docs(
     remote_url: &str,
     mirror: &Path,
