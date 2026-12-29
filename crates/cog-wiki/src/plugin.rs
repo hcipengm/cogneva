@@ -6,12 +6,16 @@ use tracing::{info, warn};
 /// Wiki plugin that self-assembles and publishes the wiki backend.
 pub struct WikiPlugin {
     initialized: bool,
+    brain_docs: Option<Arc<crate::brain_docs::BrainDocsWriteback>>,
 }
 
 impl WikiPlugin {
     /// Create a plugin that will build the wiki backend during `init`.
     pub fn new() -> Self {
-        Self { initialized: false }
+        Self {
+            initialized: false,
+            brain_docs: None,
+        }
     }
 }
 
@@ -56,11 +60,26 @@ impl cog_core::SystemPlugin for WikiPlugin {
             // repository where it lives and feeds a self-verifying bundle to the
             // runtime. The runtime only keeps the writeback proposal intake.
             if let Some(events) = ctx.consume_service::<dyn cog_core::EventStore>() {
-                let service = crate::PendingDesignDocWriteback::new(events);
-                let service: Arc<dyn cog_core::contract::event_doc_sync::DesignDocWriteback> =
-                    Arc::new(service);
-                ctx.publish_service(service);
-                info!("WikiPlugin design-document writeback intake published");
+                if let Ok(remote_url) = std::env::var("COGNEVA_BRAIN_REPO_URL") {
+                    if !remote_url.trim().is_empty() {
+                        let mirror = std::env::var("COGNEVA_BRAIN_MIRROR_DIR")
+                            .map(std::path::PathBuf::from)
+                            .unwrap_or_else(|_| {
+                                std::env::temp_dir().join("cogneva-brain-mirror.git")
+                            });
+                        let service = Arc::new(crate::brain_docs::BrainDocsWriteback {
+                            remote_url: remote_url.trim().to_string(),
+                            mirror,
+                            wiki: backend.clone(),
+                            events,
+                        });
+                        ctx.publish_service::<dyn cog_core::contract::event_doc_sync::DesignDocWriteback>(
+                            service.clone(),
+                        );
+                        self.brain_docs = Some(service);
+                        info!("WikiPlugin brain document projector/writeback published");
+                    }
+                }
             }
         } else {
             info!("WikiPlugin no wiki backend configured");
@@ -109,8 +128,19 @@ impl cog_core::SystemPlugin for WikiPlugin {
     }
 
     async fn start(&self, _ctx: &cog_core::PluginContext) -> cog_core::SFResult<()> {
-        // Design-document projection is driven by the host-side bundle
-        // projector; there is no repository mount or timer in the runtime.
+        if let Some(service) = self.brain_docs.as_ref() {
+            match crate::brain_docs::sync_brain_docs(
+                &service.remote_url,
+                &service.mirror,
+                service.wiki.as_ref(),
+                &service.events,
+            )
+            .await
+            {
+                Ok(facts) => info!(projected = facts.len(), "brain documents synced at startup"),
+                Err(e) => warn!(error = %e, "brain document startup sync failed"),
+            }
+        }
         Ok(())
     }
 

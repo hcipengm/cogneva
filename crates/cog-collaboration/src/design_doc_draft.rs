@@ -62,11 +62,11 @@ pub(crate) async fn submit_proposal(
         .await?;
     facts
         .iter()
-        .find(|fact| fact.action == "writeback_proposed")
+        .find(|fact| matches!(fact.action.as_str(), "writeback_proposed" | "projected"))
         .cloned()
         .ok_or_else(|| {
             SFError::Validation(format!(
-                "writeback proposal for {doc_path} returned no writeback_proposed fact"
+                "writeback for {doc_path} returned neither writeback_proposed nor projected"
             ))
         })
 }
@@ -143,6 +143,23 @@ impl crate::squad::pge::pipeline::DesignDocDraftHandler for AtomicDesignDocDraft
             draft,
         )
         .await?;
+        if fact.action == "projected" {
+            let reference = DesignDocRef {
+                doc_path: fact.doc_path.clone(),
+                source_rev: fact.source_rev.clone().unwrap_or_default(),
+                sha256: fact.sha256.clone().unwrap_or_default(),
+            };
+            if !reference.source_rev.is_empty()
+                && reference.sha256.len() == 64
+                && !task.design_docs.contains(&reference)
+            {
+                task.design_docs.push(reference);
+            }
+            self.state_backend
+                .dag_set_task(&self.workspace_id, &self.task_id, &task)
+                .await?;
+            return Ok(true);
+        }
         if !task.input.is_object() {
             task.input = serde_json::json!({});
         }
