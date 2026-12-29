@@ -3,7 +3,20 @@
 -- full ledger view stays for workspace lists; single-task reads were scanning
 -- all tasks and stalled the pool under concurrent metadata reads.
 CREATE OR REPLACE FUNCTION "task_ledger_fold_v2_row"(p_task_id TEXT)
-RETURNS SETOF task_ledger_fold_v2
+RETURNS TABLE (
+    workspace_id TEXT, task_id TEXT, kind TEXT, input TEXT, terminal TEXT,
+    now TEXT, gap TEXT, design_docs TEXT, created_at TIMESTAMPTZ,
+    priority INTEGER, max_retries INTEGER, declared_duration_seconds BIGINT,
+    blocked_by TEXT[], agent_id TEXT, event_id TEXT, parent_task_id TEXT,
+    sink_task_id TEXT, face_id TEXT, venue TEXT, owner_unit TEXT,
+    bound_by_handover_id TEXT, submitted_by TEXT, planner_verified BOOLEAN,
+    planner_version TEXT, planner_note TEXT, planner_source TEXT,
+    planner_confidence DOUBLE PRECISION, planner_at TIMESTAMPTZ,
+    to_state TEXT, state_at TIMESTAMPTZ, not_before TIMESTAMPTZ,
+    started_at TIMESTAMPTZ, lease_owner TEXT, lease_expires_at TIMESTAMPTZ,
+    retry_count INTEGER, error_code TEXT, error_text TEXT,
+    attempt_agent TEXT, attempt_result TEXT, failure_payer TEXT
+)
 LANGUAGE sql STABLE AS $$
 WITH
 def_heads(task_id, rev, at) AS (
