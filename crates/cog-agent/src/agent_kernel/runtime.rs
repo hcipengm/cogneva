@@ -21,24 +21,6 @@ use crate::tools::{ToolRegistry, ToolRunError};
 // keep: 删掉后连很短的重复结果也换成指针，模型多跳一次、反而更费 token；由「省下的字节与多一跳相抵」兜住
 const REPEATED_TOOL_RESULT_MIN_CHARS: usize = 2_000;
 
-/// How many calls a run may spend without changing the checkout before it is
-/// told that nothing has changed.
-///
-/// Measured over the delivered generation runs of 2026-11-06 (24 h, 215 runs
-/// segmented by gaps of five minutes): the median run was 5 calls and the
-/// ninetieth percentile 32, so a run that has spent forty calls without writing
-/// anything has already outlived nine runs in ten. A lower bound would
-/// interrupt ordinary reading — a run that plans before it writes reads for a
-/// while first, and that stretch is not the one this note is for.
-// cap: fixed — 四十是「九成的已交付运行此刻已经跑完」的位置；再低会把正常的先读后写当成迷路
-// keep: 删掉后一个只在原地打转的运行不会被拦下，白白烧 token；由「九成已交付运行此刻已跑完的位置」兜住
-const CALLS_WITHOUT_CHANGE: u32 = 40;
-
-/// How many times one run may be told that the checkout has not moved.
-// cap: fixed — 一条提示本身也要付一次回合，且落地会作废它之后的缓存前缀；两次之后不再打断
-// keep: 删掉后运行不再收到「没有任何变化」的提示，原地打转不被叫停；由「两次之后不再打断」兜住
-const NOTHING_CHANGED_NOTES: u32 = 2;
-
 /// 一条还在跑的工具调用，多久把攒下的输出往外发一次。
 ///
 /// 执行器交上来的切片大小不受我们控制：一条 `cargo build` 的进度可能几十毫秒
@@ -74,61 +56,6 @@ fn note_tool_update(partial: &mut String, chunk: &str) {
         partial.drain(..cut);
     }
 }
-
-/// 这条运行该不该被「一直在读、没动过树」收住。
-///
-/// 已经提醒过两次、之后又走满一整段调用没写过一次，才算绕圈。判据里没有钟：
-/// 一次跑得很久的调用只算一次，在干活的长活不会被这一条收走。
-fn circling_unproductively(progress: &CheckoutProgress) -> bool {
-    progress.circling()
-}
-
-/// Whether this role's run is supposed to change the checkout.
-///
-/// The progress guard exists to stop a run that keeps reading and never makes
-/// the edit it owes. Planner and evaluator runs never write the tree by
-/// design: a planner that reads enough to write a plan and an evaluator that
-/// reads the change are doing their job, so the guard must not end them for
-/// the absence of a write they are not supposed to make.
-fn role_writes_the_checkout(role: &str) -> bool {
-    !matches!(
-        role,
-        cog_core::roles::PLANNER | cog_core::roles::EVALUATOR | "reviewer"
-    )
-}
-
-/// What the model is told when the checkout has not moved for a long stretch.
-///
-/// It says what the reading is and what the two ways out are, without asking
-/// for a report: the run has one artifact to produce, and a note that invites
-/// prose invites a turn spent on prose.
-const NOTHING_CHANGED_NOTE: &str = "The checkout has not changed for the last 40 tool calls: every one of them \
-     read, searched or printed something, and none of them wrote. Searching cannot finish this — it can only \
-     tell you where the change goes. If you already know where it goes, make the edit now. If you do not, say \
-     which single fact is still missing instead of searching for it again.";
-
-/// The command forms that leave the checkout different from what it was.
-const MUTATING_COMMAND_FORMS: &[&str] = &[
-    "sed -i",
-    "tee ",
-    ">>",
-    "git add",
-    "git commit",
-    "git apply",
-    "git checkout",
-    "git restore",
-    "git stash",
-    "cargo fmt",
-    "rustfmt ",
-    "mkdir ",
-    "touch ",
-    "mv ",
-    "cp ",
-    "rm ",
-    "ln ",
-    "patch ",
-    "> ",
-];
 
 /// A single ReAct iteration: Thought -> Action -> Observation.
 /// ReAct (Reasoning + Acting) is the fundamental cycle each Agent executes:
@@ -980,125 +907,6 @@ fn declared_stall_window(secs: u64) -> SFResult<Duration> {
 /// [`cog_core::contract::outcome::MAX_ITERATIONS_STATUS`]); this is the one an
 /// interface has to tell apart from them to know it has a sentence to print.
 const CONVERSATION_REPLY_STATUS: &str = "completed";
-
-/// How long it has been since the checkout was last different.
-///
-/// Every other exit presupposes that a run which keeps calling tools is
-/// getting somewhere: it stops when the model stops calling tools, when a
-/// rule refuses the same call, or when the iteration budget runs out. None
-/// of them can see a run that keeps calling tools and never changes the
-/// tree, because each call is a new one. Measured on one generation run
-/// (2026-11-05, `change-ledger-539f5ef9d7db64cd`): 246 commands — 127
-/// `grep`, 75 `sed`, 9 `git`, 3 compiles, and 2 `write_file` — over 2.3
-/// hours, 234 of the 246 distinct, so the repeated-result stub below never
-/// fired once. That run was not stuck on a hard step; it was searching and
-/// never deciding it had searched enough, and nothing in its transcript
-/// said how long it had been since anything moved.
-///
-/// So the reading kept here is of effect, not of effort: how many calls
-/// have passed since the checkout changed. The note it produces is a
-/// correction to that silence, not a ceiling on the run.
-#[derive(Default)]
-struct CheckoutProgress {
-    calls_without_change: u32,
-    /// 距上一次真的改动工作树过了多少次调用。
-    ///
-    /// 与 [`Self::calls_without_change`] 分开：那一个每说一次提醒就清零（它量的是
-    /// 「这一声该不该响」），这一个只在真的改动时才清零。收住的时候要报的是后者
-    /// ——一条半小时只打了三个慢调用的运行，「三次」是对的，「零次」是刚清过零。
-    calls_since_change: u32,
-    notes_given: u32,
-}
-
-impl CheckoutProgress {
-    fn note_call(&mut self, tool: &str, arguments: &serde_json::Value) {
-        if changes_the_checkout(tool, arguments) {
-            self.calls_without_change = 0;
-            self.calls_since_change = 0;
-        } else {
-            self.calls_without_change = self.calls_without_change.saturating_add(1);
-            self.calls_since_change = self.calls_since_change.saturating_add(1);
-        }
-    }
-
-    /// 这条运行是不是已经绕圈绕到该收住了。
-    ///
-    /// 与 [`Self::take_note`] 分工：提醒是给模型的，收住是给运行的。被提醒过两次
-    /// 之后它仍然能自己走出来，所以收住多要一整段**调用次数**：两次提醒之后再走满
-    /// [`CALLS_WITHOUT_CHANGE`] 次调用，一次都没改过工作树，才算。
-    ///
-    /// 判据是调用次数，不是钟。按钟判会误杀：一次长编译可以在不改工作树的情况下
-    /// 跑满半小时，而它显然是在干活——按次判不会，那半小时只贡献一次调用。反过来
-    /// 只凭最先那段次数就收也不够：四十次只读在一分钟内就能凑齐（模型一次能并发
-    /// 发好几条），那样的运行不是迷路，是刚开始读，所以先说话，再等一段。
-    fn circling(&self) -> bool {
-        self.notes_given >= NOTHING_CHANGED_NOTES
-            && self.calls_without_change >= CALLS_WITHOUT_CHANGE
-    }
-
-    /// The note to put in front of the model, once the count has run past
-    /// the bound.
-    ///
-    /// Bounded per run rather than per crossing: the note costs a turn to
-    /// answer and voids the cached prefix from where it lands, so it is a
-    /// correction to give twice at most, not a running commentary. When the
-    /// run writes again the count resets, and the next stretch earns its own
-    /// note.
-    fn take_note(&mut self) -> Option<&'static str> {
-        if self.calls_without_change < CALLS_WITHOUT_CHANGE
-            || self.notes_given >= NOTHING_CHANGED_NOTES
-        {
-            return None;
-        }
-        self.calls_without_change = 0;
-        self.notes_given += 1;
-        Some(NOTHING_CHANGED_NOTE)
-    }
-}
-
-/// Whether a call leaves the checkout different from what it was.
-///
-/// `run_command` is one tool that both reads and writes, so for it the
-/// effect has to be read off the command. The list of forms is short and
-/// literal on purpose, and it is wrong in one direction only: a mutating
-/// form it does not know about makes the note fire when something did
-/// change, and the model can contradict a note by looking at what it just
-/// wrote. A form wrongly counted as mutating would hide a run that is
-/// circling, which is the failure the note exists to catch, so the list
-/// errs towards calling too much of the shell a write.
-fn changes_the_checkout(tool: &str, arguments: &serde_json::Value) -> bool {
-    // A background command runs the same shell; it only answers sooner. Its
-    // command is read the same way, because what it does to the checkout is
-    // that command's business and not the handle's.
-    if tool != "run_command" && tool != "run_command_background" {
-        // 打补丁与提交都改树：前者的名字不像写文件，后者的名字里有 "git"，
-        // 漏掉它们会让「正在原地打转」这句提示在最该出现的时候不出现。
-        return matches!(
-            tool,
-            "write_file" | "edit_file" | "apply_patch" | "git_commit"
-        );
-    }
-    let command = arguments
-        .get("command")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    // Bytes thrown away or pointed at a descriptor change no file: the whole
-    // redirect goes, not just its target, or the bare `>` it leaves behind
-    // reads as writing to something.
-    let command = command
-        .replace(">> /dev/null", "")
-        .replace(">>/dev/null", "")
-        .replace("> /dev/null", "")
-        .replace(">/dev/null", "")
-        .replace(">&1", "")
-        .replace(">&2", "");
-    // `--check` is the reporting form of the formatters whose plain form writes.
-    let reports_only = command.contains("--check");
-    MUTATING_COMMAND_FORMS.iter().any(|form| {
-        let formats = form.starts_with("cargo fmt") || form.starts_with("rustfmt");
-        !(reports_only && formats) && command.contains(form)
-    })
-}
 
 /// 「这一次运行已经交出去的那份输出」的指纹：内容哈希与字节数。
 ///
@@ -3118,8 +2926,6 @@ impl AgentRuntime {
         // run, like the refusals above: a run that reads for ten calls, writes,
         // reads for ten more, and writes again is working, and the note is for
         // the run that has stopped writing altogether.
-        let mut progress = CheckoutProgress::default();
-        let tracks_checkout = role_writes_the_checkout(&self.config.role);
         // What this run has already handed the model. Kept here rather than read
         // out of the context window, because the window drops its oldest turns
         // when it fills and that is exactly when a repeat starts looking like a
@@ -3577,9 +3383,6 @@ impl AgentRuntime {
                     (Err(e), None) => serde_json::json!({ "error": e.to_string() }),
                 };
 
-                if tracks_checkout {
-                    progress.note_call(&tc.name, &tc.arguments);
-                }
                 observations.push(observation.clone());
                 tool_result_messages.push(
                     self.tool_result_message(
@@ -3697,17 +3500,6 @@ impl AgentRuntime {
                 // 预算收缩过），不是交进去的原文：续跑把另一份交还给模型，
                 // 模型读到的历史就与它当时读到的不是同一个东西。
             }
-            // After the results, so the note is the last thing read before the
-            // next turn: a stretch of reads with nothing written is exactly the
-            // transcript the model would otherwise take as evidence that it is
-            // getting somewhere.
-            if tracks_checkout {
-                if let Some(note) = progress.take_note() {
-                    self.context.add_message(Message::user(note));
-                    // 这段提醒也是对话的一部分：续跑把它补回来，模型读到的历史就
-                    // 与当时逐字节一致，上游的前缀缓存也命中同一段。
-                }
-            }
 
             self.emit_event(AgentEvent::TurnEnd {
                 agent_id: self.config.agent_id.clone(),
@@ -3768,40 +3560,6 @@ impl AgentRuntime {
                         "iterations": iteration + 1 - first_turn,
                     }));
                 }
-            }
-
-            // 一直在读、一直在搜、被提醒过两次之后又走满一整段仍然不写：这条运行
-            // 不是在探索，是在绕圈。收住它的判据是调用次数，不是跑了多久——一次长
-            // 编译按次只算一次，不会被这一条收走。名字说的是事实：这段调用里一次
-            // 都没动过工作树。
-            if tracks_checkout && circling_unproductively(&progress) {
-                self.state = RuntimeState::Complete;
-                tracing::warn!(
-                    agent_id = %self.config.agent_id,
-                    calls_since_change = progress.calls_since_change,
-                    calls_without_change = progress.calls_without_change,
-                    notes_given = progress.notes_given,
-                    "the checkout has not moved across another full stretch of calls after \
-                     the run had been told twice; ending it here instead of spending more \
-                     turns on reads"
-                );
-                self.note_run_ending(
-                    crate::observable::RunOutcome::NoProgress,
-                    iteration + 1 - first_turn,
-                );
-                self.emit_event(AgentEvent::AgentEnd {
-                    agent_id: self.config.agent_id.clone(),
-                    messages: self.published_messages(),
-                    crew_id: None,
-                    squad_id: None,
-                    timestamp: chrono::Utc::now(),
-                })
-                .await?;
-                return Ok(serde_json::json!({
-                    "status": cog_core::contract::outcome::NO_CHECKOUT_PROGRESS_STATUS,
-                    "calls_since_change": progress.calls_since_change,
-                    "iterations": iteration + 1 - first_turn,
-                }));
             }
         }
 
@@ -9625,223 +9383,6 @@ mod tests {
             serde_json::json!(true),
             "被裁过的结果换了轮次号，也仍然是同一份输出"
         );
-    }
-
-    #[test]
-    fn only_roles_that_write_the_tree_are_held_to_checkout_progress() {
-        assert!(!role_writes_the_checkout(cog_core::roles::PLANNER));
-        assert!(!role_writes_the_checkout(cog_core::roles::EVALUATOR));
-        assert!(!role_writes_the_checkout("reviewer"));
-        assert!(role_writes_the_checkout(cog_core::roles::GENERATOR));
-        assert!(role_writes_the_checkout("alice-0fca56bd"));
-    }
-
-    fn read_call() -> serde_json::Value {
-        serde_json::json!({ "command": "grep -rn foo crates/" })
-    }
-
-    fn write_call() -> serde_json::Value {
-        serde_json::json!({ "command": "sed -i 's/a/b/' crates/x.rs" })
-    }
-
-    /// 「工作树没动」只对已经反复提醒、又走满一整段只读的运行是证据。
-    #[test]
-    fn a_read_only_stretch_can_be_stopped_for_not_making_a_change() {
-        let mut progress = CheckoutProgress::default();
-        for _ in 0..CALLS_WITHOUT_CHANGE {
-            progress.note_call("run_command", &read_call());
-        }
-        assert!(progress.take_note().is_some());
-        for _ in 0..CALLS_WITHOUT_CHANGE {
-            progress.note_call("run_command", &read_call());
-        }
-        assert!(progress.take_note().is_some(), "两次提醒都要响");
-        // 第二次提醒把这一段清零了：此刻新的一段才刚开始，不是绕圈。
-        assert!(!circling_unproductively(&progress));
-        for _ in 0..CALLS_WITHOUT_CHANGE {
-            progress.note_call("run_command", &read_call());
-        }
-
-        assert!(
-            circling_unproductively(&progress),
-            "提醒过两次、之后又走满一整段只读：这就是绕圈"
-        );
-    }
-
-    /// 收住要多要一整段调用：只提醒过一次——不收；提醒过两次但新的一段还没走满
-    /// ——不收；走满了——收。写一次就重新算。
-    ///
-    /// 这里没有任何时刻参与：判据是调用次数，所以一次跑很久的调用只算一次，一条
-    /// 在干活的长活不会被这一条收走。
-    #[test]
-    fn circling_needs_the_two_notes_and_another_full_stretch() {
-        let mut progress = CheckoutProgress::default();
-
-        for _ in 0..CALLS_WITHOUT_CHANGE {
-            progress.note_call("run_command", &read_call());
-        }
-        assert!(progress.take_note().is_some(), "第一次提醒必须响");
-        assert_eq!(progress.notes_given, 1);
-        assert!(
-            !progress.circling(),
-            "只提醒过一次，不收：收住得先把话说两遍"
-        );
-
-        for _ in 0..CALLS_WITHOUT_CHANGE {
-            progress.note_call("run_command", &read_call());
-        }
-        assert!(progress.take_note().is_some(), "第二次提醒必须响");
-        assert!(
-            !progress.circling(),
-            "刚说完第二遍就收，这一遍等于白说：提醒之后要给它一整段"
-        );
-
-        for _ in 0..CALLS_WITHOUT_CHANGE - 1 {
-            progress.note_call("run_command", &read_call());
-        }
-        assert!(!progress.circling(), "差一次还不算走满一段");
-        progress.note_call("run_command", &read_call());
-        assert!(
-            progress.circling(),
-            "两次提醒之后又走满一整段，一次没写：必须收住"
-        );
-
-        // 写过一次就重新算：绕圈的那一段从那一次改动算起。
-        progress.note_call("run_command", &write_call());
-        assert!(!progress.circling(), "一次真的改动之后，那一段要重新算");
-    }
-
-    /// The reading this exists for: a run that searches and never writes is
-    /// told so, twice at most, and a run that writes in between never hears it.
-    #[test]
-    fn a_stretch_of_searches_is_told_and_a_write_ends_it() {
-        let mut progress = CheckoutProgress::default();
-        for _ in 0..CALLS_WITHOUT_CHANGE - 1 {
-            progress.note_call("run_command", &read_call());
-            assert!(progress.take_note().is_none(), "一处还没到的一声都不该响");
-        }
-        progress.note_call("run_command", &read_call());
-        assert!(progress.take_note().is_some(), "四十次只读之后必须说出来");
-        assert!(progress.take_note().is_none(), "同一个数不该每轮都说一遍");
-
-        // A write resets the stretch: the next forty reads earn their own note...
-        progress.note_call("run_command", &write_call());
-        for _ in 0..CALLS_WITHOUT_CHANGE - 1 {
-            progress.note_call("run_command", &read_call());
-        }
-        assert!(progress.take_note().is_none());
-        progress.note_call("run_command", &read_call());
-        assert!(progress.take_note().is_some());
-
-        // ...and one run hears it twice at most.
-        for _ in 0..CALLS_WITHOUT_CHANGE {
-            progress.note_call("run_command", &read_call());
-        }
-        assert!(progress.take_note().is_none(), "一条运行里最多说两次");
-    }
-
-    /// A run that writes every few reads is working, however long it runs: the
-    /// count is of calls since the checkout last changed, not of calls.
-    #[test]
-    fn a_run_that_writes_between_its_searches_is_never_told_it_is_not_moving() {
-        let mut progress = CheckoutProgress::default();
-        for _ in 0..20 {
-            for _ in 0..CALLS_WITHOUT_CHANGE - 1 {
-                progress.note_call("run_command", &read_call());
-            }
-            progress.note_call("run_command", &write_call());
-            assert!(progress.take_note().is_none());
-        }
-    }
-
-    /// Which calls count as changing the checkout. The write tool by its name;
-    /// the shell by the form of the command, with the forms that throw bytes
-    /// away, report instead of formatting, or only read, left out.
-    #[test]
-    fn the_calls_that_change_the_checkout_are_read_off_the_call() {
-        let cases: &[(&str, serde_json::Value, bool)] = &[
-            ("write_file", serde_json::json!({ "path": "a.rs" }), true),
-            (
-                "edit_file",
-                serde_json::json!({ "path": "a.rs", "old_string": "a", "new_string": "b" }),
-                true,
-            ),
-            // 背景命令跑的是同一套 shell，改不改工作树取决于它跑的是什么——
-            // 与 `run_command` 同一把尺，而不是按工具名一律算写。
-            (
-                "run_command_background",
-                serde_json::json!({ "command": "grep -rn foo ." }),
-                false,
-            ),
-            (
-                "run_command_background",
-                serde_json::json!({ "command": "cargo fmt --edition 2021 a.rs" }),
-                true,
-            ),
-            ("read_file", serde_json::json!({ "path": "a.rs" }), false),
-            // 树上还有两种写：落一份补丁，记一笔提交。名字都不像写文件，漏掉
-            // 它们会让「这一轮在原地打转」这句提示在最该出现时不出现。
-            (
-                "apply_patch",
-                serde_json::json!({ "patch": "--- a\n+++ b\n" }),
-                true,
-            ),
-            (
-                "git_commit",
-                serde_json::json!({ "message": "fix the thing" }),
-                true,
-            ),
-            ("git_diff", serde_json::json!({}), false),
-            ("git_status", serde_json::json!({}), false),
-            (
-                "run_command",
-                serde_json::json!({ "command": "grep -rn foo ." }),
-                false,
-            ),
-            (
-                "run_command",
-                serde_json::json!({ "command": "sed -n '1,40p' a.rs" }),
-                false,
-            ),
-            (
-                "run_command",
-                serde_json::json!({ "command": "cargo fmt --check" }),
-                false,
-            ),
-            (
-                "run_command",
-                serde_json::json!({ "command": "cargo check 2>&1 > /dev/null" }),
-                false,
-            ),
-            (
-                "run_command",
-                serde_json::json!({ "command": "cat > a.rs <<'EOF'\nx\nEOF" }),
-                true,
-            ),
-            (
-                "run_command",
-                serde_json::json!({ "command": "sed -i 's/a/b/' a.rs" }),
-                true,
-            ),
-            (
-                "run_command",
-                serde_json::json!({ "command": "cargo fmt --edition 2021 a.rs" }),
-                true,
-            ),
-            (
-                "run_command",
-                serde_json::json!({ "command": "git add -N a.rs" }),
-                true,
-            ),
-        ];
-        for (tool, arguments, expected) in cases {
-            assert_eq!(
-                changes_the_checkout(tool, arguments),
-                *expected,
-                "{tool} {arguments} 该判成 {}",
-                if *expected { "写" } else { "只读" }
-            );
-        }
     }
 }
 

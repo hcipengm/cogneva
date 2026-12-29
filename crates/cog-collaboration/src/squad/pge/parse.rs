@@ -8,7 +8,6 @@ pub fn parse_planner_output(value: &serde_json::Value, goal: &str) -> PlannerOut
     // that looked at the goal and found nothing to do.
     if let Some(reason) = crate::squad::pge::types::iteration_budget_exhausted_reason(value)
         .or_else(|| crate::squad::pge::types::context_floor_reason(value))
-        .or_else(|| crate::squad::pge::types::no_checkout_progress_reason(value))
     {
         return PlannerOutput {
             definition: None,
@@ -36,7 +35,6 @@ pub fn parse_planner_output(value: &serde_json::Value, goal: &str) -> PlannerOut
 pub fn parse_generator_output(value: &serde_json::Value) -> GeneratorOutput {
     if let Some(reason) = crate::squad::pge::types::iteration_budget_exhausted_reason(value)
         .or_else(|| crate::squad::pge::types::context_floor_reason(value))
-        .or_else(|| crate::squad::pge::types::no_checkout_progress_reason(value))
     {
         return GeneratorOutput {
             content: serde_json::Value::String(reason),
