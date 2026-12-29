@@ -11,7 +11,6 @@
 pub mod design_doc;
 pub mod design_doc_writeback;
 pub mod distiller;
-pub mod doc_bundle;
 pub mod indexer;
 pub mod maintainer;
 pub mod manager;
@@ -24,7 +23,6 @@ pub mod vector_index;
 
 pub use design_doc_writeback::PendingDesignDocWriteback;
 pub use distiller::WorkItemDistiller;
-pub use doc_bundle::{BundleDocument, DesignDocBundle, BUNDLE_VERSION};
 pub use indexer::{WikiIndexEntry, WikiIndexer};
 pub use maintainer::{report_diagnostic, WikiDiagnostic, WikiDiagnosticKind};
 pub use manager::WikiManager;

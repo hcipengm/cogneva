@@ -86,7 +86,6 @@ pub mod token_faces;
 pub mod usage_landing_tx;
 pub mod validate_config;
 pub mod volume_walker;
-pub mod wiki_project;
 pub mod work;
 pub mod write_role;
 

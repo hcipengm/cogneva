@@ -100,13 +100,12 @@ pub enum Command {
     Outbox,
     Principles,
     /// Host-driven design-document projector: build/project a document bundle.
-    Wiki,
     WindowsService,
 }
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 58] = [
+const SUBCOMMANDS: [(&str, Command); 57] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -150,7 +149,6 @@ const SUBCOMMANDS: [(&str, Command); 58] = [
     ("work", Command::Work),
     ("outbox", Command::Outbox),
     ("principles", Command::Principles),
-    ("wiki", Command::Wiki),
     ("chat-rebuild", Command::ChatRebuild),
     ("roster-rebuild", Command::RosterRebuild),
     ("ledger-import", Command::LedgerImport),
@@ -297,8 +295,6 @@ COMMANDS:
                            status prints state/depth/cursor/lag
     principles <SUB>       Read the rules the platform's employees work by, and decide
                            them; <SUB> is one of list, propose, approve, reject, retire
-    wiki <SUB>             Project design documents from a host-built bundle into the
-                           runtime wiki: <SUB> is project-bundle (reads JSON on stdin)
     ledger <SUB>           Read the five-cell ledger, say what the next step is, or
                            open a round on it; <SUB> is one of status, next, open
     intent say --text T    Write one intent arrival from an out-of-process source
