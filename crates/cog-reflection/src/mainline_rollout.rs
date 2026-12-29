@@ -1915,6 +1915,55 @@ pub(crate) fn stage_rollout_manifest(
     Ok(Some(out.to_path_buf()))
 }
 
+/// 把实时 Pod 模板上的 `nodeSelector` 键补进清单里缺失的位置。
+///
+/// 放置运行时给单副本工作负载打的 `kubernetes.io/hostname` 绑定住在实时对象
+/// 上，而渲染清单只声明站点选择器。apply 会整块替换 pod 模板，把绑定抹掉；
+/// 放置运行时下一轮再把同一条绑定 patch 回去，第二次滚动就落在新 Pod 刚开始
+/// 干活之后，把正在进行任务的租约打断。清单自己声明的键仍以清单为准，这里只
+/// 补清单没写、现场已经绑定的键。
+pub(crate) fn preserve_live_node_selector(
+    doc: &mut serde_json::Value,
+    live_spec: &serde_json::Value,
+) -> bool {
+    let Some(live) = live_spec.get("nodeSelector").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    if live.is_empty() {
+        return false;
+    }
+    let Some(kind) = doc.get("kind").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(entry) = workload_kind(kind) else {
+        return false;
+    };
+    let mut node = &mut *doc;
+    for segment in entry.pod_template.split('.') {
+        let Some(next) = node.get_mut(segment) else {
+            return false;
+        };
+        node = next;
+    }
+    let Some(spec) = node.as_object_mut() else {
+        return false;
+    };
+    let selector = spec
+        .entry("nodeSelector".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(selector) = selector.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for (key, value) in live {
+        if !selector.contains_key(key) {
+            selector.insert(key.clone(), value.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Where one manifest package gets staged before it is applied.
 ///
 /// The name has to be different on **every call**: two executors in one process
@@ -3236,9 +3285,49 @@ impl RolloutExecutor {
         None
     }
 
+    /// 把实时 Pod 模板上的 `nodeSelector` 绑定补进暂存清单，避免 apply 抹掉
+    /// 放置运行时的单副本绑定后又被迫滚第二次。返回补进清单的键数。
+    async fn preserve_placement_bindings(
+        &self,
+        manifest: &Path,
+        live_spec: &serde_json::Value,
+    ) -> SFResult<usize> {
+        let text = tokio::fs::read_to_string(manifest)
+            .await
+            .map_err(|e| SFError::IO(format!("read {}: {e}", manifest.display())))?;
+        let origin = manifest.display().to_string();
+        let docs = split_docs(&text, &origin)?;
+        let mut changed = 0usize;
+        let mut kept = Vec::with_capacity(docs.len());
+        for doc in docs {
+            let mut as_json = serde_json::to_value(&doc)
+                .map_err(|e| SFError::Config(format!("{origin}: document is not JSON: {e}")))?;
+            if preserve_live_node_selector(&mut as_json, live_spec) {
+                changed += 1;
+                let back = serde_json::from_value(as_json)
+                    .map_err(|e| SFError::Config(format!("{origin}: node selector merge: {e}")))?;
+                kept.push(back);
+            } else {
+                kept.push(doc);
+            }
+        }
+        if changed > 0 {
+            let rendered = render_docs(&kept)?;
+            tokio::fs::write(manifest, rendered)
+                .await
+                .map_err(|e| SFError::IO(format!("write {}: {e}", manifest.display())))?;
+        }
+        Ok(changed)
+    }
+
     /// 返回值是「这次删除没量成」的对象名（读不回来），不是失败：量不成不拦这一轮，
     /// 但读数面上不能与「量过、干净」同形。
-    async fn apply_target(&self, plan: &RolloutPlan, t: &RolloutTarget) -> SFResult<Vec<String>> {
+    async fn apply_target(
+        &self,
+        plan: &RolloutPlan,
+        t: &RolloutTarget,
+        live_spec: Option<&serde_json::Value>,
+    ) -> SFResult<Vec<String>> {
         if let Some(dir) = &plan.manifests_dir {
             let key = target_manifest_key(&t.deployment);
             let path = Path::new(dir).join(&key);
@@ -3252,6 +3341,16 @@ impl RolloutExecutor {
                     &staged_manifest_path(&format!("target-{}", t.deployment)),
                 )?;
                 if let Some(staged_path) = staged {
+                    if let Some(spec) = live_spec {
+                        let merged = self.preserve_placement_bindings(&staged_path, spec).await?;
+                        if merged > 0 {
+                            info!(
+                                deployment = %t.deployment,
+                                merged,
+                                "mainline rollout: preserved live nodeSelector placement binding in target manifest"
+                            );
+                        }
+                    }
                     let path_arg = staged_path.to_string_lossy().to_string();
                     info!(
                         deployment = %t.deployment,
@@ -5345,7 +5444,11 @@ impl RolloutExecutor {
                 .find(|(d, _)| d == &target.deployment)
                 .map(|(_, v)| v.as_str())
                 .unwrap_or_default();
-            match self.apply_target(plan, target).await {
+            let live_spec = templates
+                .iter()
+                .find(|snap| snap.name == target.deployment)
+                .map(|snap| &snap.spec);
+            match self.apply_target(plan, target, live_spec).await {
                 Ok(unverified) => {
                     cog_core::progress::beat(ROLLOUT_PROGRESS_TASK);
                     unverified_removals.extend(unverified)
@@ -6707,6 +6810,58 @@ spec:
         });
         assert!(
             cog_core::contract::env_supersede::env_cleanup_plan(&still_declared, &live).is_none()
+        );
+    }
+
+    #[test]
+    fn a_live_placement_node_selector_survives_a_manifest_apply() {
+        let live_spec = serde_json::json!({
+            "nodeSelector": {
+                "cogneva.site": "server",
+                "kubernetes.io/hostname": "node1"
+            }
+        });
+        let mut manifest = serde_json::json!({
+            "kind": "Deployment",
+            "metadata": {"name": "cogneva-evolution"},
+            "spec": {"template": {"spec": {
+                "nodeSelector": {"cogneva.site": "server"},
+                "containers": [{"name": "cogneva", "image": "new"}]
+            }}}
+        });
+        assert!(preserve_live_node_selector(&mut manifest, &live_spec));
+        let selector = manifest
+            .pointer("/spec/template/spec/nodeSelector")
+            .unwrap();
+        assert_eq!(
+            selector.get("kubernetes.io/hostname").and_then(|v| v.as_str()),
+            Some("node1"),
+            "the runtime placement binding must survive the manifest apply so the pod is not rolled twice"
+        );
+        assert_eq!(
+            selector.get("cogneva.site").and_then(|v| v.as_str()),
+            Some("server")
+        );
+
+        let mut declared = serde_json::json!({
+            "kind": "Deployment",
+            "metadata": {"name": "cogneva-evolution"},
+            "spec": {"template": {"spec": {
+                "nodeSelector": {
+                    "cogneva.site": "server",
+                    "kubernetes.io/hostname": "node2"
+                }
+            }}}
+        });
+        assert!(
+            !preserve_live_node_selector(&mut declared, &live_spec),
+            "a selector the manifest itself declares wins over the live binding"
+        );
+        assert_eq!(
+            declared
+                .pointer("/spec/template/spec/nodeSelector/kubernetes.io~1hostname")
+                .and_then(|v| v.as_str()),
+            Some("node2")
         );
     }
 }
