@@ -761,6 +761,14 @@ mod tests {
             &round("ralph:DSC-2", &["A1"]),
             &tasks_with_running
         ));
+        let mut restarted = make("DSC-3", TaskStatus::Running);
+        restarted.updated_at = chrono::Utc::now() + chrono::Duration::seconds(5);
+        let mut tasks_with_restart = tasks.clone();
+        tasks_with_restart.push(restarted);
+        assert!(
+            round_has_no_live_runner(&round("ralph:DSC-3", &["A1"]), &tasks_with_restart),
+            "a task that moved after the round opened is a new attempt; the old round is stale"
+        );
         assert!(
             !round_has_no_live_runner(&round("worker", &["A1", "A2"]), &tasks),
             "a foreign actor's round is never closed by another opener"
@@ -983,7 +991,11 @@ fn round_has_no_live_runner(round: &RoundOpened, tasks: &[Task]) -> bool {
             return false;
         }
         return match tasks.iter().find(|task| task.id == task_id) {
-            Some(task) => task.status != cog_core::TaskStatus::Running,
+            // A task that moved after this round opened is a newer attempt:
+            // the old runner is gone even though the task is Running again.
+            Some(task) => {
+                task.status != cog_core::TaskStatus::Running || task.updated_at > round.at
+            }
             None => true,
         };
     }
