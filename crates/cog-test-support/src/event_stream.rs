@@ -35,6 +35,12 @@ async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error
     .await
 }
 
+async fn ledger_v2_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT to_regclass('task_ledger_fold_v2') IS NOT NULL")
+        .fetch_one(conn)
+        .await
+}
+
 async fn has_column(conn: &mut PgConnection, name: &str) -> bool {
     sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
@@ -104,6 +110,17 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("apply {file}: {e}"))?;
         }
+        if !ledger_v2_ready(conn)
+            .await
+            .map_err(|e| format!("check task_ledger_fold_v2: {e}"))?
+        {
+            let sql = std::fs::read_to_string(dir.join("184_task_ledger_fold_recursive.up.sql"))
+                .unwrap_or_else(|e| panic!("184_task_ledger_fold_recursive.up.sql: {e}"));
+            sqlx::raw_sql(&sql)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| format!("apply 184: {e}"))?;
+        }
         let has_triage_table: bool =
             sqlx::query_scalar("SELECT to_regclass('cogneva_intent_triage') IS NOT NULL")
                 .fetch_one(&mut *conn)
@@ -168,6 +185,17 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("apply {file}: {e}"))?;
         }
+    }
+    if !ledger_v2_ready(conn)
+        .await
+        .map_err(|e| format!("check task_ledger_fold_v2: {e}"))?
+    {
+        let sql = std::fs::read_to_string(dir.join("184_task_ledger_fold_recursive.up.sql"))
+            .unwrap_or_else(|e| panic!("184_task_ledger_fold_recursive.up.sql: {e}"));
+        sqlx::raw_sql(&sql)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("apply 184: {e}"))?;
     }
     let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
         .unwrap_or_else(|e| panic!("{INTENT_TRIAGE_MIGRATION}: {e}"));
