@@ -119,36 +119,20 @@ struct ProducerClass<'a> {
     kind: Option<&'a str>,
 }
 
-/// 这条行自己写着的那个人，如果有的话。
+/// 这条行自己写着的 agent id，如果有的话。
 ///
 /// 两处（认领与执行）读同一格，所以读法只有这一个：先读**活的认领**
 /// （[`Task::claimed_by`]，`agent_id` 在待接行上不算认领），再读
 /// `input.agent_id`（提交方在材料里点名的那种）。直接读 `agent_id` 会让一条
 /// 回到队里的行被它上一轮的执行者永久占住——那件活名义上待接，实际只有一个
-/// 人接得到。
+/// agent 接得到。
 ///
-/// 空串与纯空白不算名字——那不是「某个人」，是一次没填完的字段。
-fn named_employee(task: &Task) -> Option<&str> {
+/// 空串与纯空白不算名字——那不是「某个 agent」，是一次没填完的字段。
+fn named_agent(task: &Task) -> Option<&str> {
     task.claimed_by()
         .or_else(|| task.input.get("agent_id").and_then(|v| v.as_str()))
         .map(str::trim)
         .filter(|s| !s.is_empty())
-}
-
-/// The employee who occupies this task's seats. A seat address is an execution
-/// location, not a person: only a person-shaped id from the task's own
-/// assignment may sign the work. Prefer the claimant, then the owner dispatch
-/// wrote; an old `agent_id` on a row back in the queue is not a live claim.
-fn occupant_employee(task: &Task) -> Option<&str> {
-    named_employee(task)
-        .and_then(cog_core::person_id_for)
-        .or_else(|| {
-            task.owner_unit
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(cog_core::person_id_for)
-        })
 }
 
 /// 一次交出去的活，在它结束之前一直记在这个人名下。
@@ -626,7 +610,7 @@ impl CollaborationExecutor {
                 return Some(owner.to_string());
             }
         }
-        if let Some(id) = named_employee(task) {
+        if let Some(id) = named_agent(task) {
             return match manager.get_agent(id).await {
                 Ok(Some(_)) => Some(id.to_string()),
                 Ok(None) => None,
@@ -665,14 +649,6 @@ impl CollaborationExecutor {
         // 预算由调度器按失败原因花：
         // 执行器不再拿任务行上的平铺配额替它判死。预算耗尽时调度器本来就不会再投递
         // 这件活——真正到达这里的任务，就是该跑的那一次。
-        let Some(employee_id) = occupant_employee(task) else {
-            return Err(SFError::Agent(format!(
-                "{}: environment_error: task {} has no employee occupying its seats",
-                cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX,
-                task.id
-            )));
-        };
-
         let goal = task
             .input
             .get("goal")
@@ -811,7 +787,6 @@ impl CollaborationExecutor {
                     planner_skill_id: None,
                     generator_skill_id: None,
                     evaluator_skill_id: None,
-                    employee_id: Some(employee_id.to_string()),
                 },
             )
             .await;
@@ -872,7 +847,7 @@ impl CollaborationExecutor {
                 );
                 ChangeYieldOutcome::NoSink
             } else {
-                let producer = Self::producer_from(task, Some(employee_id));
+                let producer = Self::producer_from(task, None);
                 match Self::extract_changes(
                     &result,
                     &goal,
@@ -1206,8 +1181,7 @@ impl CollaborationExecutor {
         executed_by
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            .and_then(cog_core::person_id_for)
-            .or_else(|| occupant_employee(task))
+            .or_else(|| named_agent(task))
     }
 
     /// The changes a run produced, or the cause of its producing none.
@@ -1631,7 +1605,7 @@ fn collect_strings(value: &serde_json::Value, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{occupant_employee, CollaborationExecutor, ProducerClass};
+    use super::{named_agent, CollaborationExecutor, ProducerClass};
     use cog_core::{Task, TaskType};
 
     /// Keeps the envelopes the archive is handed, so a test can read back how a
@@ -1655,24 +1629,24 @@ mod tests {
         }
     }
 
-    /// 占座的员工从任务行上读：认领者优先，座位地址不算人，负责人兜底；
+    /// 任务行自己的 agent id 就是唯一执行者身份：活认领先，输入点名兜底；
     /// 待接行上的旧 `agent_id` 不是活认领，不能拿来署名。
     #[test]
-    fn the_occupying_employee_is_a_person_never_a_seat_address() {
+    fn the_named_agent_comes_from_the_claim_then_the_input() {
         let mut task = Task::new(
             "t-seat",
             TaskType::Generator,
             serde_json::json!({ "agent_id": cog_core::agent_id_for("t-seat", "planner") }),
         );
-        assert_eq!(occupant_employee(&task), None);
+        let seat = cog_core::agent_id_for("t-seat", "planner");
+        assert_eq!(named_agent(&task), Some(seat.as_str()));
+
+        task.input = serde_json::json!({});
+        assert_eq!(named_agent(&task), None);
 
         task.status = cog_core::TaskStatus::Running;
-        task.agent_id = Some(cog_core::agent_id_for("t-seat", "planner"));
-        task.owner_unit = Some("E0412".into());
-        assert_eq!(occupant_employee(&task), Some("E0412"));
-
         task.agent_id = Some("E0455".into());
-        assert_eq!(occupant_employee(&task), Some("E0455"));
+        assert_eq!(named_agent(&task), Some("E0455"));
     }
 
     #[async_trait::async_trait]

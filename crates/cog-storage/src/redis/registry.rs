@@ -191,9 +191,8 @@ impl RedisAgentRegistry {
     /// 现在的用途标签、「上一次服役留下的墓碑要擦掉」，以及这一行背后站着谁。
     /// 分成三条命令的话，中间那一刻读名册的人会看到一个既退役又在心跳的人。
     ///
-    /// **工号只发给一个人，不发给一把椅子**（`ARGV[3] == '1'` 才是人形 id）：
-    /// 座位随任务生灭，每次接活都注册一次，给它发号就是每接一件活多一个「员工」
-    /// ——名册行数会长到任务数，而工号是编制。座位行照建，只是没有号。
+    /// 每一个 agent id 都是名册里的数字员工，包括随任务生灭的 agent：注册即
+    /// 建行、领自己的号；任务结束注销后留行与墓碑。没有非名册员工。
     ///
     /// 由工号推出的 id 自带它的号（`ARGV[4]`）：注册只认这一个号，不再发第二个；
     /// 计数器跟着跳到它之后，下一次发号不会撞上。
@@ -204,9 +203,6 @@ impl RedisAgentRegistry {
         &self,
         registration: &AgentRegistration,
     ) -> Option<(bool, u32, Option<String>)> {
-        // 座位不是员工：它的行是注册表里那条「此刻叫得到」，名册上不建行。
-        // 谁坐在上面是任务行上的负责人，名册不回答这个问题。
-        let _person = cog_core::person_id_for(&registration.agent_id)?;
         let mut conn = self.connection.clone();
         let now = Utc::now().to_rfc3339();
         let declared = cog_core::employee_number_of(&registration.agent_id);
@@ -369,17 +365,12 @@ impl AgentRegistry for RedisAgentRegistry {
             .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
         // 名册行跟着注册走，不另设入口：凡是会调模型的智能体都要先注册，所以
         // 「谁在册上」与「谁会注册」在这里是同一件事，不可能只做对一半。
-        // 只有人才上名册；座位不进名册，谁坐在上面是任务行上的事实。
-        // 发号也并进这一条：第一次注册时把号一起写下来，不再另写一条事实。
+        // 所有注册的 agent 都进名册；发号也并进这一条：第一次注册时把号
+        // 一起写下来，不再另写一条事实。
         let (number, previous_name) = match self.touch_employee(registration).await {
             Some((allocated, number, previous)) => (allocated.then_some(number), previous),
             None => (None, None),
         };
-        // 座位不是员工：注册表里的寻址记录照建，但不写 employee 事实——否则
-        // 座位会以「从未发过号的人」混进员工事件流，名册重建也会把它当人。
-        if cog_core::person_id_for(&registration.agent_id).is_none() {
-            return Ok(());
-        }
         // 注册也是一条事实：谁、什么岗位、在哪一台、几号。「注册过」于是不必只从
         // Redis 那个会过期的键去猜——键过期说明进程不在了，不说明这个人从未来过。
         if let Some(events) = self.events.as_ref() {
@@ -577,7 +568,7 @@ impl AgentRegistry for RedisAgentRegistry {
     }
 
     /// 工号计数器就是正本：先取号，再拿由它推出的 id 去建人。
-    async fn mint_employee_id(&self) -> SFResult<String> {
+    async fn mint_agent_id(&self) -> SFResult<String> {
         let mut conn = self.connection.clone();
         let number: u64 = conn
             .incr(EMPLOYEE_SEQ_KEY, 1u64)
@@ -585,7 +576,7 @@ impl AgentRegistry for RedisAgentRegistry {
             .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
         let number = u32::try_from(number)
             .map_err(|_| SFError::Agent(format!("employee number {number} does not fit in u32")))?;
-        Ok(cog_core::employee_identity(number))
+        Ok(cog_core::agent_identity(number))
     }
 }
 
@@ -884,38 +875,29 @@ impl AgentRegistry for MemoryAgentRegistry {
             (registration.clone(), self.expires_at()),
         );
         let now = Utc::now();
-        // 座位不是员工：名册上不建行，谁坐在上面由任务行回答。
-        if cog_core::person_id_for(&registration.agent_id).is_none() {
-            return Ok(());
-        }
         if let Some(row) = store.employees.get_mut(&registration.agent_id) {
             row.last_seen = now;
             // 回来上班的人不再是离职：墓碑擦掉，`first_seen` 与工号都留着
             // ——工号是发出去的编制，换一次上岗不该换号。
             row.retired_at = None;
         } else {
-            // 工号只发给一个人，不发给一把椅子——与 Redis 那段脚本同一判据。
-            // 座位行照建（派工要往上面写人），号那一格空着。
-            let person = cog_core::person_id_for(&registration.agent_id);
-            // 由工号推出的 id 自带它的号；其余人形地址仍按旧口径发一个号。
-            let number =
-                person.map(
-                    |_| match cog_core::employee_number_of(&registration.agent_id) {
-                        Some(declared) => {
-                            store.next_number = store.next_number.max(declared);
-                            declared
-                        }
-                        None => {
-                            store.next_number += 1;
-                            store.next_number
-                        }
-                    },
-                );
+            // 每个名册里的数字员工都领号；由工号推出的 id 自带它的号，
+            // 其余 agent id 按序领一个号。
+            let number = match cog_core::employee_number_of(&registration.agent_id) {
+                Some(declared) => {
+                    store.next_number = store.next_number.max(declared);
+                    declared
+                }
+                None => {
+                    store.next_number += 1;
+                    store.next_number
+                }
+            };
             store.employees.insert(
                 registration.agent_id.clone(),
                 EmployeeRecord {
                     agent_id: registration.agent_id.clone(),
-                    number,
+                    number: Some(number),
                     first_seen: now,
                     last_seen: now,
                     retired_at: None,
@@ -925,13 +907,13 @@ impl AgentRegistry for MemoryAgentRegistry {
         Ok(())
     }
 
-    async fn mint_employee_id(&self) -> SFResult<String> {
+    async fn mint_agent_id(&self) -> SFResult<String> {
         let mut store = self
             .store
             .write()
             .map_err(|_| SFError::Agent("memory registry lock poisoned".into()))?;
         store.next_number += 1;
-        Ok(cog_core::employee_identity(store.next_number))
+        Ok(cog_core::agent_identity(store.next_number))
     }
 
     async fn heartbeat(&self, agent_id: &str) -> SFResult<()> {
@@ -1118,13 +1100,9 @@ mod tests {
         assert_ne!(a.number, b.number, "两个员工共用一个工号");
     }
 
-    /// 座位不是员工：名册上不建行。
-    ///
-    /// 座位随任务生灭，每接一件活注册一次；进名册的话名册行数会长到任务数，
-    /// 「员工」这个读数就不再是编制，而是跑过多少件活。它此刻叫不叫得到由注册表
-    /// 回答，谁坐在上面由任务行回答；名册只收人。
+    /// 任务期在职的座位也在名册上：没有非名册员工。
     #[tokio::test]
-    async fn a_seat_does_not_enter_the_roster() {
+    async fn a_seat_enters_the_roster_as_an_employee() {
         let reg = MemoryAgentRegistry::new();
         reg.register(&reg_row("employee:1")).await.unwrap();
         let seat = cog_core::agent_id_for("task-1", "generator");
@@ -1133,10 +1111,15 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(reg.employee(&seat).await.unwrap().is_none(), "座位进了名册");
+        let seat_row = reg
+            .employee(&seat)
+            .await
+            .unwrap()
+            .expect("任务期座位也必须在名册里");
+        assert!(seat_row.number.is_some(), "座位名册行没有领号");
         let rows = reg.employees().await.unwrap();
-        assert_eq!(rows.len(), 1, "名册上只该有那一个人");
-        assert_eq!(rows[0].agent_id, "employee:1");
+        assert_eq!(rows.len(), 3, "每一个注册的 agent 都该有一行名册");
+        assert!(rows.iter().any(|row| row.agent_id == "employee:1"));
     }
 
     /// 离职留行：注销之后这个人还在名册上，工号与入职时间都不变，只多一块
@@ -1158,25 +1141,22 @@ mod tests {
         assert_eq!(again.number, before.number, "回来上班换了工号");
     }
 
-    /// 座位就是它自己的地址，谁坐在上面是任务任命上的事实，名册不再存第二个指针。
-    ///
-    /// 座位会换人：同一把椅子今天坐 A、明天坐 B。把「谁」写进名册行之后，
-    /// 换人就得第二名写者去改同一行。任务行本来就有负责人，读座位的人从那里取。
+    /// 座位 agent id 本身就是一个名册员工；任务任命仍记录这条任务的执行者。
     #[tokio::test]
-    async fn a_seat_is_its_own_address_and_occupancy_lives_on_the_task() {
+    async fn a_seat_is_a_roster_employee_and_occupancy_lives_on_the_task() {
         let reg = MemoryAgentRegistry::new();
         reg.register(&reg_row("E0001")).await.unwrap();
         let seat = cog_core::agent_id_for("task-1", "generator");
         reg.register(&reg_row(&seat)).await.unwrap();
 
-        assert!(
-            reg.employee(&seat).await.unwrap().is_none(),
-            "座位不是员工，名册上不该有它"
-        );
+        let seat_row = reg
+            .employee(&seat)
+            .await
+            .unwrap()
+            .expect("任务期座位也必须在名册上");
         assert_eq!(
-            cog_core::person_id_for(&seat),
-            None,
-            "座位地址本身不是一个人"
+            seat_row.agent_id, seat,
+            "agent id 本身就是员工身份，不再有非名册的空座位"
         );
 
         // 谁坐在上面：任务任命答得出来，而且换人不改名册。
@@ -1196,7 +1176,7 @@ mod tests {
     #[tokio::test]
     async fn a_minted_id_is_the_number_and_registration_adopts_it() {
         let reg = MemoryAgentRegistry::new();
-        let id = reg.mint_employee_id().await.unwrap();
+        let id = reg.mint_agent_id().await.unwrap();
         assert_eq!(id, "E0001");
         assert_eq!(cog_core::employee_number_of(&id), Some(1));
 
@@ -1206,7 +1186,7 @@ mod tests {
         assert_eq!(row.agent_id, id);
 
         assert_eq!(
-            reg.mint_employee_id().await.unwrap(),
+            reg.mint_agent_id().await.unwrap(),
             "E0002",
             "发号没有从刚才那个号之后继续"
         );

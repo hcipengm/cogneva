@@ -346,34 +346,8 @@ impl DagExecutor {
     /// `None` 是读数：座位还没派给人、图里没有这把座位、或者负责人不是人形
     /// 地址。都让调用方退回旧口径，而不是把「读不到」当成「不是他」。
     pub(crate) async fn claimant_person(&self, claimant: &str) -> Option<String> {
-        // 与控制面判「谁在认领」的那一处同一个口径：认领判据比对的是去空白后的
-        // 名字（[`crate::ready_queue::approve_claim_for`]）。这里不去，派工就会
-        // 把带空白的名字写进行上的负责人格，而之后任何一次认领都比不上它——
-        // 那条行既出不了共享队列（有主），也没有人接得走。
         let claimant = claimant.trim();
-        if let Some(person) = cog_core::person_id_for(claimant) {
-            return Some(person.to_string());
-        }
-        // 座位地址 = `squad:<任务>-<职务>`。同一件活的每一把椅子都是同一个人的；
-        // 带尾横线比对，`t-1` 与 `t-10` 不会互相认领。
-        let inner = self.inner.read().await;
-        inner.tasks.values().find_map(|task| {
-            let prefix = format!("{}-", cog_core::squad_id_for(&task.id));
-            if !claimant.starts_with(&prefix) {
-                return None;
-            }
-            let assignment = cog_core::assignment_of(task);
-            // 一行被接走之后 `agent_id` 写的是座位名（`take_claim`），那个人就只
-            // 剩 `owner_unit` 这一处；换一把椅子再做同一件活时，读不到他就会被
-            // 判成「不是这个人」。只认工号形状的负责人：面孔/单位的名字不是人，
-            // 它们的那一行仍按旧口径比名字。
-            assignment.person.map(str::to_string).or_else(|| {
-                task.owner_unit
-                    .as_deref()
-                    .filter(|unit| cog_core::employee_number_of(unit).is_some())
-                    .map(str::to_string)
-            })
-        })
+        (!claimant.is_empty()).then(|| claimant.to_string())
     }
 
     /// Attach the metrics backend the DAG's own repairs report to. Called once

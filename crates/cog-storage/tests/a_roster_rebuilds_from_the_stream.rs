@@ -87,8 +87,7 @@ async fn the_roster_rebuilds_from_the_employee_facts() {
         .expect("the rebuilt row is there");
     assert_eq!(row.number, Some(7), "工号由发号那一条带回");
     assert_eq!(
-        cog_core::person_id_for(&row.agent_id),
-        Some(employee.as_str()),
+        row.agent_id, employee,
         "重建之后读到的人仍是它自己；这一格不再重复存"
     );
     assert!(row.retired_at.is_some(), "离场那一条要盖墓碑");

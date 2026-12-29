@@ -86,13 +86,10 @@ async fn two_employees_hold_different_numbers() {
     assert_ne!(na, nb, "两个员工共用一个工号");
 }
 
-/// 座位不进名册：工号发给一个人，不发给一把椅子。
-///
-/// 座位随任务生灭，每接一件活注册一次。进名册的话名册行数会长到任务数，「员工」
-/// 这个读数就不再是编制。谁坐在上面由任务行回答，名册不建这一行。
+/// 任务期在职的座位同样是名册里的数字员工：注册即建行、领号。
 #[tokio::test]
 #[ignore = "needs a throwaway Redis: set COGNEVA_TEST_REDIS_URL"]
-async fn a_seat_does_not_enter_the_roster() {
+async fn a_seat_enters_the_roster_as_an_employee() {
     let reg = registry().await;
     let seat = cog_core::agent_id_for(&format!("{PROBE}:seat-task"), cog_core::roles::GENERATOR);
     let row = AgentRegistration::new(
@@ -105,9 +102,13 @@ async fn a_seat_does_not_enter_the_roster() {
     );
     reg.register(&row).await.unwrap();
 
-    assert!(reg.employee(&seat).await.unwrap().is_none(), "座位进了名册");
+    let seat_row = reg
+        .employee(&seat)
+        .await
+        .unwrap()
+        .expect("任务期在职的座位也必须在名册里");
+    assert!(seat_row.number.is_some(), "名册里的数字员工没有领号");
 
-    // 座位不占号：同一个人照常领号，号也不因为座位注册过而跳一格。
     let person = registration("seat-neighbour");
     reg.register(&person).await.unwrap();
     assert!(
@@ -121,10 +122,7 @@ async fn a_seat_does_not_enter_the_roster() {
     );
 }
 
-/// 座位注册只写寻址记录，不写 employee 事实。
-///
-/// employee 事件流是名册的唯一正本；座位以 `squad:…-planner` 写进去之后，
-/// 流上多出一个没有工号的「员工」，名册重建与用户面都会把它当人。
+/// 座位注册也写 employee 注册事实，名册从事件流重建时同样有这一行。
 #[derive(Default)]
 struct RecordingEvents {
     events: Mutex<Vec<FactEvent>>,
@@ -150,7 +148,7 @@ impl EventStore for RecordingEvents {
 
 #[tokio::test]
 #[ignore = "needs a throwaway Redis: set COGNEVA_TEST_REDIS_URL"]
-async fn a_seat_registration_writes_no_employee_fact() {
+async fn a_seat_registration_writes_an_employee_fact() {
     let events = Arc::new(RecordingEvents::default());
     let reg = registry().await.with_events(events.clone());
     let seat = cog_core::agent_id_for(&format!("{PROBE}:seat-fact"), cog_core::roles::PLANNER);
@@ -177,7 +175,10 @@ async fn a_seat_registration_writes_no_employee_fact() {
             _ => None,
         })
         .collect();
-    assert!(!registered.contains(&seat), "座位被写成了员工注册事实");
+    assert!(
+        registered.contains(&seat),
+        "任务期在职的座位也必须写员工注册事实"
+    );
     assert!(
         registered.contains(&person.agent_id),
         "真实员工的注册事实也必须在"
@@ -235,11 +236,11 @@ async fn the_roster_lists_a_retired_person() {
 #[ignore = "needs a throwaway Redis: set COGNEVA_TEST_REDIS_URL"]
 async fn a_minted_id_keeps_the_number_it_was_issued() {
     let reg = registry().await;
-    let id = reg.mint_employee_id().await.expect("发号");
+    let id = reg.mint_agent_id().await.expect("发号");
     let number = cog_core::employee_number_of(&id).expect("id 由工号推出");
     assert_eq!(
         id,
-        cog_core::employee_identity(number),
+        cog_core::agent_identity(number),
         "id 与工号是同一个字符串"
     );
 

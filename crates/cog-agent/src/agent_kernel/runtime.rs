@@ -4596,7 +4596,7 @@ mod ledger_identity_tests {
     /// 署名读的是占座的员工，不是岗位：一个座位地址永远不会被改写成
     /// `agent:planner` 这类角色标签。
     #[test]
-    fn the_actor_label_is_the_employee_never_the_seat_role() {
+    fn the_actor_label_is_the_agent_id_never_a_role_label() {
         let (tx, _rx) = mpsc::channel(1);
         let person = AgentRuntime::new(
             RuntimeConfig {
@@ -4617,10 +4617,10 @@ mod ledger_identity_tests {
             },
             tx,
         );
-        assert_ne!(
+        assert_eq!(
             seat.actor_label(),
-            "agent:planner",
-            "座位地址被改写成岗位标签，账本上就没有占座的员工"
+            "agent:squad:task-1-planner",
+            "署名必须用 agent id 本身，不能被改写成岗位标签或另一个工号"
         );
     }
 

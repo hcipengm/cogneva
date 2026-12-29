@@ -164,8 +164,7 @@ async fn every_registered_employee_has_a_number() {
     let rows = registry.employees().await.expect("roster readable");
     assert_eq!(rows.len(), 2, "登记的两个人各一行");
 
-    // 一把椅子：名册上不建行。座位随任务生灭，每接一件活注册一次，进名册的话
-    // 名册行数会长到任务数；谁坐在上面由任务行回答。
+    // 任务期在职的座位同样是名册里的数字员工，注册即建行。
     let seat = cog_core::agent_id_for("task-1", cog_core::roles::GENERATOR);
     registry
         .register(&cog_core::AgentRegistration::new(
@@ -179,19 +178,19 @@ async fn every_registered_employee_has_a_number() {
         .await
         .expect("registration lands");
     let rows = registry.employees().await.expect("roster readable");
-    assert_eq!(rows.len(), 2, "名册上只有那两个人；座位不是员工");
+    assert_eq!(rows.len(), 3, "每一个注册的 agent 都该在名册里");
     assert_eq!(
         rows.iter().filter(|row| row.number.is_some()).count(),
-        2,
-        "有号的行数应当等于人数：座位不该领工号，也不该进名册"
+        3,
+        "名册里的数字员工都该领号"
     );
     assert!(
         registry
             .employee(&seat)
             .await
             .expect("roster readable")
-            .is_none(),
-        "座位进了名册"
+            .is_some(),
+        "任务期在职的座位必须在名册里"
     );
 
     let mut labels = BTreeSet::new();
@@ -209,7 +208,7 @@ async fn every_registered_employee_has_a_number() {
         );
         labels.insert(row.label());
     }
-    assert_eq!(labels.len(), 2, "两个人的名字不能撞");
+    assert_eq!(labels.len(), 3, "三个名册员工的名字不能撞");
 
     // 后半条：用「待编」的地方旁边必须有一次名册读。
     //

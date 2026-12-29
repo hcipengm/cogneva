@@ -594,7 +594,6 @@ async fn execute_ready_task(state: &AutonomousTestState, task_id: &str) {
         planner_skill_id: None,
         generator_skill_id: None,
         evaluator_skill_id: None,
-        employee_id: None,
     };
     let squad_result = {
         let executor = state.squad_executor.lock().await;
@@ -693,7 +692,6 @@ async fn test_squad_retry_mechanism() {
         planner_skill_id: None,
         generator_skill_id: None,
         evaluator_skill_id: None,
-        employee_id: None,
     };
 
     let executor = state.squad_executor.lock().await;

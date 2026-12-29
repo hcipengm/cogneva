@@ -42,9 +42,6 @@ fn resume_outcome(messages: Option<usize>) -> &'static str {
 /// 有人就这件活说过「往哪儿算好」。它跟着声明一起走，因为它改的也是判活的标准，
 /// 而每个座位都要按它判自己的产出——不只产出改动的那一个。
 ///
-// 参数多是因为这一环的每个入参都来自不同的地方（运行时句柄、名册、任务声明），
-// 把它们捆成结构体只是把「谁给了什么」藏进构造点；八个调用点也各要多写一次同样的包。
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_role_agent(
     manager: &Arc<dyn AgentManager>,
     llm: &Arc<dyn LlmClient>,
@@ -52,7 +49,6 @@ pub(crate) async fn create_role_agent(
     task_id: &str,
     role: &str,
     stated_directions: Vec<String>,
-    employee_id: Option<&str>,
 ) -> SFResult<Arc<dyn Agent>> {
     let agent_id = cog_core::agent_id_for(task_id, role);
     let agent = manager
@@ -62,7 +58,6 @@ pub(crate) async fn create_role_agent(
             llm.clone(),
             Some(task_id),
             stated_directions,
-            employee_id,
         )
         .await?;
     resume_if_checkpointed(state, &agent, task_id, role).await;
