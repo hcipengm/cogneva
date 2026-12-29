@@ -391,6 +391,18 @@ pub fn should_join(local_server_active: bool, discovered: bool) -> bool {
     !local_server_active && discovered
 }
 
+/// 空白机恢复必须落到自己的新集群，不能被同网段里恰好可见的现网集群带走。
+/// 该开关只认显式的 `1`，由需要独立安装的调用方设置；默认的零参数入群行为不变。
+pub const STANDALONE_ENV: &str = "COGNEVA_BOOTSTRAP_STANDALONE";
+
+pub fn standalone_requested_from(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1"))
+}
+
+pub fn standalone_requested() -> bool {
+    standalone_requested_from(std::env::var(STANDALONE_ENV).ok().as_deref())
+}
+
 /// 走完整条阶梯，返回第一个可达的候选。
 ///
 /// LAN 与魔法 DNS 只在没有更高优先级候选时才问：显式地址或已有配置已经
@@ -904,6 +916,15 @@ mod tests {
         assert!(!should_join(true, true));
         // 什么都没发现：绿地安装。
         assert!(!should_join(false, false));
+    }
+
+    #[test]
+    fn standalone_must_be_requested_explicitly() {
+        assert!(standalone_requested_from(Some("1")));
+        assert!(standalone_requested_from(Some(" 1 ")));
+        assert!(!standalone_requested_from(Some("0")));
+        assert!(!standalone_requested_from(Some("true")));
+        assert!(!standalone_requested_from(None));
     }
 
     #[test]

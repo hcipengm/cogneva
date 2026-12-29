@@ -812,6 +812,13 @@ async fn unit_active(unit: &str) -> bool {
 /// bounded by its own per-rung windows, so a site with no cluster pays a few
 /// seconds before the install starts, not a hang.
 async fn join_if_discovered() -> Result<bool> {
+    if discovery::standalone_requested() {
+        info!(
+            "{}：跳过已有集群发现，按独立新集群安装",
+            discovery::STANDALONE_ENV
+        );
+        return Ok(false);
+    }
     if unit_active("k3s").await {
         return Ok(false);
     }

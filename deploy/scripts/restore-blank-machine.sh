@@ -205,6 +205,7 @@ step_engine() {
     echo "    跑元启动：$cmd"
     ( cd "$ROOT" && COGNEVA_NAMESPACE="$NS" \
         COGNEVA_BOOTSTRAP_FROM_SOURCE=1 COGNEVA_BOOTSTRAP_NONINTERACTIVE=1 \
+        COGNEVA_BOOTSTRAP_STANDALONE=1 \
         sh "$cmd" )
     # K3s 与 kubectl 都由元启动安装；在这之前检查会把真正的空白机挡死。
     command -v kubectl >/dev/null || { echo "元启动后仍缺少 kubectl" >&2; exit 2; }

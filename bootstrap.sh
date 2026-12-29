@@ -859,6 +859,7 @@ Cogneva 元启动入口（Shell 层：取引导器并移交控制权）
     COGNEVA_HOME=<目录>              安装目录，缺省 ~/.cogneva
     COGNEVA_BOOTSTRAP_FROM_SOURCE=1  强制源码构建引导器（离线介质 / 本地改动调试）
     COGNEVA_BOOTSTRAP_NONINTERACTIVE=1   全程不提问（无人值守）
+    COGNEVA_BOOTSTRAP_STANDALONE=1   不发现/加入已有集群，直接安装独立新集群（空白机恢复用）
     COGNEVA_REPO_ROOT=<目录>         引导器使用的部署资产目录
 
 引导器（cogneva-bootstrap）自身的选项见 `cogneva-bootstrap --help`。

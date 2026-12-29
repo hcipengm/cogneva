@@ -54,8 +54,9 @@ cat >"$TMP/bootstrap.sh" <<'SH'
 #!/usr/bin/env bash
 [ "${COGNEVA_NAMESPACE:-}" = "alt" ] \
     && [ "${COGNEVA_BOOTSTRAP_FROM_SOURCE:-}" = "1" ] \
-    && [ "${COGNEVA_BOOTSTRAP_NONINTERACTIVE:-}" = "1" ] || {
-    echo "fake bootstrap: namespace=${COGNEVA_NAMESPACE:-} from_source=${COGNEVA_BOOTSTRAP_FROM_SOURCE:-} noninteractive=${COGNEVA_BOOTSTRAP_NONINTERACTIVE:-}" >&2
+    && [ "${COGNEVA_BOOTSTRAP_NONINTERACTIVE:-}" = "1" ] \
+    && [ "${COGNEVA_BOOTSTRAP_STANDALONE:-}" = "1" ] || {
+    echo "fake bootstrap: namespace=${COGNEVA_NAMESPACE:-} from_source=${COGNEVA_BOOTSTRAP_FROM_SOURCE:-} noninteractive=${COGNEVA_BOOTSTRAP_NONINTERACTIVE:-} standalone=${COGNEVA_BOOTSTRAP_STANDALONE:-}" >&2
     exit 1
 }
 cp "$FAKE_KUBECTL_STUB" "$(dirname "$0")/bin/kubectl"
