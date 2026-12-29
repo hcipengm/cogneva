@@ -35,15 +35,6 @@ pub const DEGENERATE_LOOP_PREFIX: &str = "degenerate_loop";
 /// process is exactly the thing that can finish it.
 pub const PROCESS_SHUTTING_DOWN_PREFIX: &str = "process_shutting_down";
 
-/// Prefix on a criterion verdict whose review never reached a model.
-///
-/// That is not a judgement on the criterion: the row must stay eligible for a
-/// later review instead of being parked out of every batch by the refusal
-/// marker. Kept here beside the other outcome prefixes because the evaluator
-/// that writes it, the task that reads it and the callers that persist its
-/// marker must agree on one spelling.
-pub const CRITERION_REVIEW_UNJUDGED_PREFIX: &str = "the criterion review did not reach a model:";
-
 /// Prefix carried by a work item whose named employee is temporarily absent
 /// from this process's live pool (for example while a rollout hands the roster
 /// over). The work did not fail; retrying must not spend its retry budget, and

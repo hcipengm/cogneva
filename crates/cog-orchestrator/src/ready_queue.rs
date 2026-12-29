@@ -108,7 +108,6 @@ pub fn is_dispatchable_work(task: &Task) -> bool {
     states_what_done_means(task)
         && crate::task_retirement::retirement_reason(task).is_none()
         && !is_waiting_for_design_doc_projection(task)
-        && !task.is_blocked_out_of_batch()
 }
 
 /// Whether the row is waiting for its design-doc draft to be committed and
@@ -166,8 +165,6 @@ pub enum ClaimRefusal {
     NoCriterion,
     /// 这条行在等终态设计文档回写投影完成，投影前不进入编辑。
     WaitingForDesignDocProjection,
-    /// 这条行的三格被终态校验挡在批外，修正前不进入编辑。
-    CriterionReviewRefused,
 }
 
 impl ClaimRefusal {
@@ -180,7 +177,6 @@ impl ClaimRefusal {
             ClaimRefusal::NamesAnotherOwner(_) => "names_another_owner",
             ClaimRefusal::NoCriterion => "no_criterion",
             ClaimRefusal::WaitingForDesignDocProjection => "waiting_for_design_doc_projection",
-            ClaimRefusal::CriterionReviewRefused => "criterion_review_refused",
         }
     }
 }
@@ -233,9 +229,6 @@ pub fn approve_claim_for(
     }
     if is_waiting_for_design_doc_projection(task) {
         return Err(ClaimRefusal::WaitingForDesignDocProjection);
-    }
-    if task.is_blocked_out_of_batch() {
-        return Err(ClaimRefusal::CriterionReviewRefused);
     }
     match task.status {
         cog_core::TaskStatus::Pending | cog_core::TaskStatus::Scheduled => {}
@@ -1372,28 +1365,6 @@ mod tests {
             Err(ClaimRefusal::WaitingForDesignDocProjection)
         );
         row.input.as_object_mut().unwrap().remove("wait_reason");
-        assert!(is_dispatchable_work(&row));
-
-        row.input["criterion_review_refused"] =
-            serde_json::json!({"reason": "terminal does not hold up"});
-        assert!(row.is_blocked_out_of_batch());
-        assert!(
-            !is_dispatchable_work(&row),
-            "被终态校验挡在批外的活不进入编辑"
-        );
-        assert_eq!(
-            approve_claim(
-                &row,
-                "E0412",
-                chrono::Duration::minutes(5),
-                chrono::Utc::now()
-            ),
-            Err(ClaimRefusal::CriterionReviewRefused)
-        );
-        row.input
-            .as_object_mut()
-            .unwrap()
-            .remove("criterion_review_refused");
         assert!(is_dispatchable_work(&row));
     }
     #[test]
