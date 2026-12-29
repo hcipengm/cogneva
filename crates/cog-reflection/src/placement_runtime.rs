@@ -1375,4 +1375,92 @@ mod tests {
             BTreeSet::from(["h-b".to_string()])
         );
     }
+
+    #[test]
+    fn kubelet_summary_items_fill_demand_missing_from_metrics_server() {
+        let wanted = BTreeSet::from(["gw-2".to_string()]);
+        let summary = json!({"pods": [{
+            "podRef": {"name": "gw-2", "namespace": "cogneva"},
+            "containers": [
+                {"cpu": {"usageNanoCores": 100_000_000.0},
+                 "memory": {"workingSetBytes": 100.0 * 1024.0 * 1024.0}},
+                {"cpu": {"usageNanoCores": 150_000_000.0},
+                 "memory": {"workingSetBytes": 200.0 * 1024.0 * 1024.0}}
+            ]
+        }]});
+        let mut items = vec![json!({
+            "metadata": {"name": "gw-1"},
+            "containers": [{"usage": {"cpu": "100m", "memory": "100Mi"}}]
+        })];
+        items.extend(usage_from_kubelet_summary(&summary, "cogneva", &wanted));
+        let usage = json!({"items": items});
+        let facts = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&usage),
+        );
+        assert_eq!(facts.units.len(), 1);
+        assert_eq!(facts.units[0].demand["cpu_millicores"], 250);
+        assert_eq!(facts.units[0].demand["memory_bytes"], 300 * 1024 * 1024);
+        assert!(facts
+            .readings
+            .iter()
+            .any(|r| r.entity == "gw-2" && r.source == "kubelet-summary"));
+    }
+
+    #[test]
+    fn host_path_mounts_pin_a_unit_to_the_host_that_has_the_path() {
+        let mut pods = pods();
+        pods["items"][0]["spec"]["volumes"] =
+            json!([{"name": "only-a", "hostPath": {"path": "/var/lib/only-a"}}]);
+        let mut workloads = workloads();
+        workloads["items"][0]["spec"]["template"]["spec"]["volumes"] =
+            json!([{"name": "only-a", "hostPath": {"path": "/var/lib/only-a"}}]);
+        let facts = collect_facts(
+            &nodes(),
+            &pods,
+            &replicasets(),
+            &workloads,
+            &json!({"items": []}),
+            Some(&usage()),
+        );
+        let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);
+        assert_eq!(
+            problem.units[0].feasible_hosts,
+            BTreeSet::from(["h-a".to_string()])
+        );
+    }
+
+    #[test]
+    fn daemonset_pods_are_subtracted_from_contributable_capacity() {
+        let mut pods = pods();
+        pods["items"].as_array_mut().unwrap().push(json!({
+            "metadata": {
+                "name": "ds-1",
+                "ownerReferences": [{"kind": "DaemonSet", "name": "ds"}]
+            },
+            "spec": {"nodeName": "h-a", "containers": [{"name": "agent"}]},
+            "status": {"phase": "Running"}
+        }));
+        let mut usage = usage();
+        usage["items"].as_array_mut().unwrap().push(json!({
+            "metadata": {"name": "ds-1"},
+            "containers": [{"usage": {"cpu": "500m", "memory": "1024Mi"}}]
+        }));
+        let facts = collect_facts(
+            &nodes(),
+            &pods,
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&usage),
+        );
+        let pinned = &facts.hosts[0].pinned_peak;
+        assert_eq!(pinned["cpu_millicores"], Some(500));
+        assert_eq!(pinned["memory_bytes"], Some(1024 * 1024 * 1024));
+        assert_eq!(facts.hosts[1].pinned_peak["cpu_millicores"], Some(0));
+    }
 }
