@@ -956,12 +956,27 @@ impl DagExecutorRuntime {
                     }
                 }
                 if let Err(e) = self.orchestrator.schedule_task(&task.id).await {
-                    tracing::warn!(
-                        task_id = %task.id,
-                        error = %e,
-                        "schedule_task failed during publish: the task was not moved to Scheduled, so it stays Pending and the next pass offers it again"
+                    let already_scheduled = matches!(
+                        self.orchestrator.get_task_checked(&task.id).await,
+                        Ok(Some(cur)) if cur.status == cog_core::TaskStatus::Scheduled
                     );
-                    continue;
+                    if !already_scheduled {
+                        tracing::warn!(
+                            task_id = %task.id,
+                            error = %e,
+                            "schedule_task failed during publish: the task was not moved to Scheduled, so it stays Pending and the next pass offers it again"
+                        );
+                        continue;
+                    }
+                    // Another publisher moved this row to Scheduled between our
+                    // read and our write. Dropping it here strands it in
+                    // Scheduled with no ready message until the stall sweep;
+                    // publish the message anyway (a duplicate is refused by the
+                    // consumer's claim CAS, a missing one waits for the sweep).
+                    tracing::info!(
+                        task_id = %task.id,
+                        "task was already Scheduled by a concurrent publisher; publishing its ready message so it is not stranded"
+                    );
                 }
                 payloads.push(payload);
             }
