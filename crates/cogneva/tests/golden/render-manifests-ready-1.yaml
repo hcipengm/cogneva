@@ -33,7 +33,7 @@ spec:
       - command:
         - sh
         - -c
-        - exec nats-server --jetstream --store_dir=/data --http_port=8222 --server_name=$POD_NAME --cluster_name=cogneva --cluster=nats://0.0.0.0:6222 --routes=nats://nats-cluster-0.nats-headless.cogneva.svc.cluster.local:6222
+        - exec nats-server --jetstream --store_dir=/data --http_port=8222 --server_name=$POD_NAME
         env:
         - name: POD_NAME
           valueFrom:
@@ -531,13 +531,6 @@ spec:
         app.kubernetes.io/component: message-queue
         app.kubernetes.io/name: redis-replica
     spec:
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-          - labelSelector:
-              matchLabels:
-                app.kubernetes.io/name: redis
-            topologyKey: kubernetes.io/hostname
       containers:
       - command:
         - sh

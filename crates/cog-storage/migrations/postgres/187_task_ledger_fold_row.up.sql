@@ -2,7 +2,15 @@
 -- rows instead of folding every task first and filtering afterwards. The
 -- full ledger view stays for workspace lists; single-task reads were scanning
 -- all tasks and stalled the pool under concurrent metadata reads.
-CREATE OR REPLACE VIEW "task_transition_latest" AS
+--
+-- Create the transition view only when it is absent: a running replica of the
+-- new image reads it, and CREATE OR REPLACE VIEW takes an exclusive lock that
+-- would wait behind those reads and stall the rolling migration.
+DO $mig$
+BEGIN
+    IF to_regclass('public.task_transition_latest') IS NULL THEN
+        EXECUTE $view$
+CREATE VIEW "task_transition_latest" AS
 SELECT task_id,
        COALESCE(NULLIF(attributes::jsonb ->> 'seq', '')::bigint,
                 NULLIF(substring(idempotency_key, '([0-9]+)$'), '')::bigint,
@@ -15,6 +23,10 @@ SELECT task_id,
        NULLIF(attributes::jsonb ->> 'failure_payer', '') AS failure_payer
   FROM cogneva_event
  WHERE kind IN ('task_transition', 'task.transitioned') AND task_id IS NOT NULL;
+$view$;
+    END IF;
+END
+$mig$;
 
 CREATE OR REPLACE FUNCTION "task_ledger_fold_row"(p_task_id TEXT)
 RETURNS TABLE (

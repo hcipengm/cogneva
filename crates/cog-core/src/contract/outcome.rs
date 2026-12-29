@@ -35,6 +35,13 @@ pub const DEGENERATE_LOOP_PREFIX: &str = "degenerate_loop";
 /// process is exactly the thing that can finish it.
 pub const PROCESS_SHUTTING_DOWN_PREFIX: &str = "process_shutting_down";
 
+/// Prefix of the error `AgentRuntime::think_stream` returns when the upstream
+/// stream produced no progress for its stall window. It is a transient
+/// transport condition: a rerun can succeed once the upstream answers again,
+/// so it must keep its retry budget even inside the terminal-env envelope.
+pub const STREAM_STALL_PREFIX: &str =
+    "AgentRuntime::think_stream timed out: no LLM stream progress";
+
 /// Prefix carried by a work item whose named employee is temporarily absent
 /// from this process's live pool (for example while a rollout hands the roster
 /// over). The work did not fail; retrying must not spend its retry budget, and
@@ -374,6 +381,14 @@ pub fn is_deterministic_failure(reason: &str) -> bool {
     // The shutdown reason is wrapped in the terminal-env envelope by the
     // executor; the envelope must not turn it into a deterministic failure.
     if declares(reason, PROCESS_SHUTTING_DOWN_PREFIX) {
+        return false;
+    }
+    // A stream that stopped making progress is an upstream/transport stall;
+    // the next attempt can get an answer from the same upstream. The runtime
+    // emits this sentence after either a wrapper boundary or the reason start.
+    if reason.starts_with(STREAM_STALL_PREFIX)
+        || reason.contains(&format!(": {STREAM_STALL_PREFIX}"))
+    {
         return false;
     }
     if !declares(reason, TERMINAL_ENV_FAILURE_PREFIX) {
@@ -719,6 +734,18 @@ mod tests {
             assert!(cause.is_environment_failure(), "{cause} 不是这份活的错");
         }
         assert!(FailureCause::Upstream(UpstreamFailure::QuotaExhausted).is_terminal());
+    }
+
+    #[test]
+    fn a_stream_stall_inside_the_terminal_env_envelope_keeps_its_retries() {
+        let reason = format!(
+            "{TERMINAL_ENV_FAILURE_PREFIX}: environment_error: Agent execution error: \
+             {STREAM_STALL_PREFIX} for 240s while streaming events for agent squad:task-generator"
+        );
+        assert!(
+            !is_deterministic_failure(&reason),
+            "a stalled upstream stream is an environment failure, not a verdict on the work: {reason}"
+        );
     }
 
     #[test]

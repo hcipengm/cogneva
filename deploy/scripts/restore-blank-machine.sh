@@ -49,6 +49,8 @@ RESTORE_CMD="${COGNEVA_RESTORE_PACKAGE_CMD:-$ROOT/deploy/scripts/restore-from-pa
 # 让另一个白等。
 WAIT_BOOTSTRAP_SECS="${COGNEVA_RESTORE_WAIT_BOOTSTRAP_SECS:-600}"
 WAIT_DEPLOY_SECS="${COGNEVA_RESTORE_WAIT_DEPLOY_SECS:-300}"
+# 引擎是否已就位只做即时探测，不等它滚起来：没就位就交给元启动。
+WAIT_PROBE_SECS="${COGNEVA_RESTORE_WAIT_PROBE_SECS:-1}"
 
 if [ "$RESTIC_SOURCE" = "1" ]; then
     command -v restic >/dev/null || { echo "缺少 restic，无法从对象仓库取包" >&2; exit 2; }
@@ -167,6 +169,8 @@ for root in doc.get("artifacts") or []:
         n += len(root.get("policy_stores") or [])
     if root.get("decision_stats"):
         n += 1
+    if root.get("workspace") is not None:
+        n += 1
 print(n)
 '
 }
@@ -192,7 +196,8 @@ step_engine() {
     # 判据是现网的部署在不在，不是回执说过没有：集群被人拆掉后重跑，回执照样
     # 写着「装过」，而部署已经不在了。
     if command -v kubectl >/dev/null 2>&1 &&
-        kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1; then
+        kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1 &&
+        kubectl -n "$NS" rollout status deployment/cogneva --timeout="${WAIT_PROBE_SECS}s" >/dev/null 2>&1; then
         echo "    引擎已就位（deployment/cogneva 存在），不重装"
         record engine "deployment/cogneva present"
         return 0

@@ -52,17 +52,14 @@ use async_trait::async_trait;
 use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
 
-/// Anonymous memory held under one host slice.
-pub const HOST_SLICE_ANON_BYTES_METRIC: &str = "cogneva_host_slice_anon_bytes";
+pub use cog_core::contract::observability::{
+    HOST_LEDGER_NODE_INFO_METRIC, HOST_LEDGER_SLICES_READABLE_METRIC, HOST_SLICE_ANON_BYTES_METRIC,
+    HOST_SLICE_FILE_BYTES_METRIC, POD_CGROUP_CPU_SECONDS_TOTAL_METRIC,
+    POD_CGROUP_MEMORY_BYTES_METRIC,
+};
 
-/// Page cache and other file-backed memory held under one host slice.
-pub const HOST_SLICE_FILE_BYTES_METRIC: &str = "cogneva_host_slice_file_bytes";
-
-/// One series per node whose ledger ran, always 1.
-pub const HOST_LEDGER_NODE_INFO_METRIC: &str = "cogneva_host_ledger_node_info";
-
-/// How many of [`SLICES`] this node's ledger could actually read.
-pub const HOST_LEDGER_SLICES_READABLE_METRIC: &str = "cogneva_host_ledger_slices_readable";
+/// Label carrying the Kubernetes pod UID decoded from the cgroup directory.
+pub const POD_CGROUP_UID_LABEL: &str = "uid";
 
 /// Name of the rule that reads the anon gauge, so the pairing can be asserted.
 pub const HOST_SLICE_ANON_FLOOR_RULE: &str = "host_slice_anon_floor_unmeasured";
@@ -126,6 +123,9 @@ pub const DEFAULT_ROOT: &str = "/host/cgroup";
 /// session, to system services (the container runtime among them), and to pods.
 /// A host missing one of them is reported as missing rather than as empty.
 pub const SLICES: [&str; 3] = ["user.slice", "system.slice", "kubepods.slice"];
+
+/// The kernel accounting file read for a slice or pod cgroup.
+const MEMORY_STAT_FILE: &str = "memory.stat";
 
 /// The directories a logical slice's bytes may live under, in the order tried.
 ///
@@ -191,7 +191,7 @@ impl HostLedgerObservable {
 
     /// The two cells out of one directory's `memory.stat`.
     fn read_stat(&self, dir: &str) -> Option<(f64, f64)> {
-        let text = std::fs::read_to_string(self.root.join(dir).join("memory.stat")).ok()?;
+        let text = std::fs::read_to_string(self.root.join(dir).join(MEMORY_STAT_FILE)).ok()?;
         let (mut anon, mut file) = (None, None);
         for line in text.lines() {
             // `anon_thp` and `file_dirty` are different keys, not different
@@ -208,6 +208,37 @@ impl HostLedgerObservable {
         Some((anon? as f64, file? as f64))
     }
 
+    /// Every pod cgroup directory this host tree exposes, as `(uid, dir)`.
+    ///
+    /// The runtime spells pod cgroups in two ways: systemd puts them under a
+    /// QoS slice as `kubepods-<qos>-pod<uid>.slice` (hyphens become
+    /// underscores in the uid), and the cgroupfs driver puts them under
+    /// `kubepods/<qos>/pod<uid>`. Both are tried; the uid is decoded from the
+    /// directory name and the files inside are the kernel's own accounting.
+    pub fn pod_cgroup_dirs(&self) -> Vec<(String, PathBuf)> {
+        let mut out = Vec::new();
+        for base in ["kubepods.slice", "kubepods"] {
+            let root = self.root.join(base);
+            collect_pod_cgroup_dirs(&root, 0, &mut out);
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        out
+    }
+
+    /// Per-pod working-set bytes and cumulative CPU seconds, when each file
+    /// was readable; an unreadable pod directory contributes nothing.
+    pub fn pod_cgroup_readings(&self) -> Vec<(String, Option<f64>, Option<f64>)> {
+        self.pod_cgroup_dirs()
+            .into_iter()
+            .map(|(uid, dir)| {
+                let memory = pod_working_set_bytes(&dir).map(|v| v as f64);
+                let cpu = pod_cpu_usage_seconds(&dir);
+                (uid, memory, cpu)
+            })
+            .filter(|(_, memory, cpu)| memory.is_some() || cpu.is_some())
+            .collect()
+    }
+
     /// How many of [`SLICES`] this process can read right now.
     pub fn readable_slices(&self) -> usize {
         SLICES
@@ -215,6 +246,77 @@ impl HostLedgerObservable {
             .filter(|slice| self.slice_bytes(slice).is_some())
             .count()
     }
+}
+
+fn pod_uid_from_dir_name(name: &str) -> Option<String> {
+    let trimmed = name.strip_suffix(".slice").unwrap_or(name);
+    let pos = trimmed.rfind("pod")?;
+    let tail = &trimmed[pos + 3..];
+    if tail.len() != 36
+        || !tail
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(tail.replace('_', "-"))
+}
+
+fn collect_pod_cgroup_dirs(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    children.sort();
+    for child in children {
+        if let Some(name) = child.file_name().and_then(|n| n.to_str()) {
+            if let Some(uid) = pod_uid_from_dir_name(name) {
+                out.push((uid, child));
+                continue;
+            }
+        }
+        collect_pod_cgroup_dirs(&child, depth + 1, out);
+    }
+}
+
+fn read_memory_stat_key(dir: &Path, wanted: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(dir.join(MEMORY_STAT_FILE)).ok()?;
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() == Some(wanted) {
+            return fields.next().and_then(|raw| raw.parse::<u64>().ok());
+        }
+    }
+    None
+}
+
+fn pod_working_set_bytes(dir: &Path) -> Option<u64> {
+    let current = std::fs::read_to_string(dir.join("memory.current"))
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    let inactive = read_memory_stat_key(dir, "inactive_file").unwrap_or(0);
+    Some(current.saturating_sub(inactive))
+}
+
+fn pod_cpu_usage_seconds(dir: &Path) -> Option<f64> {
+    let text = std::fs::read_to_string(dir.join("cpu.stat")).ok()?;
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() == Some("usage_usec") {
+            let usec = fields.next()?.parse::<u64>().ok()?;
+            return Some(usec as f64 / 1_000_000.0);
+        }
+    }
+    None
 }
 
 #[async_trait]
@@ -244,6 +346,22 @@ impl Observable for HostLedgerObservable {
                     .with_label(crate::LABEL_SLICE, slice)
                     .with_label(crate::LABEL_NODE, node),
             );
+        }
+        for (uid, memory, cpu) in self.pod_cgroup_readings() {
+            if let Some(memory) = memory {
+                out.push(
+                    RawMetric::new(POD_CGROUP_MEMORY_BYTES_METRIC, memory)
+                        .with_label(crate::LABEL_NODE, node)
+                        .with_label(POD_CGROUP_UID_LABEL, uid.as_str()),
+                );
+            }
+            if let Some(cpu) = cpu {
+                out.push(
+                    RawMetric::new(POD_CGROUP_CPU_SECONDS_TOTAL_METRIC, cpu)
+                        .with_label(crate::LABEL_NODE, node)
+                        .with_label(POD_CGROUP_UID_LABEL, uid.as_str()),
+                );
+            }
         }
         // Published whether or not anything was readable: this is the series
         // whose presence says the node's ledger is running, and a node that is
@@ -288,7 +406,7 @@ mod tests {
     fn write_slice(root: &Path, slice: &str, stat: &str) {
         let dir = root.join(slice);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("memory.stat"), stat).unwrap();
+        std::fs::write(dir.join(MEMORY_STAT_FILE), stat).unwrap();
     }
 
     fn observable(root: &Path) -> HostLedgerObservable {
@@ -672,6 +790,49 @@ mod tests {
             rule["condition"]["less_than"],
             SLICES.len() as f64,
             "rule {HOST_LEDGER_SLICES_INVISIBLE_RULE} must fire below the full slice count"
+        );
+    }
+    /// Per-pod cgroup readings come from both driver spellings and report the
+    /// pod UID decoded from the directory, not a fabricated node-local name.
+    #[tokio::test]
+    async fn pod_cgroup_directories_publish_memory_and_cumulative_cpu_by_uid() {
+        let root = scratch("podcg");
+        let uid = "11111111-2222-3333-4444-555555555555";
+        let systemd = root
+            .join("kubepods.slice")
+            .join("kubepods-burstable.slice")
+            .join("kubepods-burstable-pod11111111_2222_3333_4444_555555555555.slice");
+        std::fs::create_dir_all(&systemd).unwrap();
+        std::fs::write(systemd.join("memory.current"), "1000\n").unwrap();
+        std::fs::write(systemd.join("memory.stat"), "inactive_file 200\n").unwrap();
+        std::fs::write(systemd.join("cpu.stat"), "usage_usec 1500000\n").unwrap();
+
+        let rootfs = root
+            .join("kubepods")
+            .join("besteffort")
+            .join("pod22222222-3333-4444-5555-666666666666");
+        std::fs::create_dir_all(&rootfs).unwrap();
+        std::fs::write(rootfs.join("memory.current"), "500\n").unwrap();
+        std::fs::write(rootfs.join("memory.stat"), "inactive_file 100\n").unwrap();
+        std::fs::write(rootfs.join("cpu.stat"), "usage_usec 250000\n").unwrap();
+
+        let readings = observable(&root).collect_metrics("").await.unwrap();
+        let metric = |name: &str, uid: &str| {
+            readings
+                .iter()
+                .find(|m| {
+                    m.name == name
+                        && m.labels.get(POD_CGROUP_UID_LABEL).map(String::as_str) == Some(uid)
+                })
+                .map(|m| m.value)
+        };
+        assert_eq!(metric(POD_CGROUP_MEMORY_BYTES_METRIC, uid), Some(800.0));
+        assert_eq!(metric(POD_CGROUP_CPU_SECONDS_TOTAL_METRIC, uid), Some(1.5));
+        let uid2 = "22222222-3333-4444-5555-666666666666";
+        assert_eq!(metric(POD_CGROUP_MEMORY_BYTES_METRIC, uid2), Some(400.0));
+        assert_eq!(
+            metric(POD_CGROUP_CPU_SECONDS_TOTAL_METRIC, uid2),
+            Some(0.25)
         );
     }
 }

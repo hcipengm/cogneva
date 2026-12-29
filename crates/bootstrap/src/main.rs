@@ -3691,7 +3691,7 @@ async fn deploy_monitoring() -> Result<()> {
     let dir = make_workdir("monitoring")?;
     cogneva::render::observability::write_group(&dir, "monitoring/")?;
     info!("应用观测栈（Loki / Prometheus，命名空间 monitoring；渲染器现场生成）");
-    let outcome = run("kubectl", &["apply", "-f", &dir.to_string_lossy()]).await;
+    let outcome = run("kubectl", &["apply", "-R", "-f", &dir.to_string_lossy()]).await;
     cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
     outcome
 }

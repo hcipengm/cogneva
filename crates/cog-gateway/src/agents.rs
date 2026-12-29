@@ -147,7 +147,7 @@ pub async fn create_handler(
         )
             .into_response();
     };
-    let agent_id = match registry.mint_employee_id().await {
+    let agent_id = match registry.mint_agent_id().await {
         Ok(id) => id,
         Err(e) => {
             return (
@@ -2053,11 +2053,11 @@ pub fn identity_of(
             "display_name": row.label(),
             // 唯一身份就是工号的字符串形式：与展示名的头同一处派生。座位没有
             // 工号，因此这一格是 `null`。
-            "number": row.number.map(cog_core::employee_identity),
+            "number": row.number.map(cog_core::agent_identity),
             "person_name": row.number.map(cog_core::employee_name),
             // 这一行是不是一个人：员工地址（`E0412`）本身就是那个人；座位地址
             // 背后没有名字（谁坐在上面由任务任命回答），答出来是 `null`。
-            "person_id": cog_core::person_id_for(&row.agent_id),
+            "person_id": row.agent_id.clone(),
             "retired": !row.is_active(),
             "retired_at": row.retired_at,
         }),
@@ -2065,7 +2065,7 @@ pub fn identity_of(
             "display_name": cog_core::unregistered_label(agent_id),
             "number": serde_json::Value::Null,
             "person_name": serde_json::Value::Null,
-            "person_id": cog_core::person_id_for(agent_id),
+            "person_id": (!agent_id.trim().is_empty()).then_some(agent_id),
             "retired": false,
         }),
     }
@@ -2245,9 +2245,9 @@ fn roster_with_people(
         views.push(serde_json::json!({
             "agent_id": row.agent_id.clone(),
             "display_name": row.label(),
-            "number": row.number.map(cog_core::employee_identity),
+            "number": row.number.map(cog_core::agent_identity),
             "person_name": row.number.map(cog_core::employee_name),
-            "person_id": cog_core::person_id_for(&row.agent_id),
+            "person_id": row.agent_id.clone(),
             "role": role_of_record(&row, regs),
             "workspace_id": "default",
             "hostname": String::new(),
@@ -2939,10 +2939,7 @@ mod tests {
         assert_eq!(views[0]["display_name"], cog_core::employee_label(41));
     }
 
-    /// 名册行背后站着谁：人形 id 这一格是它自己，座位形 id 是空。
-    ///
-    /// 空不是「读不到」，是「这个座位背后还没有人」——员工页按这一格收人，
-    /// 两种答案分不开时，没人的座位就会被当成几百个新员工。
+    /// 名册行背后站着的员工就是它的 agent id：任务期角色 agent 也一样。
     #[test]
     fn a_row_says_whether_a_person_stands_behind_it() {
         let now = chrono::Utc::now();
@@ -2966,9 +2963,10 @@ mod tests {
             "employee:0e2ba053",
             "这一列比人形行年轻，形状能唯一答出来，旧行不必等下一次注册"
         );
-        assert!(
-            identity_of(&seat, &roster)["person_id"].is_null(),
-            "座位背后还没有人，这一格是空"
+        assert_eq!(
+            identity_of(&seat, &roster)["person_id"],
+            seat.as_str(),
+            "任务期角色 agent 也是它自己的名册员工身份"
         );
         // 唯一身份由工号推出，且与展示名的头是同一份：不是两个会各自漂的拼法。
         let person = identity_of("employee:0e2ba053", &roster);
@@ -2983,7 +2981,7 @@ mod tests {
         );
         assert!(
             identity_of(&seat, &roster)["number"].is_null(),
-            "座位没有工号，也就没有由工号推出的身份"
+            "这一行夹具没有领号，号为空时仍按 agent id 识别员工"
         );
         // 名册上根本没有这一行时，形状同样答得出来：空仍然只属于座位。
         assert_eq!(

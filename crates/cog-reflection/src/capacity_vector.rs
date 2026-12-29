@@ -779,7 +779,7 @@ fn site_probe_addresses(nodes: &Value) -> BTreeMap<String, String> {
     out
 }
 
-fn host_port(host: &str, port: u16) -> String {
+pub(crate) fn host_port(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
     } else {
@@ -996,7 +996,7 @@ fn claim_used_bytes_from_exposition(text: &str) -> BTreeMap<String, u64> {
 
 /// Fetch one small HTTP text body from a per-node reader's scrape endpoint.
 /// A failed or malformed answer is an unmeasured source, never a zero.
-async fn fetch_http_text(target: &str, path: &str) -> Option<String> {
+pub(crate) async fn fetch_http_text(target: &str, path: &str) -> Option<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let exchange = async {
         // roundtrip: 一次节点抓取端点的 TCP 建连

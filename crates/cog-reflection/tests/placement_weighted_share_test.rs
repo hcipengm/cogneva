@@ -77,6 +77,7 @@ fn dominant_dimension_changes_with_measured_demand() {
             demand: BTreeMap::from([("cpu".to_string(), 1), ("mem".to_string(), mem)]),
             feasible_hosts: BTreeSet::from(["h-a".to_string(), "h-b".to_string()]),
             loss_by_host: BTreeMap::new(),
+            pinned_replicas: BTreeMap::new(),
         }],
     };
     let cpu_dominant = solve(&make(100)).unwrap();

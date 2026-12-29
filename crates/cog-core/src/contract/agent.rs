@@ -517,8 +517,8 @@ pub trait AgentRegistry: Send + Sync {
     ///
     /// 没有编号能力的实现返回 `NotImplemented` 而不是编一个 id：编出来的 id
     /// 没有工号可推，名册上会多一行「没有编制的人」。
-    async fn mint_employee_id(&self) -> SFResult<String> {
-        Err(crate::SFError::NotImplemented("mint_employee_id".into()))
+    async fn mint_agent_id(&self) -> SFResult<String> {
+        Err(crate::SFError::NotImplemented("mint_agent_id".into()))
     }
 
     /// 名册上一个人的那一行；不在册返回 `None`。
@@ -570,9 +570,7 @@ pub trait AgentManager: Send + Sync {
         task_id: Option<&str>,
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>>;
 
-    /// [`Self::create_agent`], plus the directions a person stated for the work
-    /// and the employee who occupies the seat (when `agent_id` is a seat
-    /// address rather than the employee id itself).
+    /// [`Self::create_agent`], plus the directions a person stated for the work.
     async fn create_agent_declaring(
         &self,
         agent_id: &str,
@@ -580,9 +578,8 @@ pub trait AgentManager: Send + Sync {
         llm: std::sync::Arc<dyn crate::llm::LlmClient>,
         task_id: Option<&str>,
         stated_directions: Vec<String>,
-        employee_id: Option<&str>,
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>> {
-        let _ = (stated_directions, employee_id);
+        let _ = stated_directions;
         self.create_agent(agent_id, role, llm, task_id).await
     }
 

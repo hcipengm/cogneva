@@ -3892,11 +3892,11 @@ pub mod builtins {
                                 Some(row) => row.label(),
                                 None => cog_core::unregistered_label(&r.agent_id),
                             };
-                            // 由工号推出的唯一身份只有一处拼法（`employee_id`），
+                            // 由工号推出的唯一身份只有一处拼法（`agent_id`），
                             // 目录不在这里再拼一遍。
                             let number = entry
                                 .and_then(|row| row.number)
-                                .map(cog_core::employee_identity);
+                                .map(cog_core::agent_identity);
                             serde_json::json!({
                                 "agent_id": r.agent_id,
                                 "display_name": display_name,

@@ -245,6 +245,10 @@ pub struct UnitFacts {
     /// Measured service-loss seconds per replica on a host. A host with no
     /// measured value is excluded when this table is non-empty.
     pub loss_by_host: BTreeMap<String, u64>,
+    /// Replicas whose host is fixed by a local-volume constraint and whose
+    /// measured demand is already subtracted from that host's `pinned_peak`.
+    /// The solver emits their slots but does not charge their demand again.
+    pub pinned_replicas: BTreeMap<u32, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +266,7 @@ pub struct UnitObservation {
     pub demand: BTreeMap<String, u64>,
     pub feasible_hosts: BTreeSet<String>,
     pub loss_by_host: BTreeMap<String, u64>,
+    pub pinned_replicas: BTreeMap<u32, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -307,6 +312,7 @@ pub fn discover_placement(
             demand: unit.demand.clone(),
             feasible_hosts: feasible,
             loss_by_host: unit.loss_by_host.clone(),
+            pinned_replicas: unit.pinned_replicas.clone(),
         });
     }
     PlacementProblem {
@@ -649,7 +655,7 @@ impl<'a> SearchState<'a> {
             return Ok(());
         }
         let unit = self.problem.units[unit_idx].clone();
-        if unit.replicas == 0 {
+        if unit.replicas == 0 && unit.pinned_replicas.is_empty() {
             return self.search(unit_idx + 1, loads, loss_so_far, slots);
         }
         let mut feasible: Vec<(usize, HostObservation)> = unit
@@ -667,13 +673,39 @@ impl<'a> SearchState<'a> {
                 unit: unit.id.clone(),
             });
         }
-        let mut counts = vec![0u64; feasible.len()];
+        let feasible_ids: BTreeSet<&str> = feasible.iter().map(|(_, h)| h.id.as_str()).collect();
+        for pinned in unit.pinned_replicas.values() {
+            if !feasible_ids.contains(pinned.as_str()) {
+                return Err(PlacementError::Infeasible {
+                    unit: unit.id.clone(),
+                });
+            }
+        }
+        let pinned_count = unit.pinned_replicas.len() as u64;
+        if unit.replicas < pinned_count {
+            return Err(PlacementError::InvalidInput(format!(
+                "unit {} has more pinned replicas than replicas",
+                unit.id
+            )));
+        }
+        let base: Vec<u64> = feasible
+            .iter()
+            .map(|(_, host)| {
+                unit.pinned_replicas
+                    .values()
+                    .filter(|pinned| *pinned == &host.id)
+                    .count() as u64
+            })
+            .collect();
+        let free = unit.replicas - pinned_count;
+        let mut counts = base.clone();
         self.enumerate(
             unit_idx,
             &unit,
             &feasible,
+            &base,
             0,
-            unit.replicas,
+            free,
             &mut counts,
             &loads,
             loss_so_far,
@@ -687,6 +719,7 @@ impl<'a> SearchState<'a> {
         unit_idx: usize,
         unit: &UnitObservation,
         feasible: &[(usize, HostObservation)],
+        base: &[u64],
         position: usize,
         remaining: u64,
         counts: &mut [u64],
@@ -695,18 +728,19 @@ impl<'a> SearchState<'a> {
         slots: &mut Vec<PlacementSlot>,
     ) -> Result<(), PlacementError> {
         if position + 1 == feasible.len() {
-            counts[position] = remaining;
+            counts[position] = base[position] + remaining;
             self.try_counts(unit_idx, unit, feasible, counts, loads, loss_so_far, slots)
         } else {
             // More replicas on an earlier host produce the lexicographically
             // smaller slot vector; enumerate in that order so equal-objective
             // ties keep the first solution.
             for count in (0..=remaining).rev() {
-                counts[position] = count;
+                counts[position] = base[position] + count;
                 self.enumerate(
                     unit_idx,
                     unit,
                     feasible,
+                    base,
                     position + 1,
                     remaining - count,
                     counts,
@@ -747,8 +781,17 @@ impl<'a> SearchState<'a> {
                         .saturating_mul(*count),
                 );
             }
+            let pinned_here = unit
+                .pinned_replicas
+                .values()
+                .filter(|pinned| *pinned == &host.id)
+                .count() as u64;
+            let movable_count = count.saturating_sub(pinned_here);
+            if movable_count == 0 {
+                continue;
+            }
             for (dimension, demand) in &unit.demand {
-                let needed = demand.saturating_mul(*count);
+                let needed = demand.saturating_mul(movable_count);
                 let next = next_loads[*host_idx].get(dimension).copied().unwrap_or(0) + needed;
                 if host.exclusive.contains(dimension) {
                     let available = contributable(host, dimension).ok_or_else(|| {
@@ -764,14 +807,36 @@ impl<'a> SearchState<'a> {
             }
         }
         let new_len = slots.len();
+        let mut free_indices: Vec<u32> = (0..unit.replicas as u32)
+            .filter(|index| !unit.pinned_replicas.contains_key(index))
+            .collect();
+        let mut additions: Vec<(u32, String)> = unit
+            .pinned_replicas
+            .iter()
+            .map(|(replica, host)| (*replica, host.clone()))
+            .collect();
         for (count, (_, host)) in counts.iter().zip(feasible.iter()) {
-            for _ in 0..*count {
-                slots.push(PlacementSlot {
-                    unit_id: unit.id.clone(),
-                    replica: (slots.len() - new_len) as u32,
-                    host_id: host.id.clone(),
-                });
+            let pinned_here = unit
+                .pinned_replicas
+                .values()
+                .filter(|pinned| *pinned == &host.id)
+                .count() as u64;
+            let movable_count = count.saturating_sub(pinned_here);
+            for _ in 0..movable_count {
+                let Some(replica) = free_indices.first().copied() else {
+                    break;
+                };
+                free_indices.remove(0);
+                additions.push((replica, host.id.clone()));
             }
+        }
+        additions.sort_by_key(|(replica, _)| *replica);
+        for (replica, host) in additions {
+            slots.push(PlacementSlot {
+                unit_id: unit.id.clone(),
+                replica,
+                host_id: host,
+            });
         }
         let result = self.search(unit_idx + 1, next_loads, loss_so_far + added_loss, slots);
         slots.truncate(new_len);
@@ -826,6 +891,9 @@ fn loads_from_slots(
         let Some(host_idx) = problem.hosts.iter().position(|h| h.id == slot.host_id) else {
             continue;
         };
+        if unit.pinned_replicas.contains_key(&slot.replica) {
+            continue;
+        }
         for (dim, demand) in &unit.demand {
             *loads[host_idx].entry(dim.clone()).or_insert(0) += demand;
         }

@@ -52,6 +52,14 @@ impl Default for RuntimeStatus {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CgroupCpuSample {
+    #[serde(default)]
+    pub usage_seconds: f64,
+    #[serde(default)]
+    pub observed_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlacementRuntimeState {
     #[serde(default)]
     pub event_times: Vec<u64>,
@@ -66,6 +74,10 @@ pub struct PlacementRuntimeState {
     /// Single-replica unit bindings already written to workload nodeSelector.
     #[serde(default)]
     pub applied_bindings: BTreeMap<String, String>,
+    /// Last cumulative CPU reading per pod UID from host-ledger cgroups, so a
+    /// later round derives a rate over the actually elapsed interval.
+    #[serde(default)]
+    pub cgroup_cpu_samples: BTreeMap<String, CgroupCpuSample>,
 }
 
 impl PlacementRuntimeState {
@@ -152,7 +164,14 @@ fn pvc_claim_node(pvc: &Value) -> Option<(String, String)> {
     Some((claim.to_string(), node.to_string()))
 }
 
-fn usage_by_pod(usage: Option<&Value>) -> BTreeMap<String, (Option<u64>, Option<u64>)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PodDemandSample {
+    cpu: Option<u64>,
+    memory: Option<u64>,
+    source: String,
+}
+
+fn usage_by_pod(usage: Option<&Value>) -> BTreeMap<String, PodDemandSample> {
     let mut out = BTreeMap::new();
     let Some(items) = usage.and_then(|u| u.get("items")).and_then(Value::as_array) else {
         return out;
@@ -184,9 +203,261 @@ fn usage_by_pod(usage: Option<&Value>) -> BTreeMap<String, (Option<u64>, Option<
                 memory = Some(memory.unwrap_or(0u64).saturating_add(v));
             }
         }
-        out.insert(name.to_string(), (cpu, memory));
+        out.insert(
+            name.to_string(),
+            PodDemandSample {
+                cpu,
+                memory,
+                source: item
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("metrics-server")
+                    .to_string(),
+            },
+        );
     }
     out
+}
+
+fn pod_is_running(pod: &Value) -> bool {
+    pod.pointer("/status/phase")
+        .and_then(Value::as_str)
+        .is_none_or(|phase| phase == "Running")
+}
+
+fn usage_item_names(usage: Option<&Value>) -> BTreeSet<String> {
+    usage_by_pod(usage)
+        .into_iter()
+        .filter(|(_, sample)| sample.cpu.is_some() && sample.memory.is_some())
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn missing_running_pods_by_node(
+    pods: &Value,
+    usage_names: &BTreeSet<String>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for pod in pods
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !pod_is_running(pod) {
+            continue;
+        }
+        let Some(name) = pod.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(node) = pod.pointer("/spec/nodeName").and_then(Value::as_str) else {
+            continue;
+        };
+        if usage_names.contains(name) {
+            continue;
+        }
+        out.entry(node.to_string())
+            .or_default()
+            .insert(name.to_string());
+    }
+    out
+}
+
+use cog_core::contract::observability::{
+    POD_CGROUP_CPU_SECONDS_TOTAL_METRIC, POD_CGROUP_MEMORY_BYTES_METRIC,
+};
+
+fn host_ledger_targets(endpoints: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for subset in endpoints
+        .get("subsets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let port = subset
+            .get("ports")
+            .and_then(Value::as_array)
+            .and_then(|ports| {
+                ports
+                    .iter()
+                    .find(|p| p.get("name").and_then(Value::as_str) == Some("http"))
+                    .or_else(|| ports.first())
+                    .and_then(|p| p.get("port").and_then(Value::as_u64))
+            });
+        let Some(port) = port.and_then(|value| u16::try_from(value).ok()) else {
+            continue;
+        };
+        for address in subset
+            .get("addresses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(ip), Some(node)) = (
+                address
+                    .get("ip")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|ip| !ip.is_empty()),
+                address.get("nodeName").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            out.entry(node.to_string())
+                .or_insert_with(|| crate::capacity_vector::host_port(ip, port));
+        }
+    }
+    out
+}
+
+fn parse_pod_cgroup_metric(text: &str, metric: &str) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix(metric) else {
+            continue;
+        };
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let Some(close) = rest.find('}') else {
+            continue;
+        };
+        let labels = &rest[1..close];
+        let Some(uid) = labels.split(',').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key.trim() == "uid").then(|| value.trim().trim_matches('"').to_string())
+        }) else {
+            continue;
+        };
+        let Some(value) = rest[close + 1..]
+            .split_whitespace()
+            .next()
+            .and_then(|raw| raw.parse::<f64>().ok())
+        else {
+            continue;
+        };
+        out.insert(uid, value);
+    }
+    out
+}
+
+fn cgroup_cpu_millicores(
+    previous: Option<&CgroupCpuSample>,
+    current: f64,
+    now: u64,
+) -> Option<u64> {
+    let previous = previous?;
+    let elapsed = now.saturating_sub(previous.observed_at);
+    if elapsed == 0 || current < previous.usage_seconds {
+        return None;
+    }
+    let delta = current - previous.usage_seconds;
+    Some((delta / elapsed as f64 * 1000.0).round().max(0.0) as u64)
+}
+
+async fn usage_with_host_ledger_fallback(
+    pods: &Value,
+    usage: Option<Value>,
+    endpoints: Option<&Value>,
+    cpu_samples: &mut BTreeMap<String, CgroupCpuSample>,
+    now: u64,
+) -> Option<Value> {
+    let usage_names = usage_item_names(usage.as_ref());
+    let missing = missing_running_pods_by_node(pods, &usage_names);
+    if missing.is_empty() {
+        return usage;
+    }
+    let mut items = usage
+        .as_ref()
+        .and_then(|u| u.get("items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let targets = endpoints.map(host_ledger_targets).unwrap_or_default();
+    let mut uid_by_name = BTreeMap::new();
+    let mut name_by_uid = BTreeMap::new();
+    for pod in pods
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !pod_is_running(pod) {
+            continue;
+        }
+        let (Some(name), Some(uid)) = (
+            pod.pointer("/metadata/name").and_then(Value::as_str),
+            pod.pointer("/metadata/uid").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        uid_by_name.insert(name.to_string(), uid.to_string());
+        name_by_uid.insert(uid.to_string(), name.to_string());
+    }
+    let mut seen_uids = BTreeSet::new();
+    for (node, wanted) in missing {
+        let Some(target) = targets.get(&node) else {
+            warn!(node = %node, "placement runtime: no host-ledger endpoint for node");
+            continue;
+        };
+        let Some(text) = crate::capacity_vector::fetch_http_text(
+            target,
+            cog_core::contract::observability::METRICS_PATH,
+        )
+        .await
+        else {
+            warn!(node = %node, "placement runtime: host-ledger metrics unreadable");
+            continue;
+        };
+        let memory = parse_pod_cgroup_metric(&text, POD_CGROUP_MEMORY_BYTES_METRIC);
+        let cpu = parse_pod_cgroup_metric(&text, POD_CGROUP_CPU_SECONDS_TOTAL_METRIC);
+        for name in wanted {
+            let Some(uid) = uid_by_name.get(&name) else {
+                continue;
+            };
+            seen_uids.insert(uid.clone());
+            let memory_bytes = memory.get(uid).map(|value| value.max(0.0) as u64);
+            let cpu_millicores = cpu.get(uid).copied().and_then(|current| {
+                let rate = cgroup_cpu_millicores(cpu_samples.get(uid), current, now);
+                cpu_samples.insert(
+                    uid.clone(),
+                    CgroupCpuSample {
+                        usage_seconds: current,
+                        observed_at: now,
+                    },
+                );
+                rate
+            });
+            if memory_bytes.is_none() && cpu_millicores.is_none() {
+                continue;
+            }
+            let mut pod_usage = serde_json::Map::new();
+            if let Some(cpu) = cpu_millicores {
+                pod_usage.insert("cpu".into(), Value::String(format!("{cpu}m")));
+            }
+            if let Some(memory) = memory_bytes {
+                pod_usage.insert("memory".into(), Value::String(memory.to_string()));
+            }
+            let pod_name = name_by_uid
+                .get(uid)
+                .cloned()
+                .unwrap_or_else(|| name.clone());
+            items.push(serde_json::json!({
+                "metadata": {"name": pod_name},
+                "containers": [{"usage": pod_usage}],
+                "source": "host-ledger-cgroup",
+            }));
+        }
+    }
+    // Keep only samples from pods still observed in this round so deleted pods
+    // cannot accumulate in the durable state forever.
+    cpu_samples.retain(|uid, _| seen_uids.contains(uid));
+    Some(serde_json::json!({"items": items}))
 }
 
 fn owner_maps(replicasets: &Value) -> BTreeMap<String, String> {
@@ -217,6 +488,37 @@ fn pod_owner(pod: &Value, replicasets: &BTreeMap<String, String>) -> Option<Stri
     }
 }
 
+fn pod_ordinal(pod: &Value) -> Option<u32> {
+    if let Some(index) = pod
+        .pointer("/metadata/labels/apps.kubernetes.io~1pod-index")
+        .and_then(Value::as_str)
+        .and_then(|raw| raw.parse::<u32>().ok())
+    {
+        return Some(index);
+    }
+    pod.pointer("/metadata/labels/statefulset.kubernetes.io~1pod-name")
+        .and_then(Value::as_str)
+        .and_then(|name| name.rsplit_once('-'))
+        .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
+}
+
+fn unique_constraint_host(
+    hosts: &[HostFacts],
+    volumes: &BTreeSet<String>,
+    labels: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut matched = hosts.iter().filter(|host| {
+        volumes
+            .iter()
+            .all(|volume| host.local_volumes.contains(volume))
+            && labels
+                .iter()
+                .all(|(key, wanted)| host.labels.get(key) == Some(wanted))
+    });
+    let first = matched.next()?.id.clone();
+    matched.next().is_none().then_some(first)
+}
+
 /// Build measured host/unit facts and same-round readings from the live snapshot.
 pub fn collect_facts(
     nodes: &Value,
@@ -235,6 +537,41 @@ pub fn collect_facts(
     {
         if let Some((claim, host)) = pvc_claim_node(pvc) {
             claim_host.insert(claim, host);
+        }
+    }
+    let mut host_paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for pod in pods
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !pod_is_running(pod) {
+            continue;
+        }
+        let Some(node) = pod.pointer("/spec/nodeName").and_then(Value::as_str) else {
+            continue;
+        };
+        for volume in pod
+            .pointer("/spec/volumes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(claim) = volume
+                .pointer("/persistentVolumeClaim/claimName")
+                .and_then(Value::as_str)
+            {
+                claim_host
+                    .entry(claim.to_string())
+                    .or_insert_with(|| node.to_string());
+            }
+            if let Some(path) = volume.pointer("/hostPath/path").and_then(Value::as_str) {
+                host_paths
+                    .entry(node.to_string())
+                    .or_default()
+                    .insert(format!("hostPath:{path}"));
+            }
         }
     }
     let mut readings = Vec::new();
@@ -294,11 +631,14 @@ pub fn collect_facts(
             .flatten()
             .filter_map(|t| t.get("key").and_then(Value::as_str).map(str::to_string))
             .collect();
-        let local_volumes: BTreeSet<String> = claim_host
+        let mut local_volumes: BTreeSet<String> = claim_host
             .iter()
             .filter(|(_, bound)| *bound == id)
             .map(|(claim, _)| claim.clone())
             .collect();
+        if let Some(paths) = host_paths.get(id) {
+            local_volumes.extend(paths.iter().cloned());
+        }
         hosts.push(HostFacts {
             id: id.to_string(),
             capacity: BTreeMap::from([
@@ -316,17 +656,22 @@ pub fn collect_facts(
 
     let usage_map = usage_by_pod(usage);
     let rs_map = owner_maps(replicasets);
-    let mut pod_usage = BTreeMap::new();
+    let mut pod_usage: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
     let mut pod_node = BTreeMap::new();
     let mut pod_owner_name = BTreeMap::new();
-    let mut pod_demands = BTreeMap::new();
-    let mut unmeasured: Option<String> = None;
+    let mut pod_demands: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
+    let mut workload_missing: BTreeMap<String, bool> = BTreeMap::new();
+    let mut workload_claims: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut workload_replica_pins: BTreeMap<String, BTreeMap<u32, String>> = BTreeMap::new();
     for pod in pods
         .get("items")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
+        if !pod_is_running(pod) {
+            continue;
+        }
         let Some(name) = pod.pointer("/metadata/name").and_then(Value::as_str) else {
             continue;
         };
@@ -341,38 +686,100 @@ pub fn collect_facts(
         if let Some(owner) = owner.as_ref() {
             pod_owner_name.insert(name.to_string(), owner.clone());
             let entry = pod_demands.entry(owner.clone()).or_insert((None, None));
-            if let Some((cpu, memory)) = usage_map.get(name) {
-                entry.0 = Some(entry.0.unwrap_or(0u64).max(cpu.unwrap_or(0)));
-                entry.1 = Some(entry.1.unwrap_or(0u64).max(memory.unwrap_or(0)));
-            } else if let Some(node) = node.as_ref() {
-                if host_ids.contains(node) {
-                    unmeasured = Some(format!("pod {name} has no measured usage"));
+            let missing = workload_missing.entry(owner.clone()).or_insert(false);
+            let mut has_local_volume = false;
+            for volume in pod
+                .pointer("/spec/volumes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(claim) = volume
+                    .pointer("/persistentVolumeClaim/claimName")
+                    .and_then(Value::as_str)
+                {
+                    has_local_volume = true;
+                    workload_claims
+                        .entry(owner.clone())
+                        .or_default()
+                        .insert(claim.to_string());
+                }
+                if volume
+                    .pointer("/hostPath/path")
+                    .and_then(Value::as_str)
+                    .is_some()
+                {
+                    has_local_volume = true;
                 }
             }
+            if has_local_volume {
+                if let (Some(ordinal), Some(node)) = (pod_ordinal(pod), node.as_ref()) {
+                    workload_replica_pins
+                        .entry(owner.clone())
+                        .or_default()
+                        .insert(ordinal, node.clone());
+                }
+            }
+            match usage_map.get(name) {
+                Some(sample) => {
+                    if let Some(cpu) = sample.cpu {
+                        entry.0 = Some(entry.0.unwrap_or(0u64).max(cpu));
+                    } else {
+                        *missing = true;
+                    }
+                    if let Some(memory) = sample.memory {
+                        entry.1 = Some(entry.1.unwrap_or(0u64).max(memory));
+                    } else {
+                        *missing = true;
+                    }
+                }
+                None => *missing = true,
+            }
         }
-        if let Some((cpu, memory)) = usage_map.get(name) {
-            pod_usage.insert(name.to_string(), (cpu.unwrap_or(0), memory.unwrap_or(0)));
-            readings.push(MeasuredReading {
-                layer: Layer::Pod,
-                entity: name.to_string(),
-                dimension: "cpu_millicores".into(),
-                kind: ReadingKind::Demand,
-                value: *cpu,
-                source: "metrics-server".into(),
-            });
-            readings.push(MeasuredReading {
-                layer: Layer::Pod,
-                entity: name.to_string(),
-                dimension: "memory_bytes".into(),
-                kind: ReadingKind::Demand,
-                value: *memory,
-                source: "metrics-server".into(),
-            });
+        match usage_map.get(name) {
+            Some(sample) => {
+                pod_usage.insert(name.to_string(), (sample.cpu, sample.memory));
+                readings.push(MeasuredReading {
+                    layer: Layer::Pod,
+                    entity: name.to_string(),
+                    dimension: "cpu_millicores".into(),
+                    kind: ReadingKind::Demand,
+                    value: sample.cpu,
+                    source: sample.source.clone(),
+                });
+                readings.push(MeasuredReading {
+                    layer: Layer::Pod,
+                    entity: name.to_string(),
+                    dimension: "memory_bytes".into(),
+                    kind: ReadingKind::Demand,
+                    value: sample.memory,
+                    source: sample.source.clone(),
+                });
+            }
+            None => {
+                readings.push(MeasuredReading {
+                    layer: Layer::Pod,
+                    entity: name.to_string(),
+                    dimension: "cpu_millicores".into(),
+                    kind: ReadingKind::Demand,
+                    value: None,
+                    source: "unmeasured".into(),
+                });
+                readings.push(MeasuredReading {
+                    layer: Layer::Pod,
+                    entity: name.to_string(),
+                    dimension: "memory_bytes".into(),
+                    kind: ReadingKind::Demand,
+                    value: None,
+                    source: "unmeasured".into(),
+                });
+            }
         }
     }
 
-    // Immovable pods (local-volume claims) contribute their measured peak to the
-    // host's pinned peak so A = allocatable - pinned.
+    // Immovable pods (local-volume claims, hostPath mounts, DaemonSet pods)
+    // contribute their measured peak to the host's pinned peak so
+    // A = allocatable - pinned.
     let mut pinned_sums: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
     for pod in pods
         .get("items")
@@ -380,6 +787,9 @@ pub fn collect_facts(
         .into_iter()
         .flatten()
     {
+        if !pod_is_running(pod) {
+            continue;
+        }
         let Some(name) = pod.pointer("/metadata/name").and_then(Value::as_str) else {
             continue;
         };
@@ -401,16 +811,40 @@ pub fn collect_facts(
             })
             .filter(|c| claim_host.contains_key(c))
             .collect();
-        if claims.is_empty() {
+        let has_host_path = pod
+            .pointer("/spec/volumes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|v| {
+                v.pointer("/hostPath/path")
+                    .and_then(Value::as_str)
+                    .is_some()
+            });
+        let is_daemonset = pod
+            .pointer("/metadata/ownerReferences/0/kind")
+            .and_then(Value::as_str)
+            == Some("DaemonSet");
+        if claims.is_empty() && !has_host_path && !is_daemonset {
             continue;
         }
         let entry = pinned_sums.entry(node.clone()).or_insert((None, None));
-        match pod_usage.get(name) {
-            Some((cpu, memory)) => {
-                entry.0 = Some(entry.0.unwrap_or(0u64).saturating_add(*cpu));
-                entry.1 = Some(entry.1.unwrap_or(0u64).saturating_add(*memory));
+        match usage_map.get(name) {
+            Some(sample) if sample.cpu.is_some() && sample.memory.is_some() => {
+                entry.0 = Some(
+                    entry
+                        .0
+                        .unwrap_or(0u64)
+                        .saturating_add(sample.cpu.unwrap_or(0)),
+                );
+                entry.1 = Some(
+                    entry
+                        .1
+                        .unwrap_or(0u64)
+                        .saturating_add(sample.memory.unwrap_or(0)),
+                );
             }
-            None => {
+            _ => {
                 entry.0 = None;
                 entry.1 = None;
             }
@@ -422,7 +856,6 @@ pub fn collect_facts(
             .copied()
             .unwrap_or((Some(0), Some(0)));
         if cpu.is_none() || memory.is_none() {
-            unmeasured = Some(format!("pinned peak on {} is absent", host.id));
             host.pinned_peak = BTreeMap::from([
                 ("cpu_millicores".into(), None),
                 ("memory_bytes".into(), None),
@@ -477,15 +910,53 @@ pub fn collect_facts(
                     required_volumes.insert(claim.to_string());
                 }
             }
+            if let Some(path) = volume.pointer("/hostPath/path").and_then(Value::as_str) {
+                required_volumes.insert(format!("hostPath:{path}"));
+            }
         }
+        if replicas <= 1 {
+            if let Some(claims) = workload_claims.get(name) {
+                for claim in claims {
+                    if claim_host.contains_key(claim) {
+                        required_volumes.insert(claim.clone());
+                    }
+                }
+            }
+        }
+        let id = format!("{kind}/{name}");
         let (cpu, memory) = pod_demands.get(name).copied().unwrap_or((None, None));
-        if cpu.is_none() || memory.is_none() {
+        let missing = workload_missing.get(name).copied().unwrap_or(false);
+        if cpu.is_none() || memory.is_none() || missing {
             if replicas > 0 {
-                unmeasured = Some(format!("workload {name} has no measured demand"));
+                for dimension in ["cpu_millicores", "memory_bytes"] {
+                    readings.push(MeasuredReading {
+                        layer: Layer::Pod,
+                        entity: id.clone(),
+                        dimension: dimension.into(),
+                        kind: ReadingKind::Demand,
+                        value: None,
+                        source: "unmeasured".into(),
+                    });
+                }
             }
             continue;
         }
-        let id = format!("{kind}/{name}");
+        let mut pinned_replicas = BTreeMap::new();
+        if !required_volumes.is_empty() {
+            if let Some(host) = unique_constraint_host(&hosts, &required_volumes, &required_labels)
+            {
+                for replica in 0..replicas as u32 {
+                    pinned_replicas.insert(replica, host.clone());
+                }
+            }
+        }
+        if let Some(pod_pins) = workload_replica_pins.get(name) {
+            for (replica, host) in pod_pins {
+                if u64::from(*replica) < replicas {
+                    pinned_replicas.insert(*replica, host.clone());
+                }
+            }
+        }
         units.push(UnitFacts {
             id,
             replicas,
@@ -498,6 +969,7 @@ pub fn collect_facts(
             required_labels,
             required_peer: None,
             loss_by_host: BTreeMap::new(),
+            pinned_replicas,
         });
     }
 
@@ -506,7 +978,7 @@ pub fn collect_facts(
         units,
         paths: BTreeMap::new(),
         readings,
-        unmeasured_reason: unmeasured,
+        unmeasured_reason: None,
     }
 }
 
@@ -812,6 +1284,35 @@ async fn round(
             None
         }
     };
+    let endpoints = match fetch_json(&[
+        "get",
+        "endpoints",
+        "cogneva-host-ledger",
+        "-n",
+        ns.as_str(),
+        "-o",
+        "json",
+    ])
+    .await
+    {
+        Ok(endpoints) => Some(endpoints),
+        Err(error) => {
+            warn!(%error, "placement runtime: host-ledger endpoints unreadable");
+            None
+        }
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let usage = usage_with_host_ledger_fallback(
+        &pods,
+        usage,
+        endpoints.as_ref(),
+        &mut state.cgroup_cpu_samples,
+        now,
+    )
+    .await;
     let facts = collect_facts(
         &nodes,
         &pods,
@@ -820,10 +1321,6 @@ async fn round(
         &pvcs,
         usage.as_ref(),
     );
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     let outcome = reconcile(state, path, &facts, now);
     if matches!(outcome, ReconcileOutcome::Solved { .. }) {
         if let Some(solution) = state.last_proven.clone() {
@@ -1108,5 +1605,197 @@ mod tests {
             problem.units[0].feasible_hosts,
             BTreeSet::from(["h-b".to_string()])
         );
+    }
+
+    #[test]
+    fn host_ledger_cgroup_metrics_fill_demand_missing_from_metrics_server() {
+        let metrics =
+            "cogneva_pod_cgroup_memory_working_set_bytes{node=\"h-b\",uid=\"u2\"} 734003200\n\
+cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
+        let memory = parse_pod_cgroup_metric(metrics, POD_CGROUP_MEMORY_BYTES_METRIC);
+        let cpu = parse_pod_cgroup_metric(metrics, POD_CGROUP_CPU_SECONDS_TOTAL_METRIC);
+        assert_eq!(memory.get("u2"), Some(&734_003_200.0));
+        assert_eq!(cpu.get("u2"), Some(&12.5));
+        let previous = CgroupCpuSample {
+            usage_seconds: 10.0,
+            observed_at: 100,
+        };
+        assert_eq!(cgroup_cpu_millicores(Some(&previous), 12.5, 110), Some(250));
+        assert_eq!(cgroup_cpu_millicores(None, 12.5, 110), None);
+
+        let mut items = vec![json!({
+            "metadata": {"name": "gw-1"},
+            "containers": [{"usage": {"cpu": "100m", "memory": "100Mi"}}]
+        })];
+        items.push(json!({
+            "metadata": {"name": "gw-2"},
+            "containers": [{"usage": {"cpu": "250m", "memory": "700Mi"}}],
+            "source": "host-ledger-cgroup"
+        }));
+        let facts = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&json!({"items": items})),
+        );
+        assert_eq!(facts.units.len(), 1);
+        assert_eq!(facts.units[0].demand["cpu_millicores"], 250);
+        assert_eq!(facts.units[0].demand["memory_bytes"], 700 * 1024 * 1024);
+        assert!(facts
+            .readings
+            .iter()
+            .any(|r| r.entity == "gw-2" && r.source == "host-ledger-cgroup"));
+    }
+
+    #[test]
+    fn host_path_mounts_pin_a_unit_to_the_host_that_has_the_path() {
+        let mut pods = pods();
+        pods["items"][0]["spec"]["volumes"] =
+            json!([{"name": "only-a", "hostPath": {"path": "/var/lib/only-a"}}]);
+        let mut workloads = workloads();
+        workloads["items"][0]["spec"]["template"]["spec"]["volumes"] =
+            json!([{"name": "only-a", "hostPath": {"path": "/var/lib/only-a"}}]);
+        let facts = collect_facts(
+            &nodes(),
+            &pods,
+            &replicasets(),
+            &workloads,
+            &json!({"items": []}),
+            Some(&usage()),
+        );
+        let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);
+        assert_eq!(
+            problem.units[0].feasible_hosts,
+            BTreeSet::from(["h-a".to_string()])
+        );
+    }
+
+    #[test]
+    fn daemonset_pods_are_subtracted_from_contributable_capacity() {
+        let mut pods = pods();
+        pods["items"].as_array_mut().unwrap().push(json!({
+            "metadata": {
+                "name": "ds-1",
+                "ownerReferences": [{"kind": "DaemonSet", "name": "ds"}]
+            },
+            "spec": {"nodeName": "h-a", "containers": [{"name": "agent"}]},
+            "status": {"phase": "Running"}
+        }));
+        let mut usage = usage();
+        usage["items"].as_array_mut().unwrap().push(json!({
+            "metadata": {"name": "ds-1"},
+            "containers": [{"usage": {"cpu": "500m", "memory": "1024Mi"}}]
+        }));
+        let facts = collect_facts(
+            &nodes(),
+            &pods,
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&usage),
+        );
+        let pinned = &facts.hosts[0].pinned_peak;
+        assert_eq!(pinned["cpu_millicores"], Some(500));
+        assert_eq!(pinned["memory_bytes"], Some(1024 * 1024 * 1024));
+        assert_eq!(facts.hosts[1].pinned_peak["cpu_millicores"], Some(0));
+    }
+    #[test]
+    fn missing_workload_demand_is_published_absent_without_blocking_measured_units() {
+        let mut pods = pods();
+        pods["items"].as_array_mut().unwrap().push(json!({
+            "metadata": {
+                "name": "other-1",
+                "ownerReferences": [{"kind": "StatefulSet", "name": "other"}]
+            },
+            "spec": {"nodeName": "h-b", "containers": [{"name": "app"}]},
+            "status": {"phase": "Running"}
+        }));
+        let mut workloads = workloads();
+        workloads["items"].as_array_mut().unwrap().push(json!({
+            "kind": "StatefulSet",
+            "metadata": {"name": "other"},
+            "spec": {"replicas": 1, "template": {"spec": {
+                "nodeSelector": {"cogneva.site": "server"},
+                "volumes": [], "containers": [{"name": "app"}]
+            }}}
+        }));
+        let facts = collect_facts(
+            &nodes(),
+            &pods,
+            &replicasets(),
+            &workloads,
+            &json!({"items": []}),
+            Some(&usage()),
+        );
+        assert_eq!(facts.units.len(), 1);
+        assert_eq!(facts.units[0].id, "Deployment/gw");
+        assert!(facts
+            .readings
+            .iter()
+            .any(|r| r.entity == "StatefulSet/other"
+                && r.value.is_none()
+                && r.source == "unmeasured"));
+    }
+    #[test]
+    fn statefulset_replica_claims_pin_each_replica_and_are_not_charged_twice() {
+        let workloads = json!({"items": [{
+            "kind": "StatefulSet",
+            "metadata": {"name": "db"},
+            "spec": {"replicas": 2, "template": {"spec": {
+                "nodeSelector": {"cogneva.site": "server"},
+                "volumes": [], "containers": [{"name": "db"}]
+            }}}
+        }]});
+        let pods = json!({"items": [
+            {"metadata": {
+                "name": "db-0",
+                "labels": {"apps.kubernetes.io/pod-index": "0"},
+                "ownerReferences": [{"kind": "StatefulSet", "name": "db"}]
+             },
+             "spec": {"nodeName": "h-a", "volumes": [
+                 {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-0"}}
+             ]},
+             "status": {"phase": "Running"}},
+            {"metadata": {
+                "name": "db-1",
+                "labels": {"apps.kubernetes.io/pod-index": "1"},
+                "ownerReferences": [{"kind": "StatefulSet", "name": "db"}]
+             },
+             "spec": {"nodeName": "h-b", "volumes": [
+                 {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-1"}}
+             ]},
+             "status": {"phase": "Running"}}
+        ]});
+        let pvcs = json!({"items": [
+            {"metadata": {"name": "data-db-0",
+                "annotations": {"volume.kubernetes.io/selected-node": "h-a"}}},
+            {"metadata": {"name": "data-db-1",
+                "annotations": {"volume.kubernetes.io/selected-node": "h-b"}}}
+        ]});
+        let usage = json!({"items": [
+            {"metadata": {"name": "db-0"}, "containers": [
+                {"usage": {"cpu": "100m", "memory": "1Gi"}}]},
+            {"metadata": {"name": "db-1"}, "containers": [
+                {"usage": {"cpu": "100m", "memory": "1Gi"}}]}
+        ]});
+        let facts = collect_facts(
+            &nodes(),
+            &pods,
+            &json!({"items": []}),
+            &workloads,
+            &pvcs,
+            Some(&usage),
+        );
+        assert_eq!(
+            facts.units[0].pinned_replicas,
+            BTreeMap::from([(0, "h-a".to_string()), (1, "h-b".to_string())])
+        );
+        let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);
+        let solution = solve(&problem).unwrap();
+        assert_eq!(solution.count("StatefulSet/db", "h-a"), 1);
+        assert_eq!(solution.count("StatefulSet/db", "h-b"), 1);
+        assert!(solution.balance.iter().all(|(_, _, load, _)| *load == 0));
     }
 }

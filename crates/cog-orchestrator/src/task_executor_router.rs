@@ -1307,7 +1307,7 @@ impl TaskExecutorRouter {
             (Some(claimant), Some(orch)) => match orch.claim_task(&task.id, &claimant).await {
                 Ok(claimed) => claimed,
                 Err(cog_core::SFError::NotImplemented(_)) => task,
-                Err(e) => {
+                Err(e) if claim_failure_is_stale(&e) => {
                     // 别人先接了、或者这条行已经跑完了：这条消息来晚了。ack 掉，
                     // 让队列过得去；行本身归接走它的人，不归这里。
                     tracing::warn!(
@@ -1327,6 +1327,18 @@ impl TaskExecutorRouter {
                     {
                         tracing::warn!(task_id = %task.id, msg_id = %msg_id, "Failed to ack a ready message whose claim was refused: {e}");
                     }
+                    return;
+                }
+                Err(e) => {
+                    // 数据库不可达、连接池久等这类失败没有说这条活不跑了：
+                    // ack 掉会把仍然排队的任务从队列里删掉，任务从此停在
+                    // Scheduled 直到下一次重发。留在 PEL 里交给清扫重投。
+                    tracing::warn!(
+                        task_id = %task.id,
+                        claimant = %claimant,
+                        msg_id = %msg_id,
+                        "claim_task failed transiently ({e}); leaving the ready message unacked for redelivery"
+                    );
                     return;
                 }
             },
@@ -1566,6 +1578,17 @@ struct ReadyPipeline {
 /// PEL 交给清扫器重投，绝不能在 DAG 不知情的情况下继续执行。
 fn start_failure_is_stale(e: &SFError) -> bool {
     matches!(e, cog_core::SFError::TaskFailed { .. })
+}
+
+/// Only a domain refusal says this ready message has nothing left to run;
+/// infrastructure errors leave the task queued and the message redeliverable.
+fn claim_failure_is_stale(e: &SFError) -> bool {
+    matches!(
+        e,
+        cog_core::SFError::Conflict(_)
+            | cog_core::SFError::Validation(_)
+            | cog_core::SFError::TaskFailed { .. }
+    )
 }
 
 /// 从一份反序列化失败的就绪载荷里尽量取出任务 id。
@@ -1855,6 +1878,8 @@ mod ready_pipeline_tests {
         calls: tokio::sync::Mutex<Vec<&'static str>>,
         /// 有人先接了的时候，认领该被拒；文案就是下面那条测试要读的那句。
         refuse: Option<String>,
+        /// 基础设施错误（数据库不可达、连接池超时），不是领域拒绝。
+        transient: Option<String>,
         failures: Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
     }
 
@@ -1864,6 +1889,7 @@ mod ready_pipeline_tests {
                 row: tokio::sync::Mutex::new(task),
                 calls: tokio::sync::Mutex::new(Vec::new()),
                 refuse: None,
+                transient: None,
                 failures: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             }
         }
@@ -1871,6 +1897,13 @@ mod ready_pipeline_tests {
         fn refusing(task: Task, reason: &str) -> Self {
             Self {
                 refuse: Some(reason.to_string()),
+                ..Self::new(task)
+            }
+        }
+
+        fn transient(task: Task, reason: &str) -> Self {
+            Self {
+                transient: Some(reason.to_string()),
                 ..Self::new(task)
             }
         }
@@ -1960,6 +1993,9 @@ mod ready_pipeline_tests {
         }
         async fn claim_task(&self, _task_id: &str, claimant: &str) -> SFResult<Task> {
             self.calls.lock().await.push("claim");
+            if let Some(reason) = &self.transient {
+                return Err(SFError::Database(reason.clone()));
+            }
             if let Some(reason) = &self.refuse {
                 return Err(SFError::Conflict(reason.clone()));
             }
@@ -2120,6 +2156,41 @@ mod ready_pipeline_tests {
                 vec!["m-claim-lost".to_string()]
             )],
             "这条消息已经没有活可干了，必须 ack 掉让队列过得去"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transient_claim_failure_keeps_the_ready_message_unacked() {
+        let backend = Arc::new(ScriptedBackend::default());
+        let pipe = test_pipe(backend.clone());
+        let seen = Arc::new(tokio::sync::Mutex::new(None::<Task>));
+        let task = claimable_task();
+        let graph = Arc::new(ClaimingGraph::transient(
+            task.clone(),
+            "pool timed out while waiting for an open connection",
+        ));
+        let router = TaskExecutorRouter::new()
+            .with_executor(Arc::new(TakesTheWork { seen: seen.clone() }))
+            .await
+            .with_orchestrator(graph.clone());
+
+        router
+            .process_ready_message(
+                &pipe,
+                "m-claim-db-down".into(),
+                &serde_json::to_vec(&task).unwrap(),
+                &test_hold(),
+            )
+            .await;
+
+        assert!(
+            seen.lock().await.is_none(),
+            "a claim that never landed must not run the task"
+        );
+        assert_eq!(graph.calls.lock().await.as_slice(), ["claim"]);
+        assert!(
+            backend.acks.lock().await.is_empty(),
+            "a database error is not a domain refusal: acking it would strand the queued task"
         );
     }
 

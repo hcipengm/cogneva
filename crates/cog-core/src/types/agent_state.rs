@@ -86,24 +86,6 @@ pub fn role_of_seat<'a>(task_id: &str, agent_id: &'a str) -> Option<&'a str> {
     (!role.is_empty()).then_some(role)
 }
 
-/// 一个 id 背后站着的那个人；座位形的 id 背后还没有人。
-///
-/// 人与座位是两件事：人是稳定的身份，座位是 `(task, role)` 的一段执行地址。
-/// 名字是这一刻唯一能把两者分开的东西——座位全都叫 [`SQUAD_ID_PREFIX`] 开头的
-/// `squad:<任务>-<座位>`，其余 id（安装期定下的名字、`employee:<建号>`）都属于
-/// 一个具体的人，那个人就是它自己。
-///
-/// `None` 是读数，不是缺字段：它说的正是「这个座位背后还没有人」。座位什么时候
-/// 有了人，记在任务任命上（`assignment_of`），名册行里不另存一格，到那时形状
-/// 答不出来，只有那一格答得出来。
-pub fn person_id_for(agent_id: &str) -> Option<&str> {
-    if agent_id.starts_with(SQUAD_ID_PREFIX) {
-        None
-    } else {
-        Some(agent_id)
-    }
-}
-
 /// 一条任命：哪个员工在哪个任务节点上、以什么职务、租约到什么时候。
 ///
 /// 这是**读模型**，不是第五张表：任务节点是唯一的记录，职务由节点的
@@ -132,7 +114,11 @@ pub fn assignment_of(task: &crate::Task) -> Assignment<'_> {
         task_id: &task.id,
         role,
         seat_id,
-        person: task.agent_id.as_deref().and_then(person_id_for),
+        person: task
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty()),
         lease_owner: task.lease_owner.as_deref(),
         lease_expires_at: task.lease_expires_at,
     }
@@ -356,17 +342,17 @@ pub fn employee_name(number: u32) -> String {
 /// 不是另拼一份。身份与登记地址分开：地址（`agent_id`）是这个人此刻被叫到的
 /// 地方，换 Pod、换槽位都不换人；工号发出去之后也不换，所以由它推出的身份
 /// 跨重装稳定。这里不出现第二个拼法：要问「这个人是谁」，读这一格。
-pub fn employee_identity(number: u32) -> String {
+pub fn agent_identity(number: u32) -> String {
     format!("{prefix}{number:04}", prefix = EMPLOYEE_NUMBER_PREFIX)
 }
 
-/// [`employee_identity`] 的反向：这个 id 是哪个工号的人。
+/// [`agent_identity`] 的反向：这个 id 是哪个工号的人。
 ///
 /// 员工 id 就是工号的字符串形式，没有第二层包装。只认这一个形状；座位
 /// （`squad:` 开头）、旧随机地址、别的任务席位都答 `None`——「这不是一个
 /// 由工号推出的员工 id」与「读不出来」是同一个答案，因为两者都只能退回旧口径。
-pub fn employee_number_of(employee_id: &str) -> Option<u32> {
-    let digits = employee_id.strip_prefix(EMPLOYEE_NUMBER_PREFIX)?;
+pub fn employee_number_of(agent_id: &str) -> Option<u32> {
+    let digits = agent_id.strip_prefix(EMPLOYEE_NUMBER_PREFIX)?;
     if digits.len() < 4 || !digits.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
@@ -400,27 +386,6 @@ pub fn unregistered_label(agent_id: &str) -> String {
 mod naming_tests {
     use super::*;
 
-    /// 人形 id 背后的人是它自己，座位形 id 背后是「还没有人」。
-    ///
-    /// 这一格的两个答案必须分得开：`None` 不是「读不到」，是「这个座位背后还
-    /// 没有人」。把座位也算成一个人，名册就会在任务一多时凭空长出几百个「人」，
-    /// 而读的人分不出哪个是真员工。
-    #[test]
-    fn a_seat_has_no_person_and_an_employee_is_their_own_person() {
-        assert_eq!(person_id_for("mira-512bfc48"), Some("mira-512bfc48"));
-        assert_eq!(
-            person_id_for("employee:0e2ba053"),
-            Some("employee:0e2ba053")
-        );
-        assert_eq!(
-            person_id_for(&agent_id_for("task-1", "generator")),
-            None,
-            "座位背后还没有人"
-        );
-        // 前缀是唯一的分界线：名字里带 squad 但不在开头的是一个人，不是座位。
-        assert_eq!(person_id_for("squad-member-kai"), Some("squad-member-kai"));
-    }
-
     /// 任命由任务节点推出：职务来自节点、座位由任务＋职务推、租约照抄行上两列；
     /// 人是人的 id，座位形地址背后是「还没有人」。
     #[test]
@@ -443,9 +408,10 @@ mod naming_tests {
         assert_eq!(a.lease_owner, Some("pod-a"));
         assert!(a.lease_expires_at.is_some());
 
-        // 地址本身就是座位形：这个座位背后还没有人。
-        task.agent_id = Some(agent_id_for("t-1", "Generator"));
-        assert_eq!(assignment_of(&task).person, None);
+        // 任务期角色 agent 的 id 本身就是名册里的员工身份。
+        let seat_agent = agent_id_for("t-1", "Generator");
+        task.agent_id = Some(seat_agent.clone());
+        assert_eq!(assignment_of(&task).person, Some(seat_agent.as_str()));
     }
 
     /// 角色能从执行地址里原样读回来：账本记「这一段是谁的哪把椅子」时只有地址。
@@ -587,19 +553,19 @@ mod naming_tests {
     /// 唯一身份由工号推出，且与展示名同一处派生：展示名的第一段就是它。
     #[test]
     fn the_identity_is_derived_from_the_number_and_heads_the_label() {
-        assert_eq!(employee_identity(412), "E0412");
-        assert_eq!(employee_identity(412), employee_identity(412));
-        assert_ne!(employee_identity(412), employee_identity(413));
+        assert_eq!(agent_identity(412), "E0412");
+        assert_eq!(agent_identity(412), agent_identity(412));
+        assert_ne!(agent_identity(412), agent_identity(413));
         let label = employee_label(412);
         let (head, _) = label
             .split_once(' ')
             .expect("展示名里工号与姓名之间有一个空格");
         assert_eq!(
             head,
-            employee_identity(412),
+            agent_identity(412),
             "展示名的头与唯一身份不是同一处派生"
         );
-        assert_eq!(employee_number_of(&employee_identity(412)), Some(412));
+        assert_eq!(employee_number_of(&agent_identity(412)), Some(412));
         assert_eq!(employee_number_of("E0413"), Some(413));
         assert_eq!(employee_number_of("squad:task-1-generator"), None);
         assert_eq!(

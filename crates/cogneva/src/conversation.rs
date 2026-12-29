@@ -281,7 +281,7 @@ async fn bound_employee(
     // 有登录身份、也有发号的名册：新会话不是又造一个名字，而是走入职那一条路
     // 领一个工号（`E####`）。工号是唯一正本，id、名字都从它推出来。
     if let (Some(_), Some(roster)) = (owner, roster) {
-        match roster.mint_employee_id().await {
+        match roster.mint_agent_id().await {
             Ok(id) => {
                 if let Some(number) = cog_core::employee_number_of(&id) {
                     let employee = cog_agent::identity::AgentName {
@@ -4444,7 +4444,7 @@ mod tests {
     /// 名字里带上会话本身（中文、空格、斜杠、超长）时，这些字不能漏进 id——
     /// 漏进去的那一段会让收件箱的 key 建不出来，消息读成「投出去了」而没人收到。
     #[test]
-    fn an_employee_id_is_a_key_nobody_has_to_guess() {
+    fn an_agent_id_is_a_key_nobody_has_to_guess() {
         let long = "x".repeat(4096);
         let sessions: [&str; 4] = ["", "会话", "a b/c", &long];
         for seed in [Some("inst-7f3a"), None] {
@@ -5956,13 +5956,13 @@ fn last_user_text(messages: &[cog_core::Message]) -> Option<String> {
 fn chat_intent_row(
     session_id: &str,
     owner: &str,
-    employee_id: &str,
+    agent_id: &str,
     arrival: &str,
     text: &str,
     model_text: Option<&str>,
 ) -> cog_core::IntentRow {
     let _ = arrival;
-    let mut row = cog_core::IntentRow::new("chat", owner, employee_id, text, None);
+    let mut row = cog_core::IntentRow::new("chat", owner, agent_id, text, None);
     // 这一句属于哪一段会话：会话是投影，这一格是它的归属。别的入口（外部情报、
     // A2A）没有会话，那一格空着，不编一个。
     row.session = Some(session_id.to_string());
@@ -6104,7 +6104,7 @@ mod session_for_employee_tests {
 
     /// 员工页的会话 id 由员工 id 派生：同一员工永远同一段，换员工才换会话。
     #[test]
-    fn the_session_id_is_derived_from_the_employee_id() {
+    fn the_session_id_is_derived_from_the_agent_id() {
         let session = session_for_employee("employee:1");
         assert_eq!(session, "agent:employee:1");
         assert_eq!(session_target(&session), Some("employee:1"));

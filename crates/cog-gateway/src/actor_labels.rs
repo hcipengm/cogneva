@@ -115,7 +115,7 @@ impl Unidentified {
     /// actionable only next to the typo.
     pub fn message(self, raw: Option<&str>) -> String {
         let what_to_send = "请在请求头 `x-cogneva-actor` 上写清是谁在调用：\
-                            `agent:<角色>` 或 `self_review:<角色>`（角色取自平台配置），\
+                            `agent:<agent_id>` 或 `self_review:<agent_id>`，\
                             或 eval / ralph / memory 这类固定名";
         match self {
             Unidentified::Missing => {
@@ -149,7 +149,7 @@ pub fn claimed(raw: Option<&str>) -> Result<&str, Unidentified> {
     match raw {
         None => Err(Unidentified::Missing),
         Some(value) if value.trim().is_empty() => Err(Unidentified::Missing),
-        Some(value) if value != UNKNOWN_ACTOR && value.len() <= 32 && declared(value) => Ok(value),
+        Some(value) if value != UNKNOWN_ACTOR && declared(value) => Ok(value),
         Some(_) => Err(Unidentified::Undeclared),
     }
 }
@@ -201,15 +201,14 @@ mod tests {
                 "{undeclared} was accepted as an identity"
             );
         }
-        // The bound the column always had: a label is at most 32 bytes.
-        let longest = format!("agent:{}", "a".repeat(32 - "agent:".len()));
-        assert_eq!(claimed(Some(&longest)), Ok(longest.as_str()));
-        let too_long = format!("agent:{}", "a".repeat(33 - "agent:".len()));
-        assert_eq!(
-            claimed(Some(&too_long)),
-            Err(Unidentified::Undeclared),
-            "a 33-byte label was accepted"
+        // A seat agent id carries the task id: an arbitrary byte bound would
+        // refuse the platform's own seat identities, and the actor is the agent
+        // id, not a separately invented short label.
+        let seat = format!(
+            "agent:{}",
+            cog_core::agent_id_for("a-long-task-id-that-exceeds-the-old-label-bound", "planner")
         );
+        assert_eq!(claimed(Some(&seat)), Ok(seat.as_str()));
     }
 
     #[test]
