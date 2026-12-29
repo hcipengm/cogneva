@@ -959,6 +959,23 @@ pub const METRICS_PATH: &str = "/metrics";
 /// registration stays static; a unit test keeps it from drifting out from
 /// under the parent path.
 pub const METRICS_JSON_PATH: &str = "/metrics/json";
+/// Anonymous memory held under one host slice.
+pub const HOST_SLICE_ANON_BYTES_METRIC: &str = "cogneva_host_slice_anon_bytes";
+
+/// Page cache and other file-backed memory held under one host slice.
+pub const HOST_SLICE_FILE_BYTES_METRIC: &str = "cogneva_host_slice_file_bytes";
+
+/// One series per node whose ledger ran, always 1.
+pub const HOST_LEDGER_NODE_INFO_METRIC: &str = "cogneva_host_ledger_node_info";
+
+/// How many host slices this node's ledger could actually read.
+pub const HOST_LEDGER_SLICES_READABLE_METRIC: &str = "cogneva_host_ledger_slices_readable";
+
+/// Per-pod cgroup working-set memory read by the host ledger.
+pub const POD_CGROUP_MEMORY_BYTES_METRIC: &str = "cogneva_pod_cgroup_memory_working_set_bytes";
+
+/// Per-pod cgroup cumulative CPU seconds read by the host ledger.
+pub const POD_CGROUP_CPU_SECONDS_TOTAL_METRIC: &str = "cogneva_pod_cgroup_cpu_seconds_total";
 
 /// Whether an `endpoint` label names an infrastructure route rather than
 /// business work.

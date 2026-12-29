@@ -623,7 +623,7 @@ const PRODUCED: &[(&str, &str)] = &[
     // against rather than a value any rule thresholds.
     (
         "cogneva_host_slice_anon_bytes",
-        "crates/cog-observability/src/host_ledger.rs",
+        "crates/cog-core/src/contract/observability.rs",
     ),
     // The two series that make the reading above usable on more than one
     // machine, and the reason each is a series rather than an assumption. A
@@ -635,11 +635,11 @@ const PRODUCED: &[(&str, &str)] = &[
     // which reads as three zeroes unless the coverage is published separately.
     (
         "cogneva_host_ledger_node_info",
-        "crates/cog-observability/src/host_ledger.rs",
+        "crates/cog-core/src/contract/observability.rs",
     ),
     (
         "cogneva_host_ledger_slices_readable",
-        "crates/cog-observability/src/host_ledger.rs",
+        "crates/cog-core/src/contract/observability.rs",
     ),
     // The host producer's heartbeat: when the process that feeds the principle
     // What a process loaded from the data root it runs on. Both halves of the

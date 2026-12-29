@@ -263,8 +263,9 @@ fn missing_running_pods_by_node(
     out
 }
 
-const HOST_LEDGER_POD_MEMORY_METRIC: &str = "cogneva_pod_cgroup_memory_working_set_bytes";
-const HOST_LEDGER_POD_CPU_SECONDS_METRIC: &str = "cogneva_pod_cgroup_cpu_seconds_total";
+use cog_core::contract::observability::{
+    POD_CGROUP_CPU_SECONDS_TOTAL_METRIC, POD_CGROUP_MEMORY_BYTES_METRIC,
+};
 
 fn host_ledger_targets(endpoints: &Value) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -413,8 +414,8 @@ async fn usage_with_host_ledger_fallback(
             warn!(node = %node, "placement runtime: host-ledger metrics unreadable");
             continue;
         };
-        let memory = parse_pod_cgroup_metric(&text, HOST_LEDGER_POD_MEMORY_METRIC);
-        let cpu = parse_pod_cgroup_metric(&text, HOST_LEDGER_POD_CPU_SECONDS_METRIC);
+        let memory = parse_pod_cgroup_metric(&text, POD_CGROUP_MEMORY_BYTES_METRIC);
+        let cpu = parse_pod_cgroup_metric(&text, POD_CGROUP_CPU_SECONDS_TOTAL_METRIC);
         for name in wanted {
             let Some(uid) = uid_by_name.get(&name) else {
                 continue;
@@ -1611,8 +1612,8 @@ mod tests {
         let metrics =
             "cogneva_pod_cgroup_memory_working_set_bytes{node=\"h-b\",uid=\"u2\"} 734003200\n\
 cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
-        let memory = parse_pod_cgroup_metric(metrics, HOST_LEDGER_POD_MEMORY_METRIC);
-        let cpu = parse_pod_cgroup_metric(metrics, HOST_LEDGER_POD_CPU_SECONDS_METRIC);
+        let memory = parse_pod_cgroup_metric(metrics, POD_CGROUP_MEMORY_BYTES_METRIC);
+        let cpu = parse_pod_cgroup_metric(metrics, POD_CGROUP_CPU_SECONDS_TOTAL_METRIC);
         assert_eq!(memory.get("u2"), Some(&734_003_200.0));
         assert_eq!(cpu.get("u2"), Some(&12.5));
         let previous = CgroupCpuSample {

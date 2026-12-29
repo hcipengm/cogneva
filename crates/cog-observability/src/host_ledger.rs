@@ -52,23 +52,11 @@ use async_trait::async_trait;
 use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
 
-/// Anonymous memory held under one host slice.
-pub const HOST_SLICE_ANON_BYTES_METRIC: &str = "cogneva_host_slice_anon_bytes";
-
-/// Page cache and other file-backed memory held under one host slice.
-pub const HOST_SLICE_FILE_BYTES_METRIC: &str = "cogneva_host_slice_file_bytes";
-
-/// One series per node whose ledger ran, always 1.
-pub const HOST_LEDGER_NODE_INFO_METRIC: &str = "cogneva_host_ledger_node_info";
-
-/// How many of [`SLICES`] this node's ledger could actually read.
-pub const HOST_LEDGER_SLICES_READABLE_METRIC: &str = "cogneva_host_ledger_slices_readable";
-
-/// Per-pod cgroup working-set memory, read from the pod's own cgroup directory.
-pub const POD_CGROUP_MEMORY_BYTES_METRIC: &str = "cogneva_pod_cgroup_memory_working_set_bytes";
-
-/// Per-pod cgroup cumulative CPU time in seconds (`usage_usec` / 1e6).
-pub const POD_CGROUP_CPU_SECONDS_TOTAL_METRIC: &str = "cogneva_pod_cgroup_cpu_seconds_total";
+pub use cog_core::contract::observability::{
+    HOST_LEDGER_NODE_INFO_METRIC, HOST_LEDGER_SLICES_READABLE_METRIC, HOST_SLICE_ANON_BYTES_METRIC,
+    HOST_SLICE_FILE_BYTES_METRIC, POD_CGROUP_CPU_SECONDS_TOTAL_METRIC,
+    POD_CGROUP_MEMORY_BYTES_METRIC,
+};
 
 /// Label carrying the Kubernetes pod UID decoded from the cgroup directory.
 pub const POD_CGROUP_UID_LABEL: &str = "uid";
@@ -418,7 +406,7 @@ mod tests {
     fn write_slice(root: &Path, slice: &str, stat: &str) {
         let dir = root.join(slice);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("memory.stat"), stat).unwrap();
+        std::fs::write(dir.join(MEMORY_STAT_FILE), stat).unwrap();
     }
 
     fn observable(root: &Path) -> HostLedgerObservable {
