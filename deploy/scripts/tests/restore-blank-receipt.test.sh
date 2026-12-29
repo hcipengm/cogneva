@@ -52,8 +52,10 @@ chmod +x "$TMP/restore.sh"
 
 cat >"$TMP/bootstrap.sh" <<'SH'
 #!/usr/bin/env bash
-[ "${COGNEVA_NAMESPACE:-}" = "alt" ] || {
-    echo "fake bootstrap: namespace=$COGNEVA_NAMESPACE" >&2
+[ "${COGNEVA_NAMESPACE:-}" = "alt" ] \
+    && [ "${COGNEVA_BOOTSTRAP_FROM_SOURCE:-}" = "1" ] \
+    && [ "${COGNEVA_BOOTSTRAP_NONINTERACTIVE:-}" = "1" ] || {
+    echo "fake bootstrap: namespace=${COGNEVA_NAMESPACE:-} from_source=${COGNEVA_BOOTSTRAP_FROM_SOURCE:-} noninteractive=${COGNEVA_BOOTSTRAP_NONINTERACTIVE:-}" >&2
     exit 1
 }
 cp "$FAKE_KUBECTL_STUB" "$(dirname "$0")/bin/kubectl"
