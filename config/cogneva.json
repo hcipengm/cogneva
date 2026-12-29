@@ -3745,7 +3745,17 @@
             "greater_than": 0.0
           },
           "severity": "warning",
-          "summary": "pods are Pending, grouped by the scheduler's reason ({reason}, {value} pods). A Pending pod is charged no CPU yet still holds its request against the namespace quota; the reason separates a full cluster from a placement or affinity mistake.",
+          "summary": "pods are Pending, grouped by the scheduler's reason ({reason}, {value} pods). The reason separates a full cluster from a placement or affinity mistake.",
+          "face": "资源管理"
+        },
+        {
+          "name": "placement_unresolved",
+          "promql": "max(cogneva_placement_unresolved) and on() (max(cogneva_placement_solved) == 0) and on() (max(cogneva_placement_bindings) >= 0) and on() (max(cogneva_placement_readings) >= 0)",
+          "condition": {
+            "greater_than": 0.0
+          },
+          "severity": "warning",
+          "summary": "placement runtime has an unresolved round and no proven solution yet; the measured snapshot could not be solved or its observation window is not yet measured. The state keeps any previous proven binding; this reading names that the runtime is not currently converging to a new plan.",
           "face": "资源管理"
         }
       ],
