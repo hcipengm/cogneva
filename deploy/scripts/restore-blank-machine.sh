@@ -167,6 +167,8 @@ for root in doc.get("artifacts") or []:
         n += len(root.get("policy_stores") or [])
     if root.get("decision_stats"):
         n += 1
+    if root.get("workspace") is not None:
+        n += 1
 print(n)
 '
 }
@@ -192,7 +194,8 @@ step_engine() {
     # 判据是现网的部署在不在，不是回执说过没有：集群被人拆掉后重跑，回执照样
     # 写着「装过」，而部署已经不在了。
     if command -v kubectl >/dev/null 2>&1 &&
-        kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1; then
+        kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1 &&
+        kubectl -n "$NS" rollout status deployment/cogneva --timeout=1s >/dev/null 2>&1; then
         echo "    引擎已就位（deployment/cogneva 存在），不重装"
         record engine "deployment/cogneva present"
         return 0

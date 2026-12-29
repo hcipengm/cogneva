@@ -133,7 +133,7 @@ wait_ready_workload() {
     echo "找不到就绪目标：$*（先完成正常安装，再执行本脚本）" >&2
     return 1
 }
-wait_ready_workload deployment/postgres statefulset/patroni
+wait_ready_workload deployment/postgres statefulset/postgres statefulset/patroni
 wait_ready_workload deployment/qdrant statefulset/qdrant-cluster
 
 # Which database identity does this install have? The plain Postgres image

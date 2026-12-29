@@ -13,8 +13,8 @@ repo="$(cd "${here}/../../.." && pwd)"
 script="${repo}/deploy/scripts/restore-from-package.sh"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-grep -Fq 'wait_ready_workload deployment/postgres statefulset/patroni' "${script}" \
-    || fail "restore does not accept the Patroni StatefulSet as the postgres target"
+grep -Fq 'wait_ready_workload deployment/postgres statefulset/postgres statefulset/patroni' "${script}" \
+    || fail "restore does not accept the single-node or Patroni StatefulSet as the postgres target"
 grep -Fq 'wait_ready_workload deployment/qdrant statefulset/qdrant-cluster' "${script}" \
     || fail "restore does not accept the Qdrant StatefulSet as the qdrant target"
 grep -Fq 'get statefulset patroni' "${script}" \

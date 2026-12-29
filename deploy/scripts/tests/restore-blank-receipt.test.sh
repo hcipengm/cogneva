@@ -65,7 +65,7 @@ touch "$FAKE_ALT_BOOTSTRAPPED"
 SH
 chmod +x "$TMP/bootstrap.sh"
 
-# 一个最小的包：清单声明一个数据根、一个库、一份决策统计 => 产物层 2 项。
+# 一个最小的包：清单声明一个数据根、一个库、一份决策统计、一份工作区 => 产物层 3 项。
 make_pkg() {  # make_pkg <名字> <artifact 行数>
     local dir="$TMP/${1}/cogneva-backup-20261019T000000Z"
     mkdir -p "$dir"
@@ -75,7 +75,7 @@ make_pkg() {  # make_pkg <名字> <artifact 行数>
         i=$((i + 1))
     done
     [ "$3" = "1" ] && stats='{"groups":1,"trials":2,"bytes":40}'
-    printf '{"version":"0.1.0","revision":"r","instance_fingerprint":"fp","namespace":"cogneva","created_at":"2026-10-19T00:00:00Z","artifacts":[{"root":"app","data_dir":"/var/lib/cogneva-data","policies_present":true,"policy_stores":[%s],"decision_stats":%s}]}' \
+    printf '{"version":"0.1.0","revision":"r","instance_fingerprint":"fp","namespace":"cogneva","created_at":"2026-10-19T00:00:00Z","artifacts":[{"root":"app","data_dir":"/var/lib/cogneva-data","policies_present":true,"policy_stores":[%s],"decision_stats":%s,"workspace":{"files":0,"bytes":0}}]}' \
         "${stores%,}" "$stats" >"$dir/manifest.json"
     tar --zstd -cf "$TMP/${1}.tar.zst" -C "$TMP/$1" "cogneva-backup-20261019T000000Z"
 }
@@ -89,13 +89,13 @@ export FAKE_ALT_BOOTSTRAPPED="$TMP/alt-bootstrapped"
 export FAKE_KUBECTL_STUB="$TMP/kubectl-stub"
 : >"$FAKE_RESTORE_CALLS"
 
-make_pkg good 1 1 # 1 个库 + 1 份统计 = 2 项
-printf '%s\n' "artifact restored" "artifact restored" >"$FAKE_JOB_LOG"
+make_pkg good 1 1 # 1 个库 + 1 份统计 + 1 份工作区 = 3 项
+printf '%s\n' "artifact restored" "artifact restored" "artifact restored" >"$FAKE_JOB_LOG"
 
 # 1. 跑一遍：四段都过，回执里有包哈希与 Job 名。
 bash "$SCRIPT" "$TMP/good.tar.zst" >/dev/null || fail "第一遍没跑通"
 [ -s "$TMP/receipt/verify.txt" ] || fail "没有写回执"
-grep -q "artifacts_restored=2" "$TMP/receipt/verify.txt" || fail "回执里的读数不对"
+grep -q "artifacts_restored=3" "$TMP/receipt/verify.txt" || fail "回执里的读数不对"
 [ "$(wc -l <"$FAKE_RESTORE_CALLS")" = "1" ] || fail "恢复被调用的次数不对"
 # 属主输入项：每一段都带这个数（事后能看出这条腿本来要人给东西），
 # 用掉包字节的两段要点名是它；引擎与对账两段不依赖属主到场。
@@ -152,7 +152,7 @@ export PATH="$TMP/clean-bin:$TMP/bin"
 if command -v kubectl >/dev/null 2>&1; then
     fail "隔离 PATH 里仍能找到 kubectl，空白机前置条件没造出来"
 fi
-printf '%s\n' "artifact restored" "artifact restored" >"$FAKE_JOB_LOG"
+printf '%s\n' "artifact restored" "artifact restored" "artifact restored" >"$FAKE_JOB_LOG"
 bash "$SCRIPT" "$TMP/good.tar.zst" alt >/dev/null || fail "非默认命名空间恢复没跑通"
 [ -f "$FAKE_ALT_BOOTSTRAPPED" ] || fail "bootstrap 没收到目标命名空间"
 grep -q " alt$" "$FAKE_RESTORE_CALLS" || fail "恢复脚本没收到目标命名空间"

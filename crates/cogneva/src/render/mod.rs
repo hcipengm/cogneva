@@ -335,20 +335,27 @@ fn secret_env(name: &str, secret: &str, key: &str) -> stateful::EnvVar {
 fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
     let set = "nats-cluster";
     let service = "nats-headless";
-    let routes: Vec<String> = (0..replicas)
-        .map(|i| {
-            format!(
-                "nats://{}:{NATS_CLUSTER_PORT}",
-                member_host(set, service, &inputs.namespace, i)
-            )
-        })
-        .collect();
-    let command = format!(
-        "exec nats-server --jetstream --store_dir=/data --http_port={NATS_MONITOR_PORT} \
-         --server_name=$POD_NAME --cluster_name=cogneva \
-         --cluster=nats://0.0.0.0:{NATS_CLUSTER_PORT} --routes={}",
-        routes.join(",")
-    );
+    let command = if replicas <= 1 {
+        format!(
+            "exec nats-server --jetstream --store_dir=/data --http_port={NATS_MONITOR_PORT} \
+             --server_name=$POD_NAME"
+        )
+    } else {
+        let routes: Vec<String> = (0..replicas)
+            .map(|i| {
+                format!(
+                    "nats://{}:{NATS_CLUSTER_PORT}",
+                    member_host(set, service, &inputs.namespace, i)
+                )
+            })
+            .collect();
+        format!(
+            "exec nats-server --jetstream --store_dir=/data --http_port={NATS_MONITOR_PORT} \
+             --server_name=$POD_NAME --cluster_name=cogneva \
+             --cluster=nats://0.0.0.0:{NATS_CLUSTER_PORT} --routes={}",
+            routes.join(",")
+        )
+    };
     stateful::BackendSpec {
         name: set.into(),
         app_name: "nats".into(),
@@ -662,16 +669,23 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
             serde_json::to_value(doc).map_err(|error| RenderError::Stateful(error.to_string()))
         })
         .collect::<Result<_, _>>()?;
-    if let Some(replica) = out
-        .iter_mut()
-        .find(|doc| doc["kind"] == "StatefulSet" && doc["metadata"]["name"] == "redis-replica")
-    {
-        replica["spec"]["template"]["spec"]["affinity"] = json!({
-            "podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
-                "topologyKey": "kubernetes.io/hostname",
-                "labelSelector": {"matchLabels": {(cog_core::topology::LABEL_NAME): "redis"}},
-            }]}
-        });
+    let redis_replica_can_separate = if inputs.profile == Profile::Multi {
+        replicas > 1
+    } else {
+        inputs.topology.total_nodes > 1
+    };
+    if redis_replica_can_separate {
+        if let Some(replica) = out
+            .iter_mut()
+            .find(|doc| doc["kind"] == "StatefulSet" && doc["metadata"]["name"] == "redis-replica")
+        {
+            replica["spec"]["template"]["spec"]["affinity"] = json!({
+                "podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
+                    "topologyKey": "kubernetes.io/hostname",
+                    "labelSelector": {"matchLabels": {(cog_core::topology::LABEL_NAME): "redis"}},
+                }]}
+            });
+        }
     }
     out.extend(redis::sentinel(inputs));
     out.extend(registry_writer(inputs));
@@ -1261,6 +1275,45 @@ mod tests {
         assert!(
             !command.contains("qdrant-cluster-1."),
             "a one-member cluster must not bootstrap through a member that does not exist: {command}"
+        );
+
+        let nats = single
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "nats-cluster")
+            .unwrap();
+        let command = nats["spec"]["template"]["spec"]["containers"][0]["command"][2]
+            .as_str()
+            .unwrap();
+        assert!(
+            !command.contains("--cluster") && !command.contains("--routes"),
+            "a one-member NATS must not route to itself: {command}"
+        );
+    }
+
+    #[test]
+    fn redis_replica_requires_separation_only_when_another_node_exists() {
+        let mut single = inputs(Profile::Single, 1);
+        single.topology.total_nodes = 1;
+        let single_docs = render(&single).expect("single render");
+        let single_replica = single_docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "redis-replica")
+            .expect("redis replica");
+        assert!(
+            single_replica
+                .pointer("/spec/template/spec/affinity")
+                .is_none(),
+            "a one-node profile must not make the replica unschedulable"
+        );
+
+        let multi_docs = render(&inputs(Profile::Multi, 2)).expect("multi render");
+        let multi_replica = multi_docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "redis-replica")
+            .expect("redis replica");
+        assert!(
+            multi_replica.pointer("/spec/template/spec/affinity/podAntiAffinity/requiredDuringSchedulingIgnoredDuringExecution").is_some(),
+            "multi-node profiles keep the replica off the primary node"
         );
     }
 
