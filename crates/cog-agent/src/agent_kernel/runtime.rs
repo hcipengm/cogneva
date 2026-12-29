@@ -873,7 +873,7 @@ const REPLY_REFUSED_INSTRUCTION: &str = "The reply you just wrote cannot be deli
 /// 「到点没给完」（上游卡住）与「问过了没答」（模型确实没东西写）——两者对读
 /// 这条变更的人意思相反，处置也相反。让判词与判据共用这一份拼写：各写一遍时，
 /// 措辞一动，分类就静默退化成「都算没答」，而那与「从来没判过」同形。
-const STREAM_STALL_PREFIX: &str = "AgentRuntime::think_stream timed out: no LLM stream progress";
+use cog_core::contract::outcome::STREAM_STALL_PREFIX;
 
 /// 这个错误是不是流停顿判据给出的。
 ///
