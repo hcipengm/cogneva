@@ -89,7 +89,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         }
         files.push("164_task_read_indexes.up.sql");
         files.push("165_task_read_views.up.sql");
-        files.push("186_task_ledger_fold_row.up.sql");
+        files.push("187_task_ledger_fold_row.up.sql");
         if !ledger_cache_ready(conn)
             .await
             .map_err(|e| format!("check task_ledger_cache: {e}"))?
@@ -147,7 +147,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         // state backend 写完事件后直接从这些视图读回。
         "164_task_read_indexes.up.sql",
         "165_task_read_views.up.sql",
-        "186_task_ledger_fold_row.up.sql",
+        "187_task_ledger_fold_row.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

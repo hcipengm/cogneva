@@ -2,7 +2,21 @@
 -- rows instead of folding every task first and filtering afterwards. The
 -- full ledger view stays for workspace lists; single-task reads were scanning
 -- all tasks and stalled the pool under concurrent metadata reads.
-CREATE OR REPLACE FUNCTION "task_ledger_fold_v2_row"(p_task_id TEXT)
+CREATE OR REPLACE VIEW "task_transition_latest" AS
+SELECT task_id,
+       COALESCE(NULLIF(attributes::jsonb ->> 'seq', '')::bigint,
+                NULLIF(substring(idempotency_key, '([0-9]+)$'), '')::bigint,
+                seq) AS task_seq,
+       at,
+       seq AS event_seq,
+       event_id,
+       attributes::jsonb ->> 'to' AS to_state,
+       NULLIF(attributes::jsonb ->> 'not_before', '')::timestamptz AS not_before,
+       NULLIF(attributes::jsonb ->> 'failure_payer', '') AS failure_payer
+  FROM cogneva_event
+ WHERE kind IN ('task_transition', 'task.transitioned') AND task_id IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION "task_ledger_fold_row"(p_task_id TEXT)
 RETURNS TABLE (
     workspace_id TEXT, task_id TEXT, kind TEXT, input TEXT, terminal TEXT,
     now TEXT, gap TEXT, design_docs TEXT, created_at TIMESTAMPTZ,
