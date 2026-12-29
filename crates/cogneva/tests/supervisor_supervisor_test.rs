@@ -285,6 +285,61 @@ async fn rebalance_pass_emits_event_when_ready_tasks_exist() {
     assert!(saw, "expected a Rebalance event");
 }
 
+/// A rebalance pass reports ready work but never writes an owner onto it.
+///
+/// A row carrying `owner_unit` is held off the shared ready queue until that
+/// owner claims it. A periodic pass that stamps an agent id there therefore
+/// strands every pending task: the agent never claims an owned row, and each
+/// pass rewrites the owner again, spinning `task.defined` revisions while the
+/// work waits forever.
+#[tokio::test]
+async fn rebalance_pass_does_not_bind_pending_tasks_to_agents() {
+    let registry = Arc::new(AgentRegistry::new());
+    registry.register_agent(cog_supervisor::registry::AgentInfo {
+        agent_id: "alice-0fca56bd".into(),
+        role: None,
+        crew_id: None,
+        squad_id: None,
+        task_ids: vec![],
+        last_heartbeat: Utc::now(),
+        state_since: Utc::now(),
+        registered_at: Utc::now(),
+    });
+    let backend: Arc<dyn StateBackend> = Arc::new(MemoryStateBackend::new());
+    let orchestrator = control("ws");
+    orchestrator
+        .submit_goal(
+            "g",
+            vec![Task::new(
+                "t-owned",
+                TaskType::Planner,
+                serde_json::json!({}),
+            )],
+        )
+        .await
+        .unwrap();
+
+    let gateway: Arc<dyn ObservabilityGateway> =
+        Arc::new(MemoryObservabilityGateway::new(backend.clone()));
+    let gate = Arc::new(SchedulerGate::new());
+    let supervisor = build_supervisor(
+        registry,
+        backend,
+        orchestrator.clone(),
+        fake_quota_source(2_000),
+        gateway,
+        gate,
+    );
+
+    supervisor.run_rebalance_pass().await.unwrap();
+
+    let task = orchestrator.get_task("t-owned").await.unwrap();
+    assert_eq!(
+        task.owner_unit, None,
+        "the rebalance pass must leave the shared ready queue to offer the row"
+    );
+}
+
 #[tokio::test]
 async fn config_reload_updates_state() {
     let registry = Arc::new(AgentRegistry::new());

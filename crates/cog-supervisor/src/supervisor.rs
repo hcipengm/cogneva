@@ -698,26 +698,21 @@ impl Supervisor {
 
     /// Drive a single rebalance pass and emit events for the resulting
     /// plan, if any.
+    ///
+    /// The pass reports the shape of the graph; it does not bind tasks to
+    /// agents. `owner_unit` is a submitter's designation, and a row that
+    /// carries one is held out of the shared ready queue for that owner to
+    /// claim. Writing an agent id there from a periodic pass turns every
+    /// ordinary pending row into an owned row with no claimant, so it waits
+    /// forever while each pass rewrites its definition to another agent.
     pub async fn run_rebalance_pass(&self) -> SupervisorResult<()> {
         let plan = self.rebalancer.plan().await?;
-
-        // Direct execution: assign tasks to agents per the rebalance plan.
-        if !plan.assignments.is_empty() {
-            for (agent_id, task_id) in &plan.assignments {
-                if let Err(e) = self.orchestrator.assign_task(task_id, agent_id).await {
-                    warn!(
-                        "Supervisor rebalance: failed to assign task {} to agent {}: {}",
-                        task_id, agent_id, e
-                    );
-                }
-            }
-        }
 
         if plan.ready_tasks > 0 || !plan.is_empty() {
             let _ = self.event_tx.send(SupervisorEvent::Rebalance {
                 ready_tasks: plan.ready_tasks,
                 active_agents: plan.available_agents,
-                plan_size: plan.assignments.len(),
+                plan_size: 0,
                 checkpoint_recoveries: plan.checkpoint_recoveries.len(),
                 timestamp: Utc::now(),
             });
