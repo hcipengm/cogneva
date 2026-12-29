@@ -140,6 +140,7 @@ pub(crate) struct LedgerRow {
     // db-column: task_ledger_read.declared_duration_seconds — not-a-bound — 兼容读视图复制的任务声明时长（输入，不是我们设的界）
     // db-column: task_ledger_cache.declared_duration_seconds — not-a-bound — 兼容读视图复制的任务声明时长（输入，不是我们设的界）
     // db-column: task_definition_read.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
+    // db-column: task_definition_head.declared_duration_seconds — not-a-bound — 任务定义头投影复制的声明时长（事件流的派生读，不是我们设的界）
     pub declared_duration_seconds: i64,
     pub blocked_by: Vec<String>,
     pub agent_id: Option<String>,
