@@ -607,6 +607,7 @@ pub(crate) const OBJECT_STORE_INTERNAL_PREFIXES: &[&str] = &[
     "backup-packages/",
     "registry-backups/",
 ];
+const OBJECT_STORE_COPY_CONCURRENCY: usize = 32;
 const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
 
 /// 备份与恢复各读一个 env（[`BACKUP_EXTRA_DATA_ROOTS_ENV`] /
@@ -4762,11 +4763,12 @@ async fn copy_object_store_objects(
     backend: &std::sync::Arc<dyn cog_core::ObjectBackend>,
     dest: &Path,
 ) -> Result<ObjectsReport, Box<dyn std::error::Error>> {
+    use futures::{StreamExt, TryStreamExt};
+
     backend.ensure_ready().await?;
     let mut keys = backend.list(None).await?;
     keys.sort();
-    let mut files = 0u64;
-    let mut bytes = 0u64;
+    let mut downloads = Vec::new();
     for key in keys {
         if key.is_empty()
             || key.ends_with('/')
@@ -4787,10 +4789,23 @@ async fn copy_object_store_objects(
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let (n, _) = crate::pg_wal_archive::download_object_to_file(backend, &key, &path).await?;
-        files += 1;
-        bytes += n;
+        downloads.push((key, path));
     }
+    let (files, bytes) = futures::stream::iter(downloads)
+        .map(|(key, path)| {
+            let backend = backend.clone();
+            async move {
+                let (n, _) =
+                    crate::pg_wal_archive::download_object_to_file_streaming(&backend, &key, &path)
+                        .await?;
+                Ok::<_, Box<dyn std::error::Error>>((1u64, n))
+            }
+        })
+        .buffer_unordered(OBJECT_STORE_COPY_CONCURRENCY)
+        .try_fold((0u64, 0u64), |(files, bytes), (one, n)| async move {
+            Ok::<_, Box<dyn std::error::Error>>((files + one, bytes + n))
+        })
+        .await?;
     Ok(ObjectsReport { files, bytes })
 }
 

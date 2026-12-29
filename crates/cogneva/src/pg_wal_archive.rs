@@ -555,6 +555,7 @@ async fn download_object_to_file_inner(
     backend: &Arc<dyn ObjectBackend>,
     key: &str,
     dest: &std::path::Path,
+    parallel_ranges: bool,
 ) -> Result<(u64, String), Box<dyn std::error::Error>> {
     let url = backend.presign_url(key, 300).await?;
     if url.starts_with("http://") || url.starts_with("https://") {
@@ -584,6 +585,15 @@ async fn download_object_to_file_inner(
                 }
             }
         };
+        if !parallel_ranges {
+            let response = send(false)
+                .await
+                .map_err(|error| format!("GET {key}: {error}"))?;
+            if !response.status().is_success() {
+                return Err(format!("GET {key} failed: {}", response.status()).into());
+            }
+            return stream_http_response_to_file(key, response, dest).await;
+        }
         // wall: 等=预签名 GET 的响应头 / 等不到=本次下载失败，临时文件由调用方清理、上层按对象重试 / 续跑=能，下一次先试探对象是否支持范围传输
         let probe = send(true)
             .await
@@ -645,19 +655,11 @@ async fn download_object_to_file_inner(
     Ok((data.len() as u64, sha256_hex(&data)))
 }
 
-/// Download one object to `dest`, streaming when the backend can presign an
-/// HTTP URL and falling back to the whole-object read otherwise.
-///
-/// The bytes are written to a sibling temporary file and renamed into place
-/// only after the whole transfer succeeds, so a failed transfer never leaves
-/// a truncated object at `dest`. A transient connection or read failure is
-/// retried for this object with the same bounded policy as the object
-/// backend; the caller keeps its all-or-error semantics once those attempts
-/// are spent.
-pub(crate) async fn download_object_to_file(
+async fn download_object_to_file_with_mode(
     backend: &Arc<dyn ObjectBackend>,
     key: &str,
     dest: &std::path::Path,
+    parallel_ranges: bool,
 ) -> Result<(u64, String), Box<dyn std::error::Error>> {
     let temp_name = format!(
         ".{}.{}.download",
@@ -669,7 +671,7 @@ pub(crate) async fn download_object_to_file(
     let temp = dest.with_file_name(temp_name);
     backend.ensure_ready().await?;
     let result = cog_storage::backends::object_backends::retry_backend_call(|| {
-        download_object_to_file_inner(backend, key, &temp)
+        download_object_to_file_inner(backend, key, &temp, parallel_ranges)
     })
     .await;
     match result {
@@ -685,6 +687,31 @@ pub(crate) async fn download_object_to_file(
             Err(error)
         }
     }
+}
+
+/// Download one object to `dest`, streaming when the backend can presign an
+/// HTTP URL and falling back to the whole-object read otherwise.
+///
+/// The bytes are written to a sibling temporary file and renamed into place
+/// only after the whole transfer succeeds, so a failed transfer never leaves
+/// a truncated object at `dest`. A transient connection or read failure is
+/// retried for this object with the same bounded policy as the object
+/// backend; the caller keeps its all-or-error semantics once those attempts
+/// are spent.
+pub(crate) async fn download_object_to_file(
+    backend: &Arc<dyn ObjectBackend>,
+    key: &str,
+    dest: &std::path::Path,
+) -> Result<(u64, String), Box<dyn std::error::Error>> {
+    download_object_to_file_with_mode(backend, key, dest, true).await
+}
+
+pub(crate) async fn download_object_to_file_streaming(
+    backend: &Arc<dyn ObjectBackend>,
+    key: &str,
+    dest: &std::path::Path,
+) -> Result<(u64, String), Box<dyn std::error::Error>> {
+    download_object_to_file_with_mode(backend, key, dest, false).await
 }
 
 /// Pull the latest physical basebackup named by `latest.json` into `dest_dir`,
@@ -1477,6 +1504,58 @@ mod tests {
             "the range path must issue more than the probe request"
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_single_stream_download_uses_one_request_without_range_probing() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let body = b"single-stream";
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let saw_range = Arc::new(AtomicBool::new(false));
+        let server = {
+            let requests = requests.clone();
+            let saw_range = saw_range.clone();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                requests.fetch_add(1, Ordering::SeqCst);
+                if request
+                    .lines()
+                    .any(|line| line.to_ascii_lowercase().starts_with("range:"))
+                {
+                    saw_range.store(true, Ordering::SeqCst);
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                sock.write_all(head.as_bytes()).await.unwrap();
+                sock.write_all(body).await.unwrap();
+            })
+        };
+        let fake = Arc::new(FakeObjects {
+            presigned_url: Some(format!("http://{addr}/obj")),
+            ..Default::default()
+        });
+        let backend: Arc<dyn ObjectBackend> = fake;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("object");
+        let (bytes, digest) = download_object_to_file_streaming(&backend, "raw/x", &dest)
+            .await
+            .unwrap();
+        assert_eq!(bytes, body.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(digest, sha256_hex(body));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert!(!saw_range.load(Ordering::SeqCst));
+        server.await.unwrap();
     }
 
     #[tokio::test]
