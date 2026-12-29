@@ -64,5 +64,9 @@ fn every_rendered_profile_delivers_the_env_name_with_a_usable_spec() {
             limits.limit_for("scheduled").is_none(),
             "{profile} 配了 scheduled 的列上限：压下去的是派发而不是 token，长任务会把后面的短任务一起堵死"
         );
+        assert!(
+            limits.limit_for("running").is_none(),
+            "{profile} 配了 running 的列上限：这是未由读数导出的准入界，会把后面排队的任务一直挡在批外"
+        );
     }
 }

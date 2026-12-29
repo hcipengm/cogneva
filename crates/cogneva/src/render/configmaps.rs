@@ -51,8 +51,9 @@ const PG_SHARING_PROCESSES: &str = "6";
 // multi-site topology contract (A31).
 const REDIS_SENTINEL_PORT: u16 = 26379;
 const REDIS_MASTER: &str = "cogneva-master";
-// cap: fixed — the chart's default board WIP limit; a declared policy value.
-const BOARD_WIP_LIMITS: &str = "running=1";
+// No board WIP limit is configured: an invented admission cap has no measured
+// source and stalled tasks behind a single running row.
+const BOARD_WIP_LIMITS: &str = "";
 // cap: fixed — SMTP submission's default port, a protocol convention.
 const ALERTMANAGER_SMTP_PORT: u16 = 587;
 const ALERTMANAGER_FROM: &str = "alerts@cogneva.local";
