@@ -15,7 +15,6 @@ use cog_core::contract::event_fact::{EventPayload, EventStore, FactEvent};
 use cog_core::{SFError, SFResult, WikiBackend};
 
 use crate::design_doc::{project_document, sha256_hex, RepoDocument};
-use cog_core::contract::event_doc_sync::{record_rejection, DesignDocWriteback};
 
 fn git(mirror: &Path, args: &[&str]) -> SFResult<String> {
     let out = Command::new("git")
@@ -203,60 +202,4 @@ pub struct BrainDocsWriteback {
     pub mirror: std::path::PathBuf,
     pub wiki: Arc<dyn WikiBackend>,
     pub events: Arc<dyn EventStore>,
-}
-
-#[async_trait::async_trait]
-impl DesignDocWriteback for BrainDocsWriteback {
-    async fn submit_design_writeback(
-        &self,
-        doc_path: &str,
-        content: &str,
-        _base_rev: &str,
-        base_sha256: &str,
-        _object_ref: &str,
-        agent_id: Option<&str>,
-        task_id: Option<&str>,
-    ) -> SFResult<Vec<DocSyncFact>> {
-        if doc_path.starts_with("principles/") {
-            record_rejection("path");
-            return Err(SFError::Validation(
-                "principle documents are projected from brain; they have no runtime writeback"
-                    .into(),
-            ));
-        }
-        if let Err(error) = crate::design_doc::safe_doc_path(doc_path) {
-            record_rejection("path");
-            return Err(error);
-        }
-        let agent_id = agent_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| {
-                record_rejection("identity");
-                SFError::Validation("writeback needs an authenticated agent_id".into())
-            })?;
-        if content.trim().is_empty() {
-            record_rejection("blank");
-            return Err(SFError::Validation("writeback content is blank".into()));
-        }
-        let facts = writeback_brain_doc(
-            &self.remote_url,
-            &self.mirror,
-            self.wiki.as_ref(),
-            &self.events,
-            doc_path,
-            content,
-            base_sha256,
-            Some(agent_id),
-            task_id,
-        )
-        .await?;
-        if let Some(conflict) = facts.iter().find(|f| f.action == "conflict") {
-            return Err(SFError::Validation(format!(
-                "writeback conflict for {doc_path}: {}",
-                conflict.reason.as_deref().unwrap_or("base_moved")
-            )));
-        }
-        Ok(facts)
-    }
 }
