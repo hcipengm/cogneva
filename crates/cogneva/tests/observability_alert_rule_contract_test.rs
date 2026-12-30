@@ -418,10 +418,6 @@ const PRODUCED: &[(&str, &str)] = &[
         "cogneva_tasks_readings",
         "crates/cog-orchestrator/src/observable.rs",
     ),
-    (
-        "collab_task_resume_total",
-        "crates/cog-collaboration/src/observable.rs",
-    ),
     // The loop liveness family. The age is derived at scrape time from a stamp
     // the loop leaves behind — which is the point: a loop that died stops
     // stamping and its own series cannot report that, so the reading has to come

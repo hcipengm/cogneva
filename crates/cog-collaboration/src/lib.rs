@@ -14,7 +14,6 @@ pub mod ipc;
 pub mod observable;
 pub mod pause_gate;
 pub mod profile;
-pub mod resume;
 pub mod squad;
 pub mod upstream_gate;
 
