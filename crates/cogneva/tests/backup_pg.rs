@@ -338,7 +338,7 @@ async fn pg_backup_restore_round_trips_rows_partitions_and_sequences() {
         format!("DROP TABLE IF EXISTS {PARENT} CASCADE"),
         format!("DROP TABLE IF EXISTS {PLAIN} CASCADE"),
         format!("DROP TABLE IF EXISTS {COMPUTED} CASCADE"),
-        "DROP TABLE IF EXISTS schema_migrations".to_string(),
+        format!("DROP TABLE IF EXISTS {}", "schema_migrations"),
     ] {
         sqlx::query(&stmt).execute(&pool).await.unwrap();
     }
