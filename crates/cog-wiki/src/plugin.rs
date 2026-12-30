@@ -73,9 +73,6 @@ impl cog_core::SystemPlugin for WikiPlugin {
                             wiki: backend.clone(),
                             events,
                         });
-                        ctx.publish_service::<dyn cog_core::contract::event_doc_sync::DesignDocWriteback>(
-                            service.clone(),
-                        );
                         self.brain_docs = Some(service);
                         info!("WikiPlugin brain document projector/writeback published");
                     }

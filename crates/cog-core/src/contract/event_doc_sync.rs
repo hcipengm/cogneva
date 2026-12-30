@@ -308,24 +308,6 @@ pub trait DesignDocStatusReader: Send + Sync {
     async fn pending_writebacks(&self) -> crate::SFResult<Vec<DocWritebackView>>;
 }
 
-/// The runtime side of the design-document writeback path: callers pass only
-/// stable paths, revisions, hashes, and the proposed bytes; the private
-/// repository transport stays behind the implementation.
-#[async_trait::async_trait]
-pub trait DesignDocWriteback: Send + Sync {
-    #[allow(clippy::too_many_arguments)]
-    async fn submit_design_writeback(
-        &self,
-        doc_path: &str,
-        content: &str,
-        base_rev: &str,
-        base_sha256: &str,
-        object_ref: &str,
-        agent_id: Option<&str>,
-        task_id: Option<&str>,
-    ) -> crate::SFResult<Vec<DocSyncFact>>;
-}
-
 #[cfg(test)]
 mod wait_reading_tests {
     use super::*;
