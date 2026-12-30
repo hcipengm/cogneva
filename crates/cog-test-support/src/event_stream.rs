@@ -148,6 +148,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         "164_task_read_indexes.up.sql",
         "165_task_read_views.up.sql",
         "187_task_ledger_fold_row.up.sql",
+        "190_task_result_from_definition.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

@@ -265,28 +265,22 @@ pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
       ) n
      WHERE h.task_id IS NOT NULL
 ),
-tr_heads(task_id, to_state, at, not_before, failure_payer, event_seq) AS (
-    (SELECT task_id, to_state, at, not_before, failure_payer, event_seq
+tr_heads(task_id, to_state, at, detail, failure_payer, event_seq) AS (
+    (SELECT task_id, to_state, at, detail, failure_payer, event_seq
        FROM task_transition_latest
       ORDER BY task_id, task_seq DESC, event_seq DESC
       LIMIT 1)
   UNION ALL
-    SELECT n.task_id, n.to_state, n.at, n.not_before, n.failure_payer, n.event_seq
+    SELECT n.task_id, n.to_state, n.at, n.detail, n.failure_payer, n.event_seq
       FROM tr_heads h
       CROSS JOIN LATERAL (
-        SELECT task_id, to_state, at, not_before, failure_payer, event_seq
+        SELECT task_id, to_state, at, detail, failure_payer, event_seq
           FROM task_transition_latest
          WHERE task_id > h.task_id
          ORDER BY task_id, task_seq DESC, event_seq DESC
          LIMIT 1
       ) n
      WHERE h.task_id IS NOT NULL
-),
-attempts AS (
-    SELECT DISTINCT ON (task_id)
-           task_id, attempt_no, started_at, agent_id, result, error_code, error_text
-      FROM task_attempt_read
-     ORDER BY task_id, attempt_no DESC
 ),
 task_ledger_fold AS (
 SELECT
@@ -295,11 +289,13 @@ SELECT
     d."blocked_by", d."agent_id", d."event_id", d."parent_task_id", d."sink_task_id", d."face_id",
     d."venue", d."owner_unit", d."bound_by_handover_id", d."submitted_by", d."planner_verified",
     d."planner_version", d."planner_note", d."planner_source", d."planner_confidence", d."planner_at",
-    th."to_state", th."at" AS "state_at", th."not_before",
-    a."started_at", l."lease_owner", l."lease_expires_at",
-    GREATEST(COALESCE(a."attempt_no", 0) - 1, 0) AS "retry_count",
-    a."error_code", a."error_text", a."agent_id" AS "attempt_agent",
-    a."result" AS "attempt_result", th."failure_payer"
+    th."to_state", th."at" AS "state_at", NULL::timestamptz AS "not_before",
+    NULL::timestamptz AS "started_at", NULL::text AS "lease_owner", NULL::timestamptz AS "lease_expires_at",
+    0 AS "retry_count",
+    NULL::text AS "error_code",
+    CASE WHEN th."to_state" IN ('failed','cancelled') THEN th."detail" ELSE NULL END AS "error_text",
+    NULL::text AS "attempt_agent",
+    d."result" AS "attempt_result", th."failure_payer"
 FROM def_heads dh
 JOIN LATERAL (
     SELECT * FROM task_definition_read d0
@@ -307,14 +303,6 @@ JOIN LATERAL (
      LIMIT 1
 ) d ON TRUE
 JOIN tr_heads th ON th.task_id = dh.task_id
-LEFT JOIN attempts a ON a.task_id = dh.task_id
-LEFT JOIN LATERAL (
-    SELECT tl."lease_owner", tl."lease_expires_at"
-      FROM task_leases tl
-     WHERE tl.task_id = dh.task_id AND th."to_state" = 'running'
-     ORDER BY tl.seq DESC, tl.at DESC, tl.event_id DESC
-     LIMIT 1
-) l ON TRUE
 ),
 "#;
     ledger_sql_with_ctes(
