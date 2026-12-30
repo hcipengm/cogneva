@@ -1,8 +1,6 @@
-//!Unified snapshot types for Agent traces and checkpoints.
+//! Trace snapshot types for deterministic replay.
 // - `AgentTrace`    — execution traces for deterministic replay (was `cog-observability::Snapshot`)
-// - `AgentCheckpoint` — runtime state for hand-off / resume (was `cog-core::Snapshot`)
 // - `TraceStore`    — trait for trace persistence
-// - `CheckpointStore` — trait for checkpoint persistence (was `SnapshotStore`)
 
 use crate::{AgentEvent, Message, SFResult};
 use async_trait::async_trait;
@@ -86,23 +84,6 @@ pub struct AgentTrace {
 }
 
 // ==========================================================================
-// AgentCheckpoint — runtime state for hand-off
-// ==========================================================================
-
-/// Agent 状态快照（用于任务 hand-off / 断点续传）。
-/// 捕获 Agent 运行时的完整状态，用于快速恢复和迁移。
-/// 这是 `cog-core::Snapshot` 的继任者，命名更准确。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AgentCheckpoint {
-    pub checkpoint_id: String,
-    pub task_id: String,
-    pub agent_state: serde_json::Value,
-    pub context_window: Vec<Message>,
-    pub event_offset: u64,
-    pub timestamp: DateTime<Utc>,
-}
-
-// ==========================================================================
 // Storage traits
 // ==========================================================================
 
@@ -143,22 +124,6 @@ pub trait TraceStore: Send + Sync {
         tier: crate::StorageTier,
         limit: usize,
     ) -> SFResult<Vec<TraceMeta>>;
-}
-
-/// 状态快照存储契约（`SnapshotStore` 的继任者）。
-#[async_trait]
-pub trait CheckpointStore: Send + Sync {
-    /// Save a checkpoint and return its `checkpoint_id`.
-    async fn save(&self, checkpoint: &AgentCheckpoint) -> SFResult<String>;
-
-    /// Load a checkpoint by id, or `None` if it does not exist.
-    async fn load(&self, checkpoint_id: &str) -> SFResult<Option<AgentCheckpoint>>;
-
-    /// Delete a checkpoint by id.
-    async fn delete(&self, checkpoint_id: &str) -> SFResult<()>;
-
-    /// List recent checkpoints up to `limit`.
-    async fn list(&self, limit: usize) -> SFResult<Vec<AgentCheckpoint>>;
 }
 
 // ==========================================================================

@@ -984,13 +984,6 @@ async fn subscribe_facts<S: OutboundSink + ?Sized>(
                     return Ok(());
                 }
             },
-            "snapshots" => match crate::read_snapshots(state, query.limit).await {
-                Ok(page) => vec![page],
-                Err(e) => {
-                    send_op_error(socket, "read_failed", &e.message).await?;
-                    return Ok(());
-                }
-            },
             "traces" => {
                 let limit = query
                     .limit

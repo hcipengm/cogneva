@@ -2436,13 +2436,6 @@ pub async fn read_roster_page(
 // trait, which emits events on the Supervisor broadcast channel for
 // downstream consumption (gRPC server, hook engine, audit log, etc.).
 
-#[derive(Debug, Deserialize)]
-pub struct CheckpointQuery {
-    /// Optional task ID.  When omitted the caller should supply it in the
-    /// request body of a future revision; for now we require it.
-    pub task_id: String,
-}
-
 pub async fn kill_handler(
     State(state): State<Arc<GatewayState>>,
     Path(agent_id): Path<String>,
@@ -2530,46 +2523,6 @@ pub async fn restart_handler(
             Json(serde_json::json!({
                 "agent_id": agent_id,
                 "command": "restart",
-                "status": "supervisor unavailable",
-            })),
-        )
-            .into_response(),
-    }
-}
-
-pub async fn checkpoint_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(agent_id): Path<String>,
-    Query(query): Query<CheckpointQuery>,
-) -> Response {
-    match state.supervisor {
-        Some(ref sup) => match sup.checkpoint_agent(&agent_id, &query.task_id).await {
-            Ok(checkpoint_id) => (
-                StatusCode::ACCEPTED,
-                Json(serde_json::json!({
-                    "agent_id": agent_id,
-                    "command": "checkpoint",
-                    "status": "dispatched",
-                    "checkpoint_id": checkpoint_id,
-                })),
-            )
-                .into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "agent_id": agent_id,
-                    "command": "checkpoint",
-                    "status": "error",
-                    "error": e.to_string(),
-                })),
-            )
-                .into_response(),
-        },
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "agent_id": agent_id,
-                "command": "checkpoint",
                 "status": "supervisor unavailable",
             })),
         )

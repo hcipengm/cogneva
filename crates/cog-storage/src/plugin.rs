@@ -648,48 +648,6 @@ impl cog_core::SystemPlugin for StoragePlugin {
             }
         }
 
-        // ── CheckpointStore (must happen before explain_pool is moved into ExplainPool) ──
-        let snapshot_store: Arc<dyn cog_core::CheckpointStore> = {
-            let snapshot_dir = format!("{}/snapshots", raw_logger_config.base_dir);
-            match explain_pool {
-                Some(ref pool) => {
-                    let store = crate::PostgresSnapshotStore::new(pool.clone());
-                    match store.init_schema().await {
-                        Ok(()) => {
-                            info!("PostgresSnapshotStore initialized");
-                            Arc::new(store)
-                        }
-                        Err(e) => {
-                            if strict_persistence {
-                                return Err(cog_core::SFError::Config(format!(
-                                    "PostgresSnapshotStore init_schema failed (strict_persistence=true): {}",
-                                    e
-                                )));
-                            }
-                            warn!(
-                                "PostgresSnapshotStore init_schema failed: {}. Falling back to file.",
-                                e
-                            );
-                            cog_core::ignore_lost!(tokio::fs::create_dir_all(&snapshot_dir).await);
-                            Arc::new(crate::FileSnapshotStore::new(&snapshot_dir))
-                        }
-                    }
-                }
-                None => {
-                    if strict_persistence {
-                        return Err(cog_core::SFError::Config(
-                            "PostgreSQL pool not available for CheckpointStore (strict_persistence=true)"
-                                .into(),
-                        ));
-                    }
-                    cog_core::ignore_lost!(tokio::fs::create_dir_all(&snapshot_dir).await);
-                    Arc::new(crate::FileSnapshotStore::new(&snapshot_dir))
-                }
-            }
-        };
-        ctx.publish_service(snapshot_store);
-        info!("StoragePlugin checkpoint store published");
-
         // ── 审计流（审计 3.5：不可篡改哈希链，文件追加式）──
         let audit_path = format!("{}/audit/audit.jsonl", raw_logger_config.base_dir);
         match crate::audit_stream::FileAuditStream::open(&audit_path).await {
@@ -1070,45 +1028,6 @@ impl cog_core::SystemPlugin for StoragePlugin {
             ));
         ctx.publish_service(dead_letter_queue);
         info!("StoragePlugin dead-letter queue published");
-
-        // ── Agent WAL (Redis) ──
-        //
-        // The agent's durable event log, read back by `replay_events` after a
-        // checkpoint restore. With no production caller of `Agent::with_wal`
-        // every agent ran `wal: None`, so the checkpoint's `event_offset` was
-        // always 0 and the replay silently restored nothing -- the snapshot and
-        // the events after it came apart, which is the one thing the WAL is
-        // there to prevent. Published from here for the same reason as the
-        // dead-letter queue: the concrete backend lives in this crate and the
-        // consumer speaks the `WalBackend` trait from `cog-core`. It shares the
-        // connection opened above, like the queue and the registry below.
-        // The cap is the store's only bound on an agent's log: the key is
-        // appended to for the agent's whole life and nothing deletes it. The
-        // number and the trade it makes are stated on the constant.
-        let wal_redis = Arc::new(
-            crate::wal::RedisWalBackend::from_connection(redis_conn.clone())
-                .with_max_entries(crate::wal::WAL_MAX_ENTRIES_PER_SESSION),
-        );
-        // The cap in the write path only reaches a log that is written again.
-        // A session that ended while over it never appends, so its whole log
-        // stays in the store for as long as the key does -- the sweep is what
-        // applies the same bound to that population.
-        let wal_shutdown = ctx
-            .consume::<cog_core::ShutdownSignal>()
-            .map(|s| (*s).clone())
-            .unwrap_or_default();
-        let _wal_sweep = Arc::clone(&wal_redis).spawn(wal_shutdown.clone());
-        // The cap bounds a live log; nothing bounded the store. Every retired
-        // agent left its log behind and every finished squad left one per
-        // member, so the store grew with the number of sessions ever run
-        // rather than with the number alive. The retirement pass is what gives
-        // that memory back; it removes a log only when its session is gone from
-        // the registry and the log has not grown in a full pass, so a log
-        // anyone can still append to is never touched.
-        let _wal_retirement = Arc::clone(&wal_redis).spawn_retirement(wal_shutdown);
-        let wal_backend: Arc<dyn cog_core::WalBackend> = wal_redis;
-        ctx.publish_service(wal_backend);
-        info!("StoragePlugin WAL backend published");
 
         // ── AgentRegistry (Redis) ──
         let mut agent_registry = crate::RedisAgentRegistry::new(redis_conn.clone())
@@ -1909,43 +1828,6 @@ impl cog_core::SystemPlugin for StoragePlugin {
             }
         } else {
             info!("Event stream census disabled (no PostgreSQL pool)");
-        }
-
-        // ── Checkpoint store capacity ──
-        // A checkpoint round writes the new snapshot, points the task board at
-        // it, and only then deletes the one it replaced — so the board is the
-        // authority on which snapshots are live, and everything else is a
-        // leftover. Finished tasks keep their last checkpoint for good (nothing
-        // retires a board), and on 2026-10-27 that was 39,610 of 54,452 rows —
-        // the 580 MB of the 924 MB the store costs, measured the same day. All
-        // of it travels in the nightly backup whose restore the drill has to
-        // finish inside a budget.
-        //
-        // The floor is the board pointer, and it is not a knob: a row a board
-        // points at is the resume point, so a sweep that crossed it would answer
-        // a well-formed question with a silent gap. A row no board names is a
-        // leftover whatever its age — nothing reads this table by time.
-        let checkpoint_max_rows = crate::checkpoint_cap::max_rows_from_env();
-        if let Some(pool) = self.pg_pool.clone() {
-            let shutdown = ctx
-                .consume::<cog_core::ShutdownSignal>()
-                .map(|s| (*s).clone())
-                .unwrap_or_default();
-            let mut cap = crate::CheckpointCap::new(pool, checkpoint_max_rows)
-                .with_database_volume(database_volume)
-                .with_readings(retention_readings.clone())
-                .with_deployment(deployment_name());
-            if let Some(mb) = ctx.consume_service::<dyn cog_core::MetricsBackend>() {
-                cap = cap.with_metrics(mb);
-            }
-            let _handle = Arc::new(cap).spawn(shutdown.clone());
-            if checkpoint_max_rows == 0 {
-                info!("Checkpoint store: no capacity declared (max rows = 0)");
-            } else {
-                info!(checkpoint_max_rows, "Checkpoint store measuring started");
-            }
-        } else {
-            info!("Checkpoint store measurement disabled (no PostgreSQL pool)");
         }
 
         // ── Database surface: the bounds the database itself carries ──

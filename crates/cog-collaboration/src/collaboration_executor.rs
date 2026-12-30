@@ -53,7 +53,6 @@ pub struct CollaborationExecutor {
     agent_manager: Option<Arc<dyn cog_core::AgentManager>>,
     llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     hook_engine: Option<Arc<dyn cog_core::HookEngine>>,
-    object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
     squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
     knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
     change_sinks: Vec<Arc<dyn cog_core::ChangeSink>>,
@@ -178,7 +177,6 @@ impl CollaborationExecutor {
             agent_manager: None,
             llm_provider: None,
             hook_engine: None,
-            object_backend: None,
             squad_reflection: None,
             knowledge_backend: None,
             change_sinks: Vec::new(),
@@ -222,11 +220,6 @@ impl CollaborationExecutor {
     }
 
     /// Inject an object backend for snapshot persistence.
-    pub fn with_object_backend(mut self, backend: Arc<dyn cog_core::ObjectBackend>) -> Self {
-        self.object_backend = Some(backend);
-        self
-    }
-
     /// Attach a squad-level reflection engine.
     pub fn with_squad_reflection(mut self, reflection: Arc<dyn cog_core::SquadReflection>) -> Self {
         self.squad_reflection = Some(reflection);
@@ -673,9 +666,6 @@ impl CollaborationExecutor {
         }
         if let Some(ref hook) = self.hook_engine {
             squad_executor = squad_executor.with_hook_engine(hook.clone());
-        }
-        if let Some(ref backend) = self.object_backend {
-            squad_executor = squad_executor.with_object_backend(backend.clone());
         }
         if let Some(ref reflection) = self.squad_reflection {
             squad_executor = squad_executor.with_squad_reflection(reflection.clone());
@@ -2185,17 +2175,6 @@ mod employee_dispatch_tests {
 
         async fn start(&self) {}
 
-        async fn snapshot(
-            &self,
-            _task_id: String,
-        ) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-            unimplemented!("这段测试不读检查点")
-        }
-
-        async fn restore(&self, _snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-            unimplemented!("这段测试不恢复检查点")
-        }
-
         async fn continue_(
             &self,
             _input: serde_json::Value,
@@ -2223,10 +2202,6 @@ mod employee_dispatch_tests {
 
         async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
             Ok(())
-        }
-
-        async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
         }
 
         fn subscribe(&self) -> tokio::sync::broadcast::Receiver<cog_core::AgentEvent> {

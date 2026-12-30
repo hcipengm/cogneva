@@ -23,8 +23,7 @@ pub fn event_matches(filter: &EventFilter, event: &AgentEvent) -> bool {
             | AgentEvent::ReActStepEnd { agent_id: id, .. }
             | AgentEvent::AgentError { agent_id: id, .. }
             | AgentEvent::ResourceAlert { agent_id: id, .. }
-            | AgentEvent::Heartbeat { agent_id: id, .. }
-            | AgentEvent::CheckpointSaved { agent_id: id, .. } => id,
+            | AgentEvent::Heartbeat { agent_id: id, .. } => id,
             AgentEvent::TaskStatusChange { agent_id: id, .. } => {
                 if let Some(id) = id {
                     id
@@ -54,8 +53,7 @@ pub fn event_matches(filter: &EventFilter, event: &AgentEvent) -> bool {
             AgentEvent::AgentStart { squad_id: id, .. }
             | AgentEvent::AgentEnd { squad_id: id, .. }
             | AgentEvent::StateChange { squad_id: id, .. }
-            | AgentEvent::TaskStatusChange { squad_id: id, .. }
-            | AgentEvent::CheckpointSaved { squad_id: id, .. } => id.clone(),
+            | AgentEvent::TaskStatusChange { squad_id: id, .. } => id.clone(),
             _ => {
                 return false;
             }
@@ -90,7 +88,6 @@ pub fn event_matches(filter: &EventFilter, event: &AgentEvent) -> bool {
             | AgentEvent::AgentError { timestamp, .. }
             | AgentEvent::ResourceAlert { timestamp, .. }
             | AgentEvent::Heartbeat { timestamp, .. }
-            | AgentEvent::CheckpointSaved { timestamp, .. }
             | AgentEvent::ResourceChanged { timestamp, .. } => *timestamp,
         };
         if ts < *since {
@@ -121,7 +118,6 @@ pub fn event_type_name(event: &AgentEvent) -> &str {
         AgentEvent::AgentError { .. } => "agent_error",
         AgentEvent::ResourceAlert { .. } => "resource_alert",
         AgentEvent::Heartbeat { .. } => "heartbeat",
-        AgentEvent::CheckpointSaved { .. } => "checkpoint_saved",
         AgentEvent::ResourceChanged { .. } => "resource_changed",
     }
 }
@@ -269,14 +265,6 @@ mod tests {
             },
             AgentEvent::Heartbeat {
                 agent_id: "a".into(),
-                timestamp: now,
-            },
-            AgentEvent::CheckpointSaved {
-                agent_id: "a".into(),
-                checkpoint_id: "c".into(),
-                task_id: "t".into(),
-                crew_id: None,
-                squad_id: None,
                 timestamp: now,
             },
             AgentEvent::ResourceChanged {

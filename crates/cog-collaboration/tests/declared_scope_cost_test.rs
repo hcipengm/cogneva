@@ -13,8 +13,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use cog_collaboration::{PgeMode, SquadConfig, SquadExecutor};
 use cog_core::{
-    Agent, AgentCheckpoint, AgentManager, InboxMessage, LlmClient, SelfReviewConfig, Task,
-    TaskType, WorkerInfo,
+    Agent, AgentManager, InboxMessage, LlmClient, SelfReviewConfig, Task, TaskType, WorkerInfo,
 };
 
 // ---------------------------------------------------------------------------
@@ -143,21 +142,6 @@ impl Agent for StubAgent {
 
     async fn start(&self) {}
 
-    async fn snapshot(&self, _task_id: String) -> cog_core::SFResult<AgentCheckpoint> {
-        Ok(AgentCheckpoint {
-            checkpoint_id: String::new(),
-            task_id: String::new(),
-            agent_state: serde_json::Value::Null,
-            context_window: Vec::new(),
-            event_offset: 0,
-            timestamp: chrono::Utc::now(),
-        })
-    }
-
-    async fn restore(&self, _snapshot: &AgentCheckpoint) -> cog_core::SFResult<()> {
-        Ok(())
-    }
-
     async fn continue_(&self, _input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
         Ok(serde_json::Value::Null)
     }
@@ -179,10 +163,6 @@ impl Agent for StubAgent {
     }
 
     async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-        Ok(())
-    }
-
-    async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
         Ok(())
     }
 

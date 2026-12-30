@@ -106,10 +106,8 @@ pub const LABEL_RESULT: &str = "result";
 pub use action_planner::ActionPlanOrchestrator;
 pub use dag_executor::task_phase::{ExitCriteria, PhaseTransitionRules, PhasedTask, TaskPhase};
 pub use dag_executor::{
-    checkpoint_task_expecting, BackoffStrategy, CheckpointAgents, CheckpointRound,
-    CircuitBreakerConfig, CircuitBreakerRegistry, DagExecutor, DagExecutorConfig,
-    DagExecutorRuntime, LiveCheckpointAgents, RetryConfig, RetryMatrix,
-    CHECKPOINT_STEP_EXPECTATION,
+    BackoffStrategy, CircuitBreakerConfig, CircuitBreakerRegistry, DagExecutor, DagExecutorConfig,
+    DagExecutorRuntime, RetryConfig, RetryMatrix,
 };
 pub use observable::OrchestratorObservable;
 pub use orchestrator_control_impl::OrchestratorControlImpl;

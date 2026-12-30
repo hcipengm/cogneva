@@ -62,10 +62,6 @@ pub struct Squad {
     pub result: Option<serde_json::Value>,
     /// 当前 Squad 已被替换过几次（0 = 首次运行）。
     pub retry_count: u32,
-    /// 上一次失败时继承的快照 ID（用于从 ObjectBackend 检索）。
-    pub snapshot_id: Option<String>,
-    /// 上一次失败时继承的快照上下文（完整 Snapshot 结构）。
-    pub snapshot: Option<cog_core::AgentCheckpoint>,
 }
 
 /// 单个 Squad 执行结果。
@@ -95,7 +91,6 @@ pub struct SquadResult {
 #[derive(Default)]
 pub struct SquadExecutor {
     hook_engine: Option<Arc<dyn HookEngine>>,
-    object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
     agent_manager: Option<Arc<dyn cog_core::AgentManager>>,
     llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
@@ -134,7 +129,6 @@ pub struct SquadExecutor {
 #[derive(Clone, Default)]
 pub(crate) struct SquadDeps {
     pub hook_engine: Option<Arc<dyn HookEngine>>,
-    pub object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
     pub agent_manager: Option<Arc<dyn cog_core::AgentManager>>,
     pub llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     pub squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
@@ -185,12 +179,6 @@ impl SquadExecutor {
 
     pub fn with_hook_engine(mut self, engine: Arc<dyn HookEngine>) -> Self {
         self.hook_engine = Some(engine);
-        self
-    }
-
-    /// Inject an object backend for snapshot persistence.
-    pub fn with_object_backend(mut self, backend: Arc<dyn cog_core::ObjectBackend>) -> Self {
-        self.object_backend = Some(backend);
         self
     }
 
@@ -328,8 +316,6 @@ impl SquadExecutor {
             status: SquadStatus::Pending,
             result: None,
             retry_count: 0,
-            snapshot_id: None,
-            snapshot: None,
         };
 
         let hook_engine = self.hook_engine.clone();
@@ -358,7 +344,6 @@ impl SquadExecutor {
         let squad_start = std::time::Instant::now();
         let deps = SquadDeps {
             hook_engine: hook_engine.clone(),
-            object_backend: self.object_backend.clone(),
             agent_manager: self.agent_manager.clone(),
             llm_provider: self.llm_provider.clone(),
             squad_reflection: self.squad_reflection.clone(),
@@ -443,14 +428,14 @@ impl SquadExecutor {
         .await;
         let (planner, generator, evaluator) = match (agent_manager, llm_provider) {
             (Some(manager), Some(llm)) => {
-                let directions = squad.config.stated_directions.clone();
+                let stated_directions = squad.config.stated_directions.clone();
                 let planner = manager
                     .create_agent_declaring(
                         &cog_core::agent_id_for(&squad.task_id, cog_core::roles::PLANNER),
                         cog_core::roles::PLANNER,
                         llm.clone(),
                         Some(&squad.task_id),
-                        directions.clone(),
+                        stated_directions.clone(),
                     )
                     .await;
                 let generator = manager
@@ -459,7 +444,7 @@ impl SquadExecutor {
                         cog_core::roles::GENERATOR,
                         llm.clone(),
                         Some(&squad.task_id),
-                        directions.clone(),
+                        stated_directions.clone(),
                     )
                     .await;
                 let evaluator = manager
@@ -468,7 +453,7 @@ impl SquadExecutor {
                         cog_core::roles::EVALUATOR,
                         llm.clone(),
                         Some(&squad.task_id),
-                        directions.clone(),
+                        stated_directions.clone(),
                     )
                     .await;
                 match (planner, generator, evaluator) {

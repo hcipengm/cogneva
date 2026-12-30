@@ -31,11 +31,6 @@ pub mod raw {
     include!(concat!(env!("OUT_DIR"), "/sf.raw.v1.rs"));
 }
 
-/// Protobuf-generated types for WAL events.
-pub mod wal {
-    include!(concat!(env!("OUT_DIR"), "/sf.wal.v1.rs"));
-}
-
 pub use a2a::{
     A2aClient, A2aTask, AgentAuthentication, AgentCapabilities, AgentCard, AgentSkill, TaskStatus,
 };

@@ -49,9 +49,7 @@ pub mod s3;
 pub mod swap_stage;
 pub mod table_shapes;
 pub mod tier;
-pub mod wal;
 
-pub mod checkpoint_cap;
 pub mod db_surface;
 #[cfg(feature = "livekit")]
 pub mod media;
@@ -75,7 +73,7 @@ pub mod task_event_retention;
 #[cfg(feature = "mem")]
 pub use mem::{
     MemoryMetricsBackend, MemoryObjectBackend, MemoryObservabilityGateway, MemoryRawLogIndexStore,
-    MemorySnapshotStore, MemoryStateBackend, MemoryTraceStore, MemoryVectorBackend,
+    MemoryStateBackend, MemoryTraceStore, MemoryVectorBackend,
 };
 
 #[cfg(feature = "postgres")]
@@ -98,9 +96,9 @@ pub use postgres::{
     PostgresDecisionStatsStore, PostgresHookArchive, PostgresMetricsBackend,
     PostgresNotificationStore, PostgresObservabilityGateway, PostgresPrincipleLedgerStore,
     PostgresRawLogIndexStore, PostgresResourceEventStore, PostgresRuntimePrincipleStore,
-    PostgresSnapshotStore, PostgresStateBackend, PostgresTasteIntentStore, PostgresUserStore,
-    RelayReading, SendOutcome, DAG_LOCK_WORKSPACE_SQL, EVENTS_PAGE_SQL, LOG_LINES_PER_TASK,
-    ROWS_KEPT_PER_PEER, ROWS_KEPT_PER_SESSION,
+    PostgresStateBackend, PostgresTasteIntentStore, PostgresUserStore, RelayReading, SendOutcome,
+    DAG_LOCK_WORKSPACE_SQL, EVENTS_PAGE_SQL, LOG_LINES_PER_TASK, ROWS_KEPT_PER_PEER,
+    ROWS_KEPT_PER_SESSION,
 };
 
 #[cfg(feature = "redis")]
@@ -116,7 +114,6 @@ pub use pools::{ConfigPool, ExplainPool, MessagesPool, UsersPool};
 
 pub use raw::{FileRawLogger, MemoryRawLogger, NoopRawLogger};
 
-pub use backends::file_snapshot::FileSnapshotStore;
 pub use backends::file_trace_store::FileTraceStore;
 pub use backends::object_backends::{FileObjectBackend, S3ObjectBackend};
 pub use backends::redis_state::RedisStateBackend;
@@ -135,7 +132,6 @@ pub use migrate::{
 };
 
 pub use append_pressure_watch::StoragePressureWatch;
-pub use checkpoint_cap::{CheckpointCap, CheckpointReading};
 pub use db_surface::{DatabaseSurface, DbSurfaceReading};
 pub use dlq::MemoryDeadLetterQueue;
 pub use local_outbox::{LocalOutbox, OutboxRecord, OutboxSnapshot, OutboxState, OutboxStatus};

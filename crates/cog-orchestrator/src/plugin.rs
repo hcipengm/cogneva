@@ -5,35 +5,8 @@
 use std::sync::Arc;
 use tracing::{info, warn};
 
-/// 整轮预期工期里留给节拍本身的余量。
-///
-/// 一轮检查点通常在下一拍到来之前就做完了；超过这个点还没有交还控制权，就
-/// 发一条告警（不会切断——见下面的 [`checkpoint_round_budget`]）。余量的取值
-/// 是「一拍要留多久给节拍本身」：小于一个 DB 往返的抖动就会天天误报。
-// cap: fixed — 只决定告警点落在哪；不取消任何一轮
-// keep: 删掉后告警点贴着轮次的预期落地，正常的一轮被读成超时；由「只决定告警点落在哪」兜住
-const CHECKPOINT_ROUND_MARGIN: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// 一轮检查点的预期工期，由它自己的节拍推出。
-///
-/// 随节拍动而不是写死：部署把间隔调大，这个预期跟着放大；节拍小于余量时预算
-/// 是零——那一轮的每一拍都超过了自己的预算，告警每轮都响。那不是在误报：它说的
-/// 是「这个部署的节拍比一轮的固定成本还紧」，修法在节拍那一侧。曾经这里有一个
-/// 10 秒的下限，注释自称「实测耗时上限」——它把这条真实的读数压掉了，而那个数
-/// 没有任何一次测量在更新它。
-///
-/// 过了预算只发一条告警并继续等：一轮里可能已经落下若干续跑点，切断会把它们
-/// 作废，而没轮到的任务下一拍还要从头再来。
-fn checkpoint_round_budget(cadence: std::time::Duration) -> std::time::Duration {
-    cadence.saturating_sub(CHECKPOINT_ROUND_MARGIN)
-}
-
-pub const DAG_CHECKPOINT_LOOP: &str = "orchestrator_dag_checkpoint";
 /// Loop name reported through the background-loop liveness family.
 pub const READY_TASK_PUBLISHER_LOOP: &str = "orchestrator_ready_task_publisher";
-/// Loop name reported through the background-loop liveness family.
-/// Loop name reported through the background-loop liveness family.
-pub const TASK_CHECKPOINT_LOOP: &str = "orchestrator_task_checkpoint";
 
 /// How many stall windows a task may wait behind a queue's undelivered
 /// entries before the sweep takes it back anyway.
@@ -339,62 +312,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             // Start archive background loop
             if ctx.config().dag_executor.archive_enabled {
                 orch.start_archive_loop();
-            }
-            if let Some(broadcast_tx) = ctx.consume::<cog_core::ShutdownBroadcastTx>() {
-                let orch = orch.clone();
-                let shutdown_rx = broadcast_tx.0.subscribe();
-                let checkpoint_stop = cog_core::ShutdownSignal::new();
-                let checkpoint_guard = checkpoint_stop.clone();
-                // The receiver is shared across attempts: a restart that
-                // re-subscribed could miss a shutdown that fired while the loop
-                // was dead, and would then keep checkpointing for a process on
-                // its way out. This lock has one holder.
-                let shutdown_rx = std::sync::Arc::new(tokio::sync::Mutex::new(shutdown_rx));
-                // 同一个节拍只写一处：任务级检查点循环读的就是这个数，而这条
-                // DAG 级循环曾经自己写着 30，部署把间隔调大时两条循环就各走
-                // 各的——读数说一个墙，实际睡眠是另一个。
-                let dag_checkpoint_secs = ctx.config().dag_executor.task_checkpoint_interval_secs;
-                if dag_checkpoint_secs > 0 {
-                    drop(cog_core::loop_health::spawn(
-                        DAG_CHECKPOINT_LOOP,
-                        cog_core::loop_health::Cadence::Periodic(std::time::Duration::from_secs(
-                            dag_checkpoint_secs,
-                        )),
-                        checkpoint_guard,
-                        // Rebuilt per attempt, so everything the body consumes is cloned here.
-                        move |beat| {
-                            let orch = orch.clone();
-                            let shutdown_rx = std::sync::Arc::clone(&shutdown_rx);
-                            let checkpoint_stop = checkpoint_stop.clone();
-                            async move {
-                                let mut interval = tokio::time::interval(
-                                    std::time::Duration::from_secs(dag_checkpoint_secs),
-                                );
-                                interval.set_missed_tick_behavior(
-                                    tokio::time::MissedTickBehavior::Skip,
-                                );
-                                loop {
-                                    beat.beat();
-                                    let mut shutdown_rx = shutdown_rx.lock().await;
-                                    tokio::select! {
-                                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                                        _ = interval.tick() => {
-                                            orch.force_checkpoint().await;
-                                            tracing::debug!("DagExecutor periodic checkpoint saved");
-                                        }
-                                        _ = shutdown_rx.recv() => {
-                                            // The broadcast is this loop's own stop event, so
-                                            // it must also mark the exit as intended.
-                                            checkpoint_stop.trigger();
-                                            tracing::info!("DagExecutor checkpoint task shutting down gracefully");
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                    ));
-                }
             }
         }
 
@@ -1007,10 +924,10 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
 /// Static descriptor for auto-discovery.
 pub const DESCRIPTOR: cog_core::PluginDescriptor = cog_core::PluginDescriptor {
     name: "orchestrator",
-    // `agent` is a strong edge because the checkpoint producer reads the agent
-    // manager while this plugin's `init` wires it up: only `requires` orders
-    // `init` in this framework, and a soft edge would leave that read racing the
-    // pool's publish — losing the race does not fail, it silently leaves the
+    // `agent` is a strong edge because this plugin's `init` wires up the agent
+    // manager: only `requires` orders `init` in this framework, and a soft edge
+    // would leave that read racing the pool's publish — losing the race does not
+    // fail, it silently leaves the
     // resume chain without its write side, which is the state this edge exists
     // to end.
     requires: &["storage", "agent"],
@@ -1028,31 +945,3 @@ pub const DESCRIPTOR: cog_core::PluginDescriptor = cog_core::PluginDescriptor {
     ],
     factory: || Box::new(OrchestratorPlugin::new()),
 };
-
-#[cfg(test)]
-mod round_budget_tests {
-    use super::*;
-    use std::time::Duration;
-
-    /// 预算跟着节拍走，没有第二条下限：节拍短于余量时预算为零。
-    ///
-    /// 零不是「没有界」，是「这一轮的固定成本已经超过了留给它的全部时间」——
-    /// 那一拍该报，报的是节拍太紧，而不是让一个写死的 10 秒把这条读数压掉。
-    #[test]
-    fn the_round_budget_follows_the_cadence_and_has_no_floor() {
-        let base = Duration::from_secs(60);
-        let doubled = checkpoint_round_budget(base + base);
-        assert_eq!(doubled - checkpoint_round_budget(base), base);
-        assert!(checkpoint_round_budget(base) < base);
-
-        assert_eq!(
-            checkpoint_round_budget(Duration::from_secs(2)),
-            Duration::ZERO,
-            "节拍比余量还短时预算必须是零：这个部署的固定成本装不进一拍"
-        );
-        assert_eq!(
-            checkpoint_round_budget(CHECKPOINT_ROUND_MARGIN),
-            Duration::ZERO
-        );
-    }
-}

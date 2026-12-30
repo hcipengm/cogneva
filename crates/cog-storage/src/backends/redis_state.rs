@@ -3,7 +3,7 @@ use redis::{AsyncCommands, RedisError};
 use std::collections::HashMap;
 
 use chrono::Utc;
-use cog_core::{AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, TaskCheckpoint};
+use cog_core::{AgentState, ContextBoard, Event, SFError, SFResult, StateBackend};
 
 use crate::postgres::state_reads::agent_state_from_json;
 
@@ -27,10 +27,6 @@ impl RedisStateBackend {
 
     fn agent_key(agent_id: &str) -> String {
         format!("sf:agent:{agent_id}:state")
-    }
-
-    fn checkpoint_key(task_id: &str) -> String {
-        format!("sf:task:{task_id}:checkpoint")
     }
 
     fn events_key(task_id: &str) -> String {
@@ -132,30 +128,6 @@ impl StateBackend for RedisStateBackend {
         Ok(result == 1)
     }
 
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        let key = Self::checkpoint_key(task_id);
-        let value: Option<String> = self
-            .retry(|| async { self.connection.clone().get(&key).await })
-            .await?;
-        match value {
-            Some(s) => {
-                let cp: TaskCheckpoint =
-                    serde_json::from_str(&s).map_err(SFError::Serialization)?;
-                Ok(Some(cp))
-            }
-            None => Ok(None),
-        }
-    }
-
-    async fn save_checkpoint(&self, checkpoint: &TaskCheckpoint) -> SFResult<()> {
-        let key = Self::checkpoint_key(&checkpoint.task_id);
-        let value = serde_json::to_string(checkpoint)?;
-        let _: () = self
-            .retry(|| async { self.connection.clone().set(&key, value.clone()).await })
-            .await?;
-        Ok(())
-    }
-
     async fn append_event(&self, task_id: &str, event: &Event) -> SFResult<u64> {
         let key = Self::events_key(task_id);
         let value = serde_json::to_string(event)?;
@@ -199,14 +171,6 @@ impl StateBackend for RedisStateBackend {
         let key = Self::board_key(task_id);
         let _: () = self
             .retry(|| async { self.connection.clone().hset(&key, field, value).await })
-            .await?;
-        Ok(())
-    }
-
-    async fn delete_checkpoint(&self, task_id: &str) -> SFResult<()> {
-        let key = Self::checkpoint_key(task_id);
-        let _: () = self
-            .retry(|| async { self.connection.clone().del(&key).await })
             .await?;
         Ok(())
     }

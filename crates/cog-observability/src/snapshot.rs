@@ -335,7 +335,6 @@ impl TraceCollector {
                                             }
                                             continue;
                                         }
-                                        AgentEvent::CheckpointSaved { agent_id, .. } => agent_id.clone(),
                                         AgentEvent::TurnStart { agent_id, .. } => agent_id.clone(),
                                         AgentEvent::TurnEnd { agent_id, .. } => agent_id.clone(),
                                         AgentEvent::MessageStart { agent_id, .. } => agent_id.clone(),

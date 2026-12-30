@@ -470,12 +470,12 @@ pub const STORE_GROWTH: ReadingSpec = ReadingSpec {
     id: "store_growth",
     title: "追加表的行与字节",
     group: ReadingGroup::Infra,
-    query: "sum(metrics_samples_bytes) + sum(cogneva_checkpoints_bytes) + sum(cogneva_observability_events_bytes)",
+    query: "sum(metrics_samples_bytes) + sum(cogneva_observability_events_bytes)",
     unit: "字节",
     warn: None,
     crit: None,
     higher_is_worse: true,
-    series: "metrics_samples_bytes / cogneva_checkpoints_bytes / cogneva_observability_events_bytes / cogneva_task_events_rows / cogneva_task_events_tasks",
+    series: "metrics_samples_bytes / cogneva_observability_events_bytes / cogneva_task_events_rows / cogneva_task_events_tasks",
     produced_by: "crates/cog-storage/src/plugin.rs",
 };
 

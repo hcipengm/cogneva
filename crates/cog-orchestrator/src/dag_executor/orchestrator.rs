@@ -10,9 +10,6 @@ use uuid::Uuid;
 
 use super::circuit_registry::CircuitBreakerRegistry;
 use super::retry_matrix::RetryMatrix;
-use super::task_checkpoint::{
-    self, checkpoint_task_expecting, CheckpointAgents, CheckpointRound, CHECKPOINT_STEP_EXPECTATION,
-};
 use super::task_phase::PhasedTask;
 use cog_core::contract::outcome::GuardrailRefusal;
 use cog_core::{DeadLetterEntry, DeadLetterQueue, RetryAttempt, SuggestedAction};
@@ -993,7 +990,7 @@ impl DagExecutor {
     /// counter through `increase()`, which returns nothing over a window
     /// holding no samples — so a kind that has never been emitted is
     /// indistinguishable from one whose series was never wired.
-    pub const TASK_EVENT_KINDS: [&str; 8] = [
+    pub const TASK_EVENT_KINDS: [&str; 7] = [
         "task_created",
         "task_scheduled",
         "task_started",
@@ -1001,7 +998,6 @@ impl DagExecutor {
         "task_failed",
         "task_cancelled",
         "task_retried",
-        "task_lease_expired",
     ];
 
     fn event_kind(event: &cog_core::TaskEvent) -> &'static str {
@@ -1014,7 +1010,6 @@ impl DagExecutor {
             E::TaskFailed { .. } => "task_failed",
             E::TaskCancelled { .. } => "task_cancelled",
             E::TaskRetried { .. } => "task_retried",
-            E::TaskLeaseExpired { .. } => "task_lease_expired",
         }
     }
 
@@ -3690,124 +3685,6 @@ impl DagExecutor {
         !tasks.is_empty() && tasks.iter().all(|t| t.status == TaskStatus::Completed)
     }
 
-    /// 为本进程持有的在跑任务落检查点，并把续跑指针挂到各自的板上。
-    ///
-    /// 枚举面与续期同源（租约在本进程名下的 `Running` 任务）：续期证明「这些任务
-    /// 是我的」，而检查点写的是同一批任务——两处对「我的」的定义必须是同一个，
-    /// 否则会给别人的任务写续跑点。
-    ///
-    /// 返回本轮真正写下的续跑点数。
-    pub async fn checkpoint_owned_tasks(&self, agents: &dyn CheckpointAgents) -> usize {
-        let Some(state) = self.state_backend.clone() else {
-            tracing::debug!(
-                "no state backend attached: a checkpoint would have nowhere to hang its resume pointer"
-            );
-            return 0;
-        };
-        let mut saved = 0usize;
-        for task_id in self.owned_running_tasks().await {
-            // 每个动作都带上单步等待上限：一个卡死的 agent 快照或存储调用只
-            // 计一次 `failed`，其余 agent/任务照常落检查点，毒不倒整轮。
-            // spawn 处另有随节拍推导、并向存活体系申报的整轮预算兜底。
-            let round =
-                checkpoint_task_expecting(&task_id, agents, &state, CHECKPOINT_STEP_EXPECTATION)
-                    .await;
-            saved += round.saved;
-            self.record_task_checkpoint(&round).await;
-        }
-        saved
-    }
-
-    /// 本进程持有的在跑任务 id。
-    ///
-    /// 持有者就是本进程的运行身份（`run_id`），没有第二份注册表：进程消亡时它
-    /// 随之失效，这正是「这一份进度已经没人管了」可以被读出来的方式。
-    async fn owned_running_tasks(&self) -> Vec<String> {
-        let owner = self.run_id.as_str();
-        let ours = |task: &Task| {
-            task.status == TaskStatus::Running && task.lease_owner.as_deref() == Some(owner)
-        };
-        if let Some(be) = self.fg() {
-            // 判据只要还在跑的行；终态的行既不可能属于「本进程正在跑」，也不该
-            // 出现在这一趟检查点里。读表的范围跟着判据走。
-            return be
-                .dag_get_tasks_in_status(&self.workspace_id, TaskStatus::Running)
-                .await
-                .map(|all| {
-                    all.iter()
-                        .filter(|t| ours(t))
-                        .map(|t| t.id.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
-        let inner = self.inner.read().await;
-        inner
-            .tasks
-            .values()
-            .filter(|t| ours(t))
-            .map(|t| t.id.clone())
-            .collect()
-    }
-
-    /// 产出侧自己的读数。四个量各记各的（标签 `outcome`），失败不与成功共用
-    /// 同一个计数器——那正是「修好了」与「没修好」分不开的方式。
-    async fn record_task_checkpoint(&self, round: &CheckpointRound) {
-        // 静默轮也记：「这一轮没有要写的」与「这个任务没有产出方」是两件事，
-        // 只在有 agent 时计数的话，第二种情况在读数上不存在。
-        let backend = self.metrics_backend();
-        let Some(backend) = backend else {
-            tracing::debug!(
-                saved = round.saved,
-                unpersisted = round.unpersisted,
-                failed = round.failed,
-                "task checkpoints written; no metrics backend attached"
-            );
-            return;
-        };
-        for (outcome, value) in task_checkpoint::outcome_counts(round) {
-            if value == 0.0 {
-                continue;
-            }
-            self.write_checkpoint_outcome(&backend, outcome, value)
-                .await;
-        }
-    }
-
-    /// 把产出侧的结局词表按零发布一遍。
-    ///
-    /// 产出侧的格子只在真有任务在跑时才会有值：一个手上没有在跑任务的进程，每一轮
-    /// 什么都不写，于是这个计数器**整条**都查不到——「产出侧接上了、此刻没有工作」
-    /// 与「产出侧从来没接上」在读数上同形，而这条链失败的样子正是这样（任务从头
-    /// 跑，没有错误、没有日志、没有规则）。恢复端对同一件事就是这么办的：两个结局
-    /// 都发布、零也发布（见 `cog-collaboration` 的 `RESUME_OUTCOMES`）。这里照同一
-    /// 套，且只在循环起手时做一次：词表落地，值由各轮去加。
-    pub async fn publish_checkpoint_outcomes(&self) {
-        let Some(backend) = self.metrics_backend() else {
-            tracing::debug!("task checkpoint outcomes have no metrics backend to land on");
-            return;
-        };
-        for outcome in task_checkpoint::CHECKPOINT_OUTCOMES {
-            self.write_checkpoint_outcome(&backend, outcome, 0.0).await;
-        }
-    }
-
-    /// 产出侧读数的一格：一个计数器，一格一个 `outcome`。
-    async fn write_checkpoint_outcome(
-        &self,
-        backend: &Arc<dyn cog_core::MetricsBackend>,
-        outcome: &str,
-        value: f64,
-    ) {
-        let labels = HashMap::from([(crate::LABEL_OUTCOME.to_string(), outcome.to_string())]);
-        if let Err(e) = backend
-            .record_counter(cog_core::metric_names::TASK_CHECKPOINT, value, labels)
-            .await
-        {
-            tracing::warn!(error = %e, outcome, "cannot record the task checkpoint count");
-        }
-    }
-
     pub async fn get_task(&self, task_id: &str) -> Option<Task> {
         cog_core::logged_default!(self.get_task_checked(task_id).await)
     }
@@ -4560,9 +4437,7 @@ fn claim_refusal_as_error(
 mod tests {
     use super::*;
     use crate::test_support::warn_text;
-    use cog_core::{
-        AgentState, ContextBoard, Event, MetricsBackend, StateBackend, TaskCheckpoint, TaskType,
-    };
+    use cog_core::{AgentState, ContextBoard, Event, StateBackend, TaskType};
 
     /// 本部署读哪些就绪队列——清扫器的范围判据，与运行期同一个函数。
     fn served(workspace: &str, executor_role: bool) -> Vec<String> {
@@ -4898,12 +4773,6 @@ mod tests {
         ) -> SFResult<bool> {
             Ok(true)
         }
-        async fn get_checkpoint(&self, _task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-            Ok(None)
-        }
-        async fn save_checkpoint(&self, _checkpoint: &TaskCheckpoint) -> SFResult<()> {
-            Ok(())
-        }
         async fn append_event(&self, _task_id: &str, _event: &Event) -> SFResult<u64> {
             Ok(0)
         }
@@ -4924,9 +4793,6 @@ mod tests {
             _field: &str,
             _value: &str,
         ) -> SFResult<()> {
-            Ok(())
-        }
-        async fn delete_checkpoint(&self, _task_id: &str) -> SFResult<()> {
             Ok(())
         }
         async fn delete_board(&self, _task_id: &str) -> SFResult<()> {
@@ -5033,12 +4899,6 @@ mod tests {
         ) -> SFResult<bool> {
             Ok(true)
         }
-        async fn get_checkpoint(&self, _task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-            Ok(None)
-        }
-        async fn save_checkpoint(&self, _checkpoint: &TaskCheckpoint) -> SFResult<()> {
-            Ok(())
-        }
         async fn append_event(&self, _task_id: &str, _event: &Event) -> SFResult<u64> {
             Ok(0)
         }
@@ -5059,9 +4919,6 @@ mod tests {
             _field: &str,
             _value: &str,
         ) -> SFResult<()> {
-            Ok(())
-        }
-        async fn delete_checkpoint(&self, _task_id: &str) -> SFResult<()> {
             Ok(())
         }
         async fn delete_board(&self, _task_id: &str) -> SFResult<()> {
@@ -7653,48 +7510,6 @@ mod tests {
         );
     }
 
-    /// 换版把原进程连根拔掉时，它手里的任务停在 Running，而 Running 到不了任何
-    /// 终态——没有回收就永久卡住。租约到期是"原进程不在了"的证据，接手它是对的，
-    /// 所以这个原因不能被读成终止性失败，更不能记在任务自己的重试账上：一次部署
-    /// 就扣一格的话，三次部署就能把一条没出过错的回炉判死。
-
-    /// 回归：一次版本滚动就能把一条**预算已经用光**的回炉判死，因为回收这条路
-    /// 唯一的判决是 `retry_count < max_retries`，而它读的是任务自己烧了多少格，
-    /// 不是这次回收该不该由任务付账。这里把预算先摆到用完，回收后任务仍要活着，
-    /// 且账面上那格数**不能**再涨——重复出现的同一个数就是「这一轮没动预算」。
-
-    /// 存储模式走的是另一条实现，判据必须一样：换了持有者不记账，任务回到队列。
-
-    /// 本进程没有它的信标就不判：那些任务由别的进程驱动，这里的「看不见」不是
-    /// 「它死了」。折成停住，第一次扫描就会把整类执行器收掉。
-
-    /// 行上声明的预算不是判词。判断这一条要不要收，只认两条证据：持有者的租约
-    /// 过期，与这个尝试按实测的步间隔算是停住了。
-    ///
-    /// 这条把两个数摆到最刺眼的位置——`declared_duration_seconds = 1`、开跑在一周前
-    /// ——而持有者刚续过租约、信标也从没停过，于是它必须原样留在 `Running`。这个数
-    /// 曾是一道按时钟砍人的墙，代价见
-    /// `a_stalled_attempt_is_reclaimed_and_charged_to_the_task` 里那笔实测。判据挪走
-    /// 之后，它只剩「行声明自己会花多久」这一种读法（台账的 `past_its_declaration`
-    /// 数它，评审的册子拿它当「该有结局了」的尺度）。
-
-    /// 部署前起的任务行里没有租约字段。没有租约就没有"到期时刻"，但 started_at
-    /// 加上租约仍然是它该被回收的时刻——否则这些存量行要么永远 Running，要么
-    /// 得白等满整条租约。
-
-    /// 没在跑的任务不是回收对象：等退避或被依赖挡住是 Pending 的常态，把它们
-    /// 当僵尸清扫会直接吃掉整条 DAG。
-
-    /// 落库模式下回收同样成立：这是两个部署实际走的路径，租约的权威在存储行上，
-    /// 不在任何一个进程的内存里。
-
-    /// 慢读交出的过期快照不能拿来回收一条随后已经续期的行。
-    ///
-    /// The reclaim pass reads the Running column and then re-reads the row
-    /// before writing. If the first read was taken before a renewal, only
-    /// checking the status lets a stale expiry reclaim a live process and
-    /// leave it writing LLM calls under a requeued row.
-
     /// 发布器只扫 `Pending`，超时检查只回收 `Running`：一个离开 `Pending` 又没
     /// 走到 `Running` 的任务不在任何一条重扫的判据面上，它会一直停在
     /// `Scheduled` 而没有任何东西会再来看它。这条读数是它重新可见的唯一入口，
@@ -8319,46 +8134,6 @@ mod tests {
         assert_eq!(after.retry_count, 0);
     }
 
-    /// 产出侧的词表必须在没有任何任务时也落到指标面上。
-    ///
-    /// 这是「链接上了、只是没活干」唯一能被读到的形状：产出侧的格子只在真有任务
-    /// 在跑时才加值，没有任务的部署里整条计数器查不到——而那与「产出侧从没接上」
-    /// 同形，正是这条链失败时的样子。
-    #[tokio::test]
-    async fn the_producer_publishes_its_outcome_vocabulary_before_any_work_arrives() {
-        use std::collections::BTreeSet;
-
-        let metrics = Arc::new(cog_test_support::MemoryMetricsBackend::new());
-        let executor = DagExecutor::new("ws-vocabulary".to_string());
-        executor.attach_metrics(metrics.clone());
-
-        executor.publish_checkpoint_outcomes().await;
-
-        let totals = metrics
-            .query_counter_totals(cog_core::metric_names::TASK_CHECKPOINT.as_str())
-            .await
-            .expect("the published counter totals");
-        let published: BTreeSet<&str> = totals
-            .iter()
-            .map(|sample| {
-                sample
-                    .labels
-                    .get(crate::LABEL_OUTCOME)
-                    .map(String::as_str)
-                    .unwrap_or("")
-            })
-            .collect();
-        let expected: BTreeSet<&str> = task_checkpoint::CHECKPOINT_OUTCOMES
-            .iter()
-            .copied()
-            .collect();
-        assert_eq!(published, expected, "each outcome is a series of its own");
-        assert!(
-            totals.iter().all(|sample| sample.value == 0.0),
-            "the vocabulary lands at zero; the rounds add the values"
-        );
-    }
-
     /// 行里存的预算就是判决用的那个数。判决读矩阵（失败类还会把它压到 0），
     /// 而任务上原带的是提交时声明的数；不写回来的话，同一行上「还剩几次」
     /// 有两个答案——读的人按行里那个数算，调度器按另一个数收账。
@@ -8583,12 +8358,6 @@ mod tests {
             cog_core::TaskEvent::TaskRetried {
                 task_id: "t".into(),
                 retry_count: 1,
-                timestamp: now,
-            },
-            cog_core::TaskEvent::TaskLeaseExpired {
-                task_id: "t".into(),
-                owner: None,
-                expired_at: now,
                 timestamp: now,
             },
         ];

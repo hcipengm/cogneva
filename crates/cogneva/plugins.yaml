@@ -93,7 +93,6 @@ plugins:
   - { type: cog_core::Supervisor, required: true }
   - { type: cog_core::AlertStore, required: true }
   - { type: cog_core::HeartbeatRegistry, required: true }
-  - { type: cog_core::CheckpointStore, required: true }
   - { type: cog_core::TraceStore, required: true }
   - { type: cog_core::ReplayEngine, required: true }
   - { type: cog_core::SessionManager, required: true }
@@ -203,7 +202,6 @@ plugins:
   - { type: cog_core::ObjectBackend, required: false }
   - { type: cog_core::VectorBackend, required: false }
   - { type: cog_core::AgentRegistry, required: false }
-  - { type: cog_core::CheckpointStore, required: false }
   - { type: cog_core::TaskExecutor, required: false }
 
 - name: prompt
@@ -267,7 +265,6 @@ plugins:
   - { type: cog_core::VectorBackend }
   - { type: cog_core::AgentRegistry }
   - { type: cog_core::ObjectBackend }
-  - { type: cog_core::CheckpointStore }
   - { type: cog_core::RawLogIndexStore }
   - { type: cog_core::GuardAuditRecorder }
   - { type: cog_core::MetricsBackend }

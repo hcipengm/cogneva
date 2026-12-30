@@ -1,7 +1,5 @@
-use cog_core::{
-    AgentCheckpoint, AgentState, CheckpointStore, ContextBoard, Event, StateBackend, TaskCheckpoint,
-};
-use cog_storage::{MemorySnapshotStore, MemoryStateBackend};
+use cog_core::{AgentState, ContextBoard, Event, StateBackend};
+use cog_storage::MemoryStateBackend;
 
 #[tokio::test]
 async fn test_memory_agent_state() {
@@ -26,25 +24,6 @@ async fn test_memory_agent_state() {
         .unwrap();
     let state = backend.get_agent_state("agent-1").await.unwrap();
     assert_eq!(state, Some(AgentState::Idle));
-}
-
-#[tokio::test]
-async fn test_memory_checkpoint() {
-    let backend = MemoryStateBackend::new();
-
-    let cp = TaskCheckpoint {
-        task_id: "task-1".into(),
-        snapshot_id: "snap-a".into(),
-        event_offset: 42,
-        timestamp: chrono::Utc::now(),
-    };
-
-    backend.save_checkpoint(&cp).await.unwrap();
-    let fetched = backend.get_checkpoint("task-1").await.unwrap();
-    assert_eq!(fetched, Some(cp));
-
-    let missing = backend.get_checkpoint("task-2").await.unwrap();
-    assert!(missing.is_none());
 }
 
 #[tokio::test]
@@ -142,32 +121,4 @@ async fn test_context_board_default() {
         ..Default::default()
     };
     assert!(board.fields.is_empty());
-}
-
-// ---------------------------------------------------------------------------
-// SnapshotStore tests
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_memory_snapshot_store_roundtrip() {
-    let store = MemorySnapshotStore::new();
-
-    let snap = AgentCheckpoint {
-        checkpoint_id: "snap-1".into(),
-        task_id: "task-1".into(),
-        agent_state: serde_json::json!({"state": "active"}),
-        context_window: Vec::new(),
-        event_offset: 42,
-        timestamp: chrono::Utc::now(),
-    };
-
-    let id = store.save(&snap).await.unwrap();
-    assert_eq!(id, "snap-1");
-
-    let loaded = store.load("snap-1").await.unwrap();
-    assert!(loaded.is_some());
-    assert_eq!(loaded.unwrap().checkpoint_id, "snap-1");
-
-    let missing = store.load("snap-missing").await.unwrap();
-    assert!(missing.is_none());
 }

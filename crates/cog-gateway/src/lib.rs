@@ -314,7 +314,6 @@ pub struct GatewayState {
     /// reports a different alert set than the other.
     pub active_alert_source: Option<Arc<dyn cog_core::ActiveAlertSource>>,
     pub backend_health_probe: Option<Arc<backend_health::BackendHealthProbe>>,
-    pub snapshot_store: Option<Arc<dyn cog_core::CheckpointStore>>,
     pub heartbeat_history: Option<Arc<dyn cog_core::HeartbeatRegistry>>,
     pub trace_store: Option<Arc<dyn cog_core::TraceStore>>,
     pub replay_engine: Option<Arc<dyn cog_core::ReplayEngine>>,
@@ -561,7 +560,6 @@ impl GatewayState {
             alert_store: self.alert_store.clone(),
             backend_health_probe: self.backend_health_probe.clone(),
             heartbeat_history: self.heartbeat_history.clone(),
-            snapshot_store: self.snapshot_store.clone(),
             guardrail: self.guardrail.clone(),
             eval_service: self.eval_service.clone(),
         }
@@ -860,10 +858,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         )
         .route("/api/v1/agents/{id}/kill", post(agents::kill_handler))
         .route("/api/v1/agents/{id}/restart", post(agents::restart_handler))
-        .route(
-            "/api/v1/agents/{id}/checkpoint",
-            post(agents::checkpoint_handler),
-        )
         .route("/api/v1/quota/recharge", post(quota_recharge_handler))
         .route(
             "/api/v1/quota/limits/{scope}/{id}",
@@ -3473,41 +3467,6 @@ fn acknowledging_identity(claims: &cog_core::Claims) -> String {
     } else {
         claims.preferred_username.clone()
     }
-}
-
-// ─── Snapshots List Handler ───
-
-fn default_snapshot_limit() -> usize {
-    // 一屏：与 A2A 的 `page_size` 默认值同一个数，列表面共用页长。
-    cog_core::config::A2A_LIST_PAGE_SIZE as usize
-}
-
-/// 快照列表的同源派生投影：REST 与 WS `state@cursor(snapshots)` 共用这一份读法。
-pub async fn read_snapshots(
-    state: &Arc<GatewayState>,
-    limit: Option<usize>,
-) -> Result<serde_json::Value, crate::error::ApiError> {
-    let Some(store) = state.snapshot_store.as_ref() else {
-        return Err(crate::error::ApiError::service_unavailable(
-            "snapshot_store_not_configured",
-        ));
-    };
-    let snapshots = store
-        .list(limit.unwrap_or_else(default_snapshot_limit))
-        .await
-        .map_err(|e| crate::error::ApiError::internal(e.to_string()))?;
-    let items: Vec<serde_json::Value> = snapshots
-        .into_iter()
-        .map(|s| {
-            serde_json::json!({
-                "snapshot_id": s.checkpoint_id,
-                "task_id": s.task_id,
-                "event_offset": s.event_offset,
-                "timestamp": s.timestamp.to_rfc3339(),
-            })
-        })
-        .collect();
-    Ok(json!({"snapshots": items}))
 }
 
 // ─── Trace & Replay Handlers ───

@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
@@ -112,30 +111,6 @@ pub struct GlobalAgentManager {
     observability: Option<Arc<dyn cog_core::ObservabilityGateway>>,
     /// Handed to every worker so a resumed attempt can report itself.
     metrics: Option<Arc<dyn cog_core::MetricsBackend>>,
-    /// Where a worker's checkpoint is persisted when something asks for a
-    /// snapshot.
-    ///
-    /// An agent with no store still answers `snapshot`: it builds the
-    /// checkpoint, emits the event, and returns it. Only the save is skipped,
-    /// and it is skipped silently. Whoever takes that snapshot as evidence of a
-    /// resumable task is then holding an id that resolves to nothing — the
-    /// pointer is written, the read comes back empty, and the run starts over
-    /// exactly as if nothing had ever been checkpointed.
-    checkpoint_store: Option<Arc<dyn cog_core::CheckpointStore>>,
-    /// The durable event log each agent writes its events to.
-    ///
-    /// The store above persists the checkpoint; this is what makes the events
-    /// after it replayable. Without a backend every agent runs `wal: None`, its
-    /// checkpoint records `event_offset: 0`, and a restore replays nothing --
-    /// the snapshot loads and everything that happened after it is gone, while
-    /// every surface reports the checkpoint was written.
-    wal_backend: Option<Arc<dyn cog_core::WalBackend>>,
-    /// Whether the pool has already said, out loud, that no backend was
-    /// attached. One line per pool: the wiring that supplies the backend is a
-    /// single call in the plugin, and a call that can be deleted without a word
-    /// is the same failure one level up from the two `with_wal` call sites. A
-    /// line per agent would bury it under its own repetition.
-    wal_missing_reported: AtomicBool,
     /// Where a spawned worker's loop archives a tool output too large for the
     /// context window. Shared by every worker, like the observability gateway.
     tool_output_archive: Option<Arc<dyn crate::archive::ToolOutputArchive>>,
@@ -194,9 +169,6 @@ impl GlobalAgentManager {
             event_bus_sink: None,
             observability: None,
             metrics: None,
-            checkpoint_store: None,
-            wal_backend: None,
-            wal_missing_reported: AtomicBool::new(false),
             tool_output_archive: None,
             tool_call_events: None,
             intent_events: None,
@@ -329,56 +301,6 @@ impl GlobalAgentManager {
         self
     }
 
-    /// Give every spawned worker the store its snapshots are persisted to.
-    pub fn with_checkpoint_store(mut self, store: Arc<dyn cog_core::CheckpointStore>) -> Self {
-        self.checkpoint_store = Some(store);
-        self
-    }
-
-    /// Attach the durable event log each agent writes to.
-    ///
-    /// One backend serves every worker; each agent gets its own log keyed by
-    /// its id, so a restart replays that agent's events and not another's.
-    pub fn with_wal_backend(mut self, backend: Arc<dyn cog_core::WalBackend>) -> Self {
-        self.wal_backend = Some(backend);
-        self
-    }
-
-    /// Open `agent_id`'s event log, or `None` when no backend is attached.
-    ///
-    /// A log that will not open is reported and the agent starts without one:
-    /// the append path already treats a WAL failure as non-fatal, and refusing
-    /// to spawn would turn a missing history into an outage. The log line names
-    /// the consequence, because "no WAL" and "an empty WAL" look the same to
-    /// every reader downstream.
-    ///
-    /// No backend at all reaches the same consequence from a different cause and
-    /// is reported the same way, once per pool at the first agent that asks. The
-    /// distinction is the whole point of the line: an empty WAL is this agent's
-    /// history, a missing backend is this process's wiring, and only the second
-    /// is fixed by editing a line of setup.
-    async fn wal_for(&self, agent_id: impl AsRef<str>) -> Option<Arc<crate::wal::AgentWal>> {
-        let agent_id = agent_id.as_ref();
-        let Some(backend) = self.wal_backend.as_ref() else {
-            if !self.wal_missing_reported.swap(true, Ordering::Relaxed) {
-                tracing::warn!(
-                    "no WAL backend attached to this pool: every agent's checkpoint records event_offset 0, so a restore replays nothing after the snapshot"
-                );
-            }
-            return None;
-        };
-        match crate::wal::AgentWal::new(backend.clone(), agent_id).await {
-            Ok(wal) => Some(Arc::new(wal)),
-            Err(e) => {
-                tracing::warn!(
-                    agent_id,
-                    "WAL unavailable; this agent's checkpoints will replay no events: {e}"
-                );
-                None
-            }
-        }
-    }
-
     /// Give every spawned worker the surface that archives an oversized tool
     /// output. One handle for the whole pool: the reading it carries is keyed by
     /// tool, not by worker, so a second copy would only split the count.
@@ -435,9 +357,6 @@ impl GlobalAgentManager {
             if let Some(secs) = self.heartbeat_interval_secs {
                 a = a.with_heartbeat_interval(secs);
             }
-            if let Some(wal) = self.wal_for(&agent_id).await {
-                a = a.with_wal(wal);
-            }
             if let Some(ref tools) = self.default_tools {
                 a = a.with_tools(tools.as_ref().clone());
             }
@@ -458,9 +377,6 @@ impl GlobalAgentManager {
             }
             if let Some(ref m) = self.metrics {
                 a = a.with_metrics(m.clone());
-            }
-            if let Some(ref cp) = self.checkpoint_store {
-                a = a.with_checkpoint_store(cp.clone());
             }
             if let Some(ref events) = self.tool_call_events {
                 a = a.with_tool_call_events(events.clone());
@@ -707,9 +623,6 @@ impl cog_core::AgentManager for GlobalAgentManager {
             if let Some(secs) = self.heartbeat_interval_secs {
                 a = a.with_heartbeat_interval(secs);
             }
-            if let Some(wal) = self.wal_for(&agent_id).await {
-                a = a.with_wal(wal);
-            }
             if let Some(ref tools) = self.default_tools {
                 a = a.with_tools(tools.as_ref().clone());
             }
@@ -730,9 +643,6 @@ impl cog_core::AgentManager for GlobalAgentManager {
             }
             if let Some(ref m) = self.metrics {
                 a = a.with_metrics(m.clone());
-            }
-            if let Some(ref cp) = self.checkpoint_store {
-                a = a.with_checkpoint_store(cp.clone());
             }
             if let Some(ref events) = self.intent_events {
                 a = a.with_intent_events(events.clone());

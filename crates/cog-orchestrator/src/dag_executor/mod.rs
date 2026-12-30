@@ -67,16 +67,11 @@ pub(crate) fn estimate_rev_kind(rev: &str) -> Option<String> {
 pub mod circuit_registry;
 pub mod orchestrator;
 pub mod retry_matrix;
-pub mod task_checkpoint;
 pub mod task_phase;
 
 pub use circuit_registry::CircuitBreakerRegistry;
 pub use orchestrator::DagExecutor;
 pub use retry_matrix::{BackoffStrategy, CircuitBreakerConfig, RetryConfig, RetryMatrix};
-pub use task_checkpoint::{
-    checkpoint_task, checkpoint_task_expecting, CheckpointAgents, CheckpointRound,
-    LiveCheckpointAgents, CHECKPOINT_STEP_EXPECTATION,
-};
 pub use task_phase::{ExitCriteria, PhaseTransitionRules, PhasedTask, TaskPhase};
 
 /// DagExecutor 配置。
@@ -3737,18 +3732,6 @@ mod consumer_ack_tests {
         ) -> cog_core::SFResult<Vec<cog_core::Event>> {
             Ok(Vec::new())
         }
-        async fn get_checkpoint(
-            &self,
-            _task_id: &str,
-        ) -> cog_core::SFResult<Option<cog_core::TaskCheckpoint>> {
-            Ok(None)
-        }
-        async fn save_checkpoint(
-            &self,
-            _checkpoint: &cog_core::TaskCheckpoint,
-        ) -> cog_core::SFResult<()> {
-            Ok(())
-        }
         async fn append_event(
             &self,
             _task_id: &str,
@@ -3768,9 +3751,6 @@ mod consumer_ack_tests {
             _field: &str,
             _value: &str,
         ) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-        async fn delete_checkpoint(&self, _task_id: &str) -> cog_core::SFResult<()> {
             Ok(())
         }
         async fn delete_board(&self, _task_id: &str) -> cog_core::SFResult<()> {
@@ -3843,12 +3823,6 @@ mod consumer_ack_tests {
             _agent_id: &str,
         ) -> cog_core::SFResult<cog_core::AgentState> {
             unimplemented!("the budget path never reads agent state")
-        }
-        async fn get_task_checkpoint(
-            &self,
-            _task_id: &str,
-        ) -> cog_core::SFResult<Option<cog_core::TaskCheckpoint>> {
-            unimplemented!("the budget path never reads checkpoints")
         }
         async fn get_task_metrics(
             &self,

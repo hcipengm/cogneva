@@ -12,8 +12,7 @@
 //!
 //! 两种丢弃都落在同一个计数器上、按 `cause` 分开，因为「缓冲忙了一下」与
 //! 「这条对话没了」不是同一件事，共用一个数就分不出来。装上投递口之后
-//! `AgentEnd` 只走总线，但 `wal` 是接上的：存储插件发布后端，每个 worker 按
-//! agent_id 各拿一份日志，所以丢掉的那份还能回读那条 wal 补——这条计数是漏掉
+//! `AgentEnd` 只走总线；丢掉的那份不再有第二条持久副本可回读——这条计数是漏掉
 //! 的那一份留下的读数。
 
 use std::collections::HashMap;
@@ -31,7 +30,7 @@ pub mod cause {
     /// 收不下，事件在进队前被丢。总线恢复后不再产生——容量读数，不是故障读数。
     pub const BUFFER_FULL: &str = "buffer_full";
     /// 传输层**永久拒绝**了这条载荷（字节数超过它声明的帧上限）。再等多久也
-    /// 不会变小，投递口把它当次消费掉。不可自愈——丢掉的那份要回读 wal 补，
+    /// 不会变小，投递口把它当次消费掉。不可自愈——丢掉的那份没有第二条副本可补，
     /// 这个计数是补之前漏掉的那一份留下的读数。
     pub const PAYLOAD_REJECTED: &str = "payload_rejected";
 }
@@ -85,7 +84,7 @@ impl EventBusSink {
                             // 这条再发多少次也还是这么大。丢掉它、继续下一条：
                             // 留着它只是把队头占住，而它身后的每一条都在等一个
                             // 永远不会到来的成功。丢的代价是真的——装上投递口后
-                            // AgentEnd 不走 broadcast，这一份只能回读 wal 补——所以
+                            // AgentEnd 不走 broadcast，这一份丢了就没有第二条副本——所以
                             // 这个计数是补上之前漏掉的那一份留下的读数。
                             let n = drops.payload_rejected.fetch_add(1, Ordering::Relaxed) + 1;
                             error!(
@@ -110,12 +109,8 @@ impl EventBusSink {
 
     /// 非阻塞投递。缓冲满时丢弃并打 ERROR，并按 `buffer_full` 记一笔读数。
     ///
-    /// 丢掉的这一份就是**没有**的那一份：装上投递口之后 `AgentEnd` 不再走
-    /// broadcast，而这一份曾经是它的**唯一**耐久副本——`Agent::with_wal` 当时
-    /// 没有生产调用方。现在 `wal` 接上了：存储插件发布后端，每个 worker 按
-    /// agent_id 各拿一份日志。所以总线这一份**不再是**唯一的那一份；丢掉的仍
-    /// 要补，补的路是回读那条 wal，不是让总线重发。`raw_logger` 那条不保证接
-    /// 上（`Agent` 自己那一个仍可能是 `None`），不能算进「还有一份」里。
+    /// 丢掉的就是**没有**的那一份：装上投递口之后 `AgentEnd` 不再走 broadcast，
+    /// 这条计数把丢掉的对话报出来，而不是静默落在 `try_send` 的 Err 上。
     pub fn send(&self, event: cog_core::AgentEvent) {
         if let Err(e) = self.tx.try_send(event) {
             let n = self.drops.buffer_full.fetch_add(1, Ordering::Relaxed) + 1;

@@ -152,10 +152,6 @@ pub trait Supervisor: Send + Sync {
     /// Send a restart command to the target agent.
     /// Returns true if the agent was found and the command was dispatched.
     async fn restart_agent(&self, agent_id: &str, preserve_context: bool) -> crate::SFResult<bool>;
-
-    /// Request a checkpoint for the target agent and task.
-    /// Returns the checkpoint ID on success.
-    async fn checkpoint_agent(&self, agent_id: &str, task_id: &str) -> crate::SFResult<String>;
 }
 
 // ─── Binary Switcher ───────────────────────────────────────────────────────
@@ -700,18 +696,6 @@ pub enum SupervisorEvent {
         timestamp: DateTime<Utc>,
     },
 
-    /// A checkpoint was requested for an Agent by an operator command.
-    ///
-    /// No alert reader maps this one, and unlike [`AgentKilled`] there is
-    /// nothing to settle: the agent stays registered and its health row keeps
-    /// following its heartbeats.
-    CheckpointRequested {
-        agent_id: String,
-        task_id: String,
-        checkpoint_id: String,
-        timestamp: DateTime<Utc>,
-    },
-
     /// Crew retry was triggered for a set of failed task ids.
     CrewRetried {
         crew_id: String,
@@ -808,8 +792,6 @@ pub enum SupervisorEvent {
         ready_tasks: usize,
         active_agents: usize,
         plan_size: usize,
-        /// Number of tasks with checkpoint recovery in this plan.
-        checkpoint_recoveries: usize,
         timestamp: DateTime<Utc>,
     },
 

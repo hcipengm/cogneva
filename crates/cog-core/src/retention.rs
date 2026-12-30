@@ -859,8 +859,8 @@ mod readings {
     #[tokio::test]
     async fn the_published_series_carry_the_target_the_unit_and_the_beats() {
         let readings = RetentionReadings::new();
-        assert_eq!(readings.evaluations("checkpointStore.maxRows"), 0);
-        readings.evaluate("checkpointStore.maxRows", 40_000.0, UNIT_ROWS, false);
+        assert_eq!(readings.evaluations("store_growth.maxRows"), 0);
+        readings.evaluate("store_growth.maxRows", 40_000.0, UNIT_ROWS, false);
         let series = readings.collect_metrics("").await.expect("collect");
         let target = series
             .iter()
@@ -869,7 +869,7 @@ mod readings {
         assert_eq!(target.value, 40_000.0);
         assert_eq!(
             target.labels.get(KNOB_LABEL),
-            Some(&"checkpointStore.maxRows".to_string())
+            Some(&"store_growth.maxRows".to_string())
         );
         assert_eq!(target.labels.get(UNIT_LABEL), Some(&UNIT_ROWS.to_string()));
         assert_eq!(
@@ -877,7 +877,7 @@ mod readings {
             Some(&SOURCE_SEED.to_string())
         );
 
-        readings.evaluate("checkpointStore.maxRows", 40_000.0, UNIT_ROWS, true);
+        readings.evaluate("store_growth.maxRows", 40_000.0, UNIT_ROWS, true);
         let series = readings.collect_metrics("").await.expect("collect");
         let target = series.iter().find(|m| m.name == TARGET_METRIC).unwrap();
         assert_eq!(target.value, 40_000.0, "same input, same target");
@@ -892,7 +892,7 @@ mod readings {
         assert_eq!(evaluations.value, 2.0, "the second beat still beats");
         assert_eq!(
             evaluations.labels.get(KNOB_LABEL),
-            Some(&"checkpointStore.maxRows".to_string())
+            Some(&"store_growth.maxRows".to_string())
         );
     }
 
@@ -900,7 +900,7 @@ mod readings {
     #[tokio::test]
     async fn each_knob_keeps_its_own_reading() {
         let readings = RetentionReadings::new();
-        readings.evaluate("checkpointStore.maxRows", 10.0, UNIT_ROWS, true);
+        readings.evaluate("store_growth.maxRows", 10.0, UNIT_ROWS, true);
         readings.evaluate("llmExchangeRetention.keepDays", 30.0, UNIT_DAYS, true);
         let series = readings.collect_metrics("").await.expect("collect");
         let targets: Vec<_> = series.iter().filter(|m| m.name == TARGET_METRIC).collect();

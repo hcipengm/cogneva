@@ -398,12 +398,6 @@ impl cog_core::SystemPlugin for AgentPlugin {
         let plugin_registry_for_eval = plugin_registry.clone();
         let hook_archive = ctx.consume_service::<dyn cog_core::HookArchive>();
         let agent_registry = ctx.require_service::<dyn cog_core::AgentRegistry>()?;
-        // The agent's durable event log. Required, like the checkpoint store
-        // below: a checkpoint taken without a log records `event_offset: 0`, so
-        // a restore replays nothing and the events after the snapshot are gone
-        // -- and that reads exactly like a clean resume.
-        let wal_backend = ctx.require_service::<dyn cog_core::WalBackend>()?;
-
         // ── HookEngine ──
         let redis_backend: Arc<dyn cog_core::MessageBackend> = match shared_message_backend.clone()
         {
@@ -734,23 +728,6 @@ impl cog_core::SystemPlugin for AgentPlugin {
         if let Some(ref metrics) = self.metrics {
             pool_builder = pool_builder.with_metrics(metrics.clone());
         }
-        pool_builder = pool_builder.with_wal_backend(wal_backend);
-        // 检查点存储：把快照交给 agent 的落盘那一半。缺了它，快照照样返回、
-        // 事件照样发、日志照样绿，只有 save 那一步不存在——于是「可续跑的
-        // 进度」这个说法在生产里没有任何一份实物，而所有面看起来都装好了。
-        // 存储插件一定发布它（Postgres 或文件），所以这里是硬要求，不是可选。
-        match ctx.require_service::<dyn cog_core::CheckpointStore>() {
-            Ok(store) => {
-                pool_builder = pool_builder.with_checkpoint_store(store);
-                info!("AgentPlugin agent pool attached to the checkpoint store");
-            }
-            Err(e) => {
-                if ctx.config().system.strict_persistence {
-                    return Err(e);
-                }
-                warn!(error = %e, "checkpoint store unavailable; snapshots are taken but not persisted");
-            }
-        }
         // 角色 → 技能：技能面里那个 max_iterations 在此之前是个死值——被装进
         // 注册表、被 extractor 校验、被 promoter 改写，运行时却没有任何读点。
         // 这里把它交到建 agent 的那一跳，技能预算才真的生效。
@@ -951,7 +928,7 @@ impl cog_core::SystemPlugin for AgentPlugin {
                     .await;
             } else {
                 // keep: 删掉这个等待界，shutdown 永不返回，45s 处被 kubelet SIGKILL，
-                // WAL 与连接一步都排不掉；由 `terminationGracePeriodSeconds: 45` 与
+                // 连接一步都排不掉；由 `terminationGracePeriodSeconds: 45` 与
                 // `DRAIN_TIMEOUT` 计数兜住（到点只是让位，在飞的运行下次从 journal 续跑）。
                 let left = crate::drain::in_flight();
                 warn!(
@@ -1014,7 +991,6 @@ fn is_high_frequency_event(event: &cog_core::AgentEvent) -> bool {
             | AgentEvent::ReActStepStart { .. }
             | AgentEvent::ReActStepEnd { .. }
             | AgentEvent::Heartbeat { .. }
-            | AgentEvent::CheckpointSaved { .. }
     )
 }
 
@@ -1029,7 +1005,7 @@ async fn event_upload_task(
     use tokio::time::{interval, Duration};
 
     // cap: fixed — a batching choice; the flush deadline is what bounds the wait
-    // keep: 删掉后每个事件单独写一次 WAL，条数速率变成 WAL 等待速率；由「批大小与冲线成对」兜住
+    // keep: 删掉后每个事件单独写一次，条数速率变成单独的等待速率；由「批大小与冲线成对」兜住
     const BATCH_SIZE: usize = 16;
     // cap: fixed — flush deadline for buffered events; the batch size of 16 is the other half of the batching
     // keep: 删掉后缓冲里的事件无限期等待，答复先于落盘；由「冲线与批大小成对」兜住

@@ -313,9 +313,6 @@ pub mod agent_registration {
 pub mod raw_logger {
     pub use crate::contract::storage::*;
 }
-pub mod wal {
-    pub use crate::contract::storage::*;
-}
 pub mod tier_migrator {
     pub use crate::contract::storage::*;
 }

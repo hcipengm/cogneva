@@ -913,18 +913,6 @@ index 0000000..2222222\n--- /dev/null\n+++ b/prompts/notes.md\n@@ -0,0 +1,2 @@\n
                 Ok(Some(TREE_DIFF.into()))
             }
             async fn start(&self) {}
-            async fn snapshot(
-                &self,
-                _task_id: String,
-            ) -> cog_core::SFResult<cog_core::snapshot::AgentCheckpoint> {
-                unimplemented!()
-            }
-            async fn restore(
-                &self,
-                _snapshot: &cog_core::snapshot::AgentCheckpoint,
-            ) -> cog_core::SFResult<()> {
-                unimplemented!()
-            }
             async fn continue_(
                 &self,
                 _input: serde_json::Value,
@@ -944,9 +932,6 @@ index 0000000..2222222\n--- /dev/null\n+++ b/prompts/notes.md\n@@ -0,0 +1,2 @@\n
                 unimplemented!()
             }
             async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-                unimplemented!()
-            }
-            async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
                 unimplemented!()
             }
             fn subscribe(&self) -> tokio::sync::broadcast::Receiver<cog_core::AgentEvent> {

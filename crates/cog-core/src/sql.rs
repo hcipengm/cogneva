@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn a_plain_name_is_one_quoted_identifier() {
-        assert_eq!(quote_relation("cog_checkpoints"), "\"cog_checkpoints\"");
+        assert_eq!(quote_relation("cog_events"), "\"cog_events\"");
     }
 
     #[test]
@@ -101,8 +101,8 @@ mod tests {
     #[test]
     fn the_row_count_reads_one_relation_and_nothing_else() {
         assert_eq!(
-            relation_rows_sql("cog_checkpoints"),
-            "SELECT count(*) FROM \"cog_checkpoints\""
+            relation_rows_sql("cog_events"),
+            "SELECT count(*) FROM \"cog_events\""
         );
         assert_eq!(
             relation_rows_sql("archive.cog_events"),

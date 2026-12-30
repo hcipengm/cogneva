@@ -22,10 +22,9 @@ use cog_core::{
 use crate::agent_lifecycle::agent_lifecycle_client::AgentLifecycleClient as TonicClient;
 use crate::agent_lifecycle::agent_lifecycle_server::AgentLifecycle;
 use crate::agent_lifecycle::{
-    CheckpointCmd, CheckpointReq, CheckpointResp, Command, ConfigUpdate, HeartbeatReq,
-    HeartbeatResp, KillCmd, KillReq, KillResp, QueryStateReq, QueryStateResp, ReportEventReq,
-    ReportEventResp, RestartCmd, RestartReq, RestartResp, SubscribeCommandsReq, UploadEventsReq,
-    UploadEventsResp,
+    Command, ConfigUpdate, HeartbeatReq, HeartbeatResp, KillCmd, KillReq, KillResp, QueryStateReq,
+    QueryStateResp, ReportEventReq, ReportEventResp, RestartCmd, RestartReq, RestartResp,
+    SubscribeCommandsReq, UploadEventsReq, UploadEventsResp,
 };
 
 // ─── Shared command router ───
@@ -305,66 +304,6 @@ impl AgentLifecycle for AgentLifecycleGrpcHandler {
         }))
     }
 
-    async fn checkpoint(
-        &self,
-        request: Request<CheckpointReq>,
-    ) -> Result<Response<CheckpointResp>, Status> {
-        let req = request.into_inner();
-        info!("gRPC Checkpoint received for agent {}", req.agent_id);
-        let found = self
-            .agent_registry
-            .get(&req.agent_id)
-            .await
-            .ok()
-            .flatten()
-            .is_some();
-        if !found {
-            warn!(
-                "gRPC Checkpoint: agent {} not found in registry",
-                req.agent_id
-            );
-            return Ok(Response::new(CheckpointResp {
-                agent_id: req.agent_id,
-                checkpoint_id: String::new(),
-                success: false,
-            }));
-        }
-        let checkpoint_id = uuid::Uuid::new_v4().to_string();
-        let _ = self.event_tx.send(SupervisorEvent::CheckpointRequested {
-            agent_id: req.agent_id.clone(),
-            task_id: req.task_id.clone(),
-            checkpoint_id: checkpoint_id.clone(),
-            timestamp: chrono::Utc::now(),
-        });
-        // Push it like kill and restart do. The event alone never reaches the
-        // agent: it goes to whoever subscribes to supervisor events, so a
-        // remote caller used to get `success: true` and a checkpoint id while
-        // the agent was never told to take one.
-        let cmd = Command {
-            payload: Some(crate::agent_lifecycle::command::Payload::Checkpoint(
-                CheckpointCmd {
-                    task_id: req.task_id,
-                },
-            )),
-        };
-        if let Err(e) = self.router.push(&req.agent_id, cmd) {
-            warn!(
-                "gRPC Checkpoint: failed to push command to agent {}: {}",
-                req.agent_id, e
-            );
-            return Ok(Response::new(CheckpointResp {
-                agent_id: req.agent_id,
-                checkpoint_id: String::new(),
-                success: false,
-            }));
-        }
-        Ok(Response::new(CheckpointResp {
-            agent_id: req.agent_id,
-            checkpoint_id,
-            success: true,
-        }))
-    }
-
     async fn query_state(
         &self,
         request: Request<QueryStateReq>,
@@ -534,11 +473,6 @@ impl AgentLifecycleServer for GrpcAgentLifecycleServer {
                     RestartCmd { preserve_context },
                 )),
             },
-            AgentCommand::Checkpoint { task_id } => Command {
-                payload: Some(crate::agent_lifecycle::command::Payload::Checkpoint(
-                    CheckpointCmd { task_id },
-                )),
-            },
             AgentCommand::ConfigUpdate { config_json } => Command {
                 payload: Some(crate::agent_lifecycle::command::Payload::Config(
                     ConfigUpdate { config_json },
@@ -668,7 +602,6 @@ fn map_proto_command(cmd: Command) -> AgentCommand {
         Some(Payload::Restart(r)) => AgentCommand::Restart {
             preserve_context: r.preserve_context,
         },
-        Some(Payload::Checkpoint(c)) => AgentCommand::Checkpoint { task_id: c.task_id },
         Some(Payload::Config(c)) => AgentCommand::ConfigUpdate {
             config_json: c.config_json,
         },
@@ -742,84 +675,6 @@ mod tests {
             squad_id: None,
             timestamp: chrono::Utc::now(),
         }
-    }
-
-    async fn registered_handler() -> AgentLifecycleGrpcHandler {
-        let registry = Arc::new(StubRegistry::default());
-        registry.register(&registration("a-1")).await.unwrap();
-        let (tx, _rx) = broadcast::channel(16);
-        AgentLifecycleGrpcHandler::new(
-            registry as Arc<dyn AgentRegistry>,
-            tx,
-            AgentCommandRouter::new(),
-        )
-    }
-
-    /// The checkpoint used to answer `success: true` and an id while the only
-    /// thing it sent was a supervisor event — the agent was never told to take
-    /// one, and kill and restart next door both push.
-    #[tokio::test]
-    async fn a_checkpoint_reaches_the_agent_it_names() {
-        let handler = registered_handler().await;
-        let (cmd_tx, mut cmd_rx) = mpsc::channel::<Command>(8);
-        handler.router.register("a-1".into(), cmd_tx);
-
-        let resp = handler
-            .checkpoint(Request::new(CheckpointReq {
-                agent_id: "a-1".into(),
-                task_id: "t-9".into(),
-            }))
-            .await
-            .expect("the call answers")
-            .into_inner();
-
-        assert!(resp.success);
-        assert!(
-            !resp.checkpoint_id.is_empty(),
-            "the id it answers with is the one the caller tracks the checkpoint by"
-        );
-        match cmd_rx.try_recv().expect("the agent was told to checkpoint") {
-            Command {
-                payload: Some(crate::agent_lifecycle::command::Payload::Checkpoint(c)),
-            } => assert_eq!(c.task_id, "t-9"),
-            other => panic!("expected a checkpoint command, got {other:?}"),
-        }
-    }
-
-    /// No subscription means no stream to push to. The caller has to be able to
-    /// tell that apart from a checkpoint the agent actually took.
-    #[tokio::test]
-    async fn a_checkpoint_for_an_agent_with_no_command_stream_is_not_a_success() {
-        let handler = registered_handler().await;
-
-        let resp = handler
-            .checkpoint(Request::new(CheckpointReq {
-                agent_id: "a-1".into(),
-                task_id: "t-9".into(),
-            }))
-            .await
-            .expect("the call answers")
-            .into_inner();
-
-        assert!(!resp.success, "nobody was listening, so nothing was taken");
-        assert!(resp.checkpoint_id.is_empty());
-    }
-
-    /// An agent the registry has never seen is not a checkpoint either.
-    #[tokio::test]
-    async fn a_checkpoint_for_an_unknown_agent_is_not_a_success() {
-        let handler = registered_handler().await;
-
-        let resp = handler
-            .checkpoint(Request::new(CheckpointReq {
-                agent_id: "nobody".into(),
-                task_id: "t-9".into(),
-            }))
-            .await
-            .expect("the call answers")
-            .into_inner();
-
-        assert!(!resp.success);
     }
 
     /// The trait face answered `Ok(())` and `Ok(0)` for both of these: events

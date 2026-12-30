@@ -89,8 +89,6 @@ const STILL_RATED_OVER_A_LONG_WINDOW: &[&str] = &[
     // Six hours.
     "self_evolution_yields_no_change",
     "self_evolution_has_no_change_sink",
-    "task_checkpoint_not_persisted",
-    "task_checkpoint_not_superseded",
     "change_landing_failures",
     "memory_decay_passes_all_failed",
     "version_contract_judgement_stopped",

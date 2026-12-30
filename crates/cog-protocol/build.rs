@@ -1,7 +1,7 @@
 use std::io::Result;
 
 fn main() -> Result<()> {
-    let proto_files = ["proto/raw_record.proto", "proto/wal_event.proto"];
+    let proto_files = ["proto/raw_record.proto"];
 
     for path in &proto_files {
         println!("cargo:rerun-if-changed={}", path);

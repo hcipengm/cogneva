@@ -29,7 +29,6 @@ pub fn statements() -> Vec<String> {
         // The user tables first: two later tables carry foreign keys onto them.
         cog_storage::postgres::user_store::ddl(),
         cog_storage::postgres::notification_store::create_table_sql(),
-        cog_storage::postgres::snapshot_store::DDL.to_string(),
         cog_storage::postgres::hook_archive::DDL.to_string(),
         cog_storage::postgres::audit_recorder::DDL.to_string(),
         cog_storage::postgres::taste_intent_store::DDL.to_string(),
@@ -98,7 +97,6 @@ mod tests {
     const SOURCES: &[&str] = &[
         include_str!("../../cog-storage/src/postgres/user_store.rs"),
         include_str!("../../cog-storage/src/postgres/notification_store.rs"),
-        include_str!("../../cog-storage/src/postgres/snapshot_store.rs"),
         include_str!("../../cog-storage/src/postgres/hook_archive.rs"),
         include_str!("../../cog-storage/src/postgres/audit_recorder.rs"),
         include_str!("../../cog-storage/src/postgres/taste_intent_store.rs"),

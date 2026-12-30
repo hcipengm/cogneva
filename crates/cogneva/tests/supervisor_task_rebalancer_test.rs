@@ -2,10 +2,8 @@ use crate::common;
 
 use common::orchestrator::control;
 
-use chrono::Utc;
-use cog_core::{AgentState, StateBackend, Task, TaskCheckpoint, TaskType};
+use cog_core::{AgentState, StateBackend, Task, TaskType};
 use cog_storage::MemoryStateBackend;
-use cog_supervisor::lifecycle_coordinator::RecoveredCheckpoint;
 use cog_supervisor::registry::AgentRegistry;
 use cog_supervisor::task_rebalancer::{TaskRebalancer, TaskRebalancerConfig};
 use std::collections::HashMap;
@@ -122,67 +120,6 @@ async fn overloaded_agent_is_flagged() {
     assert_eq!(plan.overloaded_agents[0].0, "agent-1");
     // Overloaded agents are not used for new assignments.
     assert!(plan.assignments.is_empty());
-}
-
-#[tokio::test]
-async fn recovery_plan_includes_relevant_checkpoints() {
-    let reg = Arc::new(AgentRegistry::new());
-    let backend: Arc<dyn StateBackend> = Arc::new(MemoryStateBackend::new());
-    let orch = control("ws");
-    orch.submit_goal(
-        "g",
-        vec![
-            Task::new("t-1", TaskType::Planner, serde_json::json!({})),
-            Task::new("t-2", TaskType::Planner, serde_json::json!({})),
-        ],
-    )
-    .await
-    .unwrap();
-
-    let rebalancer = TaskRebalancer::new(reg, backend, orch, TaskRebalancerConfig::default());
-    let recovered = vec![
-        RecoveredCheckpoint {
-            agent_id: "a-1".into(),
-            task_id: "t-1".into(),
-            checkpoint: TaskCheckpoint {
-                task_id: "t-1".into(),
-                snapshot_id: "snap-1".into(),
-                event_offset: 10,
-                timestamp: Utc::now(),
-            },
-        },
-        RecoveredCheckpoint {
-            agent_id: "a-1".into(),
-            task_id: "t-2".into(),
-            checkpoint: TaskCheckpoint {
-                task_id: "t-2".into(),
-                snapshot_id: "snap-2".into(),
-                event_offset: 20,
-                timestamp: Utc::now(),
-            },
-        },
-        // A checkpoint for a task that does not exist in the orchestrator.
-        RecoveredCheckpoint {
-            agent_id: "a-1".into(),
-            task_id: "t-missing".into(),
-            checkpoint: TaskCheckpoint {
-                task_id: "t-missing".into(),
-                snapshot_id: "snap-m".into(),
-                event_offset: 0,
-                timestamp: Utc::now(),
-            },
-        },
-    ];
-
-    let plan = rebalancer.recovery_plan(&recovered).await.unwrap();
-    assert_eq!(plan.checkpoint_recoveries.len(), 2);
-    let ids: Vec<&str> = plan
-        .checkpoint_recoveries
-        .iter()
-        .map(|(id, _)| id.as_str())
-        .collect();
-    assert!(ids.contains(&"t-1"));
-    assert!(ids.contains(&"t-2"));
 }
 
 /// 已经交给共享就绪队列的任务不是再平衡的活。

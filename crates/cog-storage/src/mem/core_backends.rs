@@ -9,8 +9,7 @@ use cog_core::{
     AgentEvent, AgentState, ClusterOverview, ContextBoard, Event, EventFilter, HistogramTotals,
     LogEntry, MetricName, MetricSample, MetricType, MetricsBackend, ObservabilityGateway,
     RawLogIndex, RawLogIndexEntry, RawLogIndexStore, RawLogQuery, SFError, SFResult, SquadState,
-    SquadStatus, StateBackend, TaskCheckpoint, TaskMetrics, UpstreamFailure, VectorBackend,
-    VectorSearchResult,
+    SquadStatus, StateBackend, TaskMetrics, UpstreamFailure, VectorBackend, VectorSearchResult,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -22,7 +21,6 @@ use tokio::sync::broadcast;
 #[derive(Debug, Default)]
 struct MemoryStore {
     agent_states: HashMap<String, AgentState>,
-    checkpoints: HashMap<String, TaskCheckpoint>,
     events: HashMap<String, Vec<Event>>,
     boards: HashMap<String, ContextBoard>,
     dag_states: HashMap<String, serde_json::Value>,
@@ -103,25 +101,6 @@ impl StateBackend for MemoryStateBackend {
         }
     }
 
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        let store = self
-            .store
-            .read()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        Ok(store.checkpoints.get(task_id).cloned())
-    }
-
-    async fn save_checkpoint(&self, checkpoint: &TaskCheckpoint) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store
-            .checkpoints
-            .insert(checkpoint.task_id.clone(), checkpoint.clone());
-        Ok(())
-    }
-
     async fn append_event(&self, task_id: &str, event: &Event) -> SFResult<u64> {
         let mut store = self
             .store
@@ -174,15 +153,6 @@ impl StateBackend for MemoryStateBackend {
             });
         board.fields.insert(field.into(), value.into());
         board.updated_at = Utc::now();
-        Ok(())
-    }
-
-    async fn delete_checkpoint(&self, task_id: &str) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store.checkpoints.remove(task_id);
         Ok(())
     }
 
@@ -686,68 +656,6 @@ fn collect_downstream_derived(
         }
     }
     result
-}
-
-/// In-memory snapshot store for testing.
-#[derive(Debug, Default)]
-pub struct MemorySnapshotStore {
-    snapshots: std::sync::RwLock<HashMap<String, AgentCheckpoint>>,
-}
-
-impl MemorySnapshotStore {
-    pub fn new() -> Self {
-        Self {
-            snapshots: std::sync::RwLock::new(HashMap::new()),
-        }
-    }
-}
-
-// ==========================================================================
-// CheckpointStore implementation
-// ==========================================================================
-
-use cog_core::{AgentCheckpoint, CheckpointStore};
-
-#[async_trait]
-impl CheckpointStore for MemorySnapshotStore {
-    async fn save(&self, checkpoint: &AgentCheckpoint) -> SFResult<String> {
-        let mut store = self
-            .snapshots
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        // Snapshot is a deprecated alias for AgentCheckpoint, so they share
-        // the same fields.  We can store directly.
-        store.insert(checkpoint.checkpoint_id.clone(), checkpoint.clone());
-        Ok(checkpoint.checkpoint_id.clone())
-    }
-
-    async fn load(&self, checkpoint_id: &str) -> SFResult<Option<AgentCheckpoint>> {
-        let store = self
-            .snapshots
-            .read()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        Ok(store.get(checkpoint_id).cloned())
-    }
-
-    async fn delete(&self, checkpoint_id: &str) -> SFResult<()> {
-        let mut store = self
-            .snapshots
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store.remove(checkpoint_id);
-        Ok(())
-    }
-
-    async fn list(&self, limit: usize) -> SFResult<Vec<AgentCheckpoint>> {
-        let store = self
-            .snapshots
-            .read()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        let mut cps: Vec<AgentCheckpoint> = store.values().cloned().collect();
-        cps.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
-        cps.truncate(limit);
-        Ok(cps)
-    }
 }
 
 // ==========================================================================
@@ -1489,13 +1397,6 @@ impl ObservabilityGateway for MemoryObservabilityGateway {
             Some(s) => Ok(s),
             None => Err(SFError::Agent(format!("agent {} not found", agent_id))),
         }
-    }
-
-    async fn get_task_checkpoint(
-        &self,
-        task_id: &str,
-    ) -> SFResult<Option<cog_core::TaskCheckpoint>> {
-        self.state_backend.get_checkpoint(task_id).await
     }
 
     async fn get_task_metrics(&self, task_id: &str) -> SFResult<TaskMetrics> {

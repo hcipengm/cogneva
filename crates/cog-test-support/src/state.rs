@@ -10,17 +10,13 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cog_core::contract::outcome::FailureCause;
-use cog_core::{
-    AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, TaskCheckpoint,
-    UpstreamFailure,
-};
+use cog_core::{AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, UpstreamFailure};
 use std::collections::HashMap;
 use std::sync::RwLock;
 
 #[derive(Debug, Default)]
 struct MemoryStore {
     agent_states: HashMap<String, AgentState>,
-    checkpoints: HashMap<String, TaskCheckpoint>,
     events: HashMap<String, Vec<Event>>,
     boards: HashMap<String, ContextBoard>,
     dag_states: HashMap<String, serde_json::Value>,
@@ -101,25 +97,6 @@ impl StateBackend for MemoryStateBackend {
         }
     }
 
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        let store = self
-            .store
-            .read()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        Ok(store.checkpoints.get(task_id).cloned())
-    }
-
-    async fn save_checkpoint(&self, checkpoint: &TaskCheckpoint) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store
-            .checkpoints
-            .insert(checkpoint.task_id.clone(), checkpoint.clone());
-        Ok(())
-    }
-
     async fn append_event(&self, task_id: &str, event: &Event) -> SFResult<u64> {
         let mut store = self
             .store
@@ -172,15 +149,6 @@ impl StateBackend for MemoryStateBackend {
             });
         board.fields.insert(field.into(), value.into());
         board.updated_at = Utc::now();
-        Ok(())
-    }
-
-    async fn delete_checkpoint(&self, task_id: &str) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store.checkpoints.remove(task_id);
         Ok(())
     }
 

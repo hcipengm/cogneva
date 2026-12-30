@@ -66,13 +66,6 @@ const SPELT_ONCE: &[(&str, &str)] = &[
         "一个 agent 存下来的状态怎么读",
     ),
     (
-        "SELECT snapshot_id, event_offset, timestamp FROM cog_checkpoints",
-        "一个 task 的检查点怎么读",
-    ),
-    // 钉的是构造点，不是类型定义：`pub struct TaskCheckpoint {` 也是这几个字符，
-    // 但它不构造任何东西。整棵树里这条写法只许有一处。
-    ("Ok(TaskCheckpoint {", "一行检查点怎么变成结构体"),
-    (
         "AgentState = serde_json::from_str",
         "一份存下来的状态文档怎么解码",
     ),

@@ -116,11 +116,6 @@ impl TopicName {
         format!("orchestrator:agent:{agent_id}:metadata")
     }
 
-    /// Task checkpoint Hash key (Snapshot ID + event offset).
-    pub fn checkpoint(task_id: &str) -> String {
-        format!("orchestrator:checkpoint:{task_id}")
-    }
-
     /// DAG serialized storage key per workspace.
     pub fn dag(workspace_id: &str) -> String {
         format!("orchestrator:dag:{workspace_id}")
@@ -591,10 +586,6 @@ mod tests {
         assert_eq!(
             TopicName::agent_metadata("agent:host:ip:role"),
             "orchestrator:agent:agent:host:ip:role:metadata"
-        );
-        assert_eq!(
-            TopicName::checkpoint("task-001"),
-            "orchestrator:checkpoint:task-001"
         );
         assert_eq!(TopicName::dag("ws-1"), "orchestrator:dag:ws-1");
         assert_eq!(

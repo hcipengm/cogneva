@@ -138,7 +138,6 @@ impl cog_core::SystemPlugin for GatewayPlugin {
         let supervisor_registry: Arc<dyn cog_core::HeartbeatRegistry> = ctx
             .require_service::<dyn cog_core::HeartbeatRegistry>()?
             .clone();
-        let snapshot_store = ctx.require_service::<dyn cog_core::CheckpointStore>()?;
         let trace_store = ctx.require_service::<dyn cog_core::TraceStore>()?;
         let replay_engine: Arc<dyn cog_core::ReplayEngine> =
             ctx.require_service::<dyn cog_core::ReplayEngine>()?;
@@ -294,7 +293,6 @@ impl cog_core::SystemPlugin for GatewayPlugin {
             &active_alert_source,
             &backend_health_probe,
             &supervisor_registry,
-            &snapshot_store,
             &trace_store,
             &replay_engine,
             &session_manager,

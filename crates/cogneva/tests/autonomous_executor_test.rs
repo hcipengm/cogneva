@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 use cog_agent::hooks::{HookAction, HookDef, HookEngine, HookEvent, HookScope, HookTrigger};
 use cog_collaboration::{PgeMode, SquadConfig, SquadExecutor};
 use cog_core::TaskEvent as DagTaskEvent;
-use cog_core::{AgentState, Task, TaskStatus, TaskType};
+use cog_core::{Task, TaskStatus, TaskType};
 use cog_gateway::GatewayState;
 use cog_memory::MemoryMemoryBackend;
 use cog_storage::{MemoryMetricsBackend, MemoryRawLogIndexStore, NoopRawLogger};
@@ -167,7 +167,6 @@ async fn build_test_state() -> Option<AutonomousTestState> {
         login_rate_limiter: None,
         session_manager: None,
         heartbeat_history: None,
-        snapshot_store: None,
         hook_archive: None,
         object_backend: None,
         notification_store: None,
@@ -385,19 +384,6 @@ impl cog_core::Agent for MockSquadAgent {
         Ok(self.response.clone())
     }
     async fn start(&self) {}
-    async fn snapshot(&self, _task_id: String) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-        Ok(cog_core::AgentCheckpoint {
-            checkpoint_id: String::new(),
-            task_id: String::new(),
-            agent_state: serde_json::Value::Null,
-            context_window: Vec::new(),
-            event_offset: 0,
-            timestamp: chrono::Utc::now(),
-        })
-    }
-    async fn restore(&self, _snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-        Ok(())
-    }
     async fn continue_(&self, _input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
         Ok(self.response.clone())
     }
@@ -414,9 +400,6 @@ impl cog_core::Agent for MockSquadAgent {
         Ok(cog_core::AgentState::Idle)
     }
     async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-        Ok(())
-    }
-    async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
         Ok(())
     }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<cog_core::AgentEvent> {
@@ -796,93 +779,3 @@ async fn test_task_event_broadcast() {
 }
 
 // ─── Test 5: State is persisted through StateBackend ─────────────────
-
-#[tokio::test]
-async fn test_state_persisted_through_state_backend() {
-    let Some(state) = build_test_state().await else {
-        return;
-    };
-    let task_id = submit_goal(&state, "test state persistence").await;
-
-    // Use the mock state backend directly via the StateBackend trait
-    let agent_id = format!("agent-{}", task_id);
-    cog_core::StateBackend::set_agent_state(
-        state.mock_state.as_ref(),
-        &agent_id,
-        &AgentState::Active,
-    )
-    .await
-    .expect("set_agent_state should succeed");
-
-    let retrieved = cog_core::StateBackend::get_agent_state(state.mock_state.as_ref(), &agent_id)
-        .await
-        .expect("get_agent_state should succeed");
-
-    assert_eq!(
-        retrieved,
-        Some(AgentState::Active),
-        "state should be persisted and retrievable"
-    );
-
-    // Verify checkpoint persistence
-    let checkpoint = cog_core::TaskCheckpoint {
-        task_id: task_id.clone(),
-        snapshot_id: "snap-001".into(),
-        event_offset: 42,
-        timestamp: chrono::Utc::now(),
-    };
-    cog_core::StateBackend::save_checkpoint(state.mock_state.as_ref(), &checkpoint)
-        .await
-        .expect("save_checkpoint should succeed");
-
-    let loaded = cog_core::StateBackend::get_checkpoint(state.mock_state.as_ref(), &task_id)
-        .await
-        .expect("get_checkpoint should succeed");
-
-    assert_eq!(
-        loaded,
-        Some(checkpoint),
-        "checkpoint should be persisted and retrievable"
-    );
-
-    // Verify event persistence
-    let event = cog_core::Event {
-        offset: 0,
-        task_id: task_id.clone(),
-        event_type: "test_event".into(),
-        payload: serde_json::json!({"key": "value"}),
-        timestamp: chrono::Utc::now(),
-    };
-    let len = cog_core::StateBackend::append_event(state.mock_state.as_ref(), &task_id, &event)
-        .await
-        .expect("append_event should succeed");
-    assert_eq!(len, 1, "event list should have 1 entry");
-
-    let events = cog_core::StateBackend::get_events(state.mock_state.as_ref(), &task_id, 0, 10)
-        .await
-        .expect("get_events should succeed");
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].event_type, "test_event");
-
-    // Verify board persistence
-    cog_core::StateBackend::set_board_field(
-        state.mock_state.as_ref(),
-        &task_id,
-        "status",
-        "in_progress",
-    )
-    .await
-    .expect("set_board_field should succeed");
-
-    let board = cog_core::StateBackend::get_board(state.mock_state.as_ref(), &task_id)
-        .await
-        .expect("get_board should succeed");
-
-    assert!(board.is_some(), "board should exist");
-    let board = board.unwrap();
-    assert_eq!(
-        board.fields.get("status"),
-        Some(&"in_progress".to_string()),
-        "board field should be persisted"
-    );
-}

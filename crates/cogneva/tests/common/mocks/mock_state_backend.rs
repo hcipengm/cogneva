@@ -1,7 +1,5 @@
 use async_trait::async_trait;
-use cog_core::{
-    AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, Task, TaskCheckpoint,
-};
+use cog_core::{AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, Task};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -107,31 +105,6 @@ impl StateBackend for MockStateBackend {
         }
     }
 
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        let store = self
-            .store
-            .lock()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        match store.get(&Self::key_checkpoint(task_id)) {
-            Some(v) => {
-                let cp: TaskCheckpoint =
-                    serde_json::from_value(v.clone()).map_err(SFError::Serialization)?;
-                Ok(Some(cp))
-            }
-            None => Ok(None),
-        }
-    }
-
-    async fn save_checkpoint(&self, checkpoint: &TaskCheckpoint) -> SFResult<()> {
-        let mut store = self
-            .store
-            .lock()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        let value = serde_json::to_value(checkpoint).map_err(SFError::Serialization)?;
-        store.insert(Self::key_checkpoint(&checkpoint.task_id), value);
-        Ok(())
-    }
-
     async fn append_event(&self, task_id: &str, event: &Event) -> SFResult<u64> {
         let mut store = self
             .store
@@ -210,14 +183,6 @@ impl StateBackend for MockStateBackend {
             key,
             serde_json::to_value(board).map_err(SFError::Serialization)?,
         );
-        Ok(())
-    }
-    async fn delete_checkpoint(&self, task_id: &str) -> SFResult<()> {
-        let mut store = self
-            .store
-            .lock()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store.remove(&Self::key_checkpoint(task_id));
         Ok(())
     }
 

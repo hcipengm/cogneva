@@ -165,7 +165,6 @@
     "COGNEVA_RESULT_CLAIM_INTERVAL_SECS": "dag_executor.result_claim_interval_secs",
     "COGNEVA_RESULT_CLAIM_BATCH": "dag_executor.result_claim_batch",
     "COGNEVA_DAG_TASK_LEASE_SECS": "dag_executor.task_lease_secs",
-    "COGNEVA_DAG_TASK_CHECKPOINT_INTERVAL_SECS": "dag_executor.task_checkpoint_interval_secs",
     "COGNEVA_HTTP_PORT": "gateway.http_port",
     "COGNEVA_WS_PORT": "gateway.ws_port",
     "COGNEVA_METRICS_PORT": "gateway.metrics_port",
@@ -686,7 +685,7 @@
             "greater_than": 0.9
           },
           "severity": "warning",
-          "summary": "The message queue is holding {value} of the memory limit its container was given. The two sides come from different faces on purpose: the numerator is what Redis accounts for in INFO, which separates a growing dataset from reclaimable page cache, and the denominator is the limit kube-state-metrics reports from the statefulset the chart rendered, so neither side writes 2 GiB into a rule. This rule sits behind container_memory_near_limit rather than in front of it: that rule reads RSS over the same limit at 0.81, and on the live instance the two numerators agree to within 9 MB, so a 0.9 here cannot fire first. It is kept because the readings answer different questions -- RSS is what the kernel cannot reclaim, used_memory is what the store believes it owns, and maxmemory is 0, so the container limit is the only bound -- and when they disagree the gap is the answer; the log side of the same instance is cogneva_redis_wal_max_length against cogneva_redis_wal_keys",
+          "summary": "The message queue is holding {value} of the memory limit its container was given. The two sides come from different faces on purpose: the numerator is what Redis accounts for in INFO, which separates a growing dataset from reclaimable page cache, and the denominator is the limit kube-state-metrics reports from the statefulset the chart rendered, so neither side writes 2 GiB into a rule. This rule sits behind container_memory_near_limit rather than in front of it: that rule reads RSS over the same limit at 0.81, and on the live instance the two numerators agree to within 9 MB, so a 0.9 here cannot fire first. It is kept because the readings answer different questions -- RSS is what the kernel cannot reclaim, used_memory is what the store believes it owns, and maxmemory is 0, so the container limit is the only bound -- and when they disagree the gap is the answer",
           "face": "通信"
         },
         {
@@ -698,18 +697,7 @@
           "severity": "warning",
           "summary": "The Redis INFO reading is {value} second(s) older than its expected refresh. The sidecar rewrites the textfile each interval; if it dies, loses the password, or the textfile directory goes away, node-exporter keeps serving the last file it got, so every cogneva_redis_* value stays at its last number and reads as healthy. This rule is the one that says the reading stopped, and it asks the reading itself how often it is supposed to move instead of writing a period into the rule. Three intervals, because one missed pass is a slow Redis and not a stopped writer",
           "face": "通信"
-        },
-        {
-          "name": "redis_wal_census_stale",
-          "promql": "(time() - max without (pod, container, instance) (cogneva_redis_wal_scan_timestamp_seconds{namespace=\"cogneva\"})) > 3 * scalar(max(cogneva_redis_wal_scan_interval_seconds{namespace=\"cogneva\"}))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The Redis log census is {value} second(s) older than its expected refresh. The scan walks the keyspace once every five minutes -- far slower than the INFO pass next to it -- and publishes its own period, so this rule reads that period rather than the INFO one: a three-interval bound taken from the 30 s clock would fire every four and a half minutes on a census that is running exactly as configured. What it guards is cogneva_redis_wal_keys and cogneva_redis_wal_max_length, the only readings of how much the per-session log cap is holding back; a dead census leaves them frozen at their last numbers, which is indistinguishable from a Redis whose logs stopped growing",
-          "face": "通信"
-        },
-        {
+        },        {
           "name": "aof_repair_gave_up_bytes",
           "promql": "max without (pod, container, instance) (cogneva_aof_repair_dropped_bytes)",
           "condition": {
@@ -1300,38 +1288,7 @@
           "severity": "warning",
           "summary": "The scheduler put {value} task(s) back in line in the last hour even though the queue still reported messages this group had not been handed. That is the wait running out of credit: the message is still in line and may yet be delivered, so re-arming adds a second copy the queue now has to carry, and the task can run twice. It is the half of dag_task_stalled_after_ready that matters most — the total counts every reclaim, this one counts only the reclaims that happened while evidence said the message was not lost. A recurring count is not resolved by the sweep running again; it says the window the sweep waits is shorter than the queue's own delivery time, and the queue's delivery is what has to be read next. Its sibling dag_stalled_scheduled_deferred_for_backlog is the other half: that one growing means the wait is holding, this one growing means it gave up. Read as the largest value any process reports rather than as a sum, for the same reason as the total it is a subset of",
           "face": "任务管理"
-        },
-        {
-          "name": "task_checkpoint_not_persisted",
-          "promql": "max by (outcome) (increase(cogneva_task_checkpoint_total{outcome=\"unpersisted\"}[6h]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "Agents took {value} snapshot(s) in the last six hours that are not in the checkpoint store, so no resume point was recorded for the tasks they belonged to. An agent without a store still builds a snapshot, emits the event, and returns it; only the save is skipped, and it is skipped silently. The resume pointer is withheld in exactly that case — writing it would name a checkpoint nobody can load — so what is left to read is a task with no resume point, which is the shape of a first run. This is a configuration state rather than a run failure: the agent pool was built without the store, or the store's writes are failing. The tasks themselves lose nothing; they simply cannot be handed over, so a rollout or an eviction re-runs them from the beginning. The count is read as the largest value any process reports, not as their sum: the checkpoint is written by whichever process took it, but the count is kept in a row that every process sharing the store reads back, so each of them reports the deployment's total and a sum over them would state it once per reader. The row stays keyed on the subject above instead of on a pod the next rollout deletes.",
-          "face": "任务管理"
-        },
-        {
-          "name": "task_checkpoint_not_superseded",
-          "promql": "max by (outcome) (increase(cogneva_task_checkpoint_total{outcome=\"unsuperseded\"}[6h]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "{value} checkpoint(s) could not be deleted after being replaced. The store is meant to hold one checkpoint per agent — each new one deletes the one it replaces, which is what bounds it by the live set instead of by uptime. A delete that fails leaves the old copy behind with no reader: the resume chain still works, nothing else logs anything, and the only symptom is a table growing with every tick until it fills the volume it shares with the task data. Read the delete failure from the checkpoint loop's log line and check the store's disk and connection. The count is read as the largest value any process reports, not as their sum: the checkpoint is written by whichever process took it, but the count is kept in a row that every process sharing the store reads back, so each of them reports the deployment's total and a sum over them would state it once per reader. The row stays keyed on the subject above instead of on a pod the next rollout deletes.",
-          "face": "任务管理"
-        },
-        {
-          "name": "task_resume_point_unusable",
-          "promql": "sum by (outcome) (increase(collab_task_resume_total{outcome=\"failed\"}[6h]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "A task was handed a resume point it could not restore {value} time(s) in the last six hours, so that run started from the beginning. The pointer on the task board names a checkpoint that is gone or unreadable — the store was cleared, a row was deleted while still referenced, or the store is failing reads. A task with no resume point at all is the ordinary first run and is not counted here; this counter is the one reading on which a chain that exists and is broken differs from a chain that was never needed. Read the task and checkpoint ids from the log and check those rows in the store. The count is summed across the processes that publish it rather than read per process: each process counts only its own, so the sum is what the deployment did, and the row stays keyed on the subject above instead of on a pod the next rollout deletes.",
-          "face": "任务管理"
-        },
-        {
+        },        {
           "name": "unowned_task_untouched_past_pickup",
           "promql": "max by (namespace) (cogneva_task_oldest_untouched_seconds{agent=\"unassigned\"})",
           "condition": {
@@ -2354,38 +2311,7 @@
           "severity": "warning",
           "summary": "The observability event log's pass could not be completed at some attempt in the last half hour, {value} being the highest outcome those attempts recorded. A pass measures the table and deletes what is over the budget beyond the read window, and it returns either way; the row count, the budget, the window verdict and the bytes are stamped only once it returns, so a pass that fails leaves all of them at their last values and the two rules beside this one go on reading a frozen table until their own half hour age bound closes them -- a sweep that cannot run and a log that is not growing then look the same. This is the reading that says the pass itself did not answer, and it is written on every pass rather than only the failed ones. The cause is the store query that refused, in that container's log; the loop's own liveness reading cannot see it, because the process beats whether or not its body finished. The count is taken once for the fleet rather than per process, because the rows live in the shared store and every replica serves the same table.",
           "face": "可观测与告警"
-        },
-        {
-          "name": "checkpoint_store_over_capacity",
-          "promql": "(max without (pod, container, instance) (max_over_time(cogneva_checkpoints_over_capacity[30m]) and ((time() - cogneva_checkpoints_over_capacity_observed_timestamp_seconds) < 1800)))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The checkpoint store holds more rows than its capacity says at some scrape in the last half hour ({value} is the highest over-capacity reading in that window). Nothing deletes this store: the loop measures rows, the declared capacity (or the one the declared volume implies), the size on disk and this verdict, and leaves every row alone. That is deliberate -- a reading that deletes what it measures cannot be read as a reading, and the rows it removed are gone with nothing but an inference to say they were there. It is also the stronger guarantee for the resume point: a snapshot a task board names cannot be lost by a loop that removes nothing at all. So this rule is a standing fact rather than a fault report, and the repair is a decision: raise the declaration, retire the boards of finished tasks (which is what would make their last snapshots garbage), or accept the growth and stop declaring a capacity. Read cogneva_checkpoints_rows and cogneva_checkpoints_budget_rows beside it for by how much, and cogneva_checkpoints_bytes for what that costs on disk -- the rows travel in every nightly backup whose restore the drill has to finish inside a budget, so the byte count is the number that prices the decision.",
-          "face": "可观测与告警"
-        },
-        {
-          "name": "checkpoint_store_unpruned",
-          "promql": "((min_over_time(((min without (pod, container, instance) (cogneva_checkpoints_rows)) and ((time() - (max without (pod, container, instance) (cogneva_checkpoints_rows_observed_timestamp_seconds))) < 1800))[30m:1m]) > 1.05 * max without (pod, container, instance) (cogneva_checkpoints_budget_rows)) and (count_over_time((min without (pod, container, instance) (cogneva_checkpoints_rows))[1h:1m]) > count_over_time((min without (pod, container, instance) (cogneva_checkpoints_rows))[30m:1m])))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The checkpoint store has stayed above its capacity for half an hour ({value} was the lowest it got in that window). The sibling rule reads the same verdict over the same window; what this one adds is duration, and duration is the whole question now -- no pass takes anything back any more, so half an hour of staying over is not a burst but a decision somebody has not made yet. Each series has to be one a writer is still behind (the companion _observed_timestamp_seconds younger than the same half hour), so a publisher that stopped is not read as a store that stopped growing. A window minimum that goes empty rather than high is the other shape, the measuring loop itself having stopped, and it is the loop-liveness rule that reads that one. It cannot fire when no capacity is declared: the divisor is absent then, which is a deployment that never asked for one rather than a fault.",
-          "face": "可观测与告警"
-        },
-        {
-          "name": "checkpoint_store_sweep_failed",
-          "promql": "(max without (pod, container, instance) (max_over_time(cogneva_checkpoint_sweep_failed[30m]) and ((time() - cogneva_checkpoint_sweep_failed_observed_timestamp_seconds) < 1800)))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The checkpoint store's pass could not be completed at some attempt in the last half hour, {value} being the highest outcome those attempts recorded. A pass measures the store and deletes what is over the budget beyond the read window and clear of every board pointer, and it returns either way; the row count, the budget, the floor verdict and the bytes are stamped only once it returns, so a pass that fails leaves all of them at their last values and the two rules beside this one go on reading a frozen store until their own half hour age bound closes them -- a sweep that cannot run and a store that is not growing then look the same. This is the reading that says the pass itself did not answer, and it is written on every pass rather than only the failed ones. The cause is the store query that refused, in that container's log; the loop's own liveness reading cannot see it, because the process beats whether or not its body finished. The count is taken once for the fleet rather than per process, because the rows live in the shared store and every replica serves the same table.",
-          "face": "可观测与告警"
-        },
-        {
+        },        {
           "name": "task_event_archive_pass_failed",
           "promql": "(max without (pod, container, instance) (max_over_time(cogneva_task_events_sweep_failed[30m]) and ((time() - cogneva_task_events_sweep_failed_observed_timestamp_seconds) < 1800)))",
           "condition": {

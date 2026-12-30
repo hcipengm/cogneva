@@ -150,9 +150,6 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             if let Some(ledger) = change_ledger {
                 collab = collab.with_change_ledger(ledger);
             }
-            if let Some(objects) = ctx.consume_service::<dyn cog_core::ObjectBackend>() {
-                collab = collab.with_object_backend(objects);
-            }
             // 意图的读面：planner 的那一次调用读「还没派生的意图」，分类不另买一次调用。
             if let Some(reader) = ctx.consume_service::<dyn cog_core::IntentReader>() {
                 collab = collab.with_intent_reader(reader);

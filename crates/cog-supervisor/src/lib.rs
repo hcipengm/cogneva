@@ -80,7 +80,7 @@ pub use error::{SupervisorError, SupervisorResult};
 pub use event_aggregator::{EventAggregator, EventAggregatorStats};
 pub use health_checker::{HealthChecker, HealthCheckerConfig, HealthReport};
 pub use heartbeat_driver::HeartbeatDriver;
-pub use lifecycle_coordinator::{LifecycleCoordinator, LifecycleReport, RecoveredCheckpoint};
+pub use lifecycle_coordinator::{LifecycleCoordinator, LifecycleReport};
 pub use llm_pool_guard::{KeyValuePoolStatusSource, LlmPoolGuard, PoolTransition};
 pub use multi_backend_consumer::MultiBackendEventConsumer;
 pub use quota_enforcer::{QuotaEnforcer, QuotaSnapshot};

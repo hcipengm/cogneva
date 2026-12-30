@@ -144,12 +144,6 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         },
     },
     DeclaredTable {
-        table: "cog_checkpoints",
-        shape: TableShape::Document {
-            why: "一个检查点是「这里能恢复」的当前值：同一个 id 再写一次就覆盖，恢复要读的是最新那一份。",
-        },
-    },
-    DeclaredTable {
         table: "cog_context_boards",
         shape: TableShape::Document {
             why: "一块上下文板是这一轮装配出来的当前内容：再装配一次就覆盖掉同一块板。\
@@ -183,12 +177,6 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         shape: TableShape::Document {
             why: "一个 squad 的当前成员与状态：再上报一次就覆盖同一行。\
                   成员进出的历史不在库里，这一行回答的是「这个 squad 现在有谁」。",
-        },
-    },
-    DeclaredTable {
-        table: "cog_snapshots",
-        shape: TableShape::Document {
-            why: "一个执行快照：同一个 `snapshot_id` 再存一次就覆盖，恢复读的是最新那一份。",
         },
     },
     DeclaredTable {
@@ -559,13 +547,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "cog_checkpoints",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "检查点：一次任务执行中途的状态由写入方自己记，流上没有对应的事实种类",
-        },
-    },
-    CensusRow {
         table: "cog_context_boards",
         class: CensusClass::Legacy {
             successor: None,
@@ -687,13 +668,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "观测里的小队状态：上报侧写的侧写，今天没有从流上重算它的命令",
-        },
-    },
-    CensusRow {
-        table: "cog_snapshots",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "快照记录本身：它是那份快照的索引，流上没有对应的事实种类",
         },
     },
     CensusRow {

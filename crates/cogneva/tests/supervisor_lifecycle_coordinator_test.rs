@@ -1,6 +1,6 @@
 use chrono::Utc;
 use cog_core::SupervisorEvent;
-use cog_core::{AgentState, StateBackend, TaskCheckpoint};
+use cog_core::{AgentState, StateBackend};
 use cog_storage::MemoryStateBackend;
 use cog_supervisor::health_checker::HealthReport;
 use cog_supervisor::lifecycle_coordinator::LifecycleCoordinator;
@@ -167,56 +167,6 @@ async fn a_refused_transition_is_not_announced() {
         agent_rx.try_recv().is_err(),
         "a refused transition was announced"
     );
-}
-
-#[tokio::test]
-async fn dead_agent_transitioned_and_checkpoint_recovered() {
-    let backend = mk_backend();
-    backend
-        .set_agent_state("a-1", &AgentState::Active)
-        .await
-        .unwrap();
-    backend
-        .save_checkpoint(&TaskCheckpoint {
-            task_id: "t-1".into(),
-            snapshot_id: "snap-1".into(),
-            event_offset: 42,
-            timestamp: Utc::now(),
-        })
-        .await
-        .unwrap();
-
-    let registry = mk_registry();
-    registry.register_agent(AgentInfo {
-        agent_id: "a-1".into(),
-        role: None,
-        crew_id: None,
-        squad_id: None,
-        task_ids: vec!["t-1".into()],
-        last_heartbeat: Utc::now(),
-        state_since: Utc::now(),
-        registered_at: Utc::now(),
-    });
-
-    let (coord, _rx) = mk_coordinator(registry, backend.clone());
-    let report = HealthReport {
-        dead: vec![(
-            "a-1".into(),
-            cog_core::HealthIssue::Dead {
-                last_seen: Utc::now(),
-            },
-        )],
-        ..Default::default()
-    };
-
-    let result = coord.handle_health_report(&report).await.unwrap();
-    assert_eq!(result.transitioned.len(), 1);
-    assert_eq!(result.transitioned[0].2, AgentState::Dead);
-    assert_eq!(result.recovered_checkpoints.len(), 1);
-    assert_eq!(result.recovered_checkpoints[0].task_id, "t-1");
-
-    let state = backend.get_agent_state("a-1").await.unwrap();
-    assert_eq!(state, Some(AgentState::Dead));
 }
 
 #[tokio::test]

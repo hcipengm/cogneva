@@ -1,17 +1,14 @@
 //! Lifecycle Coordinator — bridges Supervisor health events with agent state
-//! transitions and checkpoint recovery.
-//! (Hook event emission for lifecycle state changes) of the design doc.
+//! transitions and emits lifecycle hook events on the Supervisor broadcast channel.
 //! The coordinator is a thin advisory layer: it receives health reports from
-//! the [`crate::HealthChecker`], drives CAS state transitions via the [`StateBackend`],
-//! recovers checkpoints for dead-agent task handoff, and emits lifecycle
-//! hook events on the Supervisor broadcast channel.
+//! the [`crate::HealthChecker`] and drives CAS state transitions via the [`StateBackend`].
 
 use std::sync::Arc;
 
 use chrono::Utc;
-use cog_core::{AgentState, StateBackend, TaskCheckpoint};
+use cog_core::{AgentState, StateBackend};
 use tokio::sync::broadcast;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::error::SupervisorResult;
 use crate::health_checker::HealthReport;
@@ -29,18 +26,8 @@ pub struct LifecycleReport {
     pub transitioned: Vec<(String, Option<AgentState>, AgentState)>,
     /// Agents where the transition failed (concurrent change or invalid).
     pub failed: Vec<(String, String)>,
-    /// Checkpoints recovered for task handoff (dead agents).
-    pub recovered_checkpoints: Vec<RecoveredCheckpoint>,
     /// Lifecycle hook events emitted.
     pub events_emitted: u32,
-}
-
-/// A checkpoint recovered from a dead agent, ready for task re-assignment.
-#[derive(Debug, Clone)]
-pub struct RecoveredCheckpoint {
-    pub agent_id: String,
-    pub task_id: String,
-    pub checkpoint: TaskCheckpoint,
 }
 
 /// Bridges Supervisor health decisions with durable agent state transitions.
@@ -49,8 +36,6 @@ pub struct RecoveredCheckpoint {
 /// 1. Other Supervisor components (Respawner, Rebalancer) see consistent state.
 /// 2. The agent's own `LifecycleManager` can detect external state changes
 ///    on its next heartbeat and react accordingly.
-/// 3. Checkpoints are recovered when an agent is declared Dead so tasks can
-///    be resumed by a replacement agent.
 pub struct LifecycleCoordinator {
     registry: Arc<AgentRegistry>,
     state_backend: Arc<dyn StateBackend>,
@@ -85,8 +70,8 @@ impl LifecycleCoordinator {
         self
     }
 
-    /// Process a [`HealthReport`] and drive state transitions + checkpoint
-    /// recovery for every unhealthy agent.
+    /// Process a [`HealthReport`] and drive state transitions for every unhealthy
+    /// agent.
     ///
     /// The events emitted here share the supervisor's channel, so this is a
     /// second writer of `AgentUnhealthy` and it runs *before* the supervisor
@@ -94,9 +79,9 @@ impl LifecycleCoordinator {
     /// supervisor's tail is no filter at all. Both read
     /// [`HealthReport::announces`] instead of each keeping their own copy.
     ///
-    /// Only the announcement is gated. The state transitions and the checkpoint
-    /// recovery below stay unconditional -- an agent that has left the fleet
-    /// still needs its tasks picked up, it just is not unhealthy news.
+    /// Only the announcement is gated. The state transitions below stay
+    /// unconditional -- an agent that has left the fleet is still unhealthy
+    /// news for the state machine, it just is not announced again.
     pub async fn handle_health_report(
         &self,
         report: &HealthReport,
@@ -128,7 +113,7 @@ impl LifecycleCoordinator {
             }
         }
 
-        // Dead -> Dead + checkpoint recovery
+        // Dead -> Dead
         for (agent_id, issue) in &report.dead {
             let prev = self.previous_state(agent_id).await;
             if let Err(e) = self.transition_if_allowed(agent_id, AgentState::Dead).await {
@@ -137,36 +122,6 @@ impl LifecycleCoordinator {
                 out.transitioned
                     .push((agent_id.clone(), prev, AgentState::Dead));
                 self.announce_transition(agent_id, prev, AgentState::Dead);
-
-                // Recover checkpoints for every task owned by the dead agent.
-                if let Some(agent) = self.registry.get_agent(agent_id) {
-                    for task_id in &agent.task_ids {
-                        match self.state_backend.get_checkpoint(task_id).await {
-                            Ok(Some(cp)) => {
-                                out.recovered_checkpoints.push(RecoveredCheckpoint {
-                                    agent_id: agent_id.clone(),
-                                    task_id: task_id.clone(),
-                                    checkpoint: cp,
-                                });
-                            }
-                            Ok(None) => {
-                                debug!(
-                                    agent_id = %agent_id,
-                                    task_id = %task_id,
-                                    "no checkpoint found for dead agent's task"
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    agent_id = %agent_id,
-                                    task_id = %task_id,
-                                    "checkpoint read failed: {}",
-                                    e
-                                );
-                            }
-                        }
-                    }
-                }
 
                 if report.announces(agent_id) {
                     self.emit_lifecycle_event(agent_id, "dead", issue).await;

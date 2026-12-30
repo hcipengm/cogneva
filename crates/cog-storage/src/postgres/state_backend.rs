@@ -5,15 +5,9 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 
 use cog_core::contract::outcome::FailureCause;
-use cog_core::{
-    AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, TaskCheckpoint,
-    UpstreamFailure,
-};
+use cog_core::{AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, UpstreamFailure};
 
-use super::state_reads::{
-    agent_state_from_json, checkpoint_from_row, AgentStateRow, CheckpointRow, AGENT_STATE_SQL,
-    CHECKPOINT_SQL,
-};
+use super::state_reads::{agent_state_from_json, AgentStateRow, AGENT_STATE_SQL};
 use super::task_ledger::{self, ledger_row_sql, ledger_rows_sql, ledger_sql, LedgerRow};
 
 /// The read of one task's event sequence from a position onward.
@@ -140,13 +134,6 @@ CREATE TABLE IF NOT EXISTS cog_agent_states (
                 agent_id TEXT PRIMARY KEY,
                 state TEXT NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-;
-CREATE TABLE IF NOT EXISTS cog_checkpoints (
-                task_id TEXT PRIMARY KEY,
-                snapshot_id TEXT NOT NULL,
-                event_offset BIGINT NOT NULL,
-                timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
 ;
 CREATE TABLE IF NOT EXISTS cog_events (
@@ -790,53 +777,6 @@ impl StateBackend for PostgresStateBackend {
             .await?;
 
         Ok(result.rows_affected() == 1)
-    }
-
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        let row: Option<CheckpointRow> = self
-            .retry(|| async {
-                sqlx::query_as(CHECKPOINT_SQL)
-                    .bind(task_id)
-                    .fetch_optional(&self.pool)
-                    .await
-            })
-            .await?;
-
-        row.map(|row| checkpoint_from_row(task_id, row)).transpose()
-    }
-
-    async fn save_checkpoint(&self, checkpoint: &TaskCheckpoint) -> SFResult<()> {
-        self.retry(|| async {
-            sqlx::query(
-                r#"
-                INSERT INTO cog_checkpoints (task_id, snapshot_id, event_offset, timestamp)
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (task_id) DO UPDATE SET
-                    snapshot_id = EXCLUDED.snapshot_id,
-                    event_offset = EXCLUDED.event_offset,
-                    timestamp = EXCLUDED.timestamp
-                "#,
-            )
-            .bind(&checkpoint.task_id)
-            .bind(&checkpoint.snapshot_id)
-            .bind(checkpoint.event_offset as i64)
-            .bind(checkpoint.timestamp)
-            .execute(&self.pool)
-            .await
-        })
-        .await?;
-        Ok(())
-    }
-
-    async fn delete_checkpoint(&self, task_id: &str) -> SFResult<()> {
-        self.retry(|| async {
-            sqlx::query("DELETE FROM cog_checkpoints WHERE task_id = $1")
-                .bind(task_id)
-                .execute(&self.pool)
-                .await
-        })
-        .await?;
-        Ok(())
     }
 
     async fn append_event(&self, task_id: &str, event: &Event) -> SFResult<u64> {

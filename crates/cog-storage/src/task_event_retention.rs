@@ -32,9 +32,6 @@ use cog_core::{MetricsBackend, SFError, SFResult, ShutdownSignal};
 /// The table this loop measures.
 pub const TABLE: &str = "cog_events";
 
-/// The table whose rows name the streams a task could resume from.
-pub const CHECKPOINTS_TABLE: &str = "cog_checkpoints";
-
 /// The loop, as the liveness readings name it.
 pub const LOOP: &str = "storage_task_event_retention";
 
@@ -70,7 +67,6 @@ pub struct TaskEventRetentionOutcome {
 pub struct TaskEventRetention {
     pool: PgPool,
     table: String,
-    checkpoints: String,
     metrics: Option<Arc<dyn MetricsBackend>>,
     deployment: String,
 }
@@ -82,7 +78,6 @@ impl TaskEventRetention {
         Self {
             pool,
             table: TABLE.to_string(),
-            checkpoints: CHECKPOINTS_TABLE.to_string(),
             metrics: None,
             deployment: String::new(),
         }
@@ -90,13 +85,8 @@ impl TaskEventRetention {
 
     /// Point the sweep at other tables. Only a test does this, and it is what
     /// lets the suite run against its own schema instead of the live archive.
-    pub fn with_tables(
-        mut self,
-        events: impl Into<String>,
-        checkpoints: impl Into<String>,
-    ) -> Self {
+    pub fn with_table(mut self, events: impl Into<String>) -> Self {
         self.table = events.into();
-        self.checkpoints = checkpoints.into();
         self
     }
 
@@ -267,14 +257,13 @@ impl TaskEventRetention {
 mod tests {
     use super::*;
 
-    /// 量的是这张表：名字与检查点表都在，且没有「保留期」这一格可读。
+    /// 量的是这张表，且没有「保留期」这一格可读。
     #[tokio::test]
     async fn a_sweep_names_the_archive_it_measures() {
         let sweep = TaskEventRetention::new(
             PgPool::connect_lazy("postgres://example").expect("a lazy pool"),
         );
         assert_eq!(sweep.table, TABLE);
-        assert_eq!(sweep.checkpoints, CHECKPOINTS_TABLE);
     }
 
     /// 这套代码里没有一条删除语句。

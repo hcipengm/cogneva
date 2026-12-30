@@ -291,7 +291,6 @@ fn every_value_a_rule_selects_on_is_a_value_the_tree_writes() {
             "refused",
         ),
         ("cogneva_volume_capacity_bytes", "state", "granted"),
-        ("cogneva_task_checkpoint_total", "outcome", "unsuperseded"),
     ] {
         let selection = Selection {
             metric: known.0.to_string(),

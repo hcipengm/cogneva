@@ -350,17 +350,6 @@ const PRODUCED: &[(&str, &str)] = &[
         "cogneva_dag_stalled_scheduled_reclaimed_total",
         "crates/cog-orchestrator/src/dag_executor/orchestrator.rs",
     ),
-    // Keeping a running task resumable, read on both ends. The producer's four
-    // outcomes are separate cells because the two failures they describe are
-    // different incidents: a snapshot that never reached the store means no
-    // resume point was recorded at all (the chain's write side is not there),
-    // while one that could not be deleted means the store grows by one row per
-    // agent per tick. The consumer's outcome is the only reading that tells a
-    // resume point which could not be used from a task that never had one.
-    (
-        "cogneva_task_checkpoint_total",
-        "crates/cog-orchestrator/src/dag_executor/orchestrator.rs",
-    ),
     // The read loop's execution permits. A ready loop issues no further read
     // while it waits for one, so its silence has two causes -- a bus that
     // stopped answering and a process with no room -- and
@@ -684,14 +673,6 @@ const PRODUCED: &[(&str, &str)] = &[
     ),
     (
         "cogneva_redis_memory_used_bytes",
-        "crates/cogneva/src/render/redis.rs",
-    ),
-    (
-        "cogneva_redis_wal_scan_interval_seconds",
-        "crates/cogneva/src/render/redis.rs",
-    ),
-    (
-        "cogneva_redis_wal_scan_timestamp_seconds",
         "crates/cogneva/src/render/redis.rs",
     ),
     (
@@ -4860,12 +4841,6 @@ const UNREAD: &[(&str, Unread)] = &[
         "cogneva_observability_events_bytes",
         Unread::NotAReading(
             "on-disk size of the event log, and it lags the row count for the same reason the sample log's does -- PostgreSQL returns deleted space only when it vacuums -- so a bound here would fire on the volume doing its job. The capacity verdict is the reading with a criterion; the bytes are what the volume is paying for it",
-        ),
-    ),
-    (
-        "cogneva_checkpoints_bytes",
-        Unread::NotAReading(
-            "on-disk size of the checkpoint store, and it lags the row count for the same reason the other two do -- PostgreSQL returns the space a DELETE freed only when it vacuums -- so a bound here would fire on the volume doing its job. The capacity verdict is the reading with a criterion; the bytes are what the backup the drill restores is actually paying for",
         ),
     ),
     (

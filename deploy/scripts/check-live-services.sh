@@ -224,7 +224,6 @@ live_check none 'The generated SSH keypair is readable by ssh-keygen' cargo test
 # reading it judges has existed. The price is that a build which does not
 # compile makes every live step below fail too: a page of the same error,
 # rather than a silence that looks like agreement.
-live_check redis 'Live-Redis capped agent log' cargo test -p cog-storage --test wal_redis_trim -- --ignored
 # 事件流与用量的真库用例：写侧（一次调用一条事件、一次转移一条事件）、读侧（两条
 # 读数逐行相等、按批号查成本）、切换之后（汇总表不再被写）。它们都带 `#[ignore]`
 # 而各自的库在 CI 里才有，「被忽略且没人点名」与「没有这条用例」从这里看不出差别。
@@ -303,7 +302,6 @@ live_check db 'Live-DB principle rows all decided' cargo test -p cog-storage --t
 # and why the thing they must never get wrong is checked against a real
 # server rather than a stand-in.
 live_check redis 'Live-Redis inbox retirement' cargo test -p cog-storage --test inbox_retirement -- --ignored
-live_check redis 'Live-Redis agent log retirement' cargo test -p cog-storage --test wal_retirement -- --ignored
 # The registry answers two questions through one key: who holds a name,
 # and whether the holder is still beating. The second used to ride on the
 # expiry alone, so a record whose writer died between `SET` and `EXPIRE`
@@ -549,12 +547,6 @@ live_check db 'Live-DB metrics sample capacity sweep' cargo test -p cog-storage 
 # window goes, whatever the capacity says -- and that difference only
 # exists in the statement the server executes.
 live_check db 'Live-DB observability event capacity sweep' cargo test -p cog-storage --test observability_event_cap -- --ignored
-# The checkpoint sweep has two floors rather than one: the read window and
-# every board pointer. The pointer is an anti-join, so "a row some board
-# names is never deleted" is a fact about the server and nothing else --
-# the DB-free test beside it reads the statement's text, which cannot tell
-# an anti-join that excludes from one that returns the same rows.
-live_check db 'Live-DB checkpoint capacity sweep' cargo test -p cog-storage --test checkpoint_cap -- --ignored
 # Retention is one DELETE, and the exception inside it is what keeps the
 # table honest: read rows expire, unread rows do not, however old they are.
 # Dropping that predicate leaves a statement that still deletes, still
@@ -584,9 +576,8 @@ live_check db 'Live-DB alert row sweep' cargo test -p cog-observability --test a
 # makes it safe is the server's: that a quiet stream goes in full and that
 # a stream whose newest event is inside the retention keeps even the
 # events that are older than it (retirement is not a prefix delete, which
-# is what both readers would misread as the start of a run), that a
-# checkpoint pins its stream however old it is, that a second pass finds
-# nothing, that an empty archive answers zero, and that the candidate
+# is what both readers would misread as the start of a run), that a second
+# pass finds nothing, that an empty archive answers zero, and that the candidate
 # query is answered from the timestamp index rather than by scanning the
 # archive every two minutes. The callback count says progress is reported
 # per batch, which is the difference between a first run over a grown
@@ -808,10 +799,8 @@ live_check db 'Live-DB unattributed spend' cargo test -p cog-observability --tes
 #
 # 这一遍不是重复，是这两台服务器不是同一件事：CI 每条检查都碰上一台刚起的空
 # 服务器，沙箱碰的是上一轮留下的那台。于是一条「自己写、不自己清」的用例在 CI
-# 永远绿，在沙箱上第二轮才红——2026-11-06 实测：`wal_retirement` 往固定的
-# `wal:probe_wal_retirement:*` 里追加而不先清，第一次种 3 条、第二次读到 6 条，
-# 断言的 `left: Some(6) right: Some(3)` 说得像代码坏了，其实坏的是「这一轮看见
-# 的世界取决于上一轮跑到哪」。它已经改成先清再种；这一段判的是这一族。
+# 永远绿，在沙箱上第二轮才红——2026-11-06 实测：一条自己写、不自己清的用例
+# 让第二次读到上一轮留下的行。它已经改成先清再种；这一段判的是这一族。
 #
 # 只对 redis 做：库里那几十条每条都要建 schema，再跑一遍是分钟级的钱；这四条
 # 加起来几秒，而它们要的服务器与库里那些是同一种「会留着上一轮」的服务器。

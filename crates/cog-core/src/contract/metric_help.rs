@@ -1029,17 +1029,6 @@ const COUNTER_HELP: &[(&str, &str)] = &[
          a series per tick",
     ),
     (
-        "cogneva_task_checkpoint_total",
-        "Task checkpoint outcomes, by outcome: saved, unpersisted, failed, \
-         superseded, unsuperseded, empty, no_agents. All seven are published from \
-         the first scrape, zeros included, so an outcome that never happens does \
-         not read like one that was never wired up. no_agents counts tasks that \
-         were running with none of their agents present in the chain. empty counts \
-         snapshots that persisted but carried no message: those get no pointer and \
-         collect nothing, because a resume point with no conversation restores an \
-         agent that has just been built and sends it to the beginning",
-    ),
-    (
         "llm_request_param_clamped_total",
         "Request fields the gateway rewrote before sending, by field and \
          upstream: temperature forced to 1 for upstreams that require it, plus \
@@ -1861,46 +1850,6 @@ const GAUGE_HELP: &[(&str, &str)] = &[
          at its last value -- a sweep that cannot run and a log that is not \
          growing look the same. Written on every pass, so a pass that completes \
          keeps it at 0",
-    ),
-    (
-        "cogneva_checkpoints_rows",
-        "Rows currently held in the checkpoint store, one per resume point. \
-         Every finished task leaves its last checkpoint behind, because nothing \
-         retires a task board and the board is what names the snapshot worth \
-         keeping, so this number is the live resume set plus the last \
-         checkpoint of every task that has ever completed. Read it beside \
-         cogneva_checkpoints_budget_rows: the difference is what the sweep may \
-         still delete",
-    ),
-    (
-        "cogneva_checkpoints_budget_rows",
-        "Rows the checkpoint store is allowed to hold. The sweep deletes \
-         oldest-first past this, but never a row a board points at and never a \
-         row inside the read window -- those two are the floor, not the \
-         capacity",
-    ),
-    (
-        "cogneva_checkpoints_over_capacity",
-        "1 when the board pointers and the read window, and not the capacity, \
-         are what keep the checkpoint store above its budget. The sweep may not \
-         delete a resume point, so a live set larger than the budget leaves the \
-         store over capacity with nothing further to delete -- refusing is the \
-         correct outcome and this cell is what makes the refusal legible. \
-         Published only by a process that meant to prune",
-    ),
-    (
-        "cogneva_checkpoints_bytes",
-        "On-disk bytes the checkpoint store occupies, including indexes and \
-         TOAST. Lags the row count, since PostgreSQL frees deleted space only \
-         when it vacuums, so it is a reading and never the pruning criterion",
-    ),
-    (
-        "cogneva_checkpoint_sweep_failed",
-        "Whether the last checkpoint-store pass could not be completed, 1 or 0. \
-         The row count, the budget, the floor verdict and the bytes are stamped \
-         only once a pass returns, so a pass that fails leaves every one of them \
-         at its last value -- a sweep that cannot run and a store that is not \
-         growing look the same. Written on every pass",
     ),
     (
         "cogneva_task_events_rows",

@@ -68,7 +68,6 @@ pub struct OpsState {
     pub alert_store: Option<Arc<dyn cog_core::AlertStore>>,
     pub backend_health_probe: Option<Arc<crate::backend_health::BackendHealthProbe>>,
     pub heartbeat_history: Option<Arc<dyn cog_core::HeartbeatRegistry>>,
-    pub snapshot_store: Option<Arc<dyn cog_core::CheckpointStore>>,
     pub guardrail: Option<Arc<dyn cog_core::Guardrail>>,
     pub eval_service: Option<Arc<dyn cog_core::EvalService>>,
 }

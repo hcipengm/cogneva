@@ -114,7 +114,7 @@ impl SupervisorEventCache {
     ///
     /// This reads the last [`cog_core::SupervisorEvent::Rebalance`]. That event
     /// has two producers: the rebalance pass, when the plan it built is
-    /// non-empty, and the health pass, when a checkpoint recovery for dead
+    /// non-empty, and the health pass,
     /// agents produced one. Both carry the same meaning for their `timestamp`
     /// ("a plan went out now"), so this is "when did a plan last go out".
     ///
@@ -171,7 +171,6 @@ mod tests {
             ready_tasks: 1,
             active_agents: 1,
             plan_size: 1,
-            checkpoint_recoveries: 0,
             timestamp: at,
         }
     }

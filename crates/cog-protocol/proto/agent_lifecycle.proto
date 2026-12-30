@@ -17,7 +17,6 @@ service AgentLifecycle {
   // External -> Supervisor: management operations
   rpc Kill(KillReq) returns (KillResp);
   rpc Restart(RestartReq) returns (RestartResp);
-  rpc Checkpoint(CheckpointReq) returns (CheckpointResp);
   rpc QueryState(QueryStateReq) returns (QueryStateResp);
 }
 
@@ -67,7 +66,6 @@ message Command {
   oneof payload {
     KillCmd kill = 1;
     RestartCmd restart = 2;
-    CheckpointCmd checkpoint = 3;
     ConfigUpdate config = 4;
   }
 }
@@ -78,10 +76,6 @@ message KillCmd {
 
 message RestartCmd {
   bool preserve_context = 1;
-}
-
-message CheckpointCmd {
-  string task_id = 1;
 }
 
 message ConfigUpdate {
@@ -107,17 +101,6 @@ message RestartReq {
 message RestartResp {
   string agent_id = 1;
   bool success = 2;
-}
-
-message CheckpointReq {
-  string agent_id = 1;
-  string task_id = 2;
-}
-
-message CheckpointResp {
-  string agent_id = 1;
-  string checkpoint_id = 2;
-  bool success = 3;
 }
 
 message QueryStateReq {

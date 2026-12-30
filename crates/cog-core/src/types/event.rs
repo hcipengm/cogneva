@@ -456,19 +456,6 @@ pub enum AgentEvent {
         #[serde(default = "Utc::now")]
         timestamp: DateTime<Utc>,
     },
-    /// Checkpoint saved successfully.
-    /// Emitted after an agent persists its state snapshot.
-    CheckpointSaved {
-        agent_id: String,
-        checkpoint_id: String,
-        task_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        crew_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        squad_id: Option<String>,
-        #[serde(default = "Utc::now")]
-        timestamp: DateTime<Utc>,
-    },
     /// A write succeeded under one REST prefix; anything reading that prefix is
     /// now stale.
     ///
@@ -538,19 +525,6 @@ pub enum TaskEvent {
     TaskRetried {
         task_id: String,
         retry_count: u32,
-        timestamp: DateTime<Utc>,
-    },
-    /// A running task stopped being renewed by whoever held it — a run nobody
-    /// is holding any more, reclaimed long before its declared duration
-    /// elapsed.
-    TaskLeaseExpired {
-        task_id: String,
-        /// The process whose renewal stopped. Absent only for a row written
-        /// before leases existed, which is the one way a running task can have
-        /// no holder.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        owner: Option<String>,
-        expired_at: DateTime<Utc>,
         timestamp: DateTime<Utc>,
     },
 }
