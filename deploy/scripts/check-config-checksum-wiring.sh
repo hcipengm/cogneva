@@ -14,9 +14,12 @@
 # parity 也照常绿（parity 比的是结构自洽，不是该不该有）。
 # 于是它能被无声删掉，直到下一次只改配置的升级不出 Pod 才被发现。
 #
-# 判据（渲染产物）：读同一份配置的工作负载，必须带着这份配置的指纹。
-#     1. 凡 Pod 模板引用了 chart 渲染的任一 ConfigMap（envFrom 或卷）的工作负载，
-#        必须带 `checksum/config`，值是 64 位小写十六进制的 sha256。
+# 判据（渲染产物）：读同一份配置的常驻工作负载，必须带着这份配置的指纹。
+# CronJob 不在判据内：它每次调度都新建 Pod，新 Pod 启动时读到的就是最新 ConfigMap，
+# 不需要靠改 Pod 模板让旧进程滚动。
+#     1. 凡 Pod 模板引用了 chart 渲染的任一 ConfigMap（envFrom 或卷）的
+#        Deployment/StatefulSet/DaemonSet，必须带 `checksum/config`，值是 64 位
+#        小写十六进制的 sha256。
 #     2. 同一份产物里，读配置的几条工作负载指纹必须相同——它们哈希的是同一组
 #        配置文档；不等说明有人把某一条钉成了别的值（或改成了写死的字面量）。
 #     3. 每种形态至少四条消费者（主应用、evolution、安全网关、沙箱执行器）。这是
@@ -55,7 +58,7 @@ DEPLOY = sys.argv[1]
 # ——searxng-settings 就是这样——的消费者不在判据里，删掉它的指纹也不会红。
 ANNOTATION = "checksum/config"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
-WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet", "CronJob")
+WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
 MIN_CONSUMERS = 4
 MIN_DISTINCT_FINGERPRINTS = 2
 
@@ -81,10 +84,7 @@ def shipped_configmaps(paths):
 
 
 def pod_template(doc):
-    spec = doc.get("spec") or {}
-    if doc["kind"] == "CronJob":
-        spec = (spec.get("jobTemplate") or {}).get("spec") or {}
-    template = spec.get("template") or {}
+    template = (doc.get("spec") or {}).get("template") or {}
     return template.get("spec") or {}, (template.get("metadata") or {}).get("annotations") or {}
 
 
