@@ -88,67 +88,12 @@ RUN if [ -n "$CARGO_REGISTRY_SPARSE" ] && [ ! -s /usr/local/cargo/config.toml ];
     printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\n\n[net]\nretry = 10\n' "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml; \
     fi
 
-# Copy workspace manifest files first for dependency caching.
-# 工作区全部 27 个成员的 Cargo.toml 都必须齐全，缺任何一个 workspace 解析直接失败
-#（曾经只复制 14 个，导致下面的依赖预热层秒挂、缓存从未生效）。
-COPY Cargo.toml ./
-COPY Cargo.lock ./
-COPY crates/cog-core/Cargo.toml crates/cog-core/
-COPY crates/cog-storage/Cargo.toml crates/cog-storage/
-COPY crates/cog-llm/Cargo.toml crates/cog-llm/
-COPY crates/cog-agent/Cargo.toml crates/cog-agent/
-COPY crates/cog-collaboration/Cargo.toml crates/cog-collaboration/
-COPY crates/cog-orchestrator/Cargo.toml crates/cog-orchestrator/
-COPY crates/cogneva/Cargo.toml crates/cogneva/
-COPY crates/cog-auth/Cargo.toml crates/cog-auth/
-COPY crates/cog-quota/Cargo.toml crates/cog-quota/
-COPY crates/cog-wiki/Cargo.toml crates/cog-wiki/
-COPY crates/cog-observability/Cargo.toml crates/cog-observability/
-COPY crates/cog-memory/Cargo.toml crates/cog-memory/
-COPY crates/cog-reflection/Cargo.toml crates/cog-reflection/
-COPY crates/cog-prompt/Cargo.toml crates/cog-prompt/
-COPY crates/cog-eval/Cargo.toml crates/cog-eval/
-COPY crates/cog-guardrail/Cargo.toml crates/cog-guardrail/
-COPY crates/cog-protocol/Cargo.toml crates/cog-protocol/
-COPY crates/cog-stream/Cargo.toml crates/cog-stream/
-COPY crates/cog-net/Cargo.toml crates/cog-net/
-COPY crates/cog-notification/Cargo.toml crates/cog-notification/
-COPY crates/cog-extension/Cargo.toml crates/cog-extension/
-COPY crates/cog-skill/Cargo.toml crates/cog-skill/
-COPY crates/cog-gateway/Cargo.toml crates/cog-gateway/
-COPY crates/cog-supervisor/Cargo.toml crates/cog-supervisor/
-COPY crates/cog-github/Cargo.toml crates/cog-github/
-COPY crates/bootstrap/Cargo.toml crates/bootstrap/
-COPY crates/cog-test-support/Cargo.toml crates/cog-test-support/
-
-# Create dummy sources so the dependency warm-up layer compiles.
-# lib 型 crate 必须补空 lib.rs；Cargo.toml 里显式声明的 target
-#（cog-storage 的 cog-migrate bin、cog-collaboration 的 pge_cycle bench）也要补占位文件。
-RUN for crate in cog-core cog-storage cog-llm cog-agent cog-collaboration cog-orchestrator \
-    cogneva cog-auth cog-quota cog-wiki cog-observability cog-memory cog-reflection cog-prompt \
-    cog-eval cog-guardrail cog-protocol cog-stream cog-net cog-notification cog-extension \
-    cog-skill cog-gateway cog-supervisor cog-github bootstrap cog-test-support; do \
-    mkdir -p crates/$crate/src && \
-    echo '' > crates/$crate/src/lib.rs && \
-    echo 'fn main() {}' > crates/$crate/src/main.rs; \
-    done && \
-    mkdir -p crates/cog-storage/src/migrate crates/cog-collaboration/benches && \
-    echo 'fn main() {}' > crates/cog-storage/src/migrate/main.rs && \
-    echo 'fn main() {}' > crates/cog-collaboration/benches/pge_cycle.rs
-
-# The build width belongs to the dependency/compile layers only; keeping it out
-# of the early ENV means apt/rustup layers stay cached when the selected node's
-# measured budget changes.
-ARG CARGO_BUILD_JOBS
-ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
-# Build and cache all third-party dependencies (strict: 失败必须暴露，不允许静默退化为无缓存)。
-# fetch 单独加 shell 重试：镜像偶发单 crate 失败时，重试在同一层内进行、
-# 已下载的 registry 缓存不会丢（层失败被 buildah 整体丢弃的教训）。
-RUN ok=0; for i in $(seq 1 10); do cargo fetch --locked && { ok=1; break; }; \
-    echo "[fetch] 重试 $i/10"; sleep 5; done; \
-    [ "$ok" = "1" ] && cargo build --release --locked --bin cogneva
-
-# Copy actual source code
+# Copy the workspace and its compile-time inputs. The site build mounts the
+# node's persistent target cache at /build/target and the reused checkout keeps
+# unchanged mtimes, so Cargo's fingerprints recompile only changed crates and
+# their dependents. Do not touch every crate's sources here: touching them
+# forces a full workspace rebuild on every revision and defeats the cache.
+COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 # 元启动 bootstrap.sh 在编译期内嵌进 cog-core（共享入口），构建上下文必须带上它。
 COPY bootstrap.sh ./bootstrap.sh
@@ -160,11 +105,16 @@ COPY config ./config
 COPY prompts ./prompts
 COPY deploy/scripts/init-secrets.sh ./deploy/scripts/init-secrets.sh
 
-# Touch source files to invalidate cached object files only
-RUN touch crates/*/src/lib.rs crates/*/src/main.rs 2>/dev/null || true
+# The build width is a node-derived value injected at build time.
+ARG CARGO_BUILD_JOBS
+ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
+# Fetch dependencies with a bounded in-layer retry so a transient registry error
+# does not discard the downloaded CARGO_HOME cache for the next attempt.
+RUN ok=0; for i in $(seq 1 10); do cargo fetch --locked && { ok=1; break; }; \
+    echo "[fetch] 重试 $i/10"; sleep 5; done; [ "$ok" = "1" ]
 
 # Revision and version id change every rollout; inject them only here so the
-# dependency warm-up layer stays reusable across revisions.
+# source-copy and dependency-fetch layers stay reusable across revisions.
 ARG GIT_REVISION
 ARG VERSION_ID
 ENV COGNEVA_GIT_REVISION=${GIT_REVISION} \
