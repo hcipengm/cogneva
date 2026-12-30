@@ -83,7 +83,6 @@ pub struct CollaborationExecutor {
     change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
     /// Design-document writeback intake. Planner drafts enter the event stream
     /// as proposals and tasks wait until the host runner commits and projects.
-    design_doc_writeback: Option<Arc<dyn cog_core::contract::event_doc_sync::DesignDocWriteback>>,
     /// 员工名册。有它，这一行日志、变更账上的署名与 git 作者才读得出「谁干的
     /// 活」；没有它，同一个 id 在这些地方只剩一个机器码，而两处各拼一次名字时，
     /// 同一个人在账上与名单上会顶着两个名字。
@@ -198,7 +197,6 @@ impl CollaborationExecutor {
             round_events: None,
             principle_ledger: None,
             change_ledger: None,
-            design_doc_writeback: None,
             roster: None,
             live_takes: std::sync::Mutex::new(std::collections::HashMap::new()),
             take_cursor: std::sync::Mutex::new(0),
@@ -226,14 +224,6 @@ impl CollaborationExecutor {
     /// Inject an object backend for snapshot persistence.
     pub fn with_object_backend(mut self, backend: Arc<dyn cog_core::ObjectBackend>) -> Self {
         self.object_backend = Some(backend);
-        self
-    }
-
-    pub fn with_design_doc_writeback(
-        mut self,
-        service: Arc<dyn cog_core::contract::event_doc_sync::DesignDocWriteback>,
-    ) -> Self {
-        self.design_doc_writeback = Some(service);
         self
     }
 
@@ -716,22 +706,6 @@ impl CollaborationExecutor {
         }
         if let Some(ref backend) = self.state_backend {
             squad_executor = squad_executor.with_state_backend(backend.clone());
-        }
-        if let (Some(objects), Some(service), Some(backend)) = (
-            self.object_backend.as_ref(),
-            self.design_doc_writeback.as_ref(),
-            self.state_backend.as_ref(),
-        ) {
-            let workspace = workspace_for(task);
-            squad_executor = squad_executor.with_design_doc_draft_handler(Arc::new(
-                crate::design_doc_draft::AtomicDesignDocDraftHandler::for_task(
-                    objects.clone(),
-                    service.clone(),
-                    backend.clone(),
-                    workspace,
-                    task,
-                ),
-            ));
         }
         if let Some(ralph) = self.ralph {
             squad_executor = squad_executor.with_ralph_config(ralph);
@@ -1885,7 +1859,6 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
-                design_doc_draft: None,
             },
             final_generation: GeneratorOutput {
                 content: serde_json::Value::String(diff.to_string()),

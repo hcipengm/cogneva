@@ -57,18 +57,6 @@ fn cell_definitions() -> serde_json::Value {
     })
 }
 
-/// planner 的请求里是否还有条目缺「现在」或「差距」。三格已在同一次回答里
-/// 写齐时不再另调一次补读——那是同一份输入的第二次调用，只多花一次钱。
-fn readings_missing(items: &[cog_core::contract::task_cells::TaskCells]) -> bool {
-    let missing = |cell: &str| {
-        let trimmed = cell.trim();
-        trimmed.is_empty() || trimmed.starts_with("信息不足")
-    };
-    items
-        .iter()
-        .any(|item| missing(&item.now) || missing(&item.gap))
-}
-
 fn built_in_plan_contract() -> serde_json::Value {
     let mut contract = serde_json::json!({
         "definitions": cell_definitions(),
@@ -101,13 +89,7 @@ fn built_in_plan_contract() -> serde_json::Value {
             "decision": "string: talk when the message asks for no work, task when it asks for work",
             "reason": "string: why this decision was made",
             "task_id": "string: the task id this intent is handled by when decision is task; empty for talk"
-        }],
-        "design_doc_draft": {
-            "doc_path": "string: repository-relative path under internal-docs/ or specs/ when the terminal is hard to state in one sentence; omit the whole design_doc_draft key when no draft is written instead of sending blank fields",
-            "content": "string: full terminal design document draft written in this same call; the cells above are written from this draft",
-            "base_rev": "string: baseline revision the draft was written against; empty for a new document",
-            "base_sha256": "string: sha256 of the baseline bytes; empty for a new document"
-        }
+        }]
     });
     contract["sub_tasks"][0]["input"]
         [cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = serde_json::json!([{
@@ -119,27 +101,6 @@ fn built_in_plan_contract() -> serde_json::Value {
         "expected_literal": "the measurable literal this surface must show"
     }]);
     contract
-}
-
-/// 把读数补全的答案按 id 合回待办：不改终态、不增删条目，空的答案格保持原值。
-pub(crate) fn merge_readings(
-    items: Vec<cog_core::contract::task_cells::TaskCells>,
-    answers: &[(String, String, String)],
-) -> Vec<cog_core::contract::task_cells::TaskCells> {
-    items
-        .into_iter()
-        .map(|mut item| {
-            if let Some((_, now, gap)) = answers.iter().find(|(id, _, _)| *id == item.id) {
-                if !now.trim().is_empty() {
-                    item.now = now.clone();
-                }
-                if !gap.trim().is_empty() {
-                    item.gap = gap.clone();
-                }
-            }
-            item
-        })
-        .collect()
 }
 
 /// 上一轮尝试的记录，Planner 在重试时照原样读回。
@@ -358,95 +319,18 @@ impl PlannerActor {
         previous_generation: Option<&serde_json::Value>,
         context_board: Option<&serde_json::Value>,
     ) -> PlannerOutput {
-        let mut output = self
-            .plan_inner(
-                task,
-                attempt,
-                PreviousAttempt {
-                    feedback: previous_feedback,
-                    score: previous_score,
-                    generation: previous_generation,
-                    context_board,
-                },
-                false,
-            )
-            .await;
-        // 三格已在同一次回答里写齐时不再另调一次补读。只有缺「现在」或
-        // 「差距」时才经同一个 Agent（池、预算、事件写者都由它带）补一次读数，
-        // 按终态去树里读；读不到时报一声并把原样交回去，「没量到」不等于
-        // 「差距为空」。
-        if readings_missing(&output.items) {
-            self.fill_readings(task, &mut output).await;
-        }
-        output
-    }
-
-    /// 读数补全：按 definition 与每条终态去读树，填 `now`／`gap`。
-    ///
-    /// 不新增条目、不改终态：答案里没有的条目保持原样，答案里空着的格也保持原样——
-    /// 把「没读到」写成空差距，会让一条没做完的活读成做完。
-    // prompt: fixed — 三格补读的问答形状（`items` 的 id/now/gap）由本函数解析，
-    // 换了形状这里读不到，差距会静默保持原样。
-    async fn fill_readings(&self, task: &Task, output: &mut PlannerOutput) {
-        if output.items.is_empty() {
-            return;
-        }
-        let contract = serde_json::json!({
-            "instructions": "Read the working tree for each item and fill `now` (what the tree shows about that terminal right now, in the same language as the terminal) and `gap` (the terminal minus now, as exactly what is missing; empty only when the terminal already holds). Do not change `terminal` and do not add or drop items. Answer one JSON object: {\"items\": [{\"id\": \"...\", \"now\": \"...\", \"gap\": \"...\"}]}.",
-        });
-        let payload = crate::actors::with_contract(
-            serde_json::json!({
-                "definition": output.definition,
-                "items": output.items.iter().map(|item| serde_json::json!({
-                    "id": item.id,
-                    "terminal": item.terminal,
-                    "now": item.now,
-                    "gap": item.gap,
-                })).collect::<Vec<_>>(),
-            }),
-            contract,
-        );
-        let mut fill_input = payload;
-        if let Some(marker) = task
-            .input
-            .get(cog_core::INPUT_CALL_STAGE)
-            .and_then(serde_json::Value::as_str)
-        {
-            fill_input[cog_core::INPUT_CALL_STAGE] =
-                serde_json::json!(format!("{marker};sub=readings"));
-        }
-        let fill_task = Task::new(
-            task.id.clone(),
-            cog_core::TaskType::Custom("reading_fill".into()),
-            fill_input,
-        );
-        let answer = match self
-            .agent
-            .prompt_for_task(&fill_task.id, fill_task.input)
-            .await
-        {
-            Ok(value) => value,
-            Err(e) => {
-                tracing::warn!(task = %task.id, error = %e, "reading fill did not reach its upstream; the plan keeps the cells it had");
-                return;
-            }
-        };
-        let answers: Vec<(String, String, String)> = answer
-            .get("items")
-            .and_then(|v| v.as_array())
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|row| {
-                        Some((
-                            row.get("id")?.as_str()?.to_string(),
-                            row.get("now")?.as_str()?.to_string(),
-                            row.get("gap")?.as_str()?.to_string(),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        output.items = merge_readings(std::mem::take(&mut output.items), &answers);
+        self.plan_inner(
+            task,
+            attempt,
+            PreviousAttempt {
+                feedback: previous_feedback,
+                score: previous_score,
+                generation: previous_generation,
+                context_board,
+            },
+            false,
+        )
+        .await
     }
 
     /// Run the Planner phase for a caller that judges the plan downstream.
@@ -462,25 +346,18 @@ impl PlannerActor {
         previous_generation: Option<&serde_json::Value>,
         context_board: Option<&serde_json::Value>,
     ) -> PlannerOutput {
-        let mut output = self
-            .plan_inner(
-                task,
-                attempt,
-                PreviousAttempt {
-                    feedback: previous_feedback,
-                    score: previous_score,
-                    generation: previous_generation,
-                    context_board,
-                },
-                true,
-            )
-            .await;
-        // 三格一次写齐就不补读；缺 now/gap 时才走同一个补读兜底，和 `plan`
-        // 一样——下游判据要对着从树里读出来的现在与差距判，缺格不能停在半份。
-        if readings_missing(&output.items) {
-            self.fill_readings(task, &mut output).await;
-        }
-        output
+        self.plan_inner(
+            task,
+            attempt,
+            PreviousAttempt {
+                feedback: previous_feedback,
+                score: previous_score,
+                generation: previous_generation,
+                context_board,
+            },
+            true,
+        )
+        .await
     }
 
     // The seven are one round's inputs, and they line up positionally with the
@@ -649,7 +526,6 @@ impl PlannerActor {
                     acceptance_criteria: Vec::new(),
                     targets: Vec::new(),
                     items: Vec::new(),
-                    design_doc_draft: None,
                 }
             }
         };
@@ -747,11 +623,6 @@ mod tests {
         );
         assert_eq!(contract["definitions"]["gap"], "差距 = 终态 − 现在。");
         assert!(
-            contract["design_doc_draft"]["doc_path"].is_string()
-                && contract["design_doc_draft"]["content"].is_string(),
-            "planner contract must allow a same-call design document draft"
-        );
-        assert!(
             contract["sub_tasks"][0]["input"]["observable_surfaces"].is_array()
                 || contract["sub_tasks"][0]["input"]["observable_surfaces"].is_object(),
             "planner contract must request observable surface declarations"
@@ -781,58 +652,6 @@ mod tests {
         assert!(
             contract["plan"].get("steps").is_none(),
             "契约仍在要一串步骤：模型会把计划交成一张待照填的表"
-        );
-    }
-
-    /// 三格齐时补读不该再发生；缺任一格才补。
-    #[test]
-    fn a_full_three_cell_answer_skips_the_extra_reading_call() {
-        use cog_core::contract::task_cells::{LedgerState, TaskCells};
-        let item = |now: &str, gap: &str| TaskCells {
-            id: "A".into(),
-            terminal: "终态".into(),
-            now: now.into(),
-            gap: gap.into(),
-            state: LedgerState::Open,
-        };
-        assert!(!readings_missing(&[item("树上的现在", "缺 X")]));
-        assert!(readings_missing(&[item("", "缺 X")]));
-        assert!(readings_missing(&[item("树上的现在", "")]));
-        assert!(readings_missing(&[item("信息不足：缺树读数", "缺 X")]));
-        assert!(readings_missing(&[item(
-            "树上的现在",
-            "信息不足：缺测试读数"
-        )]));
-    }
-
-    /// 读数补全按 id 合并：不改终态、不增删条目，空的答案格保持原值。
-    ///
-    /// 没有这次改动这条会红：合并不存在，第二次调用也就没法把答案落回待办。
-    #[test]
-    fn readings_fill_by_id_and_never_drop_a_row_or_blank_a_cell() {
-        use cog_core::contract::task_cells::TaskCells;
-        let item = |id: &str, now: &str, gap: &str| TaskCells {
-            id: id.into(),
-            terminal: format!("{id} 做完的样子"),
-            now: now.into(),
-            gap: gap.into(),
-            state: cog_core::contract::task_cells::LedgerState::Open,
-        };
-        let merged = merge_readings(
-            vec![item("A", "树上是旧的", "旧的差距"), item("B", "还没做", "")],
-            &[
-                ("A".into(), "".into(), "缺的是 X".into()),
-                ("Z".into(), "不该出现".into(), "也不该".into()),
-            ],
-        );
-        assert_eq!(merged.len(), 2, "补全不许增删条目");
-        let a = merged.iter().find(|i| i.id == "A").unwrap();
-        assert_eq!(a.now, "树上是旧的", "空的答案格不能把原来的现在抹掉");
-        assert_eq!(a.gap, "缺的是 X", "答案里的差距要落回去");
-        assert_eq!(a.terminal, "A 做完的样子", "补全不许改终态");
-        assert!(
-            merged.iter().all(|i| i.id != "Z"),
-            "答案里多出来的条目不许进来"
         );
     }
 }
