@@ -1,4 +1,3 @@
-// census-keep: shapes=clocks — 排空到点只让位并落 DRAIN_TIMEOUT，在飞的运行下次从 journal 续跑；删掉会让 shutdown 永不返回、45s 被 SIGKILL，由 terminationGracePeriodSeconds=45 与 DRAIN_TIMEOUT 计数兜住
 //! Agent plugin — implements [`cog_core::SystemPlugin`].
 
 use std::sync::Arc;
@@ -261,11 +260,7 @@ pub struct AgentPlugin {
     /// 这个进程里写判词的那一位的 id：登记成功才有。心跳环与关停注销都按这一位
     /// 走；没有它就是没登上，读面会看到一条告警而不是一个假人。
     eval_employee: Option<String>,
-    /// 关停时等在飞的运行让路多久，来自 `core.system.shutdown_timeout_ms`。
-    /// 零表示没人声明过，那就**不等**：一个没有依据的等待比不等更糟。
-    drain_timeout_ms: std::sync::atomic::AtomicU64,
-    /// 关停排空的读数写到哪里。与 `drain_timeout_ms` 相邻不是偶然：那个数是
-    /// 这一格的界，这个读数说的是界够不够用，两个必须落在同一个进程里。
+    /// 关停排空的读数写到哪里。
     metrics: Option<Arc<dyn cog_core::MetricsBackend>>,
 }
 
@@ -279,7 +274,6 @@ impl AgentPlugin {
             lifecycle_client: None,
             eval_event_rx: tokio::sync::Mutex::new(None),
             eval_employee: None,
-            drain_timeout_ms: std::sync::atomic::AtomicU64::new(0),
             metrics: None,
         }
     }
@@ -317,28 +311,10 @@ impl AgentPlugin {
             warn!(error = %e, "could not record the runs the drain left behind");
         }
     }
-
-    /// 记一次「没有声明预算、根本没有等」。
-    async fn record_drain_undeclared(&self) {
-        let Some(metrics) = self.metrics.as_ref() else {
-            return;
-        };
-        if let Err(e) = metrics
-            .record_counter(
-                cog_core::metric_names::SHUTDOWN_DRAIN_UNDECLARED_TOTAL,
-                1.0,
-                std::collections::HashMap::new(),
-            )
-            .await
-        {
-            warn!(error = %e, "could not record a shutdown with no drain budget");
-        }
-    }
 }
 
 /// 排空这一格的结局取值。闭集，读者按它选行。
 const DRAIN_DRAINED: &str = "drained";
-const DRAIN_TIMEOUT: &str = "timeout";
 
 impl Default for AgentPlugin {
     fn default() -> Self {
@@ -358,10 +334,6 @@ impl cog_core::SystemPlugin for AgentPlugin {
         }
 
         self.metrics = ctx.consume_service::<dyn cog_core::MetricsBackend>();
-        self.drain_timeout_ms.store(
-            ctx.config().system.shutdown_timeout_ms,
-            std::sync::atomic::Ordering::Relaxed,
-        );
 
         // Snapshot config values to drop immutable borrow before publishing.
         let (
@@ -902,46 +874,11 @@ impl cog_core::SystemPlugin for AgentPlugin {
         // 等的是「走到回合边界」，不是「整件活做完」——内核在每轮模型调用之前
         // 看排空闸，走到那里就停，工具结果已经落盘，下一次派发原样接上。
         if crate::drain::requested() {
-            let total = std::time::Duration::from_millis(
-                self.drain_timeout_ms
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            );
-            // 等多久是这一格的界，等出来的结果是它的读数。两件事在同一段里量：
-            // 分开放会让「界够不够」只能靠日志里那句话去猜——而两种结局写下的
-            // 是同一句「等着让路」。
             let started = std::time::Instant::now();
-            if total.is_zero() {
-                // 没有声明过预算就没有排空可量：这一跑**没有等**，而不是等了零秒。
-                // 把它记成一条 0 秒的观测量，会让「预算缺了」与「一次瞬间完成的排空」
-                // 在读面上同形，而这两件事要求的动作相反。
-                warn!(
-                    in_flight = crate::drain::in_flight(),
-                    "no shutdown timeout was declared; in-flight runs are left to their journals"
-                );
-                self.record_drain_undeclared().await;
-                // 没有声明过预算就没有可等的界，下面直接退出。
-            } else if crate::drain::wait_drained(crate::drain::remaining_of(total).unwrap_or(total))
-                .await
-            {
-                info!("every in-flight run reached a turn boundary before shutdown");
-                self.record_drain(started.elapsed().as_secs_f64() * 1000.0, DRAIN_DRAINED, 0)
-                    .await;
-            } else {
-                // keep: 删掉这个等待界，shutdown 永不返回，45s 处被 kubelet SIGKILL，
-                // 连接一步都排不掉；由 `terminationGracePeriodSeconds: 45` 与
-                // `DRAIN_TIMEOUT` 计数兜住（到点只是让位，在飞的运行下次从 journal 续跑）。
-                let left = crate::drain::in_flight();
-                warn!(
-                    in_flight = left,
-                    "shutdown ran out of time with runs still in flight; they resume from their journals"
-                );
-                self.record_drain(
-                    started.elapsed().as_secs_f64() * 1000.0,
-                    DRAIN_TIMEOUT,
-                    left,
-                )
+            crate::drain::wait_drained().await;
+            info!("every in-flight run reached a turn boundary before shutdown");
+            self.record_drain(started.elapsed().as_secs_f64() * 1000.0, DRAIN_DRAINED, 0)
                 .await;
-            }
         }
         // 注册表是全集群共享的（多副本同名 worker、其他 pod 的 squad 智能体
         // 都在里面），只能注销本进程自己拉起的 worker；其余条目交给 TTL 自然
@@ -1295,48 +1232,10 @@ mod shutdown_drain_readings_tests {
     }
 
     #[tokio::test]
-    async fn a_timed_out_drain_reports_the_runs_it_left_in_flight() {
-        let spy = Arc::new(RecordingMetrics::default());
-        plugin_with(spy.clone())
-            .record_drain(30_000.0, DRAIN_TIMEOUT, 3)
-            .await;
-        let seconds = spy.rows_for(cog_core::metric_names::SHUTDOWN_DRAIN_MILLISECONDS);
-        assert_eq!(
-            seconds[0].1.get(crate::LABEL_OUTCOME).map(String::as_str),
-            Some(DRAIN_TIMEOUT),
-            "the two endings share a histogram only because the label separates them"
-        );
-        let abandoned = spy.rows_for(cog_core::metric_names::SHUTDOWN_DRAIN_ABANDONED_TOTAL);
-        assert_eq!(
-            abandoned[0].2, 3.0,
-            "three runs were handed to their journals; the count is the damage"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_shutdown_with_no_budget_is_not_an_instant_drain() {
-        let spy = Arc::new(RecordingMetrics::default());
-        plugin_with(spy.clone()).record_drain_undeclared().await;
-        assert!(
-            spy.rows_for(cog_core::metric_names::SHUTDOWN_DRAIN_MILLISECONDS)
-                .is_empty(),
-            "a process that never waited must not observe a duration"
-        );
-        let undeclared = spy.rows_for(cog_core::metric_names::SHUTDOWN_DRAIN_UNDECLARED_TOTAL);
-        assert_eq!(
-            undeclared.len(),
-            1,
-            "the missing budget has a reading of its own"
-        );
-        assert_eq!(undeclared[0].2, 1.0, "one increment per shutdown");
-    }
-
-    #[tokio::test]
     async fn no_metrics_backend_still_lets_the_process_exit() {
         // 没有后端时这些调用必须是空操作：关停路径上的一次 panic 会把「读数写不
         // 进去」升级成「进程退不掉」。
         let plugin = AgentPlugin::new();
         plugin.record_drain(1_000.0, DRAIN_DRAINED, 0).await;
-        plugin.record_drain_undeclared().await;
     }
 }

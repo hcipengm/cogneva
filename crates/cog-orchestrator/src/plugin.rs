@@ -30,8 +30,6 @@ pub struct OrchestratorPlugin {
     /// The outward loop's reading. Published in `init` because that is when
     /// the scrapers take their snapshot; `start` attaches the loop to it.
     outward_census: Option<Arc<crate::outward::OutwardCensus>>,
-    /// 关停时手上在飞任务最多等多久；来自 `system.shutdown_timeout_ms`。
-    drain_timeout_ms: std::sync::atomic::AtomicU64,
     /// 停机信号：与内核排空共用同一份预算，后跑的那一段只花剩下的。
     shutdown_signal: std::sync::Mutex<Option<cog_core::ShutdownSignal>>,
 }
@@ -45,7 +43,6 @@ impl OrchestratorPlugin {
             exec_loop: None,
             action_planner: None,
             outward_census: None,
-            drain_timeout_ms: std::sync::atomic::AtomicU64::new(0),
             shutdown_signal: std::sync::Mutex::new(None),
         }
     }
@@ -272,10 +269,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         self.outward_census = Some(outward_census);
 
         info!("OrchestratorPlugin observable published");
-        self.drain_timeout_ms.store(
-            ctx.config().system.shutdown_timeout_ms,
-            std::sync::atomic::Ordering::Relaxed,
-        );
 
         self.initialized = true;
         Ok(())
@@ -890,30 +883,8 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
 
     async fn shutdown(&self) -> cog_core::SFResult<()> {
         if let Some(ref exec_loop) = self.exec_loop {
-            let total = std::time::Duration::from_millis(
-                self.drain_timeout_ms
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            );
-            let limit = self
-                .shutdown_signal
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .map(|signal| signal.remaining_of(total))
-                .unwrap_or(total);
-            if total.is_zero() {
-                warn!(
-                    in_flight = exec_loop.in_flight_count(),
-                    "no shutdown timeout was declared; in-flight tasks are left to their journals"
-                );
-            } else if exec_loop.wait_for_in_flight(limit).await {
-                info!("every in-flight task finished before shutdown");
-            } else {
-                warn!(
-                    in_flight = exec_loop.in_flight_count(),
-                    "shutdown ran out of time with task processing still in flight; they resume from their journals and stage records"
-                );
-            }
+            exec_loop.wait_for_in_flight().await;
+            info!("every in-flight task finished before shutdown");
         }
         info!("OrchestratorPlugin shutdown");
         Ok(())

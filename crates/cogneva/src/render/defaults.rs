@@ -11,15 +11,13 @@
 use super::configmaps::ConfigInputs;
 use super::{Inputs, Profile, RenderError, TopologyReadings};
 
-/// Pod termination grace period, the one enforced shutdown bound.
-// cap: fixed — the kubelet termination grace convention the delivery declares; budget and margin are derived from it.
-pub const SHUTDOWN_GRACE_SECONDS: u64 = 45;
-/// Teardown margin held back from the grace period before the drain budget.
-// cap: fixed — the named teardown margin convention held back before the drain budget.
-pub const SHUTDOWN_TEARDOWN_MARGIN_MS: u64 = 15_000;
-/// Drain budget passed to the process: the grace period minus the teardown margin.
-// cap: fixed — derived from SHUTDOWN_GRACE_SECONDS and SHUTDOWN_TEARDOWN_MARGIN_MS, not a dial.
-pub const SHUTDOWN_BUDGET_MS: u64 = SHUTDOWN_GRACE_SECONDS * 1000 - SHUTDOWN_TEARDOWN_MARGIN_MS;
+/// Pod termination grace period: the largest value the Kubernetes runtime can
+/// carry without overflowing `time.Duration` (max nanoseconds / seconds).
+///
+/// Not a timeout policy: the process drains until in-flight turns reach a turn
+/// boundary, and this only keeps kubelet from turning that wait into SIGKILL.
+// cap: fixed — Go time.Duration max = i64::MAX nanoseconds; Kubernetes converts seconds by time.Second.
+pub const SHUTDOWN_GRACE_SECONDS: u64 = (i64::MAX / 1_000_000_000) as u64;
 
 /// The in-cluster registry image reference a node pulls for the given tag.
 pub fn local_registry_image(tag: &str) -> String {

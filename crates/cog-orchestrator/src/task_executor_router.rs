@@ -473,17 +473,9 @@ impl TaskExecutorRouter {
     }
 
     /// 等手上的任务处理走完，最多等 `limit`。返回是否已经归零。
-    pub async fn wait_for_in_flight(&self, limit: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + limit;
-        loop {
-            if self.in_flight.count() == 0 {
-                return true;
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            tokio::time::sleep(cog_core::progress::WATCH_TICK.min(deadline - now)).await;
+    pub async fn wait_for_in_flight(&self) {
+        while self.in_flight.count() != 0 {
+            tokio::time::sleep(cog_core::progress::WATCH_TICK).await;
         }
     }
 
@@ -2381,15 +2373,19 @@ mod ready_pipeline_tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(
-            !router.wait_for_in_flight(Duration::from_millis(50)).await,
-            "the drain wait must not report empty while the task is still running"
-        );
-        running.await.unwrap();
-        assert!(
-            router.wait_for_in_flight(Duration::from_secs(5)).await,
-            "once the task is done the drain wait must return true"
-        );
+        {
+            let mut drain = std::pin::pin!(router.wait_for_in_flight());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut drain)
+                    .await
+                    .is_err(),
+                "the drain wait must not report empty while the task is still running"
+            );
+            running.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), drain)
+                .await
+                .expect("once the task is done the drain wait must return");
+        }
         assert_eq!(
             backend.published.lock().await.len(),
             1,

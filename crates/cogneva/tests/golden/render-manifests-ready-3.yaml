@@ -3274,8 +3274,6 @@ spec:
       - env:
         - name: TZ
           value: Asia/Shanghai
-        - name: COGNEVA_SHUTDOWN_TIMEOUT_MS
-          value: '30000'
         - name: COGNEVA_BUILD_GATE_LOCK_DIR
           value: /var/lib/cogneva-build-gate
         - name: APP_PASSWORD
@@ -3465,7 +3463,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 1001
       serviceAccountName: cogneva
-      terminationGracePeriodSeconds: 45
+      terminationGracePeriodSeconds: 9223372036
       volumes:
       - emptyDir: {}
         name: data
@@ -3555,8 +3553,6 @@ spec:
       - env:
         - name: TZ
           value: Asia/Shanghai
-        - name: COGNEVA_SHUTDOWN_TIMEOUT_MS
-          value: '30000'
         - name: COGNEVA_BUILD_GATE_LOCK_DIR
           value: /var/lib/cogneva-build-gate
         - name: APP_PASSWORD
@@ -3743,7 +3739,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 1001
       serviceAccountName: cogneva
-      terminationGracePeriodSeconds: 45
+      terminationGracePeriodSeconds: 9223372036
       volumes:
       - emptyDir: {}
         name: data
@@ -3802,8 +3798,6 @@ spec:
       - env:
         - name: TZ
           value: Asia/Shanghai
-        - name: COGNEVA_SHUTDOWN_TIMEOUT_MS
-          value: '30000'
         - name: COGNEVA_CONFIG_PATH
           value: /etc/cogneva/cogneva.json
         - name: COGNEVA_EVOLUTION_LEASE_MODE
@@ -4042,7 +4036,7 @@ spec:
         runAsGroup: 0
         runAsUser: 0
       serviceAccountName: cogneva-evolution
-      terminationGracePeriodSeconds: 45
+      terminationGracePeriodSeconds: 9223372036
       volumes:
       - name: sandbox-data
         persistentVolumeClaim:
@@ -4112,8 +4106,6 @@ spec:
       - env:
         - name: TZ
           value: Asia/Shanghai
-        - name: COGNEVA_SHUTDOWN_TIMEOUT_MS
-          value: '30000'
         - name: COGNEVA_CONFIG_PATH
           value: /etc/cogneva/cogneva.json
         - name: COGNEVA_EVOLUTION_LEASE_MODE
@@ -4342,7 +4334,7 @@ spec:
         runAsGroup: 0
         runAsUser: 0
       serviceAccountName: cogneva-evolution
-      terminationGracePeriodSeconds: 45
+      terminationGracePeriodSeconds: 9223372036
       volumes:
       - emptyDir: {}
         name: sandbox-data
