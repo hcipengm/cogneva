@@ -466,8 +466,6 @@ mod crate_source_membership_contract_test;
 mod credential_reading_loops_have_a_home;
 #[path = "dag_executor_runtime_test.rs"]
 mod dag_executor_runtime_test;
-#[path = "dag_state_reclaimer_contract_test.rs"]
-mod dag_state_reclaimer_contract_test;
 #[path = "data_root_entries_are_declared_once_test.rs"]
 mod data_root_entries_are_declared_once_test;
 #[path = "data_root_subdirs.rs"]

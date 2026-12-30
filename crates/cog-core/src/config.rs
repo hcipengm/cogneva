@@ -320,7 +320,7 @@ pub struct DagExecutorConfig {
     /// that stops stepping loses it. There is deliberately no elapsed-time
     /// budget beside it — a run that is producing is never cut, and a run that
     /// stopped is caught by the missing steps, not by the clock. Keep it above the timeout-checker cadence
-    /// (`system.timeout_checker_interval_secs`) so a reclaim lands on the next
+    /// the reclaim's next tick so a reclaim lands in time
     /// sweep rather than on a stale read, and low enough that a task killed by
     /// a rolling replacement is picked up long before the next one.
     #[serde(default = "default_task_lease_secs")]
@@ -1327,8 +1327,6 @@ pub struct SystemConfig {
     pub task_event_channel_capacity: usize,
     /// Graceful shutdown timeout in milliseconds.
     pub shutdown_timeout_ms: u64,
-    /// Interval between timeout-checker ticks (seconds).
-    pub timeout_checker_interval_secs: u64,
     /// How many times in a row a background loop may be run again after
     /// panicking. 0 disables the restart entirely, which makes a panic as
     /// fatal as it was before the mechanism existed. A loop past its budget
@@ -1398,7 +1396,6 @@ impl Default for SystemConfig {
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
             task_event_channel_capacity: DEFAULT_TASK_EVENT_CHANNEL_CAPACITY,
             shutdown_timeout_ms: (30 * crate::day::MILLIS_PER_SECOND) as u64,
-            timeout_checker_interval_secs: (crate::day::SECONDS_PER_MINUTE / 2) as u64,
             loop_restart_max_consecutive: crate::contract::loop_health::RestartSettings::default()
                 .max_consecutive,
             loop_restart_backoff_floor_secs:

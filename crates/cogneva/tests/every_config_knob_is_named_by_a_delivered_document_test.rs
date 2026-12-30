@@ -486,7 +486,6 @@ const CODE_ONLY: &[CodeOnly] = &[
         "`TaskEvent` 广播通道容量：同上",
     ),
     code_only(
-        "system.timeout_checker_interval_secs",
         "超时回收的检查周期：一条 `Running` 任务能被发现停摆的延迟上界就是这个值",
     ),
     code_only(
