@@ -1601,19 +1601,20 @@ SELECT t.to_state, COUNT(*)::bigint
                     r#"
                     WITH done AS (
                         -- 最近 30 天里跑完、并且完成之后再没有动过的任务。
-                        --
-                        -- `task_ledger_read` 是事件流上的非物化视图：`to_state` 是最后一条迁移的
-                        -- 状态，`state_at` 是那一刻，`started_at` 是最后一次尝试的
-                        -- 开工时刻。以前从三张视图（各扫一遍事件分区）加逐行
-                        -- LATERAL 现拼，现网 3.4 万行完成账上单次要跑 60–80 s；
-                        -- 这里直接读缓存的那一行，代价跟任务数走。
-                        SELECT t.kind,
-                               t.task_id,
-                               EXTRACT(EPOCH FROM (t.state_at - t.started_at)) AS dur
-                          FROM task_ledger_read t
-                         WHERE t.workspace_id = $1
-                           AND t.to_state = $3
-                           AND t.state_at > NOW() - INTERVAL '30 days'
+                        -- 状态先由事件流折叠视图收窄到已完成的那一批，再按 task_id
+                        -- 现算单条账；不再依赖已退役的兼容读视图。
+                        SELECT r.kind,
+                               r.task_id,
+                               EXTRACT(EPOCH FROM (r.state_at - r.started_at)) AS dur
+                          FROM (
+                                SELECT c.task_id
+                                  FROM task_current_read c
+                                 WHERE c.workspace_id = $1
+                                   AND c.state = $3
+                                   AND c.updated_at > NOW() - INTERVAL '30 days'
+                          ) ids
+                          CROSS JOIN LATERAL task_ledger_fold_row(ids.task_id) r
+                         WHERE r.workspace_id = $1
                     ),
                     joined AS (
                         SELECT d.kind,

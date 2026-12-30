@@ -93,10 +93,14 @@ pub const SECRET_NAME_INTERNAL: &str = cog_core::topology::SECRET_INTERNAL;
 /// 两片是权限边界，不是分类：内部那份是整对象 get，谁持它就读得到里面每一个键。
 pub const SECRET_NAME_OOB: &str = cog_core::topology::SECRET_OOB;
 
+/// 目标库自己维护的表：schema 版本由迁移器在恢复目标上先跑，包里的旧版本
+/// 记录不能覆盖它；旧实现曾把 `_sqlx_migrations` 当迁移账本名，实际 runner
+/// 写的是 `schema_migrations`，两个名字都留在这里避免旧库漏判。
+const TARGET_OWNED_TABLES: &[&str] = &["schema_migrations", "_sqlx_migrations"];
+
 /// 表发现查询：public schema 的普通表（relkind=r）与分区父表（p），
 /// 排除分区子表（pg_inherits 有登记的就是子表——父子都导会双份）与
-/// `_sqlx_migrations`（schema 版本由迁移器自己管，恢复目标先跑迁移，
-/// 恢复旧行只会把版本记录拧回过去）。
+/// 目标库自己维护的迁移账本（恢复目标先跑迁移，恢复旧行只会把版本记录拧回过去）。
 const DISCOVER_TABLES_SQL: &str = r#"
     SELECT c.relname::text
     FROM pg_class c
@@ -104,7 +108,7 @@ const DISCOVER_TABLES_SQL: &str = r#"
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p')
       AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid)
-      AND c.relname <> '_sqlx_migrations'
+      AND NOT (c.relname = ANY($1))
       -- 读数表是可重建的时间序列：保留窗口由样本/告警自己的界管，备份它既不是
       -- 状态正本，又会把整表 COPY 拖成小时级（2026-12-08 实测：metrics 单表 COPY
       -- 已跑 1h17m，备份 Job 连续 3 天未完成并把库压慢）。其余表照旧。
@@ -832,6 +836,10 @@ fn writable_columns<'a>(package: &'a [String], computed: &[String]) -> Vec<&'a S
         .collect()
 }
 
+fn is_target_owned_table(name: &str) -> bool {
+    TARGET_OWNED_TABLES.contains(&name)
+}
+
 /// 把包内这一张表的 CSV 按块直送进 `target`，列由包自己的表头点名。
 ///
 /// 分块流式灌入：整表读进内存会在大表上把容器打 OOM
@@ -898,6 +906,7 @@ fn copy_to_statement(table: &str, columns: &[String]) -> String {
 /// 运行时发现表清单：新表随迁移自动进备份，不维护手工列表。
 pub async fn discover_tables(pool: &PgPool) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let tables: Vec<String> = sqlx::query_scalar(DISCOVER_TABLES_SQL)
+        .bind(TARGET_OWNED_TABLES)
         .fetch_all(pool)
         .await?;
     Ok(tables)
@@ -925,6 +934,7 @@ pub async fn backup_postgres(
     let _peer = backend_pid(&mut tx).await.map(|pid| watch_peer(pool, pid));
 
     let tables: Vec<String> = sqlx::query_scalar(DISCOVER_TABLES_SQL)
+        .bind(TARGET_OWNED_TABLES)
         .fetch_all(&mut *tx)
         .await?;
     let mut report = PostgresReport {
@@ -1080,6 +1090,9 @@ pub async fn restore_postgres(
         if let Some(rest) = name.strip_prefix("public.") {
             if let Some(table) = rest.strip_suffix(".csv") {
                 validate_table_name(table)?;
+                if is_target_owned_table(table) {
+                    continue;
+                }
                 tables.push(table.to_string());
             }
         }
@@ -4471,6 +4484,9 @@ async fn existing_rows_for_package(
         if let Some(rest) = name.strip_prefix("public.") {
             if let Some(table) = rest.strip_suffix(".csv") {
                 validate_table_name(table)?;
+                if is_target_owned_table(table) {
+                    continue;
+                }
                 tables.push(table.to_string());
             }
         }
@@ -4513,14 +4529,14 @@ async fn compare_restored_tables(
         .postgres
         .tables
         .iter()
-        .filter(|t| !without_a_home.contains(t.name.as_str()))
+        .filter(|t| !without_a_home.contains(t.name.as_str()) && !is_target_owned_table(&t.name))
         .count() as i32;
     let mut comparison = TableComparison {
         expected,
         ..Default::default()
     };
     for table in &manifest.postgres.tables {
-        if without_a_home.contains(table.name.as_str()) {
+        if without_a_home.contains(table.name.as_str()) || is_target_owned_table(&table.name) {
             continue;
         }
         validate_table_name(&table.name)?;

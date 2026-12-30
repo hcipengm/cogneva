@@ -8,6 +8,7 @@
 //! profile disables it, and a rule selecting a daemonset that is not there
 //! would allow nothing while reading like an open door).
 
+use super::seaweedfs::S3_PORT;
 use super::services::{
     GATEWAY_HTTP_PORT, GATEWAY_INTERNAL_PORT, GATEWAY_WEBHOOK_PORT, SECURITY_AUDITED_LLM_PORT,
     SECURITY_EGRESS_PROXY_PORT, SECURITY_LLM_PROXY_PORT, SECURITY_METRICS_PORT,
@@ -216,7 +217,7 @@ fn evolution_deny_egress(namespace: &str, profile: Profile) -> Value {
                 tcp(POSTGRES_PORT), tcp(MYSQL_PORT), tcp(REDIS_PORT), tcp(NATS_PORT),
                 tcp(QDRANT_PORT), tcp(MEILISEARCH_PORT), tcp(SANDBOX_EXECUTOR_PORT),
                 tcp(GATEWAY_INTERNAL_PORT), tcp(CLUSTER_REGISTRY_PORT),
-                tcp(CLUSTER_REGISTRY_WALKER_PORT),
+                tcp(CLUSTER_REGISTRY_WALKER_PORT), tcp(S3_PORT),
             ],
         }),
     ];
@@ -494,6 +495,28 @@ mod tests {
             assert!(
                 reaches_exporter,
                 "{profile:?}: capacity vector in evolution needs node-exporter :9100 for storage and network readings"
+            );
+        }
+    }
+
+    #[test]
+    fn the_evolution_egress_reaches_the_object_store_s3_gateway() {
+        for profile in [Profile::Single, Profile::Multi, Profile::Standard] {
+            let docs = render(&inputs(profile));
+            let egress = find(&docs, EVOLUTION_DENY_EGRESS_POLICY)["spec"]["egress"]
+                .as_array()
+                .unwrap();
+            let reaches_s3 = egress.iter().any(|rule| {
+                rule["ports"]
+                    .as_array()
+                    .is_some_and(|ports| ports.iter().any(|port| port["port"] == S3_PORT))
+                    && rule["to"]
+                        .as_array()
+                        .is_some_and(|to| to.iter().any(|peer| peer["podSelector"] == json!({})))
+            });
+            assert!(
+                reaches_s3,
+                "{profile:?}: evolution must reach SeaweedFS S3 on port {S3_PORT}"
             );
         }
     }

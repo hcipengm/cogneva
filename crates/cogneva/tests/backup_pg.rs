@@ -96,6 +96,21 @@ async fn fresh_schema(pool: &PgPool) {
     ] {
         sqlx::query(&stmt).execute(pool).await.unwrap();
     }
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (\
+         version BIGINT PRIMARY KEY, name TEXT NOT NULL, \
+         applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO schema_migrations (version, name) VALUES (1, 'probe') \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn count_in(pool: &PgPool, relation: &str) -> i64 {
@@ -196,10 +211,21 @@ async fn pg_backup_restore_round_trips_rows_partitions_and_sequences() {
         !tables.iter().any(|t| t.starts_with(&format!("{PARENT}_"))),
         "分区子表不许单独进清单：{tables:?}"
     );
+    assert!(
+        !tables.contains(&"schema_migrations".to_string()),
+        "迁移账本由目标库的迁移器维护，不能进备份包：{tables:?}"
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let pg_dir = dir.path().join("pg");
     let report = backup_postgres(&pool, &pg_dir).await.unwrap();
+    assert!(
+        !report
+            .tables
+            .iter()
+            .any(|table| table.name == "schema_migrations"),
+        "迁移账本被导出了：目标先跑迁移，恢复旧版本记录会倒退 schema 状态"
+    );
 
     let parent_report = report
         .tables
@@ -253,6 +279,10 @@ async fn pg_backup_restore_round_trips_rows_partitions_and_sequences() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO schema_migrations (version, name) VALUES (999, 'target-schema')")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let restored = restore_postgres(&pool, &pg_dir).await.unwrap();
     assert!(restored.tables.contains(&PARENT.to_string()));
@@ -294,11 +324,21 @@ async fn pg_backup_restore_round_trips_rows_partitions_and_sequences() {
         seq_after, seq_before,
         "序列必须回到备份时的位置，不是恢复后数据的行数"
     );
+    let target_schema_version: i64 =
+        sqlx::query_scalar("SELECT max(version) FROM schema_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        target_schema_version, 999,
+        "恢复不能覆盖目标库自己的迁移账本"
+    );
 
     for stmt in [
         format!("DROP TABLE IF EXISTS {PARENT} CASCADE"),
         format!("DROP TABLE IF EXISTS {PLAIN} CASCADE"),
         format!("DROP TABLE IF EXISTS {COMPUTED} CASCADE"),
+        "DROP TABLE IF EXISTS schema_migrations".to_string(),
     ] {
         sqlx::query(&stmt).execute(&pool).await.unwrap();
     }

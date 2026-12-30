@@ -8,42 +8,6 @@
 //! document.
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-/// 写回提案被拒绝时的读数名与原因闭集。
-pub const DOC_WRITEBACK_REJECTED_TOTAL: &str = "cogneva_doc_writeback_rejected_total";
-pub const LABEL_REASON: &str = "reason";
-pub const REJECTION_REASONS: [&str; 5] = ["identity", "permission", "blank", "path", "sealed"];
-
-static REJECTIONS: [AtomicU64; 5] = [
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-];
-
-/// 记一次被拒绝的写回提案：原因取闭集里的一个词。
-pub fn record_rejection(reason: &str) {
-    if let Some(index) = REJECTION_REASONS.iter().position(|word| *word == reason) {
-        REJECTIONS[index].fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// 写回拒绝读数：每条原因都发，零也发。
-pub fn rejection_readings() -> Vec<crate::observability::RawMetric> {
-    REJECTION_REASONS
-        .iter()
-        .enumerate()
-        .map(|(index, reason)| {
-            crate::observability::RawMetric::new(
-                DOC_WRITEBACK_REJECTED_TOTAL,
-                REJECTIONS[index].load(Ordering::Relaxed) as f64,
-            )
-            .with_label(LABEL_REASON, *reason)
-        })
-        .collect()
-}
 
 /// Closed set of `DocSyncFact::action` values.
 pub const DOC_SYNC_ACTIONS: [&str; 4] = [
@@ -56,84 +20,6 @@ pub const DOC_SYNC_ACTIONS: [&str; 4] = [
 /// Closed set of conflict failure reasons.
 pub const DOC_SYNC_CONFLICT_REASONS: [&str; 3] =
     ["base_moved", "sha_mismatch", "unverified_bundle"];
-
-/// The host writeback runner updates this file in the runtime process on each
-/// pass. Callers reading it get the runner's age; a missing/unreadable file is
-/// `None`, never 0.
-pub const DESIGN_DOC_WRITEBACK_HEARTBEAT_ENV: &str = "COGNEVA_DESIGN_DOC_WRITEBACK_HEARTBEAT";
-pub const DESIGN_DOC_WRITEBACK_HEARTBEAT_DEFAULT: &str =
-    "/tmp/cogneva-design-doc-writeback.heartbeat";
-
-pub fn design_doc_writeback_heartbeat_age_seconds(
-    now: chrono::DateTime<chrono::Utc>,
-) -> Option<i64> {
-    let path = std::env::var(DESIGN_DOC_WRITEBACK_HEARTBEAT_ENV)
-        .ok()
-        .filter(|p| !p.trim().is_empty())
-        .unwrap_or_else(|| DESIGN_DOC_WRITEBACK_HEARTBEAT_DEFAULT.to_string());
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
-    let at = chrono::DateTime::<chrono::Utc>::from(modified);
-    Some((now - at).num_seconds().max(0))
-}
-
-/// Where the host writeback runner records its last failed pass. Written by
-/// `cogneva wiki record-writeback-failure`, read by the gateway scrape.
-pub const DESIGN_DOC_WRITEBACK_FAILURE_ENV: &str = "COGNEVA_DESIGN_DOC_WRITEBACK_FAILURE";
-pub const DESIGN_DOC_WRITEBACK_FAILURE_DEFAULT: &str = "/tmp/cogneva-design-doc-writeback.failure";
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct DesignDocWritebackFailure {
-    #[serde(default)]
-    pub count: u64,
-    #[serde(default)]
-    pub at: String,
-    #[serde(default)]
-    pub reason: String,
-}
-
-pub fn design_doc_writeback_failure_path() -> String {
-    std::env::var(DESIGN_DOC_WRITEBACK_FAILURE_ENV)
-        .ok()
-        .filter(|p| !p.trim().is_empty())
-        .unwrap_or_else(|| DESIGN_DOC_WRITEBACK_FAILURE_DEFAULT.to_string())
-}
-
-/// Last failed host writeback pass, or `None` when no failure was ever recorded.
-pub fn read_design_doc_writeback_failure() -> Option<DesignDocWritebackFailure> {
-    let text = std::fs::read_to_string(design_doc_writeback_failure_path()).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-pub fn design_doc_writeback_failure_age_seconds(
-    failure: &DesignDocWritebackFailure,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Option<i64> {
-    let at = chrono::DateTime::parse_from_rfc3339(&failure.at).ok()?;
-    Some((now - at.with_timezone(&chrono::Utc)).num_seconds().max(0))
-}
-
-/// Prometheus readings for the last failed host writeback pass. Emits only
-/// when a failure record exists: absence means no failure was recorded, not a
-/// measured zero.
-pub fn writeback_failure_readings(
-    failure: Option<&DesignDocWritebackFailure>,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Vec<crate::observability::RawMetric> {
-    let Some(failure) = failure else {
-        return Vec::new();
-    };
-    let mut readings = vec![crate::observability::RawMetric::new(
-        "cogneva_design_doc_writeback_failures_total",
-        failure.count as f64,
-    )];
-    if let Some(age) = design_doc_writeback_failure_age_seconds(failure, now) {
-        readings.push(crate::observability::RawMetric::new(
-            "cogneva_design_doc_writeback_last_failure_age_seconds",
-            age as f64,
-        ));
-    }
-    readings
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocSyncFact {
@@ -250,7 +136,6 @@ pub fn oldest_writeback_wait_seconds(
 pub fn writeback_wait_readings(
     pending: &[DocWritebackView],
     now: chrono::DateTime<chrono::Utc>,
-    heartbeat_age_seconds: Option<i64>,
 ) -> Vec<crate::observability::RawMetric> {
     let mut readings = vec![crate::observability::RawMetric::new(
         "cogneva_design_doc_pending_writebacks",
@@ -260,12 +145,6 @@ pub fn writeback_wait_readings(
         readings.push(crate::observability::RawMetric::new(
             "cogneva_design_doc_oldest_writeback_wait_seconds",
             seconds as f64,
-        ));
-    }
-    if let Some(age) = heartbeat_age_seconds {
-        readings.push(crate::observability::RawMetric::new(
-            "cogneva_design_doc_writeback_heartbeat_age_seconds",
-            age as f64,
         ));
     }
     readings
@@ -308,24 +187,6 @@ pub trait DesignDocStatusReader: Send + Sync {
     async fn pending_writebacks(&self) -> crate::SFResult<Vec<DocWritebackView>>;
 }
 
-/// The runtime side of the design-document writeback path: callers pass only
-/// stable paths, revisions, hashes, and the proposed bytes; the private
-/// repository transport stays behind the implementation.
-#[async_trait::async_trait]
-pub trait DesignDocWriteback: Send + Sync {
-    #[allow(clippy::too_many_arguments)]
-    async fn submit_design_writeback(
-        &self,
-        doc_path: &str,
-        content: &str,
-        base_rev: &str,
-        base_sha256: &str,
-        object_ref: &str,
-        agent_id: Option<&str>,
-        task_id: Option<&str>,
-    ) -> crate::SFResult<Vec<DocSyncFact>>;
-}
-
 #[cfg(test)]
 mod wait_reading_tests {
     use super::*;
@@ -344,55 +205,10 @@ mod wait_reading_tests {
     }
 
     #[test]
-    fn failure_readings_are_absent_without_a_record_and_keep_count_without_a_time() {
-        let now = "2026-12-24T00:10:00Z".parse().unwrap();
-        assert!(writeback_failure_readings(None, now).is_empty());
-        let failure = DesignDocWritebackFailure {
-            count: 3,
-            at: "2026-12-24T00:00:00Z".into(),
-            reason: "kubectl exec failed".into(),
-        };
-        let readings = writeback_failure_readings(Some(&failure), now);
-        let value = |name: &str| {
-            readings
-                .iter()
-                .find(|metric| metric.name == name)
-                .map(|metric| metric.value)
-        };
-        assert_eq!(
-            value("cogneva_design_doc_writeback_failures_total"),
-            Some(3.0)
-        );
-        assert_eq!(
-            value("cogneva_design_doc_writeback_last_failure_age_seconds"),
-            Some(600.0)
-        );
-
-        let unreadable_time = DesignDocWritebackFailure {
-            at: "not-a-time".into(),
-            ..failure
-        };
-        let readings = writeback_failure_readings(Some(&unreadable_time), now);
-        assert_eq!(
-            readings
-                .iter()
-                .find(|metric| metric.name == "cogneva_design_doc_writeback_failures_total")
-                .map(|metric| metric.value),
-            Some(3.0)
-        );
-        assert!(
-            readings.iter().all(
-                |metric| metric.name != "cogneva_design_doc_writeback_last_failure_age_seconds"
-            ),
-            "an unreadable timestamp must not be turned into zero age"
-        );
-    }
-
-    #[test]
     fn writeback_readings_separate_measured_zero_from_unread() {
         let pending = vec![view("2026-12-24T00:00:00Z")];
         let now = "2026-12-24T00:10:00Z".parse().unwrap();
-        let measured = writeback_wait_readings(&pending, now, Some(5));
+        let measured = writeback_wait_readings(&pending, now);
         let value = |name: &str| {
             measured
                 .iter()
@@ -404,12 +220,8 @@ mod wait_reading_tests {
             value("cogneva_design_doc_oldest_writeback_wait_seconds"),
             Some(600.0)
         );
-        assert_eq!(
-            value("cogneva_design_doc_writeback_heartbeat_age_seconds"),
-            Some(5.0)
-        );
 
-        let empty = writeback_wait_readings(&[], now, None);
+        let empty = writeback_wait_readings(&[], now);
         let value = |name: &str| {
             empty
                 .iter()
@@ -419,10 +231,6 @@ mod wait_reading_tests {
         assert_eq!(value("cogneva_design_doc_pending_writebacks"), Some(0.0));
         assert_eq!(
             value("cogneva_design_doc_oldest_writeback_wait_seconds"),
-            None
-        );
-        assert_eq!(
-            value("cogneva_design_doc_writeback_heartbeat_age_seconds"),
             None
         );
     }
