@@ -28220,8 +28220,21 @@ echo "||1"
             .await
             .is_err());
 
+        // Pending Pod has no containerStatuses yet; the phase/name suffix keeps its row
+        // from trimming to blank and hiding an unscheduled replica.
+        std::fs::write(&pods_file, "   |Pending|pod-1").unwrap();
+        assert!(executor
+            .pods_healthy(&target, &HostSoakWindow::default())
+            .await
+            .is_err());
+
         // 健康。
         std::fs::write(&pods_file, "0 true ").unwrap();
+        assert!(executor
+            .pods_healthy(&target, &HostSoakWindow::default())
+            .await
+            .is_ok());
+        std::fs::write(&pods_file, "0 true  2026-01-01T00:00:00Z|Running|pod-0").unwrap();
         assert!(executor
             .pods_healthy(&target, &HostSoakWindow::default())
             .await
