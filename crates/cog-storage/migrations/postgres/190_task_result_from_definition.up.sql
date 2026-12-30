@@ -96,8 +96,7 @@ SELECT
     ) AS terminal,
     COALESCE(a.body->'task'->>'now', '') AS now,
     COALESCE(a.body->'task'->>'gap', '') AS gap,
-    NULLIF(a.body->'task'->>'result', '') AS result,
-    NULLIF(a.body->'task'->>'error', '') AS error
+    NULLIF(a.body->'task'->>'result', '') AS result
 FROM cogneva_event e
 CROSS JOIN LATERAL (SELECT e.attributes::jsonb AS body OFFSET 0) a
 WHERE e.kind IN ('task_defined', 'task.defined')
