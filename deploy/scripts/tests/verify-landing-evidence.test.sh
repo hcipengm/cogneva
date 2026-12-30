@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # lane: static
 # deps: none
-# 带内落地的证据步：CI 在该 rev 的结论 + self-hosted 两格（带内自己就是集群里的执行器）。
+# 带内落地的证据步：CI 在该 rev 的结论 + 按 `# lane:` 头发现的 cluster/self-hosted 格（带内自己就是集群里的执行器）。
 # 夹具替掉联网与真实集群：CI 是一份 runs JSON，self-hosted 是几个只回退出码的脚本。
 # 判的是「缺席不是绿」与「绿/红/未判分开」这两件事。
 set -uo pipefail
@@ -96,12 +96,12 @@ git init -q "${repo9}"
 git -C "${repo9}" config user.email test@example.invalid
 git -C "${repo9}" config user.name test
 mk_good_cells() {
-    printf '#!/usr/bin/env bash\nexit 0\n' >"${repo9}/deploy/scripts/tests/no-measured-environment-identities.test.sh"
-    printf '#!/usr/bin/env bash\nexit 0\n' >"${repo9}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh"
+    printf '#!/usr/bin/env bash\n# lane: cluster\nexit 0\n' >"${repo9}/deploy/scripts/tests/no-measured-environment-identities.test.sh"
+    printf '#!/usr/bin/env bash\n# lane: cluster\nexit 0\n' >"${repo9}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh"
 }
 mk_bad_cells() {
-    printf '#!/usr/bin/env bash\nexit 1\n' >"${repo9}/deploy/scripts/tests/no-measured-environment-identities.test.sh"
-    printf '#!/usr/bin/env bash\nexit 1\n' >"${repo9}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh"
+    printf '#!/usr/bin/env bash\n# lane: cluster\nexit 1\n' >"${repo9}/deploy/scripts/tests/no-measured-environment-identities.test.sh"
+    printf '#!/usr/bin/env bash\n# lane: cluster\nexit 1\n' >"${repo9}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh"
 }
 mk_good_cells
 git -C "${repo9}" add .
@@ -128,5 +128,59 @@ out="$(env -u COGNEVA_CI_API_BASE \
 [ "${rc}" -eq 2 ] || fail "网关基址连不上时应为未判 2，实际 ${rc}：${out}"
 printf '%s' "${out}" | grep -q "CI 结论读不到（http://127.0.0.1:9/github/repos/acme/repo/actions/runs" \
     || fail "没有把网关基址当作 CI API 基址：${out}"
+
+# 11. self-hosted 格按目标 rev 的树里各自的 `# lane:` 头发现：新增的 cluster 格自动
+#     进入判词，`self-hosted` 写法同样识别，非 cluster/self-hosted 格不被拿来充数。
+repo11="${tmp}/discorepo"
+mkdir -p "${repo11}/scripts/hooks" "${repo11}/deploy/scripts/tests"
+cp "${script}" "${repo11}/scripts/hooks/verify-landing-evidence.sh"
+git init -q "${repo11}"
+git -C "${repo11}" config user.email test@example.invalid
+git -C "${repo11}" config user.name test
+printf '#!/usr/bin/env bash\n# lane: static\nexit 1\n' >"${repo11}/deploy/scripts/tests/static-red.test.sh"
+printf '#!/usr/bin/env bash\n# lane: cluster\nexit 0\n' >"${repo11}/deploy/scripts/tests/cluster-green.test.sh"
+git -C "${repo11}" add .
+git -C "${repo11}" commit -qm "cluster cell"
+rev11="$(git -C "${repo11}" rev-parse HEAD)"
+printf '{"workflow_runs":[{"name":"CI","head_sha":"%s","status":"completed","conclusion":"success"}]}\n' \
+    "${rev11}" >"${tmp}/runs11.json"
+out="$(cd "${repo11}" && env -u COGNEVA_SELFHOSTED_CELLS \
+    COGNEVA_CI_REPO=acme/repo \
+    COGNEVA_CI_JSON_FILE="${tmp}/runs11.json" \
+    bash "${repo11}/scripts/hooks/verify-landing-evidence.sh" "${rev11}" 2>&1)" \
+    || fail "新增 cluster 格没有被自动发现为绿：${out}"
+printf '%s' "${out}" | grep -q "CI=success self-hosted=ok" || fail "新增 cluster 格没有判绿：${out}"
+printf '#!/usr/bin/env bash\n# lane: self-hosted\nexit 1\n' >"${repo11}/deploy/scripts/tests/self-hosted-red.test.sh"
+git -C "${repo11}" add deploy/scripts/tests/self-hosted-red.test.sh
+git -C "${repo11}" commit -qm "self-hosted red cell"
+rev11b="$(git -C "${repo11}" rev-parse HEAD)"
+printf '{"workflow_runs":[{"name":"CI","head_sha":"%s","status":"completed","conclusion":"success"}]}\n' \
+    "${rev11b}" >"${tmp}/runs11b.json"
+out="$(cd "${repo11}" && env -u COGNEVA_SELFHOSTED_CELLS \
+    COGNEVA_CI_REPO=acme/repo \
+    COGNEVA_CI_JSON_FILE="${tmp}/runs11b.json" \
+    bash "${repo11}/scripts/hooks/verify-landing-evidence.sh" "${rev11b}" 2>&1)"; rc=$?
+[ "${rc}" -eq 1 ] || fail "新增 self-hosted 红格没有被发现并判红（rc=${rc}）：${out}"
+printf '%s' "${out}" | grep -q "self-hosted-red.test.sh" || fail "红格没有被点名：${out}"
+
+# 12. 一个 cluster/self-hosted 格都没有就是未判（exit 2），不能把缺席当绿。
+repo12="${tmp}/nocellrepo"
+mkdir -p "${repo12}/scripts/hooks" "${repo12}/deploy/scripts/tests"
+cp "${script}" "${repo12}/scripts/hooks/verify-landing-evidence.sh"
+git init -q "${repo12}"
+git -C "${repo12}" config user.email test@example.invalid
+git -C "${repo12}" config user.name test
+printf '#!/usr/bin/env bash\n# lane: static\nexit 0\n' >"${repo12}/deploy/scripts/tests/static-green.test.sh"
+git -C "${repo12}" add .
+git -C "${repo12}" commit -qm "no self-hosted cells"
+rev12="$(git -C "${repo12}" rev-parse HEAD)"
+printf '{"workflow_runs":[{"name":"CI","head_sha":"%s","status":"completed","conclusion":"success"}]}\n' \
+    "${rev12}" >"${tmp}/runs12.json"
+out="$(cd "${repo12}" && env -u COGNEVA_SELFHOSTED_CELLS \
+    COGNEVA_CI_REPO=acme/repo \
+    COGNEVA_CI_JSON_FILE="${tmp}/runs12.json" \
+    bash "${repo12}/scripts/hooks/verify-landing-evidence.sh" "${rev12}" 2>&1)"; rc=$?
+[ "${rc}" -eq 2 ] || fail "没有任何 self-hosted 格时应为未判 2，实际 ${rc}：${out}"
+printf '%s' "${out}" | grep -q "没有发现.*self-hosted 格" || fail "缺格没有点名：${out}"
 
 echo "verify-landing-evidence: ok"

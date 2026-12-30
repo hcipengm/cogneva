@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 落地证据：这个 rev 的 CI 结论，以及带内直接在现网集群跑 cluster 两格。
+# 落地证据：这个 rev 的 CI 结论，以及带内直接在现网集群跑声明为 cluster/self-hosted lane 的格。
 #
 # 为什么不再整跑：2026-12-12 起，编译与脚本格的权威在 GitHub（Format/Clippy/Test/
-# Coverage、Entry Scripts 的 static+services、Test job 里的 binary 两格），cluster 两格
+# Coverage、Entry Scripts 的 static+services、Test job 里的 binary 两格），cluster 格
 # 由带内落地自己跑。带内落地若再整跑一遍，就是把同一读数买两次，
 # 并把落地窗口拖长。落地要回答的是另一个问题：**这个 rev 在上游判过没有、判成什么**。
 #
@@ -10,8 +10,9 @@
 #   - CI：该 rev（完整 SHA）的 `CI` run 存在且 conclusion=success；否则红（failure）或
 #     未判（没有 run / 查不到）。
 #   - self-hosted：**带内落地本身就在现网集群里，带内自己就是这条 lane 的执行器**——
-#     直接跑那两格，不等宿主 timer 的第二份读数。任何一格未判（exit 2/4）记未判，
-#     任何一格红记红。
+#     在目标 rev 的树里按 `deploy/scripts/tests/*.test.sh` 头部 `# lane: cluster` 或
+#     `# lane: self-hosted` 自动发现要跑的格，不等宿主 timer 的第二份读数。任何一格
+#     未判（exit 2/4）记未判，任何一格红记红；一格都没发现也记未判（不把缺席当绿）。
 #   - **缺席不是绿**：任何一项读不到或未判，退出码 2，落地停在证据这一步，不往前推。
 #
 # 用法：verify-landing-evidence.sh <rev>
@@ -19,7 +20,7 @@
 #   COGNEVA_CI_REPO          owner/name（默认从本地包的 GitHub/Gitee remote URL 解析）
 #   COGNEVA_CI_API_BASE      API 基址（默认复用已配置的 COGNEVA_GITHUB_API_BASE，否则 https://api.github.com）
 #   COGNEVA_CI_JSON_FILE     直接读一份 runs 列表 JSON（测试缝；不联网）
-#   COGNEVA_SELFHOSTED_CELLS  cluster 两格的路径（测试缝；默认 deploy/scripts/tests 下两格）
+#   COGNEVA_SELFHOSTED_CELLS 显式覆盖 self-hosted 格路径（测试缝；默认按格自己的 `# lane:` 头发现）
 set -uo pipefail
 
 rev="${1:-}"
@@ -90,12 +91,13 @@ case "${ci_state}" in
         ;;
 esac
 
-# self-hosted lane：带内落地跑在现网集群里，自己就是这条 lane 的执行器——直接跑那两格，
-# 不等宿主 timer 的第二份读数。0=绿；1=红；其它（2/4）记未判——缺席不是绿。
+# self-hosted lane：带内落地跑在现网集群里，自己就是这条 lane 的执行器——从目标 rev 的
+# 测试树里按格自己的 `# lane:` 头发现并直接跑，不等宿主 timer 的第二份读数。
+# 0=绿；1=红；其它（2/4）记未判——缺席不是绿。
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The cells inspect the tree they run in (tracked identity strings and the
 # quota the rendered manifests need). The deployer workspace can be ahead of or
-# behind the revision being judged, so run the default cells from a detached
+# behind the revision being judged, so run the discovered cells from a detached
 # worktree of that exact revision; an explicit cell override still runs as-is.
 cell_root="${root}"
 rev_tree=""
@@ -110,10 +112,25 @@ if [ -z "${COGNEVA_SELFHOSTED_CELLS:-}" ] \
         rev_tree=""
     fi
 fi
-sh_cells="${COGNEVA_SELFHOSTED_CELLS:-${cell_root}/deploy/scripts/tests/no-measured-environment-identities.test.sh}"
+sh_cells=()
+if [ -n "${COGNEVA_SELFHOSTED_CELLS:-}" ]; then
+    read -r -a sh_cells <<< "${COGNEVA_SELFHOSTED_CELLS}"
+else
+    for cell in "${cell_root}"/deploy/scripts/tests/*.test.sh; do
+        [ -f "${cell}" ] || continue
+        lane="$(sed -n '1,20p' "${cell}" | sed -n 's/^# lane:[[:space:]]*\([a-z][a-z-]*\).*/\1/p' | head -n 1)"
+        case "${lane}" in
+            cluster|self-hosted) sh_cells+=("${cell}") ;;
+        esac
+    done
+fi
+if [ "${#sh_cells[@]}" -eq 0 ]; then
+    echo "verify-landing-evidence: 没有发现 # lane: cluster/self-hosted 的 self-hosted 格——未判，不记绿" >&2
+    exit 2
+fi
 sh_red=""
 sh_unjudged=""
-for cell in ${sh_cells}; do
+for cell in "${sh_cells[@]}"; do
     log="$(mktemp)"
     rc=0
     bash "${cell}" >"${log}" 2>&1 || rc=$?
