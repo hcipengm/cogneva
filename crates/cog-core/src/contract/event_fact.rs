@@ -904,6 +904,17 @@ pub trait EventStore: Send + Sync {
         Ok(None)
     }
 
+    /// Whether the task is still running in the canonical event stream.
+    ///
+    /// The agent turn loop can run inside an inbox consumer that is not the
+    /// task future, so cancelling that future alone does not reach it. Every
+    /// model call asks this before spending tokens: a cancellation committed
+    /// by any process stops the loop at the next boundary. Stores that cannot
+    /// answer return true rather than inventing a cancellation.
+    async fn task_is_running(&self, _task_id: &str) -> crate::SFResult<bool> {
+        Ok(true)
+    }
+
     /// 按调用身份取回一条 `llm_call` 事实，正文已从正文载体回填。
     async fn llm_call_by_id(&self, _call_id: &str) -> crate::SFResult<Option<crate::LlmCall>> {
         Ok(None)

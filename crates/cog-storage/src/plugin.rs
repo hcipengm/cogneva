@@ -736,41 +736,6 @@ impl cog_core::SystemPlugin for StoragePlugin {
         ctx.publish_service(state_backend.clone());
         info!("StoragePlugin state backend published");
 
-        if let Some(ref pool) = config_pool {
-            let listener_pool = pool.clone();
-            let retry_delay = startup_retry_delay;
-            tokio::spawn(async move {
-                use sqlx::postgres::PgListener;
-                loop {
-                    let mut listener = match PgListener::connect_with(&listener_pool).await {
-                        Ok(listener) => listener,
-                        Err(e) => {
-                            warn!(error = %e, "task cancellation listener could not connect; retrying");
-                            tokio::time::sleep(retry_delay).await;
-                            continue;
-                        }
-                    };
-                    if let Err(e) = listener.listen("task_cancelled").await {
-                        warn!(error = %e, "task cancellation listener could not listen; retrying");
-                        tokio::time::sleep(retry_delay).await;
-                        continue;
-                    }
-                    loop {
-                        match listener.recv().await {
-                            Ok(notification) => {
-                                cog_core::task_cancel::cancel_task_local(notification.payload());
-                            }
-                            Err(e) => {
-                                warn!(error = %e, "task cancellation listener disconnected; reconnecting");
-                                break;
-                            }
-                        }
-                    }
-                    tokio::time::sleep(retry_delay).await;
-                }
-            });
-        }
-
         // ── User store + platform identities (account system) ──
         // PG-backed when the pool exists; absent PG the gateway keeps its
         // no-store bootstrap paths (admin password / demo switch).

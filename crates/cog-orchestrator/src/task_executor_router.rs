@@ -505,28 +505,6 @@ impl TaskExecutorRouter {
     /// Find a matching executor and run the task.
     /// Returns [`SFError::Agent`] when no registered executor claims the task
     /// type.
-    /// Run a task until it returns or its task is cancelled.
-    ///
-    /// Cancellation is a persisted `task.transitioned` fact; the writer also
-    /// notifies `task_cancelled`, and this process's listener wakes the local
-    /// registration. Dropping the future drops the in-flight LLM stream.
-    async fn execute_watching_for_supersession(&self, task: &Task) -> SFResult<TaskResult> {
-        let registration = cog_core::task_cancel::register_task_cancel(&task.id);
-        if self.attempt_was_superseded(&task.id).await {
-            return Err(SFError::Agent(
-                "task is no longer running; stopping this execution".into(),
-            ));
-        }
-        let token = registration.token();
-        let mut run = std::pin::pin!(self.execute(task));
-        tokio::select! {
-            result = &mut run => result,
-            _ = token.cancelled() => Err(SFError::Agent(
-                "task was cancelled; stopping this execution".into(),
-            )),
-        }
-    }
-
     /// Whether this execution's run is no longer the one the task row names.
     ///
     /// A reclaimed attempt can be restarted under a new lease while the old
@@ -1365,7 +1343,7 @@ impl TaskExecutorRouter {
         // 首个阶段（建 agent、读续跑点等）就卡住的尝试永远没有可判的静默起点，
         // 租约会被持有者一直续着，任务就永远停在 Running、占着项目 running 槽。
         cog_core::progress::beat(&task.id);
-        let result = self.execute_watching_for_supersession(&task).await;
+        let result = self.execute(&task).await;
         if self.attempt_was_superseded(&task.id).await {
             tracing::warn!(
                 task_id = %task.id, msg_id = %msg_id,

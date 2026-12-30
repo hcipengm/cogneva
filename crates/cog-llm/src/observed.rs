@@ -325,6 +325,25 @@ async fn persist_request_before_call(obs: &LlmObservable, ctx: &mut CallContext)
     append_request_row(obs, ctx).await;
 }
 
+/// Stop a task's agent loop before it spends another model call once the
+/// canonical event stream says the task left Running.
+async fn ensure_task_running(obs: &LlmObservable, ctx: &CallContext) -> SFResult<()> {
+    if ctx.task.is_empty() {
+        return Ok(());
+    }
+    let Some(events) = obs.call_events() else {
+        return Ok(());
+    };
+    match events.task_is_running(&ctx.task).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(cog_core::SFError::Aborted),
+        Err(e) => {
+            tracing::warn!(task_id = %ctx.task, error = %e, "could not read task state before an LLM call; proceeding");
+            Ok(())
+        }
+    }
+}
+
 /// 一次收到响应体的调用：成功记 `ok`，响应自带错误记 `error`。
 async fn record_call_row(
     obs: &LlmObservable,
@@ -440,6 +459,7 @@ impl LlmClient for ObservedLlmClient {
     ) -> SFResult<AssistantMessageEventStream> {
         let start = Instant::now();
         let mut ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+        ensure_task_running(&self.obs, &ctx).await?;
         persist_request_before_call(&self.obs, &mut ctx).await;
         match self.inner.chat_stream(messages, options).await {
             Ok(stream) => Ok(observed_stream(stream, self.obs.clone(), ctx, start)),
@@ -484,6 +504,7 @@ impl LlmClient for ObservedLlmClient {
     async fn chat(&self, messages: &[Message], options: &ChatOptions) -> SFResult<ChatResponse> {
         let start = Instant::now();
         let mut ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+        ensure_task_running(&self.obs, &ctx).await?;
         persist_request_before_call(&self.obs, &mut ctx).await;
         match self.inner.chat(messages, options).await {
             Ok(response) => {

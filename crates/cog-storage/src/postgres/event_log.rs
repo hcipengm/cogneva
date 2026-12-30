@@ -423,6 +423,16 @@ impl cog_core::EventStore for EventLogStore {
     ) -> SFResult<cog_core::EventStreamFacts> {
         self.recent_stream_facts(window_seconds, limit).await
     }
+
+    async fn task_is_running(&self, task_id: &str) -> SFResult<bool> {
+        let state: Option<String> =
+            sqlx::query_scalar("SELECT state FROM task_current_read WHERE task_id = $1")
+                .bind(task_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| SFError::Database(format!("read task state: {e}")))?;
+        Ok(state.as_deref() == Some("running"))
+    }
 }
 
 impl EventLogStore {
@@ -690,16 +700,6 @@ impl cog_core::FactStream for EventLogStore {
         .fetch_one(&self.pool)
         .await
         .map_err(|e| SFError::Database(format!("check task existence: {e}")))
-    }
-
-    async fn task_is_running(&self, task_id: &str) -> SFResult<bool> {
-        let state: Option<String> =
-            sqlx::query_scalar("SELECT state FROM task_current_read WHERE task_id = $1")
-                .bind(task_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| SFError::Database(format!("read task state: {e}")))?;
-        Ok(state.as_deref() == Some("running"))
     }
 
     async fn read_facts(&self, query: cog_core::FactQuery) -> SFResult<Vec<EnvelopeFields>> {
