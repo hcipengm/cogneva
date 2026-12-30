@@ -728,13 +728,13 @@ mod tests {
             &round("ralph:DSC-2", &["A1"]),
             &tasks_with_running
         ));
-        let mut updated_while_running = make("DSC-3", TaskStatus::Running);
-        updated_while_running.updated_at = chrono::Utc::now() + chrono::Duration::seconds(5);
+        let mut restarted = make("DSC-3", TaskStatus::Running);
+        restarted.updated_at = chrono::Utc::now() + chrono::Duration::seconds(5);
         let mut tasks_with_restart = tasks.clone();
-        tasks_with_restart.push(updated_while_running);
+        tasks_with_restart.push(restarted);
         assert!(
-            !round_has_no_live_runner(&round("ralph:DSC-3", &["A1"]), &tasks_with_restart),
-            "a Running task still owns its round; another opener must not steal the single writer tree"
+            round_has_no_live_runner(&round("ralph:DSC-3", &["A1"]), &tasks_with_restart),
+            "a task that moved after the round opened is a new attempt; the old round is stale"
         );
         assert!(
             !round_has_no_live_runner(&round("worker", &["A1", "A2"]), &tasks),
@@ -958,11 +958,11 @@ fn round_has_no_live_runner(round: &RoundOpened, tasks: &[Task]) -> bool {
             return false;
         }
         return match tasks.iter().find(|task| task.id == task_id) {
-            // A Running task owns its round until it leaves Running. Metadata
-            // written while it runs (definitions, leases, progress) is not a
-            // newer attempt and must not let another opener steal the round:
-            // one workspace may have only one writer tree at a time.
-            Some(task) => task.status != cog_core::TaskStatus::Running,
+            // A task that moved after this round opened is a newer attempt:
+            // the old runner is gone even though the task is Running again.
+            Some(task) => {
+                task.status != cog_core::TaskStatus::Running || task.updated_at > round.at
+            }
             None => true,
         };
     }
