@@ -3713,6 +3713,10 @@ impl DagExecutor {
     ) -> SFResult<Vec<String>> {
         if self.fg().is_some() {
             let cancelled = self.cancel_task_store_with(task_id, reason).await?;
+            cog_core::task_cancel::cancel_task_local(task_id);
+            for dep_id in &cancelled {
+                cog_core::task_cancel::cancel_task_local(dep_id);
+            }
             self.on_task_terminal(task_id).await;
             for dep_id in &cancelled {
                 self.on_task_terminal(dep_id).await;
@@ -3731,6 +3735,7 @@ impl DagExecutor {
 
         task.status = TaskStatus::Cancelled;
         task.error = Some(reason.clone());
+        cog_core::task_cancel::cancel_task_local(task_id);
 
         let task_snapshot = task.clone();
         drop(inner);

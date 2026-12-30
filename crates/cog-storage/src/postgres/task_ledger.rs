@@ -837,6 +837,13 @@ pub(crate) async fn append_transition(
     // 唯一写口在事务路径上的形态：同一条 SQL、同一份信封检查，只是不另开连接。
     let fields = payload.envelope(&event_id, "storage", chrono::Utc::now());
     super::event_log::append_on(conn, &fields).await?;
+    if move_.to == TaskStatus::Cancelled {
+        sqlx::query("SELECT pg_notify('task_cancelled', $1)")
+            .bind(move_.task_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| SFError::Database(format!("notify task_cancelled: {e}")))?;
+    }
 
     Ok(seq)
 }

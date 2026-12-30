@@ -98,6 +98,7 @@ pub mod retention;
 pub mod roles;
 pub mod secrets;
 pub mod sql;
+pub mod task_cancel;
 pub mod token_estimate;
 pub mod topology;
 pub mod types;

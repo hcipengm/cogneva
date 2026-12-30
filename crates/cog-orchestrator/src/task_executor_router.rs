@@ -410,18 +410,6 @@ struct ClaimBudget {
     source: &'static str,
 }
 
-/// 守护多久复看一次 attempt 是否已被新 lease 取代。
-fn stall_poll_interval() -> Duration {
-    STALL_POLL_FLOOR
-}
-
-/// 守护空转的下限。
-// cap: fixed — 这是 CPU 代价的下限不是判据：没有窗口时每拍只醒一次判据，
-// keep: 删掉后没有窗口时拍子可以趋零，判据循环空转；由「这是 CPU 代价的下限不是判据」兜住
-// 而判据那时恒为 `None`；再密也只是把一次 `select!` 换成两次。窗口有了之后
-// 拍子由窗口导出，这个数就不再是主力。
-const STALL_POLL_FLOOR: Duration = Duration::from_secs(1);
-
 /// 本进程已经接下、还没有把结果发布出去并 ack 的任务处理数。
 ///
 /// 关停时用它把「停收新活」与「让手上这活走完」分开：订阅循环先停，lease
@@ -525,25 +513,25 @@ impl TaskExecutorRouter {
     /// Find a matching executor and run the task.
     /// Returns [`SFError::Agent`] when no registered executor claims the task
     /// type.
-    /// Run a task until it returns or its attempt is superseded.
+    /// Run a task until it returns or its task is cancelled.
     ///
-    /// There is no silence timeout: an observed inter-step gap is not an upper
-    /// bound on a live LLM call, build or download. The loop only notices when
-    /// a reclaimed attempt has been replaced by a newer run and drops the stale
-    /// future without letting it publish a result.
+    /// Cancellation is a persisted `task.transitioned` fact; the writer also
+    /// notifies `task_cancelled`, and this process's listener wakes the local
+    /// registration. Dropping the future drops the in-flight LLM stream.
     async fn execute_watching_for_supersession(&self, task: &Task) -> SFResult<TaskResult> {
+        let registration = cog_core::task_cancel::register_task_cancel(&task.id);
+        if self.attempt_was_superseded(&task.id).await {
+            return Err(SFError::Agent(
+                "task is no longer running; stopping this execution".into(),
+            ));
+        }
+        let token = registration.token();
         let mut run = std::pin::pin!(self.execute(task));
-        loop {
-            tokio::select! {
-                result = &mut run => return result,
-                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                _ = tokio::time::sleep(stall_poll_interval()) => {}
-            }
-            if self.attempt_was_superseded(&task.id).await {
-                return Err(SFError::Agent(
-                    "attempt superseded by a newer run; stopping this execution".into(),
-                ));
-            }
+        tokio::select! {
+            result = &mut run => result,
+            _ = token.cancelled() => Err(SFError::Agent(
+                "task was cancelled; stopping this execution".into(),
+            )),
         }
     }
 
