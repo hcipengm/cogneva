@@ -64,8 +64,6 @@ pub mod criteria_face;
 mod deployment_image;
 pub mod detector;
 pub mod diff_fidelity;
-pub mod discovery;
-pub mod discovery_outcome_readings;
 pub mod effectiveness;
 pub mod eval_harness;
 pub mod evolution;
@@ -135,7 +133,6 @@ pub use config::{
     ObservabilityStackConfig, PromotionGateConfig,
 };
 pub use detector::{DefaultLearningDetector, LearningDetector};
-pub use discovery::DiscoveryEngine;
 pub use effectiveness::SkillEffectivenessTracker;
 pub use eval_harness::{
     compare, evaluate, two_proportion_z_test, BenchReport, EvalComparison, EvalOutcome,
@@ -421,8 +418,6 @@ pub struct ReflectionEngine {
     pub meta_learning: Option<Arc<MetaLearningEngine>>,
     /// Deep self-evolution: controlled evolution engine.
     pub evolution: Option<Arc<EvolutionEngine>>,
-    /// Deep self-evolution: autonomous capability discovery.
-    pub discovery: Option<Arc<DiscoveryEngine>>,
     /// Where a refused change is handed back to the main flow, and what became
     /// of each hand-off.
     ///
@@ -471,7 +466,6 @@ impl std::fmt::Debug for ReflectionEngine {
             )
             .field("meta_learning", &self.meta_learning.is_some())
             .field("evolution", &self.evolution.is_some())
-            .field("discovery", &self.discovery.is_some())
             .field("rework_owns_submission", &self.rework.owns_submission())
             .field("evolution_cooldown_secs", &self.evolution_cooldown_secs)
             .field("tool_error_threshold", &self.tool_error_threshold)
@@ -531,7 +525,6 @@ impl ReflectionEngine {
             effectiveness_tracker: None,
             meta_learning: None,
             evolution: None,
-            discovery: None,
             rework: Arc::new(crate::change_rework::ChangeReworkGate::new()),
             events: Arc::new(std::sync::OnceLock::new()),
             evolution_cooldowns: Arc::new(
@@ -547,7 +540,7 @@ impl ReflectionEngine {
     }
 
     /// Build a **deep self-evolution** engine with effectiveness tracking,
-    /// controlled evolution, and autonomous discovery.
+    /// controlled evolution.
     /// This is the highest-tier constructor for systems that need to improve
     /// themselves across sessions.
     ///
@@ -617,7 +610,6 @@ impl ReflectionEngine {
             evolution = evolution.with_project_root(root);
         }
         let evolution = Arc::new(evolution);
-        let discovery = Arc::new(DiscoveryEngine::new(recorder.clone()));
 
         Self {
             detector,
@@ -628,7 +620,6 @@ impl ReflectionEngine {
             effectiveness_tracker: Some(effectiveness_tracker),
             meta_learning: None,
             evolution: Some(evolution),
-            discovery: Some(discovery),
             rework: Arc::new(crate::change_rework::ChangeReworkGate::new()),
             events: Arc::new(std::sync::OnceLock::new()),
             evolution_cooldowns: Arc::new(
@@ -675,7 +666,6 @@ impl ReflectionEngine {
             effectiveness_tracker: None,
             meta_learning: None,
             evolution: None,
-            discovery: None,
             rework: Arc::new(crate::change_rework::ChangeReworkGate::new()),
             events: Arc::new(std::sync::OnceLock::new()),
             evolution_cooldowns: Arc::new(
@@ -721,7 +711,6 @@ impl ReflectionEngine {
             effectiveness_tracker: None,
             meta_learning: None,
             evolution: None,
-            discovery: None,
             rework: Arc::new(crate::change_rework::ChangeReworkGate::new()),
             events: Arc::new(std::sync::OnceLock::new()),
             evolution_cooldowns: Arc::new(
@@ -1119,38 +1108,6 @@ impl ReflectionEngine {
             }
         }
         Ok(())
-    }
-
-    /// Read a finished discovery probe's outcome off the task row it completed
-    /// as, and hand the verdict to the engine.
-    ///
-    /// The caller passes the **payload**, not a success flag: the probe is
-    /// claimed by whichever executor accepts its task type, so the outcome of
-    /// the run that carried it is a statement about that run. Only a verdict
-    /// the producer wrote about the combination itself is a statement about the
-    /// combination, and it is looked up under the key the two sides agree on
-    /// (`cog_core::contract::task`). A payload that does not carry one reads as
-    /// [`crate::types::DiscoveryStatus::Unmeasured`] — a reading of its own,
-    /// which is what makes "no producer answers yet" countable rather than
-    /// silent.
-    pub async fn evaluate_discovery_result(
-        &self,
-        task: &crate::types::DiscoveryTask,
-        result: Option<&serde_json::Value>,
-    ) -> cog_core::SFResult<crate::types::DiscoveryStatus> {
-        let verdict = cog_core::contract::task::DiscoveryVerdict::of(result);
-        let notes = result
-            .and_then(|r| r.get(cog_core::contract::task::DISCOVERY_NOTES_FIELD))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        match self.discovery {
-            Some(ref disc) => disc.evaluate_result(task, verdict, notes).await,
-            // No engine means no reader for this probe's outcome, which is not
-            // a verdict about it either: reporting `Inconclusive` here would
-            // put a measurement that never happened into the same cell as one
-            // that did and settled nothing.
-            None => Ok(crate::types::DiscoveryStatus::Unmeasured),
-        }
     }
 
     /// Record the result of a Squad run so reflection can learn from
