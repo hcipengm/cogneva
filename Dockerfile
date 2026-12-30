@@ -108,13 +108,9 @@ COPY deploy/scripts/init-secrets.sh ./deploy/scripts/init-secrets.sh
 # The build width is a node-derived value injected at build time.
 ARG CARGO_BUILD_JOBS
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
-# Fetch dependencies with a bounded in-layer retry so a transient registry error
-# does not discard the downloaded CARGO_HOME cache for the next attempt.
-RUN ok=0; for i in $(seq 1 10); do cargo fetch --locked && { ok=1; break; }; \
-    echo "[fetch] 重试 $i/10"; sleep 5; done; [ "$ok" = "1" ]
 
 # Revision and version id change every rollout; inject them only here so the
-# source-copy and dependency-fetch layers stay reusable across revisions.
+# source-copy layer stays reusable across revisions.
 ARG GIT_REVISION
 ARG VERSION_ID
 ENV COGNEVA_GIT_REVISION=${GIT_REVISION} \
