@@ -6818,7 +6818,7 @@ spec:
         let live_spec = serde_json::json!({
             "nodeSelector": {
                 "cogneva.site": "server",
-                "kubernetes.io/hostname": "node1"
+                "kubernetes.io/hostname": "placement-a"
             }
         });
         let mut manifest = serde_json::json!({
@@ -6835,7 +6835,7 @@ spec:
             .unwrap();
         assert_eq!(
             selector.get("kubernetes.io/hostname").and_then(|v| v.as_str()),
-            Some("node1"),
+            Some("placement-a"),
             "the runtime placement binding must survive the manifest apply so the pod is not rolled twice"
         );
         assert_eq!(
@@ -6849,7 +6849,7 @@ spec:
             "spec": {"template": {"spec": {
                 "nodeSelector": {
                     "cogneva.site": "server",
-                    "kubernetes.io/hostname": "node2"
+                    "kubernetes.io/hostname": "placement-b"
                 }
             }}}
         });
@@ -6861,7 +6861,7 @@ spec:
             declared
                 .pointer("/spec/template/spec/nodeSelector/kubernetes.io~1hostname")
                 .and_then(|v| v.as_str()),
-            Some("node2")
+            Some("placement-b")
         );
     }
 }
