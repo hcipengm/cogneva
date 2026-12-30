@@ -295,18 +295,6 @@ impl cog_core::EventStore for EventLogStore {
         <Self as cog_core::EventLog>::next_event_id(self)
     }
 
-    async fn task_is_running(&self, task_id: &str) -> SFResult<bool> {
-        let state: Option<String> = sqlx::query_scalar(
-            "SELECT to_state FROM task_transition_read \
-              WHERE task_id = $1 ORDER BY seq DESC LIMIT 1",
-        )
-        .bind(task_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| SFError::Database(format!("read task state for {task_id}: {e}")))?;
-        Ok(state.as_deref() == Some("running"))
-    }
-
     async fn event_id_for_idempotency(&self, key: &str) -> SFResult<Option<String>> {
         sqlx::query_scalar::<_, String>(
             "SELECT event_id FROM cogneva_event_identity \

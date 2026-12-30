@@ -904,15 +904,6 @@ pub trait EventStore: Send + Sync {
         Ok(None)
     }
 
-    /// Whether the task is still running in the event stream. A running
-    /// agent checks this before every LLM call so a cancellation written by
-    /// another process stops the loop without waiting for a lease or a local
-    /// signal. Stores that cannot answer return true and leave the caller's
-    /// local supersession watcher in charge.
-    async fn task_is_running(&self, _task_id: &str) -> crate::SFResult<bool> {
-        Ok(true)
-    }
-
     /// 按调用身份取回一条 `llm_call` 事实，正文已从正文载体回填。
     async fn llm_call_by_id(&self, _call_id: &str) -> crate::SFResult<Option<crate::LlmCall>> {
         Ok(None)
