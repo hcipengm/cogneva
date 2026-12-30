@@ -14621,10 +14621,6 @@ tests:
   # 制品库走盘没失败、维护十分钟前刚跑完、删标签没被拒、没有回收欠账。五条全静。
   - interval: 1m
     input_series:
-        values: '0x60'
-        values: '0x60'
-        values: '0x50 5x10'
-        values: '0x60'
       - series: 'cogneva_task_router_claim_wait_seconds{stream="tasks"}'
         values: '10x60'
       - series: 'cogneva_task_router_claim_hold_bound_seconds{stream="tasks"}'
@@ -14667,9 +14663,6 @@ tests:
   # 制品库走盘失败两次、删标签被拒一次、回收欠了一份没还。五条全亮。
   - interval: 1m
     input_series:
-        values: '0x50 1x10'
-        values: '0x48 2x12'
-        values: '0x40 1x20'
       - series: 'cogneva_task_router_claim_wait_seconds{stream="tasks"}'
         values: '60x60'
       - series: 'cogneva_task_router_claim_hold_bound_seconds{stream="tasks"}'
