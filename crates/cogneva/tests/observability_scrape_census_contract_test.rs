@@ -652,7 +652,7 @@ const UNREGISTERED: &[(&str, Unread)] = &[
 /// is worthless while nobody reads it. The reader owed for the two that matter
 /// is a rule on the increase over the alert window; the third is their
 /// denominator.
-const GAPS_AT_SCRAPE_CENSUS: usize = 14;
+const GAPS_AT_SCRAPE_CENSUS: usize = 12;
 
 /// How many scrape-only series are carried by a produced table and by nothing
 /// that reads them.
