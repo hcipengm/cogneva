@@ -811,13 +811,6 @@ async fn unit_active(unit: &str) -> bool {
 /// bounded by its own per-rung windows, so a site with no cluster pays a few
 /// seconds before the install starts, not a hang.
 async fn join_if_discovered() -> Result<bool> {
-    if discovery::standalone_requested() {
-        info!(
-            "{}：跳过已有集群发现，按独立新集群安装",
-            discovery::STANDALONE_ENV
-        );
-        return Ok(false);
-    }
     if unit_active("k3s").await {
         return Ok(false);
     }
@@ -828,8 +821,13 @@ async fn join_if_discovered() -> Result<bool> {
                 found.server,
                 found.source.as_str()
             );
-            join_cluster().await?;
-            Ok(true)
+            match join_discovered_cluster(found).await {
+                Ok(()) => Ok(true),
+                Err(error) => {
+                    let peers_present = discovery::overlay_peer_present().await;
+                    on_no_joinable_cluster(error, peers_present).await
+                }
+            }
         }
         Err(e) => {
             let peers = discovery::overlay_peers().await;
@@ -878,26 +876,27 @@ async fn join_if_discovered() -> Result<bool> {
                     }
                 }
             }
-            on_discovery_error(e, discovery::overlay_peer_present().await).await
+            on_no_joinable_cluster(e, discovery::overlay_peer_present().await).await
         }
     }
 }
 
-/// An overlay with peers but no reachable server is a candidate that lost the
-/// discovery race, not a blank site. Greenfielding here would start a second
-/// control plane on a machine that is already meant to join one. The join unit
-/// retries the same idempotent command; a site with no peers is still allowed
-/// to become the first server.
-async fn on_discovery_error(e: anyhow::Error, peers_present: bool) -> Result<bool> {
+/// A host cannot join a visible cluster for a reason other than being outside
+/// its trusted network: either discovery found no server or the discovered
+/// admitter refused admission. Overlay peers mean this host belongs to a trusted
+/// network and retrying join is safer than starting a second control plane. A
+/// host with no overlay peers belongs to no trusted cluster, so an unjoinable
+/// LAN neighbour must not stop it from installing its own cluster.
+async fn on_no_joinable_cluster(e: anyhow::Error, peers_present: bool) -> Result<bool> {
     if peers_present {
-        info!("overlay 有 peer 但没有可达 server（{e}）：按候选节点重试 join，不新建控制面");
+        info!("overlay 有 peer 但没有可加入的集群（{e}）：按候选节点重试 join，不新建控制面");
         if let Err(error) = install_prep_unit().await {
             warn!("worker prep 服务未能装上（{error:#}）；控制机可能无法免密 SSH 到本节点");
         }
         install_join_agent_unit().await?;
         Ok(true)
     } else {
-        info!("未发现已有集群，按新集群安装（{e}）");
+        info!("没有可加入的集群，按独立新集群安装（{e}）");
         Ok(false)
     }
 }
@@ -1536,6 +1535,10 @@ async fn join_cluster() -> Result<()> {
         return Ok(());
     }
     let found = discovery::discover_server().await?;
+    join_discovered_cluster(found).await
+}
+
+async fn join_discovered_cluster(found: discovery::Candidate) -> Result<()> {
     let server = found.server.clone();
     info!(
         "使用集群 server {server}（来源：{}）",
@@ -5730,12 +5733,12 @@ mod ingress_preflight_tests {
         );
     }
 
-    /// A machine whose overlay has peers but whose discovery probe has no
-    /// reachable server is a candidate, not a blank site. Greenfielding it
-    /// would start a second control plane on a machine that was meant to join
-    /// one; the run must install the retrying join unit and stop instead.
+    /// A machine whose overlay has peers but whose join cannot complete is a
+    /// candidate, not a blank site. Greenfielding it would start a second
+    /// control plane on a machine that was meant to join one; the run must
+    /// install the retrying join unit and stop instead.
     #[tokio::test]
-    async fn a_candidate_with_peers_but_no_server_installs_the_join_unit() {
+    async fn a_candidate_with_peers_but_no_joinable_cluster_installs_the_join_unit() {
         use std::os::unix::fs::PermissionsExt;
         let _guard = ENV_LOCK.lock().await;
         let root =
@@ -5763,7 +5766,7 @@ mod ingress_preflight_tests {
         std::env::set_var("COGNEVA_JOIN_AGENT_UNIT_PATH", &unit_path);
         std::env::set_var("COGNEVA_BOOTSTRAP_BIN_PATH", &bin_path);
 
-        let result = on_discovery_error(anyhow::anyhow!("no reachable server"), true).await;
+        let result = on_no_joinable_cluster(anyhow::anyhow!("admission refused"), true).await;
 
         std::env::set_var("PATH", old_path);
         std::env::remove_var("COGNEVA_JOIN_AGENT_UNIT_PATH");
@@ -5782,15 +5785,15 @@ mod ingress_preflight_tests {
     }
 
     /// The other side of the same rule: a host with no overlay peers is a
-    /// genuinely blank first node and must still become the server. Without
-    /// this assertion, a change that always treats a failed probe as a
-    /// candidate would make a new site unable to bootstrap itself.
+    /// genuinely blank node and must still become a server even when an
+    /// unrelated LAN cluster refuses admission. Without this assertion, a
+    /// failed join or probe would leave a blank machine unable to bootstrap.
     #[tokio::test]
-    async fn a_peerless_host_still_greenfields() {
-        let result = on_discovery_error(anyhow::anyhow!("no peers"), false).await;
+    async fn a_peerless_host_greenfields_when_no_cluster_can_be_joined() {
+        let result = on_no_joinable_cluster(anyhow::anyhow!("peer not admitted"), false).await;
         assert!(
             !result.expect("greenfield decision"),
-            "a peerless host must run the install path"
+            "a peerless host must run the install path, not wait for an unrelated cluster"
         );
     }
 

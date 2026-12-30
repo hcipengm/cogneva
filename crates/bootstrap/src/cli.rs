@@ -94,7 +94,6 @@ Cogneva 元启动引导器
 
     COGNEVA_CN_MIRROR=1              强制国内镜像路径（0 强制海外），缺省自动探测
     COGNEVA_BOOTSTRAP_NONINTERACTIVE=1   全程不提问（无人值守）
-    COGNEVA_BOOTSTRAP_STANDALONE=1      不发现/加入已有集群，直接安装独立新集群（空白机恢复用）
     COGNEVA_NODES                    节点清单（kubespray 通道）
     COGNEVA_IMAGE_REGISTRY           运行时镜像来源 registry 覆盖
     COGNEVA_REGISTRY_MIRROR_HOST     节点 registries.yaml 里要改写的镜像 host（如 localhost:30500）
@@ -224,7 +223,6 @@ mod tests {
         for name in [
             "COGNEVA_CN_MIRROR",
             "COGNEVA_BOOTSTRAP_NONINTERACTIVE",
-            "COGNEVA_BOOTSTRAP_STANDALONE",
             "COGNEVA_NODES",
             "COGNEVA_IMAGE_REGISTRY",
             "COGNEVA_REGISTRY_MIRROR_HOST",

@@ -383,26 +383,6 @@ pub fn join_already_done(agent_active: bool, node_in_cluster: bool) -> bool {
     agent_active && node_in_cluster
 }
 
-/// 无参数启动时该装新集群还是加入已发现的集群。
-///
-/// 本机已经是 server 就装（或复用）本机集群；否则只要发现了可达的 server，
-/// 就以 agent 加入——空白机不许在看得见集群时再造第二个控制面。
-pub fn should_join(local_server_active: bool, discovered: bool) -> bool {
-    !local_server_active && discovered
-}
-
-/// 空白机恢复必须落到自己的新集群，不能被同网段里恰好可见的现网集群带走。
-/// 该开关只认显式的 `1`，由需要独立安装的调用方设置；默认的零参数入群行为不变。
-pub const STANDALONE_ENV: &str = "COGNEVA_BOOTSTRAP_STANDALONE";
-
-pub fn standalone_requested_from(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim), Some("1"))
-}
-
-pub fn standalone_requested() -> bool {
-    standalone_requested_from(std::env::var(STANDALONE_ENV).ok().as_deref())
-}
-
 /// 走完整条阶梯，返回第一个可达的候选。
 ///
 /// LAN 与魔法 DNS 只在没有更高优先级候选时才问：显式地址或已有配置已经
@@ -907,24 +887,6 @@ mod tests {
         assert!(!join_already_done(true, false));
         // The machine is a node but its agent is stopped: join has work to do.
         assert!(!join_already_done(false, true));
-    }
-
-    #[test]
-    fn a_machine_that_can_see_a_cluster_joins_instead_of_building_one() {
-        assert!(should_join(false, true));
-        // 本机已经是 server：装（或复用）本机的集群，不把自己当 agent 加进去。
-        assert!(!should_join(true, true));
-        // 什么都没发现：绿地安装。
-        assert!(!should_join(false, false));
-    }
-
-    #[test]
-    fn standalone_must_be_requested_explicitly() {
-        assert!(standalone_requested_from(Some("1")));
-        assert!(standalone_requested_from(Some(" 1 ")));
-        assert!(!standalone_requested_from(Some("0")));
-        assert!(!standalone_requested_from(Some("true")));
-        assert!(!standalone_requested_from(None));
     }
 
     #[test]
