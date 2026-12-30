@@ -455,18 +455,6 @@ impl PostgresStateBackend {
                     t.error_cause = None;
                 }
                 t.updated_at = Utc::now();
-                if previous == cog_core::TaskStatus::Running {
-                    task_ledger::close_attempt(
-                        &mut *conn,
-                        &child,
-                        cog_core::TaskStatus::Cancelled,
-                        None,
-                        t.error.as_deref(),
-                        None,
-                        None,
-                    )
-                    .await?;
-                }
                 task_ledger::append_transition(
                     &mut *conn,
                     &task_ledger::Transition {
@@ -639,31 +627,6 @@ impl PostgresStateBackend {
         }
         task_ledger::save_definition(&mut tx, workspace_id, updated).await?;
         if updated.status != current {
-            match updated.status {
-                cog_core::TaskStatus::Running => {
-                    task_ledger::open_attempt(
-                        &mut tx,
-                        task_id,
-                        updated.lease_owner.as_deref(),
-                        updated.owner_unit.as_deref(),
-                    )
-                    .await?;
-                }
-                landed => {
-                    if current == cog_core::TaskStatus::Running {
-                        task_ledger::close_attempt(
-                            &mut tx,
-                            task_id,
-                            landed,
-                            None,
-                            updated.error.as_deref(),
-                            updated.result.as_ref(),
-                            updated.agent_id.as_deref(),
-                        )
-                        .await?;
-                    }
-                }
-            }
             task_ledger::append_transition(
                 &mut tx,
                 &task_ledger::Transition {
@@ -679,21 +642,6 @@ impl PostgresStateBackend {
             )
             .await?;
         }
-        // 租约存在事件流上：接活与续租都写一条 task.leased；读视图按状态为
-        // running 取最近一条。续租不新增转移，但到期时刻变了就是一条新事实。
-        if updated.status == cog_core::TaskStatus::Running {
-            if let Some(owner) = updated.lease_owner.as_deref() {
-                task_ledger::record_lease_event(
-                    &mut tx,
-                    task_id,
-                    owner,
-                    updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
-                    "store",
-                )
-                .await?;
-            }
-        }
-
         task_ledger::project_incremental(&mut tx, task_id).await?;
 
         tx.commit()
@@ -1872,16 +1820,6 @@ SELECT t.to_state, COUNT(*)::bigint
             })
             .collect();
 
-        task_ledger::close_attempt(
-            &mut tx,
-            task_id,
-            cog_core::TaskStatus::Completed,
-            None,
-            None,
-            task.result.as_ref(),
-            task.agent_id.as_deref(),
-        )
-        .await?;
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {
@@ -1991,16 +1929,6 @@ SELECT t.to_state, COUNT(*)::bigint
             None
         };
 
-        // The attempt that failed ends here either way; a retry opens a new one
-        // when the task goes back to running.
-        task_ledger::record_failed_attempt(
-            &mut tx,
-            task_id,
-            task_ledger::cause_code(cause),
-            &error,
-        )
-        .await?;
-
         let from = if was_running {
             cog_core::TaskStatus::Running
         } else {
@@ -2069,18 +1997,6 @@ SELECT t.to_state, COUNT(*)::bigint
         task.error = Some(reason.clone());
         task.error_cause = None;
         task.updated_at = Utc::now();
-        if previous == cog_core::TaskStatus::Running {
-            task_ledger::close_attempt(
-                &mut tx,
-                task_id,
-                cog_core::TaskStatus::Cancelled,
-                None,
-                Some(&reason),
-                None,
-                None,
-            )
-            .await?;
-        }
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {

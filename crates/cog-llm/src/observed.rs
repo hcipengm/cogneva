@@ -245,6 +245,26 @@ async fn append_call_row(
     }
 }
 
+/// Stop a task's agent loop before it spends another LLM call once its task
+/// has left Running. The state is read from the event stream so a cancellation
+/// issued by any gateway replica reaches every worker without a local handle.
+async fn ensure_task_running(obs: &LlmObservable, ctx: &CallContext) -> SFResult<()> {
+    if ctx.task.is_empty() {
+        return Ok(());
+    }
+    let Some(events) = obs.call_events() else {
+        return Ok(());
+    };
+    match events.task_is_running(&ctx.task).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(cog_core::SFError::Aborted),
+        Err(e) => {
+            tracing::warn!(task_id = %ctx.task, error = %e, "could not read task state before an LLM call; proceeding");
+            Ok(())
+        }
+    }
+}
+
 /// 一次收到响应体的调用：成功记 `ok`，响应自带错误记 `error`。
 async fn record_call_row(
     obs: &LlmObservable,
@@ -360,6 +380,7 @@ impl LlmClient for ObservedLlmClient {
     ) -> SFResult<AssistantMessageEventStream> {
         let start = Instant::now();
         let ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+        ensure_task_running(&self.obs, &ctx).await?;
         match self.inner.chat_stream(messages, options).await {
             Ok(stream) => Ok(observed_stream(stream, self.obs.clone(), ctx, start)),
             Err(e) => {
@@ -402,6 +423,7 @@ impl LlmClient for ObservedLlmClient {
     async fn chat(&self, messages: &[Message], options: &ChatOptions) -> SFResult<ChatResponse> {
         let start = Instant::now();
         let ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+        ensure_task_running(&self.obs, &ctx).await?;
         match self.inner.chat(messages, options).await {
             Ok(response) => {
                 let latency_ms = start.elapsed().as_millis() as u64;
