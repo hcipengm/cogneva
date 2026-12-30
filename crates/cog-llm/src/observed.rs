@@ -79,6 +79,11 @@ struct CallContext {
     prompt_manifest: Option<String>,
     /// The exact input this call sent, serialized once when the call is made.
     request_body: Option<String>,
+    /// The call identity shared by its request row and terminal row.
+    call_id: String,
+    /// Request body pointer, stored once before the upstream call and reused by
+    /// the terminal row so the bytes are not written twice.
+    request_body_ref: Option<cog_core::BodyRef>,
 }
 
 fn call_context(options: &ChatOptions) -> CallContext {
@@ -93,6 +98,23 @@ fn call_context(options: &ChatOptions) -> CallContext {
         stage: get(cog_core::LLM_STAGE_HEADER),
         prompt_manifest: None,
         request_body: None,
+        call_id: String::new(),
+        request_body_ref: None,
+    }
+}
+
+fn ensure_call_id(ctx: &mut CallContext) {
+    if ctx.call_id.is_empty() {
+        let actor = if ctx.actor.is_empty() {
+            "unknown"
+        } else {
+            ctx.actor.as_str()
+        };
+        ctx.call_id = format!(
+            "{}:{}",
+            actor,
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        );
     }
 }
 
@@ -140,6 +162,30 @@ async fn append_call_row(
     latency_ms: u64,
     note_last: bool,
 ) {
+    append_call_row_with_id(
+        obs,
+        ctx,
+        &ctx.call_id,
+        result,
+        response_text,
+        usage,
+        Some(latency_ms),
+        note_last,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_call_row_with_id(
+    obs: &LlmObservable,
+    ctx: &CallContext,
+    call_id: &str,
+    result: &str,
+    response_text: Option<String>,
+    usage: (u64, u64, u64, Option<u64>),
+    latency_ms: Option<u64>,
+    note_last: bool,
+) {
     let Some(sink) = obs.call_events() else {
         return;
     };
@@ -153,14 +199,9 @@ async fn append_call_row(
     } else {
         Some(ctx.task.clone())
     };
-    let call_id = format!(
-        "{}:{}",
-        actor,
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    );
     let request_text = ctx.request_body.clone();
     let mut call = cog_core::LlmCall {
-        call_id: call_id.clone(),
+        call_id: call_id.to_string(),
         upstream: "-".to_string(),
         api_style: "-".to_string(),
         model: if ctx.model.is_empty() {
@@ -175,7 +216,7 @@ async fn append_call_row(
         cache_created_tokens: usage.3,
         origin: ctx.origin.clone(),
         owner: (!ctx.owner.is_empty()).then(|| ctx.owner.clone()),
-        latency_ms: Some(latency_ms),
+        latency_ms,
         task_id: task_id.clone(),
         actor: actor.clone(),
         pace: None,
@@ -205,28 +246,34 @@ async fn append_call_row(
         response_body: response_text.clone(),
         at: chrono::Utc::now(),
     };
+    if let Some(body) = ctx.request_body_ref.as_ref() {
+        call.request_body_oid = Some(body.oid);
+        call.request_sha256 = Some(body.sha256.clone());
+        call.request_bytes = Some(body.bytes);
+    }
     if let Some(store) = obs.body_store() {
-        for (bytes, side) in [
-            (request_text.as_deref(), "request"),
-            (response_text.as_deref(), "response"),
-        ] {
-            let Some(bytes) = bytes else { continue };
+        if let (None, Some(bytes)) = (ctx.request_body_ref.as_ref(), request_text.as_deref()) {
             match cog_core::store_body(store.as_ref(), bytes.as_bytes()).await {
-                Ok(body) => match side {
-                    "request" => {
-                        call.request_body_oid = Some(body.oid);
-                        call.request_sha256 = Some(body.sha256);
-                        call.request_bytes = Some(body.bytes);
-                    }
-                    _ => {
-                        call.response_body_oid = Some(body.oid);
-                        call.response_sha256 = Some(body.sha256);
-                        call.response_bytes = Some(body.bytes);
-                        call.response_seen_bytes = Some(body.bytes);
-                    }
-                },
+                Ok(body) => {
+                    call.request_body_oid = Some(body.oid);
+                    call.request_sha256 = Some(body.sha256);
+                    call.request_bytes = Some(body.bytes);
+                }
                 Err(e) => {
-                    tracing::warn!(error = %e, side, "could not store call body in the body carrier")
+                    tracing::warn!(error = %e, side = "request", "could not store call body in the body carrier")
+                }
+            }
+        }
+        if let Some(bytes) = response_text.as_deref() {
+            match cog_core::store_body(store.as_ref(), bytes.as_bytes()).await {
+                Ok(body) => {
+                    call.response_body_oid = Some(body.oid);
+                    call.response_sha256 = Some(body.sha256);
+                    call.response_bytes = Some(body.bytes);
+                    call.response_seen_bytes = Some(body.bytes);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, side = "response", "could not store call body in the body carrier")
                 }
             }
         }
@@ -241,8 +288,41 @@ async fn append_call_row(
         return;
     }
     if note_last {
-        obs.note_last_call(&actor, task_id.as_deref(), &call_id);
+        obs.note_last_call(&actor, task_id.as_deref(), call_id);
     }
+}
+
+/// 上游调用之前先落一行请求事实：进程死在流里时，续跑仍能从事件流读到这次
+/// 调用的身份、输入原文与发送时刻，而不是把这一发当成从未发生。
+async fn append_request_row(obs: &LlmObservable, ctx: &CallContext) {
+    let request_call_id = format!("{}:request", ctx.call_id);
+    append_call_row_with_id(
+        obs,
+        ctx,
+        &request_call_id,
+        "pending",
+        None,
+        (0, 0, 0, None),
+        None,
+        false,
+    )
+    .await;
+}
+
+/// 在上游调用之前把请求正文存进载体并写下请求行。存储失败只告警，调用照发。
+async fn persist_request_before_call(obs: &LlmObservable, ctx: &mut CallContext) {
+    ensure_call_id(ctx);
+    if ctx.request_body_ref.is_none() {
+        if let (Some(store), Some(bytes)) = (obs.body_store(), ctx.request_body.as_deref()) {
+            match cog_core::store_body(store.as_ref(), bytes.as_bytes()).await {
+                Ok(body) => ctx.request_body_ref = Some(body),
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not store the call request in the body carrier")
+                }
+            }
+        }
+    }
+    append_request_row(obs, ctx).await;
 }
 
 /// 一次收到响应体的调用：成功记 `ok`，响应自带错误记 `error`。
@@ -359,7 +439,8 @@ impl LlmClient for ObservedLlmClient {
         options: &ChatOptions,
     ) -> SFResult<AssistantMessageEventStream> {
         let start = Instant::now();
-        let ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+        let mut ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+        persist_request_before_call(&self.obs, &mut ctx).await;
         match self.inner.chat_stream(messages, options).await {
             Ok(stream) => Ok(observed_stream(stream, self.obs.clone(), ctx, start)),
             Err(e) => {
@@ -380,7 +461,7 @@ impl LlmClient for ObservedLlmClient {
         let start = Instant::now();
         // `CompleteOptions` 不带身份：这一路写下的行只有模型，`actor` 记
         // `unknown`、没有批号——那是这条入口的事实，不替它编一个。
-        let ctx = CallContext {
+        let mut ctx = CallContext {
             model: options.model.clone().unwrap_or_default(),
             request_body: serde_json::to_string(&serde_json::json!({
                 "model": options.model,
@@ -389,6 +470,7 @@ impl LlmClient for ObservedLlmClient {
             .ok(),
             ..Default::default()
         };
+        persist_request_before_call(&self.obs, &mut ctx).await;
         match self.inner.complete_stream(prompt, options).await {
             Ok(stream) => Ok(observed_stream(stream, self.obs.clone(), ctx, start)),
             Err(e) => {
@@ -401,7 +483,8 @@ impl LlmClient for ObservedLlmClient {
 
     async fn chat(&self, messages: &[Message], options: &ChatOptions) -> SFResult<ChatResponse> {
         let start = Instant::now();
-        let ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+        let mut ctx = call_context_with_manifest(&self.inner, &self.obs, messages, options);
+        persist_request_before_call(&self.obs, &mut ctx).await;
         match self.inner.chat(messages, options).await {
             Ok(response) => {
                 let latency_ms = start.elapsed().as_millis() as u64;
@@ -590,8 +673,11 @@ mod tests {
         client.chat(&[], &options).await.expect("the fake answers");
 
         let rows = sink.0.lock().unwrap();
-        assert_eq!(rows.len(), 1, "一发调用应当恰好留下一行");
-        let row = &rows[0];
+        assert_eq!(rows.len(), 2, "请求行先落、终态行再落");
+        assert_eq!(rows[0].result, "pending");
+        assert!(rows[0].request_body_oid.is_some(), "请求先落盘");
+        assert!(rows[0].response_body.is_none());
+        let row = rows.iter().find(|r| r.result == "ok").expect("终态行");
         assert_eq!(row.task_id.as_deref(), Some("t-1"));
         assert_eq!(row.batch_id.as_deref(), Some("t-1"));
         assert_eq!(row.actor, "agent:planner");
@@ -884,11 +970,73 @@ mod tests {
             .await
             .is_err());
         let rows = sink.0.lock().unwrap();
-        assert_eq!(rows.len(), 1, "首包前的失败也要落一条 llm_call 事实");
-        assert_eq!(rows[0].result, "error");
-        assert!(rows[0].request_body_oid.is_some());
-        assert!(rows[0].response_body_oid.is_some());
+        assert_eq!(rows.len(), 2, "请求行与失败终态行都在");
+        assert_eq!(rows[0].result, "pending");
+        let row = rows.iter().find(|r| r.result == "error").expect("失败行");
+        assert!(row.request_body_oid.is_some());
+        assert!(row.response_body_oid.is_some());
         assert_eq!(bodies.rows.lock().unwrap().len(), 2);
+    }
+
+    /// 请求行必须在上游调用**之前**已经落到事件流：上游调用里去看，
+    /// 此时终态行还不存在，但请求行已经在了。
+    struct OrderProbe {
+        sink: Arc<RecordingSink>,
+    }
+
+    #[async_trait]
+    impl LlmClient for OrderProbe {
+        async fn chat_stream(
+            &self,
+            _messages: &[Message],
+            _options: &ChatOptions,
+        ) -> SFResult<AssistantMessageEventStream> {
+            unreachable!("order test uses chat")
+        }
+
+        async fn complete_stream(
+            &self,
+            _prompt: &str,
+            _options: &CompleteOptions,
+        ) -> SFResult<AssistantMessageEventStream> {
+            unreachable!("order test uses chat")
+        }
+
+        async fn chat(
+            &self,
+            _messages: &[Message],
+            _options: &ChatOptions,
+        ) -> SFResult<ChatResponse> {
+            let rows = self.sink.0.lock().unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "only the request row exists before the upstream answers"
+            );
+            assert_eq!(rows[0].result, "pending");
+            Ok(ok_response())
+        }
+
+        async fn health_check(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn the_request_row_is_written_before_the_upstream_call() {
+        let obs = Arc::new(LlmObservable::new());
+        let sink = Arc::new(RecordingSink::default());
+        obs.attach_call_events(sink.clone());
+        let client =
+            ObservedLlmClient::with_observable(Arc::new(OrderProbe { sink: sink.clone() }), obs);
+        client
+            .chat(&[Message::user("hi")], &ChatOptions::default())
+            .await
+            .expect("the probe answers");
+        let rows = sink.0.lock().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].result, "pending");
+        assert_eq!(rows[1].result, "ok");
     }
 
     #[tokio::test]
@@ -910,7 +1058,8 @@ mod tests {
             .unwrap();
         drain(&mut stream).await;
         let rows = sink.0.lock().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].result, "error");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].result, "pending");
+        assert!(rows.iter().any(|r| r.result == "error"));
     }
 }

@@ -3281,9 +3281,6 @@ mod tests {
         assert!(!ralph.is_stagnated());
     }
 
-    /// A debate that ended without anyone judging anything, carrying the cause
-    /// the round itself composed.
-
     #[tokio::test]
     async fn unrecoverable_stop_is_counted_on_the_metric_plane() {
         use cog_core::contract::outcome::TERMINAL_ENV_FAILURE_PREFIX;
@@ -4883,9 +4880,6 @@ mod tests {
             other => panic!("expected Unrecoverable, got {other:?}"),
         }
     }
-
-    /// 同一件事在 Roundtable 上的镜像：评审器耗尽预算的那一轮，真因是评审器，
-    /// 而它的生成是正常交付的。从 final_generation 推导在这里会得出相反的结论。
 
     #[tokio::test]
     async fn ralph_without_history_store_runs_in_memory_only() {
