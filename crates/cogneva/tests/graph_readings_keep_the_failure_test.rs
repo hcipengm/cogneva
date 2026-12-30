@@ -186,12 +186,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "每个 agent 都读成 0 条在跑，负载永远平衡，谁也不让谁",
     ),
     (
-        REBALANCER,
-        "pub async fn recovery_plan",
-        "get_all_tasks_checked",
-        "读失败让每个检查点都读成「任务已不在图里」，恢复计划悄悄空掉",
-    ),
-    (
         DAG_EXECUTOR,
         "pub async fn find_stalled_scheduled_tasks",
         "all_tasks_checked",

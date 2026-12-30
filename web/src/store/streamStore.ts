@@ -167,7 +167,6 @@ export function describeEvent(event: AgentEvent): ActivityEntry {
     case 'message_end':
       return { ...base, summary: '回话结束', detail: preview(p.message), failed: false };
     case 'heartbeat':
-    case 'checkpoint_saved':
     case 'message_update':
     case 'turn_start':
     case 'turn_end':

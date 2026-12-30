@@ -491,13 +491,13 @@ fn the_census_is_wide_enough_to_mean_something() {
     let wire = wire_names(&read(&root.join(WIRE)));
     assert_eq!(
         wire.len(),
-        20,
-        "只读出 {} 条线上名字，而 AgentEvent 有 20 个变体：对应表读残了，这条判据会把\
+        19,
+        "只读出 {} 条线上名字，而 AgentEvent 有 19 个变体：对应表读残了，这条判据会把\
          整臂整臂地跳过",
         wire.len()
     );
     let variants = variants(&read(&root.join(EVENT)));
-    assert_eq!(variants.len(), 20, "只读出 {} 个变体", variants.len());
+    assert_eq!(variants.len(), 19, "只读出 {} 个变体", variants.len());
 
     let mut files = Vec::new();
     walk(&root.join(WEB), &["ts", "tsx"], &mut files);

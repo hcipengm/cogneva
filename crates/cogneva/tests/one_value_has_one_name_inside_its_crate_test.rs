@@ -92,20 +92,6 @@ const SAME_VALUE_DIFFERENT_THING: &[(&str, &str, &str)] = &[
          一个是读数里的来源，谁也不读对方的",
     ),
     (
-        "cog-agent",
-        "role",
-        "指标上的 `role` 标签与检查点 JSON 里的 `role` 键是两个通道：前者是别人\
-         按它选读数的一格，后者是重启后读回自己以哪个角色在跑。合并会让改一个\
-         指标标签去动检查点格式",
-    ),
-    (
-        "cog-agent",
-        "state",
-        "指标上的 `state` 标签与检查点 JSON 里的 `state` 键是两个通道：前者是\
-         别人按它选读数的一格，后者是重启后读回自己读到哪儿的载荷。合并会让\
-         改一个指标标签去动检查点格式",
-    ),
-    (
         "cog-collaboration",
         "model",
         "`SELF_REVIEW_DECIDED_BY_MODEL` 是「谁判的」这一格的取值，\
