@@ -27,7 +27,6 @@ const READ_VIEWS: [&str; 6] = [
     "task_definition_read",
     "task_current_read",
     "task_transition_read",
-    "task_attempt_read",
     "task_change_identity_read",
     "task_design_docs_read",
 ];

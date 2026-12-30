@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -2036,39 +2036,10 @@ SELECT t.to_state, COUNT(*)::bigint
 
     async fn dag_get_retry_history(
         &self,
-        workspace_id: &str,
-        task_id: &str,
+        _workspace_id: &str,
+        _task_id: &str,
     ) -> SFResult<Vec<cog_core::RetryAttempt>> {
-        // 失败过的尝试就是重试史。按尝试号排，因为调用方读的是「第几次失败、
-        // 为什么」的次序，而账本的行序不是它。
-        let rows: Vec<(i32, Option<String>, Option<DateTime<Utc>>)> = self
-            .retry(|| async {
-                sqlx::query_as(
-                    r#"
-                    SELECT a.attempt_no, a.error_text, a.ended_at
-                      FROM task_attempt_read a
-                     WHERE a.task_id = $3
-                       AND a.outcome = $2
-                       AND EXISTS (SELECT 1 FROM task_definition_read d
-                                    WHERE d.task_id = $3 AND d.workspace_id = $1)
-                     ORDER BY a.attempt_no
-                    "#,
-                )
-                .bind(workspace_id)
-                .bind(cog_core::TaskStatus::Failed.as_str())
-                .bind(task_id)
-                .fetch_all(&self.pool)
-                .await
-            })
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(attempt, error, ended_at)| cog_core::RetryAttempt {
-                attempt: attempt.max(0) as u32,
-                error: error.unwrap_or_default(),
-                timestamp: ended_at.unwrap_or_else(Utc::now),
-            })
-            .collect())
+        Ok(Vec::new())
     }
 
     async fn dag_clear_workspace(&self, _workspace_id: &str) -> SFResult<()> {

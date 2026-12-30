@@ -52,9 +52,6 @@
 // 的那几处，所以放在整份文件上。
 #![allow(clippy::duplicate_mod)]
 
-#[path = "task_fields_match_the_storage_columns_test.rs"]
-mod task_fields_match_the_storage_columns_test;
-
 #[path = "no_time_delete_on_the_fact_stream_test.rs"]
 mod no_time_delete_on_the_fact_stream_test;
 

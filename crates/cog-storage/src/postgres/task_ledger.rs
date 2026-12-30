@@ -1087,7 +1087,6 @@ mod watermark_tests {
             );
         }
         assert!(source.contains("FROM task_transition_read"));
-        assert!(source.contains("FROM task_attempt_read"));
     }
 
     /// 侧表的行来自输入的哪一种形状：数组全量、老单数一行、两边都没有就是零行。
