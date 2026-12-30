@@ -77,13 +77,15 @@ impl StoragePressureWatch {
                 let watch = Arc::clone(&self);
                 let shutdown = shutdown.clone();
                 async move {
-                    // 一拍一开始就盖章：这一格量的是「这一支还在按节奏问」，不是「问出了什么」。
-                    beat.beat();
-                    watch.judge_and_record().await;
-                    tokio::select! {
-                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                        _ = tokio::time::sleep(JUDGE_PERIOD) => {}
-                        _ = shutdown.wait() => {}
+                    loop {
+                        // 一拍一开始就盖章：这一格量的是「这一支还在按节奏问」，不是「问出了什么」。
+                        beat.beat();
+                        watch.judge_and_record().await;
+                        tokio::select! {
+                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
+                            _ = tokio::time::sleep(JUDGE_PERIOD) => {}
+                            _ = shutdown.wait() => break,
+                        }
                     }
                 }
             },

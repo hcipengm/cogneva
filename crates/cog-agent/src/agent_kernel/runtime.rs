@@ -2326,6 +2326,33 @@ impl AgentRuntime {
         !self.config.agent_id.trim().is_empty() && crate::drain::requested()
     }
 
+    /// Whether this run's task was cancelled while the loop was still going.
+    ///
+    /// The cancel notification reaches the process that owns the running task;
+    /// the outer future's token only stops whoever awaits it, while the seat's
+    /// turn loop is the thing that keeps buying model calls. Checking the same
+    /// registry at the turn boundary stops those calls.
+    fn task_was_cancelled(&self) -> bool {
+        [
+            self.config.owner_task_id.as_deref(),
+            self.run_task_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(cog_core::task_cancel::is_cancelled)
+    }
+
+    fn stop_for_cancellation(&mut self, iterations: u32) -> SFError {
+        tracing::info!(
+            agent_id = %self.config.agent_id,
+            task_id = self.config.owner_task_id.as_deref().or(self.run_task_id.as_deref()).unwrap_or(""),
+            iterations,
+            "task was cancelled; stopping at the turn boundary"
+        );
+        self.note_run_ending(crate::observable::RunOutcome::Refused, iterations);
+        SFError::Agent("task was cancelled; stopping this execution".into())
+    }
+
     /// 在回合边界让路。记下这个结局，把尝试留在开着的状态。
     ///
     /// 返回错误而不是一个「成功的空结果」：这次运行没有交付任何东西，把它读成
@@ -2620,6 +2647,9 @@ impl AgentRuntime {
         // 刚被要求停下：连这一次尝试的请求都不再铺开。日志的最后一行还是
         // 上一次落下的那条有结果的调用，下一次派发从它后面接上——不多记一条
         // 重复的请求，也不多问一次模型。
+        if self.task_was_cancelled() {
+            return Err(self.stop_for_cancellation(0));
+        }
         if self.should_preempt() {
             return Err(self.preempt(0));
         }
@@ -2736,6 +2766,9 @@ impl AgentRuntime {
             // 之后」，下一次派发原样接上，一步不丢。只看**回合之间**：在批次
             // 中间退出会留下带调用却没有结果的助手回合，那正是续跑要处置的
             // 不确定——排空就是为了不制造它。
+            if self.task_was_cancelled() {
+                return Err(self.stop_for_cancellation(iteration.saturating_sub(first_turn)));
+            }
             if self.should_preempt() {
                 return Err(self.preempt(iteration.saturating_sub(first_turn)));
             }
@@ -7477,6 +7510,37 @@ mod tests {
             serde_json::json!({ "result": said }),
             "交付物就是它说的那句，不是模型对自己那句话的转述"
         );
+    }
+
+    /// A cancellation that arrived before the turn starts buys no model call:
+    /// the seat loop checks the same local registry the cancel notification fills.
+    #[tokio::test]
+    async fn a_cancelled_task_does_not_open_another_turn() {
+        let task_id = "t-cancel-before-turn";
+        let reg = cog_core::task_cancel::register_task_cancel(task_id);
+        cog_core::task_cancel::cancel_task_local(task_id);
+        let llm = ScriptedReplyLlm::new(&["should not be called"]);
+        let (tx, _rx) = mpsc::channel(8);
+        let mut runtime = AgentRuntime::new(
+            RuntimeConfig {
+                agent_id: "cancelled-turn".into(),
+                role: "employee".into(),
+                owner_task_id: Some(task_id.into()),
+                ..Default::default()
+            },
+            tx,
+        );
+        let err = runtime
+            .run_scoped(serde_json::json!({ "task": "answer" }), &llm, Some(task_id))
+            .await
+            .expect_err("a cancelled task must not run another turn");
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        assert_eq!(
+            llm.calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no model call may be opened after cancellation"
+        );
+        drop(reg);
     }
 
     /// 界面上那一轮交付的是说给人听的那一句，不是包着它的壳。

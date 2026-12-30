@@ -345,6 +345,25 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                         // 执行器部署里跑：谁执行生成，谁就得是扫得动那份产物的进程。
                         // 这个开关和执行器循环、基线移植、自我发现用的是同一个。
                         let owns_executor_role = ctx.config().self_evolution.executor_enabled;
+                        // The executor deployment is recreated in place, so every
+                        // row still Running at start-up was left by the process
+                        // that just stopped. Put it back in line before any
+                        // consumer starts; the next dispatch resumes from the
+                        // canonical llm_call stream instead of rejecting the row
+                        // as already taken.
+                        if owns_executor_role {
+                            match runtime.orchestrator().resume_orphaned_running_tasks().await {
+                                Ok(resumed) if resumed > 0 => tracing::warn!(
+                                    resumed,
+                                    "resumed tasks left Running by the previous process"
+                                ),
+                                Ok(_) => {}
+                                Err(e) => tracing::warn!(
+                                    error = %e,
+                                    "could not resume tasks left Running by the previous process"
+                                ),
+                            }
+                        }
                         // 本部署真正在读的就绪队列。清扫器与发布器都按它划界：
                         // 不读的那条队列上，任务停在 Scheduled 是"等执行器回来"，
                         // 不是"消息丢了"。

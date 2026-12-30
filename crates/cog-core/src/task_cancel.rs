@@ -80,6 +80,22 @@ pub fn cancel_task_local(task_id: &str) {
     }
 }
 
+/// Whether the local execution of `task_id` has been cancelled.
+///
+/// Agent turn loops check this before opening another model call: cancelling
+/// the outer task future alone stops awaiting, not a loop that was handed off
+/// to a seat, so the in-flight attempt has to ask the same local registry.
+pub fn is_cancelled(task_id: &str) -> bool {
+    registry()
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(task_id)
+                .map(|inner| inner.cancelled.load(Ordering::Acquire))
+        })
+        .unwrap_or(false)
+}
+
 pub struct TaskCancelRegistration {
     task_id: String,
     inner: Arc<Inner>,
@@ -114,11 +130,22 @@ mod tests {
     async fn cancelling_a_registered_task_wakes_its_waiter() {
         let reg = register_task_cancel("t-cancel-unit");
         let token = reg.token();
+        assert!(!is_cancelled("t-cancel-unit"));
         let waiter = tokio::spawn(async move { token.cancelled().await });
         tokio::task::yield_now().await;
         cancel_task_local("t-cancel-unit");
         assert!(waiter.await.is_ok());
+        assert!(is_cancelled("t-cancel-unit"));
         drop(reg);
         assert!(registry().lock().unwrap().get("t-cancel-unit").is_none());
+        assert!(!is_cancelled("t-cancel-unit"));
+    }
+
+    /// is_cancelled must not wake or invent a task that this process never registered:
+    /// another process's task id is simply not ours to cancel.
+    #[test]
+    fn an_unregistered_task_is_not_reported_cancelled() {
+        cancel_task_local("t-cancel-never-registered");
+        assert!(!is_cancelled("t-cancel-never-registered"));
     }
 }
