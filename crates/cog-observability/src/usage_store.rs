@@ -783,24 +783,41 @@ impl LlmUsageStore {
         // 声明属主 → 尝试工号 → 任务提交人。
         let rows = sqlx::query(
             "WITH calls AS (
-                 SELECT e.event_id, e.task_id, e.owner_name,
+                 SELECT e.event_id, e.task_id, e.at, e.owner_name,
                         (COALESCE((e.input_tokens)::BIGINT, 0)
                        + COALESCE((e.output_tokens)::BIGINT, 0)) AS tokens
                    FROM cogneva_event e
                   WHERE e.kind = 'llm_call'
                     AND e.at >= to_timestamp($1::DOUBLE PRECISION)
              ),
+             attempted AS (
+                 SELECT DISTINCT ON (c.event_id)
+                        c.event_id, c.task_id, c.owner_name, c.tokens,
+                        NULLIF(a.person, '') AS attempt_person
+                   FROM calls c
+                   LEFT JOIN task_attempt_read a
+                     ON a.task_id = c.task_id
+                    AND a.started_at IS NOT NULL
+                    AND c.at >= a.started_at
+                    AND (a.ended_at IS NULL OR c.at <= a.ended_at)
+                  ORDER BY c.event_id, a.attempt_no DESC NULLS LAST
+             ),
              latest_def AS (
                  SELECT DISTINCT ON (d.task_id)
                         d.task_id, NULLIF(d.submitted_by, '') AS submitted_by
                    FROM task_definition_read d
-                  WHERE d.task_id IN (SELECT DISTINCT task_id FROM calls WHERE task_id IS NOT NULL)
+                  WHERE d.task_id IN (
+                        SELECT DISTINCT task_id FROM calls WHERE task_id IS NOT NULL
+                  )
                   ORDER BY d.task_id, d.rev DESC
              )
              SELECT person, SUM(tokens)::BIGINT AS tokens
                FROM (
-                    SELECT COALESCE(NULLIF(e.owner_name, ''), d.submitted_by) AS person, e.tokens
-                      FROM calls e LEFT JOIN latest_def d ON d.task_id = e.task_id
+                    SELECT COALESCE(NULLIF(e.owner_name, ''), e.attempt_person, d.submitted_by)
+                               AS person,
+                           e.tokens
+                      FROM attempted e
+                      LEFT JOIN latest_def d ON d.task_id = e.task_id
                ) s
               WHERE person IS NOT NULL
               GROUP BY person
@@ -835,9 +852,47 @@ impl LlmUsageStore {
     /// 写的投影，替它编一个名字等于给不存在的人建格子。
     pub async fn spend_by_person_and_role_since(
         &self,
-        _since_unix: i64,
+        since_unix: i64,
     ) -> anyhow::Result<Vec<(String, Option<String>, u64)>> {
-        Ok(Vec::new())
+        let rows = sqlx::query(
+            "WITH calls AS (
+                 SELECT e.event_id, e.task_id, e.at,
+                        (COALESCE((e.input_tokens)::BIGINT, 0)
+                       + COALESCE((e.output_tokens)::BIGINT, 0)) AS tokens
+                   FROM cogneva_event e
+                  WHERE e.kind = 'llm_call'
+                    AND e.at >= to_timestamp($1::DOUBLE PRECISION)
+             ),
+             attributed AS (
+                 SELECT DISTINCT ON (c.event_id)
+                        NULLIF(a.person, '') AS person, a.role, c.tokens
+                   FROM calls c
+                   JOIN task_attempt_read a
+                     ON a.task_id = c.task_id
+                    AND a.started_at IS NOT NULL
+                    AND c.at >= a.started_at
+                    AND (a.ended_at IS NULL OR c.at <= a.ended_at)
+                  ORDER BY c.event_id, a.attempt_no DESC
+             )
+             SELECT person, role, SUM(tokens)::BIGINT AS tokens
+               FROM attributed
+              WHERE person IS NOT NULL
+              GROUP BY person, role
+              ORDER BY person, role",
+        )
+        .bind(since_unix as f64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("person"),
+                    row.get::<Option<String>, _>("role"),
+                    row.get::<i64, _>("tokens").max(0) as u64,
+                )
+            })
+            .collect())
     }
 
     /// 从 `since_unix` 起，这些任务各自花掉的 token，`(task_id, tokens)`。

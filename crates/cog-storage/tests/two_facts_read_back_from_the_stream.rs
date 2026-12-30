@@ -60,6 +60,17 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
         .await
         .expect("the definition is written");
 
+    let mut lease = cog_core::FactEvent::new(cog_core::EventPayload::TaskLeased(
+        cog_core::types::task::TaskLeasedFact {
+            task_id: "t-1".into(),
+            owner: "employee:7".into(),
+            expires_at: chrono::Utc::now(),
+            actor: "store".into(),
+        },
+    ));
+    lease.event_id = Some("L0000000000000000000000001".into());
+    stream.append(lease).await.expect("the lease is written");
+
     let read_item = cog_storage::item_definition(&pool, "S1")
         .await
         .expect("definition reads")
@@ -150,4 +161,14 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
         cog_core::contract::task_cells::LedgerState::Open,
         "完成却还写着差距，不许冒充终态"
     );
+
+    let read_lease = cog_storage::lease_from_stream(&pool, "t-1")
+        .await
+        .expect("lease reads")
+        .expect("lease exists");
+    assert_eq!(read_lease.owner, "employee:7");
+    assert!(cog_storage::lease_from_stream(&pool, "none")
+        .await
+        .unwrap()
+        .is_none());
 }

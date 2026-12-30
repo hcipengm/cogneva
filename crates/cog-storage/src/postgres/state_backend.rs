@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -455,6 +455,18 @@ impl PostgresStateBackend {
                     t.error_cause = None;
                 }
                 t.updated_at = Utc::now();
+                if previous == cog_core::TaskStatus::Running {
+                    task_ledger::close_attempt(
+                        &mut *conn,
+                        &child,
+                        cog_core::TaskStatus::Cancelled,
+                        None,
+                        t.error.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await?;
+                }
                 task_ledger::append_transition(
                     &mut *conn,
                     &task_ledger::Transition {
@@ -627,6 +639,31 @@ impl PostgresStateBackend {
         }
         task_ledger::save_definition(&mut tx, workspace_id, updated).await?;
         if updated.status != current {
+            match updated.status {
+                cog_core::TaskStatus::Running => {
+                    task_ledger::open_attempt(
+                        &mut tx,
+                        task_id,
+                        updated.lease_owner.as_deref(),
+                        updated.owner_unit.as_deref(),
+                    )
+                    .await?;
+                }
+                landed => {
+                    if current == cog_core::TaskStatus::Running {
+                        task_ledger::close_attempt(
+                            &mut tx,
+                            task_id,
+                            landed,
+                            None,
+                            updated.error.as_deref(),
+                            updated.result.as_ref(),
+                            updated.agent_id.as_deref(),
+                        )
+                        .await?;
+                    }
+                }
+            }
             task_ledger::append_transition(
                 &mut tx,
                 &task_ledger::Transition {
@@ -642,6 +679,21 @@ impl PostgresStateBackend {
             )
             .await?;
         }
+        // 租约存在事件流上：接活与续租都写一条 task.leased；读视图按状态为
+        // running 取最近一条。续租不新增转移，但到期时刻变了就是一条新事实。
+        if updated.status == cog_core::TaskStatus::Running {
+            if let Some(owner) = updated.lease_owner.as_deref() {
+                task_ledger::record_lease_event(
+                    &mut tx,
+                    task_id,
+                    owner,
+                    updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
+                    "store",
+                )
+                .await?;
+            }
+        }
+
         task_ledger::project_incremental(&mut tx, task_id).await?;
 
         tx.commit()
@@ -1821,6 +1873,16 @@ SELECT t.to_state, COUNT(*)::bigint
             })
             .collect();
 
+        task_ledger::close_attempt(
+            &mut tx,
+            task_id,
+            cog_core::TaskStatus::Completed,
+            None,
+            None,
+            task.result.as_ref(),
+            task.agent_id.as_deref(),
+        )
+        .await?;
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {
@@ -1930,6 +1992,16 @@ SELECT t.to_state, COUNT(*)::bigint
             None
         };
 
+        // The attempt that failed ends here either way; a retry opens a new one
+        // when the task goes back to running.
+        task_ledger::record_failed_attempt(
+            &mut tx,
+            task_id,
+            task_ledger::cause_code(cause),
+            &error,
+        )
+        .await?;
+
         let from = if was_running {
             cog_core::TaskStatus::Running
         } else {
@@ -1998,6 +2070,18 @@ SELECT t.to_state, COUNT(*)::bigint
         task.error = Some(reason.clone());
         task.error_cause = None;
         task.updated_at = Utc::now();
+        if previous == cog_core::TaskStatus::Running {
+            task_ledger::close_attempt(
+                &mut tx,
+                task_id,
+                cog_core::TaskStatus::Cancelled,
+                None,
+                Some(&reason),
+                None,
+                None,
+            )
+            .await?;
+        }
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {
@@ -2036,10 +2120,39 @@ SELECT t.to_state, COUNT(*)::bigint
 
     async fn dag_get_retry_history(
         &self,
-        _workspace_id: &str,
-        _task_id: &str,
+        workspace_id: &str,
+        task_id: &str,
     ) -> SFResult<Vec<cog_core::RetryAttempt>> {
-        Ok(Vec::new())
+        // 失败过的尝试就是重试史。按尝试号排，因为调用方读的是「第几次失败、
+        // 为什么」的次序，而账本的行序不是它。
+        let rows: Vec<(i32, Option<String>, Option<DateTime<Utc>>)> = self
+            .retry(|| async {
+                sqlx::query_as(
+                    r#"
+                    SELECT a.attempt_no, a.error_text, a.ended_at
+                      FROM task_attempt_read a
+                     WHERE a.task_id = $3
+                       AND a.outcome = $2
+                       AND EXISTS (SELECT 1 FROM task_definition_read d
+                                    WHERE d.task_id = $3 AND d.workspace_id = $1)
+                     ORDER BY a.attempt_no
+                    "#,
+                )
+                .bind(workspace_id)
+                .bind(cog_core::TaskStatus::Failed.as_str())
+                .bind(task_id)
+                .fetch_all(&self.pool)
+                .await
+            })
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(attempt, error, ended_at)| cog_core::RetryAttempt {
+                attempt: attempt.max(0) as u32,
+                error: error.unwrap_or_default(),
+                timestamp: ended_at.unwrap_or_else(Utc::now),
+            })
+            .collect())
     }
 
     async fn dag_clear_workspace(&self, _workspace_id: &str) -> SFResult<()> {

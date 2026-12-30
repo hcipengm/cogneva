@@ -88,14 +88,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             files.push("154_change_scope_reads_its_old_spelling.up.sql");
         }
         files.push("164_task_read_indexes.up.sql");
-        let read_views: bool =
-            sqlx::query_scalar("SELECT to_regclass('task_definition_read') IS NOT NULL")
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(|e| format!("ask for task read views: {e}"))?;
-        if !read_views {
-            files.push("165_task_read_views.up.sql");
-        }
+        files.push("165_task_read_views.up.sql");
         files.push("187_task_ledger_fold_row.up.sql");
         if !ledger_cache_ready(conn)
             .await
@@ -155,7 +148,6 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         "164_task_read_indexes.up.sql",
         "165_task_read_views.up.sql",
         "187_task_ledger_fold_row.up.sql",
-        "190_task_result_from_definition.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

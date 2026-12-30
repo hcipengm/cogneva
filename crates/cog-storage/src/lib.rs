@@ -243,6 +243,7 @@ pub use postgres::key_events::{keys, KeyEventStore};
 pub use postgres::landing_states::{landing_states, LandingStateRow, PostgresLandingFacts};
 pub use postgres::llm_call_events::{cache_miss_breaks, CacheMissClass};
 pub use postgres::redaction_read::{redactions_for, RedactionRecord};
+pub use postgres::task_ledger::{lease_from_stream, LeaseReading};
 pub use postgres::terminal_revisions::{terminal_revisions_for, PostgresTerminalRevisions};
 
 /// 从流重建一段会话的 `chat_turns`：轮的根是意图事件，因果字段是分组。
