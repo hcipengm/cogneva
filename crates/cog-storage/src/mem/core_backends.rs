@@ -23,7 +23,6 @@ struct MemoryStore {
     agent_states: HashMap<String, AgentState>,
     events: HashMap<String, Vec<Event>>,
     boards: HashMap<String, ContextBoard>,
-    dag_states: HashMap<String, serde_json::Value>,
     dag_tasks: HashMap<String, HashMap<String, cog_core::Task>>,
     dag_retries: HashMap<String, HashMap<String, Vec<cog_core::RetryAttempt>>>,
     promotions: Vec<cog_core::PromotionRecord>,
@@ -175,23 +174,6 @@ impl StateBackend for MemoryStateBackend {
             board.updated_at = Utc::now();
         }
         Ok(())
-    }
-
-    async fn save_dag_state(&self, workspace_id: &str, state: &serde_json::Value) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store.dag_states.insert(workspace_id.into(), state.clone());
-        Ok(())
-    }
-
-    async fn load_dag_state(&self, workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-        let store = self
-            .store
-            .read()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        Ok(store.dag_states.get(workspace_id).cloned())
     }
 
     fn dag_supports_fine_grained(&self) -> bool {
@@ -632,7 +614,6 @@ impl StateBackend for MemoryStateBackend {
             .map_err(|_| SFError::Agent("lock poisoned".into()))?;
         store.dag_tasks.remove(workspace_id);
         store.dag_retries.remove(workspace_id);
-        store.dag_states.remove(workspace_id);
         Ok(())
     }
 }

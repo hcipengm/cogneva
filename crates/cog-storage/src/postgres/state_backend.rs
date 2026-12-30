@@ -182,22 +182,8 @@ CREATE TABLE IF NOT EXISTS cog_context_boards (
                 PRIMARY KEY (task_id, field_name)
             )
 ;
--- The checkpoint sweep asks, for each candidate row, whether any board field
--- names it; without this index that question is a sequential scan of every
--- board per candidate. A field value is an opaque string, so the index is on
--- the value alone -- and it has to be a hash index rather than a btree: a
--- btree keeps the value itself in the entry and refuses anything past a third
--- of a page, while boards do hold long values (one row of 11,456 bytes was
--- measured 2026-10-27). The question asked of it is equality only, which is
--- what a hash index answers.
 CREATE INDEX IF NOT EXISTS idx_cog_context_boards_field_value
     ON cog_context_boards USING hash (field_value)
-;
-CREATE TABLE IF NOT EXISTS cog_dag_state (
-                workspace_id TEXT PRIMARY KEY,
-                state TEXT  NOT NULL,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
 ;
 -- The task graph is a ledger, not a document: every state change is a row that
 -- is never updated, the definition is versioned rather than overwritten, and
@@ -942,39 +928,6 @@ impl StateBackend for PostgresStateBackend {
         })
         .await?;
         Ok(())
-    }
-
-    async fn save_dag_state(&self, workspace_id: &str, state: &serde_json::Value) -> SFResult<()> {
-        self.retry(|| async {
-            sqlx::query(
-                r#"
-                INSERT INTO cog_dag_state (workspace_id, state, updated_at)
-                VALUES ($1, $2, NOW())
-                ON CONFLICT (workspace_id) DO UPDATE SET
-                    state = EXCLUDED.state,
-                    updated_at = NOW()
-                "#,
-            )
-            .bind(workspace_id)
-            .bind(state.to_string())
-            .execute(&self.pool)
-            .await
-        })
-        .await?;
-        Ok(())
-    }
-
-    async fn load_dag_state(&self, workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-        let row: Option<(String,)> = self
-            .retry(|| async {
-                sqlx::query_as("SELECT state FROM cog_dag_state WHERE workspace_id = $1")
-                    .bind(workspace_id)
-                    .fetch_optional(&self.pool)
-                    .await
-            })
-            .await?;
-
-        Ok(row.map(|r| serde_json::from_str::<serde_json::Value>(&r.0).unwrap_or_default()))
     }
 
     fn dag_supports_fine_grained(&self) -> bool {

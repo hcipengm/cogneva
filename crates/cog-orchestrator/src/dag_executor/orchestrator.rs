@@ -2,7 +2,6 @@
 //! principle: feedback_a_count_that_feeds_a_bound_must_not_include_rows_no_one_holds
 use cog_core::contract::outcome::FailureCause;
 use cog_core::{SFError, SFResult, Task, TaskStatus, TaskType, UpstreamFailure};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
@@ -17,16 +16,6 @@ use cog_core::{DeadLetterEntry, DeadLetterQueue, RetryAttempt, SuggestedAction};
 /// Loop name reported through the background-loop liveness family.
 pub const ARCHIVE_LOOP: &str = "orchestrator_task_archive";
 
-/// Serializable snapshot of the DAG executor state for persistence.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DagStateSnapshot {
-    tasks: HashMap<String, Task>,
-    dependencies: HashMap<String, HashSet<String>>,
-    dependents: HashMap<String, HashSet<String>>,
-    retry_history: HashMap<String, Vec<RetryAttempt>>,
-    phased_tasks: HashMap<String, PhasedTask>,
-}
-
 /// Mutable state protected by a RwLock so that [`DagExecutor`] methods
 /// can all take `&self` and be called concurrently.
 struct Inner {
@@ -35,8 +24,6 @@ struct Inner {
     dependents: HashMap<String, HashSet<String>>,
     retry_history: HashMap<String, Vec<RetryAttempt>>,
     phased_tasks: HashMap<String, PhasedTask>,
-    pending_changes: u32,
-    last_persist: Option<std::time::Instant>,
 }
 
 /// One snapshot of the graph, answering every question admission asks.
@@ -79,9 +66,6 @@ pub struct DagExecutor {
     event_tx: Option<broadcast::Sender<cog_core::TaskEvent>>,
     raw_logger: Option<Arc<dyn cog_core::RawLogger>>,
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
-    batch_persistence_enabled: bool,
-    batch_persistence_max_changes: u32,
-    batch_persistence_interval_secs: u64,
     archive_enabled: bool,
     archive_after_secs: u64,
     archive_poll_interval_secs: u64,
@@ -222,8 +206,6 @@ impl DagExecutor {
                 dependents: HashMap::new(),
                 retry_history: HashMap::new(),
                 phased_tasks: HashMap::new(),
-                pending_changes: 0,
-                last_persist: None,
             }),
             retry_matrix: RetryMatrix::defaults(),
             dlq: None,
@@ -231,10 +213,6 @@ impl DagExecutor {
             event_tx: None,
             raw_logger: None,
             state_backend: None,
-            batch_persistence_enabled: false,
-            batch_persistence_max_changes: 10,
-            // not-a-bound: 批量落盘的节拍
-            batch_persistence_interval_secs: 5,
             archive_enabled: false,
             // not-a-bound: 归档年龄：到期归档是搬走，不是删除工作
             archive_after_secs: 3600,
@@ -684,18 +662,6 @@ impl DagExecutor {
         self.state_backend.clone()
     }
 
-    pub fn with_batch_persistence(
-        mut self,
-        enabled: bool,
-        max_changes: u32,
-        interval_secs: u64,
-    ) -> Self {
-        self.batch_persistence_enabled = enabled;
-        self.batch_persistence_max_changes = max_changes;
-        self.batch_persistence_interval_secs = interval_secs;
-        self
-    }
-
     pub fn with_archive_config(
         mut self,
         enabled: bool,
@@ -728,90 +694,8 @@ impl DagExecutor {
         }
     }
 
-    async fn do_persist(&self) {
-        if self.fg().is_some() {
-            return;
-        }
-        if let Some(ref backend) = self.state_backend {
-            let inner = self.inner.read().await;
-            let snapshot = DagStateSnapshot {
-                tasks: inner.tasks.clone(),
-                dependencies: inner.dependencies.clone(),
-                dependents: inner.dependents.clone(),
-                retry_history: inner.retry_history.clone(),
-                phased_tasks: inner.phased_tasks.clone(),
-            };
-            drop(inner);
-            let workspace_id = self.workspace_id.clone();
-            let backend = backend.clone();
-            tokio::spawn(async move {
-                match serde_json::to_value(&snapshot) {
-                    Ok(value) => {
-                        if let Err(e) = backend.save_dag_state(&workspace_id, &value).await {
-                            tracing::warn!("DagExecutor persist_state failed: {}", e);
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("DagExecutor state serialization failed: {}", e);
-                    }
-                }
-            });
-        }
-    }
-
-    async fn persist_state(&self) {
-        if !self.batch_persistence_enabled {
-            self.do_persist().await;
-            return;
-        }
-        let mut inner = self.inner.write().await;
-        inner.pending_changes += 1;
-        let now = std::time::Instant::now();
-        let should_persist = inner.pending_changes >= self.batch_persistence_max_changes
-            || inner
-                .last_persist
-                .map(|t| {
-                    now.duration_since(t)
-                        >= std::time::Duration::from_secs(self.batch_persistence_interval_secs)
-                })
-                .unwrap_or(true);
-        if should_persist {
-            drop(inner);
-            self.do_persist().await;
-            let mut inner = self.inner.write().await;
-            inner.pending_changes = 0;
-            inner.last_persist = Some(now);
-        }
-    }
-
-    /// Force an immediate full-state checkpoint (same as persist_state but public).
-    pub async fn force_checkpoint(&self) {
-        self.do_persist().await;
-        let mut inner = self.inner.write().await;
-        inner.pending_changes = 0;
-        inner.last_persist = Some(std::time::Instant::now());
-    }
-
-    /// 多副本读穿修复：任务不在本 pod 内存时，从共享存储整体恢复快照后重查。
-    /// 修复多副本下结果消息被没有该任务内存态的 pod 消费时报
-    /// "Task not found"（2026-08-06 遗留断点）。
-    /// 注意此处故意不先 do_persist：本 pod 内存可能比共享快照旧，先刷会
-    /// 用过期快照覆盖其他副本写入的新任务。残余限制：批持久化窗口内
-    /// （默认 5s/10 变更）对端刚提交的任务仍可能查不到；彻底解法是让共享
-    /// 存储成为权威状态（trait 细粒度 dag_* 面已具备，postgres 尚未实现）。
+    /// 任务只在本进程内存里时（没有存储权威后端），任务不在内存就不在。
     async fn ensure_task_present(&self, task_id: &str) -> SFResult<()> {
-        if self.inner.read().await.tasks.contains_key(task_id) {
-            return Ok(());
-        }
-        if self.state_backend.is_none() {
-            return Err(cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: "Task not found".into(),
-            });
-        }
-        if let Err(e) = self.load_from_backend().await {
-            tracing::warn!("ensure_task_present reload failed for {}: {}", task_id, e);
-        }
         if self.inner.read().await.tasks.contains_key(task_id) {
             Ok(())
         } else {
@@ -819,37 +703,6 @@ impl DagExecutor {
                 task_id: task_id.into(),
                 reason: "Task not found".into(),
             })
-        }
-    }
-
-    /// Load state from the configured backend, if any.
-    pub async fn load_from_backend(&self) -> SFResult<bool> {
-        // 存储权威模式下内存无状态，快照加载无意义
-        if self.fg().is_some() {
-            return Ok(false);
-        }
-        if let Some(ref backend) = self.state_backend {
-            match backend.load_dag_state(&self.workspace_id).await {
-                Ok(Some(value)) => {
-                    let snapshot: DagStateSnapshot =
-                        serde_json::from_value(value).map_err(SFError::Serialization)?;
-                    let mut inner = self.inner.write().await;
-                    inner.tasks = snapshot.tasks;
-                    inner.dependencies = snapshot.dependencies;
-                    inner.dependents = snapshot.dependents;
-                    inner.retry_history = snapshot.retry_history;
-                    inner.phased_tasks = snapshot.phased_tasks;
-                    tracing::info!(
-                        "DagExecutor state restored for workspace {}",
-                        self.workspace_id
-                    );
-                    Ok(true)
-                }
-                Ok(None) => Ok(false),
-                Err(e) => Err(e),
-            }
-        } else {
-            Ok(false)
         }
     }
 
@@ -1274,7 +1127,6 @@ impl DagExecutor {
         }
 
         drop(inner);
-        self.persist_state().await;
         Ok(added)
     }
 
@@ -1319,7 +1171,6 @@ impl DagExecutor {
             *slot = task.clone();
         }
         self.persist_task_fine_grained(&task).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -1393,7 +1244,6 @@ impl DagExecutor {
         if let Some(ref t) = task_snapshot {
             self.persist_task_fine_grained(t).await;
         }
-        self.persist_state().await;
         Ok(())
     }
 
@@ -2542,7 +2392,6 @@ impl DagExecutor {
             .await;
         }
         self.persist_task_fine_grained(&claimed).await;
-        self.persist_state().await;
         Ok(claimed)
     }
 
@@ -2587,7 +2436,6 @@ impl DagExecutor {
         })
         .await;
         self.persist_task_fine_grained(&task_snapshot).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -2647,7 +2495,6 @@ impl DagExecutor {
         let task_snapshot = task.clone();
         drop(inner);
         self.persist_task_fine_grained(&task_snapshot).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -2757,7 +2604,6 @@ impl DagExecutor {
         })
         .await;
         self.persist_task_fine_grained(&task_snapshot).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -2906,7 +2752,6 @@ impl DagExecutor {
 
         crate::observable::global_observable().record_task(true);
 
-        self.force_checkpoint().await;
         self.on_task_terminal(task_id).await;
         Ok(scheduled)
     }
@@ -3200,7 +3045,6 @@ impl DagExecutor {
             })
             .await;
             self.persist_task_fine_grained(&next).await;
-            self.force_checkpoint().await;
             return Ok((true, Vec::new(), false));
         }
 
@@ -3269,7 +3113,6 @@ impl DagExecutor {
                     })
                     .await;
                     self.persist_task_fine_grained(&next).await;
-                    self.force_checkpoint().await;
                     return Ok((true, Vec::new(), false));
                 }
             }
@@ -3318,7 +3161,6 @@ impl DagExecutor {
             if let Some(ref t) = task_snapshot {
                 self.persist_task_fine_grained(t).await;
             }
-            self.force_checkpoint().await;
             return Ok((true, Vec::new(), false));
         }
 
@@ -3377,7 +3219,6 @@ impl DagExecutor {
             }
 
             crate::observable::global_observable().record_task(false);
-            self.force_checkpoint().await;
             Ok((true, Vec::new(), false)) // retried
         } else {
             task.status = TaskStatus::Failed;
@@ -3455,7 +3296,6 @@ impl DagExecutor {
             }
 
             crate::observable::global_observable().record_task(false);
-            self.force_checkpoint().await;
             self.on_task_terminal(task_id).await;
             for dep_id in &cancelled {
                 self.on_task_terminal(dep_id).await;
@@ -3602,7 +3442,6 @@ impl DagExecutor {
         }
 
         drop(inner);
-        self.persist_state().await;
         self.on_task_terminal(task_id).await;
         for dep_id in &cancelled {
             self.on_task_terminal(dep_id).await;
@@ -3676,7 +3515,6 @@ impl DagExecutor {
         })
         .await;
         self.persist_task_fine_grained(&task_snapshot).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -4751,72 +4589,6 @@ mod tests {
         }
     }
 
-    /// 只实现 DAG 快照存取的最小 StateBackend，模拟两个 pod 共享的存储。
-    #[derive(Default)]
-    struct StubStateBackend {
-        snapshots: tokio::sync::Mutex<HashMap<String, serde_json::Value>>,
-    }
-
-    #[async_trait::async_trait]
-    impl StateBackend for StubStateBackend {
-        async fn get_agent_state(&self, _agent_id: &str) -> SFResult<Option<AgentState>> {
-            Ok(None)
-        }
-        async fn set_agent_state(&self, _agent_id: &str, _state: &AgentState) -> SFResult<()> {
-            Ok(())
-        }
-        async fn cas_agent_state(
-            &self,
-            _agent_id: &str,
-            _expected: &AgentState,
-            _new: &AgentState,
-        ) -> SFResult<bool> {
-            Ok(true)
-        }
-        async fn append_event(&self, _task_id: &str, _event: &Event) -> SFResult<u64> {
-            Ok(0)
-        }
-        async fn get_events(
-            &self,
-            _task_id: &str,
-            _offset: u64,
-            _limit: usize,
-        ) -> SFResult<Vec<Event>> {
-            Ok(Vec::new())
-        }
-        async fn get_board(&self, _task_id: &str) -> SFResult<Option<ContextBoard>> {
-            Ok(None)
-        }
-        async fn set_board_field(
-            &self,
-            _task_id: &str,
-            _field: &str,
-            _value: &str,
-        ) -> SFResult<()> {
-            Ok(())
-        }
-        async fn delete_board(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn remove_board_field(&self, _task_id: &str, _field: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn save_dag_state(
-            &self,
-            workspace_id: &str,
-            state: &serde_json::Value,
-        ) -> SFResult<()> {
-            self.snapshots
-                .lock()
-                .await
-                .insert(workspace_id.to_string(), state.clone());
-            Ok(())
-        }
-        async fn load_dag_state(&self, workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-            Ok(self.snapshots.lock().await.get(workspace_id).cloned())
-        }
-    }
-
     /// A store that answers both listers and records which one was asked.
     ///
     /// The two read the same rows and differ only in the query they cost, so an
@@ -4926,16 +4698,6 @@ mod tests {
         }
         async fn remove_board_field(&self, _task_id: &str, _field: &str) -> SFResult<()> {
             Ok(())
-        }
-        async fn save_dag_state(
-            &self,
-            _workspace_id: &str,
-            _state: &serde_json::Value,
-        ) -> SFResult<()> {
-            Ok(())
-        }
-        async fn load_dag_state(&self, _workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-            Ok(None)
         }
         async fn dag_get_task(&self, _workspace_id: &str, task_id: &str) -> SFResult<Option<Task>> {
             let nth = self
@@ -5150,41 +4912,6 @@ mod tests {
         ) -> SFResult<()> {
             Ok(())
         }
-    }
-
-    /// 多副本读穿：pod B 内存没有该任务（没走 load_from_backend 启动恢复），
-    /// get_task/状态迁移必须从共享快照回填而不是报 "Task not found"。
-    #[tokio::test]
-    async fn test_read_through_recovers_task_from_shared_snapshot() {
-        let backend = Arc::new(StubStateBackend::default());
-
-        let pod_a = DagExecutor::new("ws-rt".into()).with_state_backend(backend.clone());
-        let task = Task::new("t-rt-1", TaskType::Generator, serde_json::json!({}));
-        let task_id = task.id.clone();
-        pod_a.add_task(task).await.unwrap();
-        // do_persist 是 tokio::spawn 的异步落盘，等它写完
-        for _ in 0..100 {
-            if backend.snapshots.lock().await.contains_key("ws-rt") {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(backend.snapshots.lock().await.contains_key("ws-rt"));
-
-        // pod B：同一共享存储、全新内存，故意不调 load_from_backend
-        let pod_b = DagExecutor::new("ws-rt".into()).with_state_backend(backend);
-        assert!(pod_b.inner.read().await.tasks.is_empty());
-
-        let found = pod_b.get_task(&task_id).await;
-        assert!(found.is_some(), "read-through should hydrate from snapshot");
-        assert!(pod_b.inner.read().await.tasks.contains_key(&task_id));
-
-        // 状态迁移同样读穿
-        pod_b.schedule_task(&task_id).await.unwrap();
-        assert_eq!(
-            pod_b.get_task(&task_id).await.unwrap().status,
-            TaskStatus::Scheduled
-        );
     }
 
     /// 无共享存储时行为不变：仍然是 "Task not found"。
@@ -5649,7 +5376,7 @@ mod tests {
         let (pod_a, pod_b) = fg_pods();
         pod_a.add_tasks_batch(chain(&["t1", "t2"])).await.unwrap();
 
-        // pod B 内存为空、不调 load_from_backend，依然全量可见
+        // pod B 内存为空，依然全量可见
         assert!(pod_b.inner.read().await.tasks.is_empty());
         assert!(pod_b.get_task("t1").await.is_some());
         assert_eq!(pod_b.get_all_tasks().await.len(), 2);

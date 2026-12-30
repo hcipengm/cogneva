@@ -1,0 +1,2 @@
+-- 189 down: the snapshot table is not recreated; the layer it belonged to
+-- no longer exists in code.

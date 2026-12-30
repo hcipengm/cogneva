@@ -254,12 +254,6 @@ pub struct DagExecutorConfig {
     /// `Scheduled` is one whose message is gone.
     #[serde(default = "default_scheduled_task_stall_secs")]
     pub scheduled_task_stall_secs: u64,
-    #[serde(default = "default_batch_persistence_enabled")]
-    pub batch_persistence_enabled: bool,
-    #[serde(default = "default_batch_persistence_max_changes")]
-    pub batch_persistence_max_changes: u32,
-    #[serde(default = "default_batch_persistence_interval_secs")]
-    pub batch_persistence_interval_secs: u64,
     /// Archive terminated tasks from memory after they have been in a
     /// terminal state for longer than `archive_after_secs`.
     #[serde(default = "default_archive_enabled")]
@@ -529,9 +523,6 @@ impl Default for DagExecutorConfig {
             max_retries: DAG_NODE_MAX_RETRIES,
             ready_task_poll_interval_secs: default_ready_task_poll_interval_secs(),
             scheduled_task_stall_secs: default_scheduled_task_stall_secs(),
-            batch_persistence_enabled: default_batch_persistence_enabled(),
-            batch_persistence_max_changes: default_batch_persistence_max_changes(),
-            batch_persistence_interval_secs: default_batch_persistence_interval_secs(),
             archive_enabled: default_archive_enabled(),
             archive_after_secs: default_archive_after_secs(),
             archive_poll_interval_secs: default_archive_poll_interval_secs(),
@@ -813,19 +804,6 @@ fn default_ready_task_poll_interval_secs() -> u64 {
 // keep: 删掉后回到「一拍＝一个消费者阻塞读预算（`DEFAULT_READY_CLAIM_IDLE_SECS`）：一次检查点最多让重跑等一拍」所描述的情形；由这条约定兜住
 fn default_scheduled_task_stall_secs() -> u64 {
     DEFAULT_READY_CLAIM_IDLE_SECS
-}
-fn default_batch_persistence_enabled() -> bool {
-    false
-}
-// cap: fixed — 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
-// not-a-bound: 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
-fn default_batch_persistence_max_changes() -> u32 {
-    0
-}
-// cap: fixed — 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
-// not-a-bound: 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
-fn default_batch_persistence_interval_secs() -> u64 {
-    0
 }
 fn default_archive_enabled() -> bool {
     false

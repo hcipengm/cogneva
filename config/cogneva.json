@@ -158,9 +158,6 @@
     "COGNEVA_WORKSPACE_ID": "dag_executor.workspace_id",
     "COGNEVA_CONSUMER_GROUP": "dag_executor.consumer_group",
     "COGNEVA_READY_TASK_POLL_INTERVAL_SECS": "dag_executor.ready_task_poll_interval_secs",
-    "COGNEVA_BATCH_PERSISTENCE_ENABLED": "dag_executor.batch_persistence_enabled",
-    "COGNEVA_BATCH_PERSISTENCE_MAX_CHANGES": "dag_executor.batch_persistence_max_changes",
-    "COGNEVA_BATCH_PERSISTENCE_INTERVAL_SECS": "dag_executor.batch_persistence_interval_secs",
     "COGNEVA_RESULT_CLAIM_IDLE_SECS": "dag_executor.result_claim_idle_secs",
     "COGNEVA_RESULT_CLAIM_INTERVAL_SECS": "dag_executor.result_claim_interval_secs",
     "COGNEVA_RESULT_CLAIM_BATCH": "dag_executor.result_claim_batch",
@@ -349,7 +346,6 @@
     },
     "workspace_id": "default",
     "consumer_group": "cogneva",
-    "batch_persistence_enabled": false,
     "archive_enabled": true,
     "_comment_archive_after_secs": "终态行在内存里保留多久才归档到对象存储：172800 秒（两天），与代码里 default_archive_after_secs 一致。它必须长于一次重驱动要等的那段（重启窗口），否则被归档的行读成「没有这件任务」，重驱动永远不会发生。",
     "_comment_ready_task_poll_interval_secs": "空闲时多久问一次「有没有就绪任务」。读侧把 0 读作「没写」，换回内置的 5 秒（`effective_ready_task_poll_interval_secs`）；写一个正数就按它来。5 秒是「就绪到被取走」的可接受延迟与空转代价之间的那一档。"

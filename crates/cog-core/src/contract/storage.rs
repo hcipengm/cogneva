@@ -833,19 +833,6 @@ pub trait StateBackend: Send + Sync {
         Err(SFError::NotImplemented("task_kind_records".into()))
     }
 
-    /// Save the full DAG executor state for a workspace.
-    async fn save_dag_state(&self, workspace_id: &str, state: &serde_json::Value) -> SFResult<()> {
-        let _ = workspace_id;
-        let _ = state;
-        Ok(())
-    }
-
-    /// Load the full DAG executor state for a workspace.
-    async fn load_dag_state(&self, workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-        let _ = workspace_id;
-        Ok(None)
-    }
-
     // ─── Fine-grained DAG state operations (multi-instance support) ───
     //
     // 存储权威模式的契约面。DagExecutor 在后端 supports_fine_grained()=true
@@ -865,7 +852,7 @@ pub trait StateBackend: Send + Sync {
     //   TaskFailed 且不写库，否则整体替换为 updated
 
     /// Whether this backend implements the fine-grained DAG operations.
-    /// `false` means only the snapshot methods above are available.
+    /// `false` means the backend has no fine-grained DAG support.
     fn dag_supports_fine_grained(&self) -> bool {
         false
     }

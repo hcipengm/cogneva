@@ -152,14 +152,6 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         },
     },
     DeclaredTable {
-        table: "cog_dag_state",
-        shape: TableShape::Document {
-            why: "一个 DAG 的当前状态：`state` 是它的当前值，而它怎么走到这里的在事件里。\
-                  这张表存在的理由是「这一个 DAG 现在能不能继续推进」要一次读出，\
-                  不从事件流折——折一次要读完整条历史，而调度每轮都问。",
-        },
-    },
-    DeclaredTable {
         table: "cog_observability_metrics",
         shape: TableShape::Document {
             why: "上报的读数按 (名字, 标签) 唯一：同一序列再报一次就覆盖成新值，行就是那条序列的当前读数。",
@@ -551,13 +543,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "上下文板：一次执行带着的那几格状态由写入方自己记，流上没有对应的事实种类",
-        },
-    },
-    CensusRow {
-        table: "cog_dag_state",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "DAG 运行状态的正本：那段编排状态由运行方自己记，流上没有对应的事实种类",
         },
     },
     CensusRow {

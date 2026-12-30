@@ -86,9 +86,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         // Snapshot config values to drop immutable borrow before publishing.
         let (
             workspace_id,
-            batch_persistence_enabled,
-            batch_persistence_max_changes,
-            batch_persistence_interval_secs,
             archive_enabled,
             archive_after_secs,
             archive_poll_interval_secs,
@@ -100,9 +97,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             let config = ctx.config();
             (
                 config.dag_executor.workspace_id.clone(),
-                config.dag_executor.batch_persistence_enabled,
-                config.dag_executor.batch_persistence_max_changes,
-                config.dag_executor.batch_persistence_interval_secs,
                 config.dag_executor.archive_enabled,
                 config.dag_executor.archive_after_secs,
                 config.dag_executor.archive_poll_interval_secs,
@@ -142,21 +136,13 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             .with_raw_logger(raw_logger.clone())
             .with_state_backend(state_backend.clone())
             .with_dlq(dlq)
-            .with_batch_persistence(
-                batch_persistence_enabled,
-                batch_persistence_max_changes,
-                batch_persistence_interval_secs,
-            )
             .with_archive_config(
                 archive_enabled,
                 archive_after_secs,
                 archive_poll_interval_secs,
             )
             .with_task_lease_secs(task_lease_secs);
-        if let Err(e) = dag_executor.load_from_backend().await {
-            warn!("DagExecutor failed to load state from backend: {}", e);
-        }
-        // Immediately archive old terminal tasks after loading snapshot
+        // Immediately archive old terminal tasks
         dag_executor.archive_terminated_tasks().await;
         let shared_orchestrator = Arc::new(dag_executor);
         self.shared_orchestrator = Some(shared_orchestrator.clone());
