@@ -32,6 +32,9 @@ pub struct OrchestratorPlugin {
     outward_census: Option<Arc<crate::outward::OutwardCensus>>,
     /// 停机信号：与内核排空共用同一份预算，后跑的那一段只花剩下的。
     shutdown_signal: std::sync::Mutex<Option<cog_core::ShutdownSignal>>,
+    /// Semaphore and total permits of the direct execution loop, so shutdown
+    /// can wait for every in-flight task to reach its turn boundary.
+    direct_slots: std::sync::Mutex<Option<(Arc<tokio::sync::Semaphore>, usize)>>,
 }
 
 impl OrchestratorPlugin {
@@ -44,6 +47,7 @@ impl OrchestratorPlugin {
             action_planner: None,
             outward_census: None,
             shutdown_signal: std::sync::Mutex::new(None),
+            direct_slots: std::sync::Mutex::new(None),
         }
     }
 }
@@ -331,302 +335,149 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                     "OrchestratorPlugin: no change ledger store; the principle gate's share of the ready queue is not read, so no class is ordered ahead of another"
                 ),
             }
+            runtime_holder.orchestrator().seed_event_bus_kinds().await;
             if let Some(ref exec_loop) = self.exec_loop {
-                if let Some(backend) = ctx.consume_service::<dyn cog_core::MessageBackend>() {
-                    if let Some(broadcast_tx) = ctx.consume::<cog_core::ShutdownBroadcastTx>() {
-                        let runtime = (*runtime_holder).clone();
-                        let exec_loop = exec_loop.clone();
-                        let workspace_id = ctx.config().dag_executor.workspace_id.clone();
-                        let ready_task_poll_interval_secs = ctx
-                            .config()
-                            .dag_executor
-                            .effective_ready_task_poll_interval_secs();
-                        // 变更生成的产物写进本进程的 change_dir，而扫它的循环只在
-                        // 执行器部署里跑：谁执行生成，谁就得是扫得动那份产物的进程。
-                        // 这个开关和执行器循环、基线移植、自我发现用的是同一个。
-                        let owns_executor_role = ctx.config().self_evolution.executor_enabled;
-                        // The executor deployment is recreated in place, so every
-                        // row still Running at start-up was left by the process
-                        // that just stopped. Put it back in line before any
-                        // consumer starts; the next dispatch resumes from the
-                        // canonical llm_call stream instead of rejecting the row
-                        // as already taken.
-                        if owns_executor_role {
-                            match runtime.orchestrator().resume_orphaned_running_tasks().await {
-                                Ok(resumed) if resumed > 0 => tracing::warn!(
-                                    resumed,
-                                    "resumed tasks left Running by the previous process"
-                                ),
-                                Ok(_) => {}
-                                Err(e) => tracing::warn!(
-                                    error = %e,
-                                    "could not resume tasks left Running by the previous process"
-                                ),
+                let slots = Arc::new(tokio::sync::Semaphore::new(
+                    crate::task_executor_router::claim_concurrency(),
+                ));
+                let total = crate::task_executor_router::claim_concurrency();
+                *self.direct_slots.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((slots.clone(), total));
+                let orchestrator = self
+                    .shared_orchestrator
+                    .clone()
+                    .expect("shared orchestrator");
+                let exec_loop = exec_loop.clone();
+                let poll_secs = ctx
+                    .config()
+                    .dag_executor
+                    .effective_ready_task_poll_interval_secs()
+                    .max(1);
+                let owns_executor_role = ctx.config().self_evolution.executor_enabled;
+                if let Some(broadcast_tx) = ctx.consume::<cog_core::ShutdownBroadcastTx>() {
+                    let mut shutdown_rx = broadcast_tx.0.subscribe();
+                    let slots_in_loop = slots.clone();
+                    tokio::spawn(async move {
+                        let mut ticker =
+                            tokio::time::interval(std::time::Duration::from_secs(poll_secs));
+                        let running = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<
+                            String,
+                        >::new(
+                        )));
+                        loop {
+                            tokio::select! {
+                                _ = shutdown_rx.recv() => break,
+                                _ = ticker.tick() => {}
                             }
-                        }
-                        // 本部署真正在读的就绪队列。清扫器与发布器都按它划界：
-                        // 不读的那条队列上，任务停在 Scheduled 是"等执行器回来"，
-                        // 不是"消息丢了"。
-                        let served_ready_streams = crate::ready_queue::consumed_ready_streams(
-                            &workspace_id,
-                            owns_executor_role,
-                        );
-                        // 与消费者同一个组名：问积压和收消息必须是同一组，否则
-                        // 问到的是一条不存在的组，读出来永远是「没有积压」。
-                        let ready_group = crate::ready_queue::ready_group(&workspace_id);
-
-                        // Seeded before either consumer starts, so the series is
-                        // present from the first scrape rather than from the
-                        // first task event: a counter absent for want of
-                        // traffic reads the same as one that was never wired.
-                        runtime.orchestrator().seed_event_bus_kinds().await;
-
-                        let dag_shutdown = cog_core::ShutdownSignal::new();
-                        let dag_shutdown_clone = dag_shutdown.clone();
-                        let mut shutdown_rx = broadcast_tx.0.subscribe();
-                        tokio::spawn(async move {
-                            cog_core::ignore_lost!(shutdown_rx.recv().await);
-                            dag_shutdown_clone.trigger();
-                        });
-
-                        // DagExecutorRuntime goal consumer.
-                        let goal_shutdown = dag_shutdown.clone();
-                        let runtime_clone = runtime.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = runtime_clone.run_goal_consumer(goal_shutdown).await {
-                                tracing::warn!("DagExecutorRuntime goal consumer exited: {e}");
+                            if !owns_executor_role {
+                                continue;
                             }
-                        });
-
-                        // Result consumer and lease renewer deliberately do not
-                        // stop with the intake signal: a draining task still
-                        // has to publish and have its result applied, and its
-                        // lease has to stay fresh while it does. They retire
-                        // with the process after `OrchestratorPlugin::shutdown`
-                        // has waited for the in-flight work.
-                        let background_shutdown = cog_core::ShutdownSignal::new();
-                        let runtime_shutdown = background_shutdown.clone();
-                        let runtime_clone = runtime.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = runtime_clone.run_consumer(runtime_shutdown).await {
-                                tracing::warn!("DagExecutorRuntime result consumer exited: {e}");
-                            }
-                        });
-
-                        // Periodic ready-task publisher.
-                        //
-                        // It also re-arms tasks stalled in `Scheduled`, whose
-                        // one exit is the ready message the publisher handed to
-                        // the transport: when that message is consumed and the
-                        // task does not start, the publisher is the only scan
-                        // whose subject is exactly that state. A task cannot be
-                        // found stalled before it is older than the stall
-                        // window, so sweeping faster than that window can see
-                        // nothing the previous sweep missed — one sweep per
-                        // window is the whole resolution this reading has, and
-                        // it keeps the extra whole-table scan off the publish
-                        // cadence. It is also what bounds the re-arm: a task put
-                        // back in line leaves `Scheduled`, so the next sweep can
-                        // only see it again after another full window.
-                        let scheduled_task_stall_secs =
-                            ctx.config().dag_executor.scheduled_task_stall_secs;
-                        let reclaim_every_ticks = (scheduled_task_stall_secs
-                            / ready_task_poll_interval_secs.max(1))
-                        .max(1);
-                        let pub_shutdown = dag_shutdown.clone();
-                        let publisher_runtime = runtime.clone();
-                        let publisher_served_streams = served_ready_streams.clone();
-                        let publisher_backend = backend.clone();
-                        let publisher_ready_group = ready_group.clone();
-                        drop(cog_core::loop_health::spawn(
-                            READY_TASK_PUBLISHER_LOOP,
-                            cog_core::loop_health::Cadence::Periodic(
-                                std::time::Duration::from_secs(ready_task_poll_interval_secs),
-                            ),
-                            pub_shutdown.clone(),
-                            // Rebuilt per attempt, so everything the body consumes is cloned here.
-                            move |beat| {
-                                let publisher_runtime = publisher_runtime.clone();
-                                let pub_shutdown = pub_shutdown.clone();
-                                let served_ready_streams = publisher_served_streams.clone();
-                                let publisher_backend = publisher_backend.clone();
-                                let ready_group = publisher_ready_group.clone();
-                                async move {
-                                    let mut interval =
-                                        tokio::time::interval(std::time::Duration::from_secs(
-                                            ready_task_poll_interval_secs,
-                                        ));
-                                    interval.set_missed_tick_behavior(
-                                        tokio::time::MissedTickBehavior::Skip,
-                                    );
-                                    // A lost tick only brings the next sweep
-                                    // forward, so nothing here has to survive a
-                                    // restart.
-                                    let mut ticks_since_reclaim = 0u64;
-                                    // 上一拍每条队列还欠多少条没投出去。两次读数之间
-                                    // 的差是这一拍唯一能说出「读者有没有在往前走」的
-                                    // 东西——见下面 reclaim 那一段。
-                                    let mut previous_undelivered: std::collections::HashMap<
-                                        String,
-                                        Option<u64>,
-                                    > = std::collections::HashMap::new();
-                                    loop {
-                                        beat.beat();
-                                        tokio::select! {
-                                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                                            _ = interval.tick() => {
-                                                ticks_since_reclaim += 1;
-                                                if ticks_since_reclaim >= reclaim_every_ticks {
-                                                    ticks_since_reclaim = 0;
-                                                    // 只扫本部署真的在读的队列：不读的
-                                                    // 那条上，堆积就是任务在等执行器回来，
-                                                    // 每窗重投一次只会在没人读的队列里
-                                                    // 复制出更多消息。
-                                                    //
-                                                    // 每条被扫的队列再问一句「还有多少条
-                                                    // 没投出去」：有积压时消息可能正排在
-                                                    // 队伍里，这时重投只是给同一条队伍再
-                                                    // 添一份。传达不到就按「没有读数」
-                                                    // 扫，与问不出积压的传输层同一条路。
-                                                    let mut undelivered =
-                                                        std::collections::HashMap::new();
-                                                    for stream in &served_ready_streams {
-                                                        let lag = match publisher_backend
-                                                            .stream_lag(stream, &ready_group)
-                                                            .await
-                                                        {
-                                                            Ok(lag) => lag,
-                                                            Err(e) => {
-                                                                tracing::warn!(
-                                                                    stream = %stream,
-                                                                    error = %e,
-                                                                    "cannot read how many entries the ready stream still owes this group; sweeping it as if there were no backlog"
-                                                                );
-                                                                None
-                                                            }
-                                                        };
-                                                        undelivered.insert(stream.clone(), lag);
-                                                    }
-                                                    // 两次读数之差：欠的条数比上一拍
-                                                    // 少了，才说明读者真的往前走了一步。
-                                                    // 没少（持平或更多）就是它一步没动，
-                                                    // 这时再回炉只是给同一条队伍加长。
-                                                    let draining: std::collections::HashMap<
-                                                        String,
-                                                        bool,
-                                                    > = undelivered
-                                                        .iter()
-                                                        .map(|(stream, now)| {
-                                                            let moved = match (
-                                                                now,
-                                                                previous_undelivered.get(stream),
-                                                            ) {
-                                                                (Some(now), Some(Some(prev))) => {
-                                                                    now < prev
-                                                                }
-                                                                // 没有上一次读数就没有差值：
-                                                                // 照旧按年龄兜底，缺读数不等于
-                                                                // 停滞。
-                                                                _ => true,
-                                                            };
-                                                            (stream.clone(), moved)
-                                                        })
-                                                        .collect();
-                                                    // 与准入读同一份池子读数：它说
-                                                    // 停了的时候，积压的队列不是没
-                                                    // 人读，是没人能跑。
-                                                    let pool_declares_unavailable =
-                                                        publisher_runtime
-                                                            .pool_declares_unavailable()
-                                                            .await;
-                                                    let reclaimed = publisher_runtime
-                                                        .orchestrator()
-                                                        .reclaim_stalled_scheduled(
-                                                            scheduled_task_stall_secs,
-                                                            &served_ready_streams,
-                                                            &undelivered,
-                                                            &draining,
-                                                            BACKLOG_WINDOWS_BEFORE_RECLAIM,
-                                                            pool_declares_unavailable,
-                                                        )
-                                                        .await;
-                                                    previous_undelivered = undelivered.clone();
-                                                    if reclaimed > 0 {
-                                                        tracing::warn!(
-                                                            reclaimed,
-                                                            "re-armed tasks that reached the end of the stall window without ever starting; no attempt was charged"
-                                                        );
-                                                    }
-                                                    // The same pass, on the rows the stall
-                                                    // sweep above cannot reach: a Pending
-                                                    // task whose predecessor already settled
-                                                    // in Failed or Cancelled is never old
-                                                    // enough to matter yet never young
-                                                    // enough to run, so it is cancelled here
-                                                    // rather than left to age in the graph.
-                                                    let unblockable = publisher_runtime
-                                                        .orchestrator()
-                                                        .reclaim_unblockable_dependents(
-                                                            chrono::Duration::seconds(
-                                                                scheduled_task_stall_secs as i64,
-                                                            ),
-                                                        )
-                                                        .await;
-                                                    if !unblockable.is_empty() {
-                                                        tracing::warn!(
-                                                            count = unblockable.len(),
-                                                            "cancelled tasks whose predecessor had already settled; they could never become ready"
-                                                        );
-                                                    }
-                                                }
-                                                if let Err(e) =
-                                                    publisher_runtime.publish_ready_tasks().await
-                                                {
-                                                    tracing::warn!("publish_ready_tasks failed: {e}");
-                                                }
-                                            }
-                                            _ = pub_shutdown.wait() => break,
-                                        }
+                            let tasks = match orchestrator.all_tasks_checked().await {
+                                Ok(tasks) => tasks,
+                                Err(e) => {
+                                    warn!(error = %e, "direct runner could not read tasks");
+                                    continue;
+                                }
+                            };
+                            let by_id: std::collections::HashMap<&str, &cog_core::Task> =
+                                tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+                            let now = chrono::Utc::now();
+                            let mut candidates: Vec<cog_core::Task> = tasks
+                                .iter()
+                                .filter(|t| match t.status {
+                                    cog_core::TaskStatus::Running => true,
+                                    cog_core::TaskStatus::Scheduled => true,
+                                    cog_core::TaskStatus::Pending => {
+                                        crate::ready_queue::is_dispatchable_work(t)
+                                            && t.retry_not_before.is_none_or(|due| due <= now)
+                                            && t.blocked_by.iter().all(|dep| {
+                                                by_id.get(dep.as_str()).is_some_and(|d| {
+                                                    d.status == cog_core::TaskStatus::Completed
+                                                })
+                                            })
+                                    }
+                                    _ => false,
+                                })
+                                .cloned()
+                                .collect();
+                            candidates.sort_by_key(|t| -t.priority);
+                            for task in candidates {
+                                let id = task.id.clone();
+                                if running
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .contains(&id)
+                                {
+                                    continue;
+                                }
+                                let Ok(permit) = slots_in_loop.clone().try_acquire_owned() else {
+                                    break;
+                                };
+                                if task.status == cog_core::TaskStatus::Pending {
+                                    if let Err(e) = orchestrator.schedule_task(&id).await {
+                                        warn!(task_id = %id, error = %e, "direct runner could not schedule task");
+                                        continue;
                                     }
                                 }
-                            },
-                        ));
-
-                        // TaskExecutorRouter task consumer.
-                        let exec_shutdown = dag_shutdown.clone();
-                        let orchestrator = self
-                            .shared_orchestrator
-                            .clone()
-                            .expect("shared orchestrator");
-                        let exec_loop = exec_loop
-                            .as_ref()
-                            .clone()
-                            .with_orchestrator(Arc::new(crate::OrchestratorControlImpl::new(
-                                orchestrator,
-                            ))
-                                as Arc<dyn cog_core::OrchestratorControl>)
-                            // The pool's window is what the ordinary lane's claim
-                            // bound is derived from. Attached here because `start`
-                            // runs after every plugin's `init`, and the supervisor
-                            // publishes it during its own.
-                            .with_pool_status_source(
-                                ctx.consume_service::<dyn cog_core::LlmPoolStatusSource>(),
-                            );
-                        tokio::spawn(async move {
-                            if let Err(e) = exec_loop
-                                .run_consumer(
-                                    backend.clone(),
-                                    backend,
-                                    &workspace_id,
-                                    owns_executor_role,
-                                    exec_shutdown,
-                                )
-                                .await
-                            {
-                                tracing::warn!("TaskExecutorRouter consumer exited: {e}");
+                                if task.status != cog_core::TaskStatus::Running {
+                                    if let Err(e) = orchestrator.start_task(&id).await {
+                                        warn!(task_id = %id, error = %e, "direct runner could not start task");
+                                        continue;
+                                    }
+                                }
+                                let run_task = orchestrator.get_task(&id).await.unwrap_or(task);
+                                running
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(id.clone());
+                                let orch = orchestrator.clone();
+                                let execs = exec_loop.clone();
+                                let run_id = id.clone();
+                                let running_done = running.clone();
+                                tokio::spawn(async move {
+                                    let result = execs.execute(&run_task).await;
+                                    match result {
+                                        Ok(r) => {
+                                            if let Err(e) =
+                                                orch.complete_task(&run_id, r.output).await
+                                            {
+                                                warn!(task_id = %run_id, error = %e, "direct runner could not complete task");
+                                            }
+                                        }
+                                        Err(e) => {
+                                            let cause = e.upstream_failure();
+                                            let payer = e.environment_cause();
+                                            let retry_after = e.retry_after_secs();
+                                            let text = e.to_string();
+                                            let applied = if payer.is_some() {
+                                                orch.fail_task_after_paid(
+                                                    &run_id,
+                                                    text,
+                                                    cause,
+                                                    payer,
+                                                    retry_after,
+                                                )
+                                                .await
+                                                .map(|_| ())
+                                            } else {
+                                                orch.fail_task(&run_id, text, cause)
+                                                    .await
+                                                    .map(|_| ())
+                                            };
+                                            if let Err(e) = applied {
+                                                warn!(task_id = %run_id, error = %e, "direct runner could not apply task failure");
+                                            }
+                                        }
+                                    }
+                                    running_done
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .remove(&run_id);
+                                    drop(permit);
+                                });
                             }
-                        });
-                    }
+                        }
+                    });
                 }
             }
         }
@@ -889,8 +740,16 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
     async fn shutdown(&self) -> cog_core::SFResult<()> {
         if let Some(ref exec_loop) = self.exec_loop {
             exec_loop.wait_for_in_flight().await;
-            info!("every in-flight task finished before shutdown");
         }
+        let slots = self
+            .direct_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some((slots, total)) = slots {
+            let _ = slots.acquire_many(total as u32).await;
+        }
+        info!("every in-flight task finished before shutdown");
         info!("OrchestratorPlugin shutdown");
         Ok(())
     }
