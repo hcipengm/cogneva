@@ -3,12 +3,16 @@ import {
   connectContribution,
   deleteBackupPackage,
   downloadBackupPackage,
+  getBackupRestoreStatus,
   getContributionStatus,
   getQuotaUsage,
   getSearchFallback,
   listBackupPackages,
   startBackupExport,
+  startBackupRestore,
+  uploadBackupRestorePackage,
 } from '@/api/client';
+import type { BackupRestorePhase, BackupRestoreState } from '@/api/client';
 import { BarList } from '@/ui/plots';
 import { useResource } from '@/hooks/useResource';
 import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
@@ -262,6 +266,210 @@ function BackupExportSection() {
       <p className="px-4 pb-2 text-[11px] text-[var(--muted)]">
         这里的包不受备份卷的保留策略管：它们会一直躺着，直到你点删除。包内含整库数据，下载后
         请放在受控介质上。
+      </p>
+    </section>
+  );
+}
+
+const RESTORE_PHASE_LABEL: Record<BackupRestorePhase, string> = {
+  uploaded: '已上传，等待确认开始',
+  starting: '正在创建恢复 Job',
+  quiescing: '正在停写者',
+  restoring: '正在恢复数据',
+  resuming: '正在恢复业务副本',
+  verifying: '正在等待工作负载就绪',
+  complete: '恢复完成',
+  failed: '恢复失败',
+};
+
+function isBackupPackageName(name: string): boolean {
+  return name.startsWith('cogneva-backup-') && name.endsWith('.tar.zst');
+}
+
+/**
+ * 从备份包恢复当前集群。
+ *
+ * 恢复 Job 会把业务 Deployment（包括网关自己）缩到 0，所以恢复期间页面断线是
+ * 正常阶段而不是失败。进度只认数据卷上的持久状态文件；恢复完成后网关自动回来，
+ * 页面继续轮询就能读到终态。
+ */
+function BackupRestoreSection() {
+  const { openLlmSetup, openCredentials } = useServices().overlays;
+  const [state, setState] = useState<BackupRestoreState | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState<'upload' | 'start' | null>(null);
+  const [uploadedBytes, setUploadedBytes] = useState(0);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+
+  const refresh = async () => {
+    try {
+      const result = await getBackupRestoreStatus();
+      setState(result.state);
+      setReadError(null);
+    } catch (e) {
+      const err = e as { status?: number; message?: string };
+      setReadError(err?.message?.trim() || `读不到恢复状态（HTTP ${err?.status ?? '?'}）`);
+    }
+  };
+
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const active = state === null
+    ? readError !== null
+    : state.phase !== 'complete' && state.phase !== 'failed';
+  useEffect(() => {
+    if (!active) return;
+    // not-a-bound: 页面刷新节拍；恢复期间网关短暂离线时仍继续重试
+    const timer = setInterval(refresh, 3_000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+
+  const upload = async () => {
+    if (!file) return;
+    if (!isBackupPackageName(file.name)) {
+      setMessage({ ok: false, text: '备份包文件名必须是 cogneva-backup-*.tar.zst' });
+      return;
+    }
+    setBusy('upload');
+    setMessage(null);
+    setUploadedBytes(0);
+    try {
+      const result = await uploadBackupRestorePackage(file, setUploadedBytes);
+      setMessage({
+        ok: true,
+        text: `上传完成（${formatBytes(result.total)}，sha256 ${result.sha256.slice(0, 12)}…）。确认后再开始恢复。`,
+      });
+      await refresh();
+    } catch (e) {
+      const err = e as { status?: number; message?: string };
+      setMessage({ ok: false, text: err?.message?.trim() || `上传失败（HTTP ${err?.status ?? '?'}）` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const start = async () => {
+    if (!state || !confirmed) return;
+    setBusy('start');
+    setMessage(null);
+    try {
+      const result = await startBackupRestore(state.package, true);
+      setState({ ...state, phase: 'starting', job: result.job, error: null, message: null });
+      setMessage({
+        ok: true,
+        text: `已起 ${result.job}。恢复期间网关会被暂时缩容，页面断连属正常；恢复完成后会自动重连并显示终态。`,
+      });
+    } catch (e) {
+      const err = e as { status?: number; message?: string };
+      setMessage({ ok: false, text: err?.message?.trim() || `启动失败（HTTP ${err?.status ?? '?'}）` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const progressPercent = file && file.size > 0
+    ? Math.min(100, Math.round((uploadedBytes / file.size) * 100))
+    : 0;
+
+  return (
+    <section className="border-b border-[var(--line)]">
+      <header className="flex items-center gap-3 px-4 py-2">
+        <h2 className="text-[12px]">从备份包恢复</h2>
+        <span className="text-[11px] text-[var(--muted)]">
+          选定包 → 上传 → 显式确认覆盖 → 集群内自治恢复
+        </span>
+        <div className="ml-auto">
+          <Button onClick={refresh}>重读</Button>
+        </div>
+      </header>
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] px-4 py-2">
+        <input
+          type="file"
+          accept=".tar.zst,application/zstd"
+          onChange={(event) => {
+            const picked = event.target.files?.[0] ?? null;
+            setFile(picked);
+            setUploadedBytes(0);
+            setMessage(null);
+          }}
+          className="text-[11px]"
+        />
+        <Button onClick={upload} disabled={!file || busy !== null}>
+          {busy === 'upload' ? `上传中 ${progressPercent}%` : '上传'}
+        </Button>
+        {file && file.size > 0 && (
+          <span className="text-[11px] text-[var(--muted)]">
+            {formatBytes(file.size)}
+            {uploadedBytes > 0 ? ` · 已传 ${formatBytes(uploadedBytes)}` : ''}
+          </span>
+        )}
+      </div>
+
+      {state && (
+        <div className="flex flex-wrap items-center gap-3 border-t border-[var(--line)] px-4 py-2 text-[11px]">
+          <span className="mono">{state.package}</span>
+          <span className="text-[var(--muted)]">{RESTORE_PHASE_LABEL[state.phase]}</span>
+          {state.job && <span className="mono text-[var(--muted)]">{state.job}</span>}
+          {state.package_sha256 && (
+            <span className="mono text-[var(--muted)]">sha256 {state.package_sha256.slice(0, 12)}…</span>
+          )}
+          {state.error && <span style={{ color: 'var(--warn)' }}>{state.error}</span>}
+        </div>
+      )}
+
+      {state && (state.phase === 'uploaded' || state.phase === 'failed') && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] px-4 py-2">
+          <label className="flex items-center gap-2 text-[11px]">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(event) => setConfirmed(event.target.checked)}
+            />
+            我确认恢复会覆盖当前数据库行，并且恢复期间页面会断连
+          </label>
+          <Button onClick={start} tone="accent" disabled={!confirmed || busy !== null}>
+            {busy === 'start'
+              ? '正在启动…'
+              : state.phase === 'failed'
+                ? '以同一份包重试恢复'
+                : '开始恢复'}
+          </Button>
+        </div>
+      )}
+
+      {state?.phase === 'complete' && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] px-4 py-2">
+          <span className="text-[11px]">
+            {state.message || '数据和工作负载已恢复。凭证不在包内，请重新注入。'}
+          </span>
+          <Button tone="accent" onClick={openLlmSetup}>配置 LLM API Key</Button>
+          <Button onClick={openCredentials}>配置 GitHub / Gitee 凭证</Button>
+        </div>
+      )}
+
+      {readError && (
+        <p className="px-4 py-1 text-[11px]" style={{ color: 'var(--warn)' }}>
+          {readError}。恢复期间网关被缩容时这是正常现象；页面会继续重试。
+        </p>
+      )}
+      {message && (
+        <p
+          className="px-4 py-1 text-[11px]"
+          style={{ color: message.ok ? 'var(--paper-dim)' : 'var(--warn)' }}
+        >
+          {message.text}
+        </p>
+      )}
+      <p className="px-4 pb-2 text-[11px] text-[var(--muted)]">
+        备份包不含 LLM API Key、GitHub/Gitee 凭证或任何内部密钥。恢复只写回数据和实例身份；
+        内部密钥由安装路径重建，外部凭证在恢复完成后经现有管理入口重新注入。
       </p>
     </section>
   );
@@ -647,6 +855,7 @@ export function SettingsView() {
       </section>
 
       <BackupExportSection />
+      <BackupRestoreSection />
 
       <section className="border-b border-[var(--line)]">
         <header className="flex items-center gap-3 px-4 py-2">

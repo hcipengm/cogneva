@@ -3755,6 +3755,81 @@ export async function downloadBackupPackage(name: string): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+export type BackupRestorePhase =
+  | 'uploaded'
+  | 'starting'
+  | 'quiescing'
+  | 'restoring'
+  | 'resuming'
+  | 'verifying'
+  | 'complete'
+  | 'failed';
+
+export interface BackupRestoreState {
+  package: string;
+  package_bytes: number;
+  package_sha256: string | null;
+  phase: BackupRestorePhase;
+  job: string | null;
+  error: string | null;
+  message: string | null;
+  original_replicas: Record<string, number>;
+  standby_was_suspended: boolean;
+  updated_at: string;
+}
+
+export interface BackupRestoreStatus {
+  state: BackupRestoreState | null;
+}
+
+export interface BackupRestoreUploadResult {
+  complete: true;
+  offset: number;
+  total: number;
+  sha256: string;
+}
+
+/** 与服务端共享的分块协议：8 MiB 小于网关 10 MiB 请求体上限。 */
+const BACKUP_RESTORE_CHUNK_BYTES = 8 * 1024 * 1024;
+
+export async function getBackupRestoreStatus(): Promise<BackupRestoreStatus> {
+  return api.get<BackupRestoreStatus>('/api/v1/admin/backup/restore/status');
+}
+
+export async function uploadBackupRestorePackage(
+  file: File,
+  onProgress?: (sentBytes: number) => void,
+): Promise<BackupRestoreUploadResult> {
+  if (file.size <= 0) {
+    throw { status: 400, message: '备份包是空文件' } as ApiError;
+  }
+  let offset = 0;
+  while (offset < file.size) {
+    const chunk = file.slice(offset, Math.min(offset + BACKUP_RESTORE_CHUNK_BYTES, file.size));
+    const result = await api.sendBytes<BackupRestoreUploadResult | { complete: false; offset: number; total: number }>(
+      `/api/v1/admin/backup/restore/upload/${encodeURIComponent(file.name)}?offset=${offset}&total=${file.size}`,
+      'POST',
+      chunk,
+    );
+    offset = result.offset;
+    onProgress?.(offset);
+    if (result.complete) return result;
+  }
+  throw { status: 500, message: '上传结束但没有收到完成回执' } as ApiError;
+}
+
+export async function startBackupRestore(
+  name: string,
+  overwrite: boolean,
+  acceptRevMismatch = false,
+): Promise<{ job: string; package: string }> {
+  return api.post<{ job: string; package: string }>('/api/v1/admin/backup/restore/start', {
+    name,
+    overwrite,
+    accept_rev_mismatch: acceptRevMismatch,
+  });
+}
+
 /**
  * 知识库里的一份文档。
  *

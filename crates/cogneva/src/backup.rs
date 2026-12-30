@@ -2121,6 +2121,127 @@ fn untar_package(pkg: &Path, dest: &Path) -> std::io::Result<PathBuf> {
     Ok(dest.join(name))
 }
 
+/// 逻辑恢复只需要数据段；物理基线/WAL 只用于物理恢复。它们仍要在流式经过
+/// 归档时核完摘要与计数，避免为恢复不用的重段占满恢复 Pod 的临时盘。
+#[derive(Default)]
+struct StreamedPhysicalSections {
+    postgres_wal: BTreeMap<String, u64>,
+    postgres_basebackup: Option<(u64, String)>,
+}
+
+fn extract_logical_package(
+    pkg: &Path,
+    dest: &Path,
+) -> std::io::Result<(PathBuf, StreamedPhysicalSections)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let name = pkg
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(PACKAGE_SUFFIX))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("package name must end with {PACKAGE_SUFFIX}"),
+            )
+        })?;
+    let file = std::fs::File::open(pkg)?;
+    let decoder = zstd::Decoder::new(BeatsOnIo::new(file))?;
+    let mut archive = tar::Archive::new(decoder);
+    std::fs::create_dir_all(dest)?;
+    restrict_to_owner(dest, SECRET_DIR_MODE)?;
+
+    let mut streamed = StreamedPhysicalSections::default();
+    let mut buf = vec![0u8; 256 * 1024];
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let components: Vec<_> = path
+            .components()
+            .filter(|component| !matches!(component, std::path::Component::CurDir))
+            .collect();
+        let under_package = components
+            .first()
+            .is_some_and(|component| component.as_os_str() == std::ffi::OsStr::new(name));
+        let section = if under_package {
+            components.get(1).map(|component| component.as_os_str())
+        } else {
+            None
+        };
+
+        if section == Some(std::ffi::OsStr::new(PG_WAL_DIR)) {
+            let entry_type = entry.header().entry_type();
+            if entry_type.is_dir() && components.len() == 2 {
+                continue;
+            }
+            let wal_name = components
+                .get(2)
+                .filter(|_| components.len() == 3)
+                .and_then(|component| component.as_os_str().to_str())
+                .filter(|name| crate::pg_wal_archive::valid_wal_file_name(name));
+            if entry_type.is_file() && wal_name.is_some() {
+                let mut bytes = 0u64;
+                loop {
+                    let read = entry.read(&mut buf)?;
+                    if read == 0 {
+                        break;
+                    }
+                    bytes += read as u64;
+                }
+                streamed
+                    .postgres_wal
+                    .insert(wal_name.unwrap().to_string(), bytes);
+            } else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("invalid entry in skipped WAL section: {}", path.display()),
+                ));
+            }
+            continue;
+        }
+        if section == Some(std::ffi::OsStr::new(PG_BASEBACKUP_DIR)) {
+            let entry_type = entry.header().entry_type();
+            if entry_type.is_dir() && components.len() == 2 {
+                continue;
+            }
+            if entry_type.is_file()
+                && components.len() == 3
+                && components[2].as_os_str()
+                    == std::ffi::OsStr::new(crate::pg_wal_archive::PG_BASEBACKUP_TAR)
+            {
+                let mut hasher = Sha256::new();
+                let mut bytes = 0u64;
+                loop {
+                    let read = entry.read(&mut buf)?;
+                    if read == 0 {
+                        break;
+                    }
+                    bytes += read as u64;
+                    hasher.update(&buf[..read]);
+                }
+                streamed.postgres_basebackup = Some((bytes, hex::encode(hasher.finalize())));
+            } else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "invalid entry in skipped basebackup section: {}",
+                        path.display()
+                    ),
+                ));
+            }
+            continue;
+        }
+        if !entry.unpack_in(dest)? {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("package entry escapes extraction root: {}", path.display()),
+            ));
+        }
+    }
+    Ok((dest.join(name), streamed))
+}
+
 /// 一次运行收尾时留下的东西，就是要记进账的那几列。它们一起算、一起交出去，
 /// 免得「留下了几个」和「最老的是哪一刻」分别去读两次目录。
 struct LeftBehind {
@@ -3030,7 +3151,7 @@ async fn run_backup_into(
 
 /// 备份包的目录布局。出包、核包、恢复与演练各读一遍这些名字；各写一份字面量时，
 /// 改名只会让其中一侧找不到东西，而「找不到」在几处读起来就是「这个包没有这一段」。
-const MANIFEST_FILE: &str = "manifest.json";
+pub(crate) const MANIFEST_FILE: &str = "manifest.json";
 const SECRETS_DIR: &str = "secrets";
 const QDRANT_DIR: &str = "qdrant";
 // cap: fixed — streaming multipart upload chunk size; bounds memory while the bytes sent stay identical
@@ -3310,7 +3431,7 @@ fn segment_span(segments: &[SegmentStamp]) -> Result<(String, String, i64), Stri
 ///
 /// 三条边界：旧包没有分段表（不判，留一条日志）；声明了分段却没声明界（拒绝——
 /// 成对的声明只出现一半，读不出该按什么判）；时刻读不出来（拒绝）。
-fn check_segment_skew(manifest: &BackupManifest) -> Result<(), String> {
+pub fn check_segment_skew(manifest: &BackupManifest) -> Result<(), String> {
     if manifest.segments.is_empty() {
         tracing::info!("包没有分段时刻声明（旧格式）：跨段偏差无从判");
         return Ok(());
@@ -3638,7 +3759,7 @@ fn git_run(dir: &Path, args: &[&str]) -> Result<std::process::Output, Box<dyn st
     Ok(git_command(dir).args(args).output()?)
 }
 
-fn git_command(dir: &Path) -> std::process::Command {
+pub(crate) fn git_command(dir: &Path) -> std::process::Command {
     let mut safe_directory = std::ffi::OsString::from("safe.directory=");
     safe_directory.push(dir.as_os_str());
     let mut command = std::process::Command::new("git");
@@ -4120,6 +4241,14 @@ fn verify_package_against_manifest(
     pkg_dir: &Path,
     manifest: &BackupManifest,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    verify_package_against_manifest_with_streamed(pkg_dir, manifest, None)
+}
+
+fn verify_package_against_manifest_with_streamed(
+    pkg_dir: &Path,
+    manifest: &BackupManifest,
+    streamed: Option<&StreamedPhysicalSections>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut problems: Vec<String> = Vec::new();
 
     let mut seen_tables = std::collections::BTreeSet::new();
@@ -4336,7 +4465,25 @@ fn verify_package_against_manifest(
     }
 
     if let Some(report) = &manifest.postgres_wal {
-        let (files, bytes) = measure_tree(&pkg_dir.join(PG_WAL_DIR))?;
+        let (files, bytes, newest_present) = match streamed {
+            Some(streamed) => (
+                streamed.postgres_wal.len() as u64,
+                streamed.postgres_wal.values().sum::<u64>(),
+                streamed.postgres_wal.contains_key(&report.newest_segment),
+            ),
+            None => {
+                let (files, bytes) = measure_tree(&pkg_dir.join(PG_WAL_DIR))?;
+                (
+                    files,
+                    bytes,
+                    !report.newest_segment.is_empty()
+                        && pkg_dir
+                            .join(PG_WAL_DIR)
+                            .join(&report.newest_segment)
+                            .is_file(),
+                )
+            }
+        };
         if files != report.files || bytes != report.bytes {
             problems.push(format!(
                 "postgres_wal: manifest declares {} file(s)/{} byte(s), package holds {files}/{bytes}",
@@ -4349,11 +4496,7 @@ fn verify_package_against_manifest(
                     "postgres_wal: newest segment {:?} is not a plain file name",
                     report.newest_segment
                 ));
-            } else if !pkg_dir
-                .join(PG_WAL_DIR)
-                .join(&report.newest_segment)
-                .is_file()
-            {
+            } else if !newest_present {
                 problems.push(format!(
                     "postgres_wal: newest segment {:?} is not in the package",
                     report.newest_segment
@@ -4366,18 +4509,28 @@ fn verify_package_against_manifest(
         let path = pkg_dir
             .join(PG_BASEBACKUP_DIR)
             .join(crate::pg_wal_archive::PG_BASEBACKUP_TAR);
-        match std::fs::metadata(&path) {
-            Err(_) => problems.push(
+        let measured = if let Some(streamed) = streamed {
+            streamed
+                .postgres_basebackup
+                .as_ref()
+                .map(|(bytes, digest)| (*bytes, format!("sha256:{digest}")))
+        } else {
+            match std::fs::metadata(&path) {
+                Err(_) => None,
+                Ok(meta) => Some((meta.len(), package_digest(&path)?)),
+            }
+        };
+        match measured {
+            None => problems.push(
                 "postgres_basebackup: manifest declares a base backup but the package does not hold base.tar.gz"
                     .to_string(),
             ),
-            Ok(meta) if meta.len() != report.bytes => problems.push(format!(
+            Some((bytes, _)) if bytes != report.bytes => problems.push(format!(
                 "postgres_basebackup: declared {} byte(s), package holds {}",
                 report.bytes,
-                meta.len()
+                bytes
             )),
-            Ok(_) => {
-                let digest = package_digest(&path)?;
+            Some((_, digest)) => {
                 if digest != format!("sha256:{}", report.sha256) {
                     problems.push(format!(
                         "postgres_basebackup: digest {digest} does not match the declared {}",
@@ -4593,16 +4746,19 @@ pub async fn run_restore_with_options(
         .map_err(|_| "COGNEVA_DATABASE_URL is required for restore")?;
     let data_dir = PathBuf::from(cog_core::paths::data_dir());
 
-    let extract_root = if pkg.is_dir() {
+    let extracted = if pkg.is_dir() {
         None
     } else {
-        let root = std::env::temp_dir().join(format!("cogneva-restore-{}", uuid::Uuid::new_v4()));
-        Some((root.clone(), untar_package(pkg, &root)?))
+        let root = tempfile::Builder::new()
+            .prefix("cogneva-restore-")
+            .tempdir()?;
+        let (dir, streamed) = extract_logical_package(pkg, root.path())?;
+        Some((root, dir, streamed))
     };
-    let pkg_dir = match &extract_root {
-        Some((_, dir)) => dir.clone(),
-        None => pkg.to_path_buf(),
-    };
+    let pkg_dir = extracted
+        .as_ref()
+        .map(|(_, dir, _)| dir.clone())
+        .unwrap_or_else(|| pkg.to_path_buf());
 
     let manifest_path = pkg_dir.join(MANIFEST_FILE);
     if !manifest_path.exists() {
@@ -4617,7 +4773,11 @@ pub async fn run_restore_with_options(
         "restoring package"
     );
     // 清单说这个包里有什么，此刻盘上是事实——两者对不上就停在这里。
-    verify_package_against_manifest(&pkg_dir, &manifest)?;
+    verify_package_against_manifest_with_streamed(
+        &pkg_dir,
+        &manifest,
+        extracted.as_ref().map(|(_, _, streamed)| streamed),
+    )?;
     // 再判代次：包里的字节装得下，不代表本二进制认得它们。
     check_provenance(&manifest)?;
     check_segment_skew(&manifest)?;
@@ -4758,9 +4918,6 @@ pub async fn run_restore_with_options(
     // 起步，而那之后没有任何读数会说少过东西。
     seed_evolution_bundle(&pkg_dir, &manifest)?;
 
-    if let Some((root, _)) = &extract_root {
-        cog_core::ignore_lost!(std::fs::remove_dir_all(root));
-    }
     tracing::info!("{}", restore_summary(&manifest));
     Ok(())
 }
@@ -5208,7 +5365,7 @@ fn merge_bundle_ref(
 ///   才拒绝，退路是人显式接受（`COGNEVA_RESTORE_ACCEPT_REV_MISMATCH=1`）。
 /// - **镜像引用不同只记不拦**：同一个 rev 可以有多个构建产物，把它当身份会拦住
 ///   合法恢复。它是排障时的对照，不是判据。
-fn check_provenance(manifest: &BackupManifest) -> Result<(), Box<dyn std::error::Error>> {
+pub fn check_provenance(manifest: &BackupManifest) -> Result<(), Box<dyn std::error::Error>> {
     let acceptance = RevAcceptance::from_env()?;
     check_provenance_against(
         manifest,
@@ -7706,7 +7863,11 @@ pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
     }
     let pkg =
         pkg.ok_or("usage: cogneva restore <package.tar.zst|dir> [--overwrite] [--allow-lossy]")?;
-    run_restore_with_options(Path::new(&pkg), overwrite, allow_lossy).await
+    if env_bool("COGNEVA_RESTORE_ORCHESTRATE", false)? {
+        crate::backup_restore::run_orchestrated(Path::new(&pkg), overwrite, allow_lossy).await
+    } else {
+        run_restore_with_options(Path::new(&pkg), overwrite, allow_lossy).await
+    }
 }
 
 #[cfg(test)]
@@ -8819,6 +8980,56 @@ mod tests {
             b"a,b\n1,2\n"
         );
         assert!(root.join("manifest.json").exists());
+    }
+
+    #[test]
+    fn logical_restore_skips_physical_sections_while_still_verifying_them() {
+        let staging = tempfile::tempdir().unwrap();
+        let wal_name = "000000010000000000000001";
+        let wal = b"wal!";
+        let base = b"base-tar-bytes";
+        let mut manifest = sample_manifest();
+        manifest.postgres_wal = Some(WalArchiveReport {
+            files: 1,
+            bytes: wal.len() as u64,
+            newest_segment: wal_name.into(),
+            ..Default::default()
+        });
+        manifest.postgres_basebackup = Some(PgBasebackupReport {
+            bytes: base.len() as u64,
+            sha256: crate::put_object::sha256_hex(base),
+            generated_at: "2026-12-31T00:00:00Z".into(),
+        });
+        write_package_like(&manifest, staging.path());
+        std::fs::create_dir_all(staging.path().join("postgres-wal")).unwrap();
+        std::fs::write(staging.path().join("postgres-wal").join(wal_name), wal).unwrap();
+        std::fs::create_dir_all(staging.path().join("postgres-basebackup")).unwrap();
+        std::fs::write(staging.path().join("postgres-basebackup/base.tar.gz"), base).unwrap();
+
+        let out = tempfile::tempdir().unwrap();
+        let pkg = out.path().join("cogneva-backup-20261231T000000Z.tar.zst");
+        tar_package(staging.path(), "cogneva-backup-20261231T000000Z", &pkg).unwrap();
+
+        let extract = tempfile::tempdir().unwrap();
+        let (pkg_dir, streamed) = extract_logical_package(&pkg, extract.path()).unwrap();
+        assert!(!pkg_dir.join("postgres-wal").exists());
+        assert!(!pkg_dir.join("postgres-basebackup").exists());
+        assert_eq!(
+            streamed.postgres_wal.get(wal_name),
+            Some(&(wal.len() as u64))
+        );
+        assert_eq!(
+            streamed.postgres_basebackup,
+            Some((base.len() as u64, crate::put_object::sha256_hex(base)))
+        );
+        verify_package_against_manifest_with_streamed(&pkg_dir, &manifest, Some(&streamed))
+            .unwrap();
+
+        manifest.postgres_wal.as_mut().unwrap().bytes += 1;
+        let error =
+            verify_package_against_manifest_with_streamed(&pkg_dir, &manifest, Some(&streamed))
+                .unwrap_err();
+        assert!(error.to_string().contains("postgres_wal:"), "{error}");
     }
 
     /// 凭证不在包的闭集里：任何情况下都不该把凭证列成一种「有损面」。

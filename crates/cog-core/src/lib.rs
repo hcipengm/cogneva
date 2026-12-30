@@ -109,6 +109,7 @@ pub use config::*;
 pub use contract::agent::*;
 pub use contract::alerts::*;
 pub use contract::auth::*;
+pub use contract::backup_restore::*;
 pub use contract::backup_run::*;
 pub use contract::body_store::*;
 pub use contract::change_ledger::*;

@@ -71,7 +71,7 @@ fn publish_dir() -> PathBuf {
     cog_core::paths::data_path(EXPORTS_SUBDIR)
 }
 
-fn cronjob_name() -> String {
+pub(crate) fn cronjob_name() -> String {
     std::env::var(CRONJOB_ENV)
         .ok()
         .filter(|value| !value.is_empty())

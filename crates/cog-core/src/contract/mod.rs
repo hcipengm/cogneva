@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod alerts;
 pub mod auth;
+pub mod backup_restore;
 pub mod backup_run;
 pub mod body_store;
 pub mod build_cache_reclaim;

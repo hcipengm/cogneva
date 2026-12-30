@@ -8,8 +8,7 @@
 //!    先判已有集群只复用、不重建；空白机再按单/多节点分支。
 //! 3. 生成 intent_config.yaml；
 //! 4. 安装容器运行时 / buildah，并按供给装 K3s 或跑 kubespray（或复用现有集群）；
-//! 5. 供给运行时镜像：优先下载预构建 release 包（sha256 校验后导入本机
-//!    containerd），不可用时回退从源码构建，再把本机 localhost/cogneva:local
+//! 5. 供给运行时镜像：从当前源码树构建，再把本机 localhost/cogneva:local
 //!    播种进集群内 registry——清单统一 pin localhost:30500/cogneva:local，其余
 //!    节点按站从 registry（同站 LAN 优先）拉取，不跨节点搬镜像 tar；
 //! 6. kubectl apply 部署清单并等待关键 Pod Ready；
@@ -116,7 +115,7 @@ fn materialize_assets() -> Result<PathBuf> {
 use anyhow::{bail, Context, Result};
 use cog_core::claim_footprint::quantity_bytes;
 use cogneva_bootstrap::{admitter, cli, discovery, Distro};
-use download::{curl_to_file, curl_to_string, probe as probe_alive, LARGE, MANDATORY};
+use download::{curl_to_file, probe as probe_alive, MANDATORY};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tracing::{info, warn};
@@ -1444,8 +1443,8 @@ async fn node_is_in_cluster() -> bool {
 
 /// Prepare a freshly joined site node to build and serve images locally:
 /// install buildah/git, obtain the runtime image by the fixed path priority
-/// (local containerd, same-site registry, public prebuilt/source rebuild), then
-/// make sure this site's local registry serves that runtime image. The
+/// (local containerd, same-site registry, current-source rebuild), then make
+/// sure this site's local registry serves that runtime image. The
 /// same-site check goes through the site-local NodePort and never crosses the
 /// inter-site tunnel; it also heals old site nodes that pulled the image only
 /// inside the site rather than into containerd.
@@ -2349,7 +2348,7 @@ async fn ensure_buildah() -> Result<()> {
         return Ok(());
     }
     info!("安装 buildah...");
-    // 预编译引导器路径不经过 bootstrap.sh 的 ensure_cc，需要自己把 apt 源换到
+    // 独立二进制路径不经过 bootstrap.sh 的 ensure_cc，需要自己把 apt 源换到
     // 国内镜像；已在 shell 层换过时这里按标记文件跳过（幂等）。
     apt::ensure_cn_apt_mirror(cn_mirror()).await?;
     run("apt-get", &["update"]).await?;
@@ -2357,9 +2356,9 @@ async fn ensure_buildah() -> Result<()> {
     Ok(())
 }
 
-/// 预编译引导器不经 shell 装基础工具；自进化 bare 仓库 seed 与镜像源码回退
-/// 构建都要 git。源码构建回退路径由 bootstrap.sh 的 ensure_cc 兜底，这里覆盖
-/// 预编译路径：按包管理器自动安装，装不上报错提示手动安装。
+/// 独立二进制路径不经 shell 装基础工具；自进化 bare 仓库 seed 与镜像源码回退
+/// 构建都要 git。源码构建路径由 bootstrap.sh 的 ensure_cc 兜底，这里覆盖独立
+/// 二进制路径：按包管理器自动安装，装不上报错提示手动安装。
 async fn ensure_git() -> Result<()> {
     if command_exists("git").await {
         return Ok(());
@@ -2896,8 +2895,8 @@ async fn ensure_buildah_mirror() -> Result<()> {
 /// seed_cluster_registry 播种进集群内 registry——工作负载清单统一 pin
 /// localhost:30500/cogneva:local。其余节点在调度到工作负载时按站从 registry 拉取
 /// （同站节点走 LAN，跨站走本站 pull-through 缓存），不把镜像 tar 逐节点分发。
-/// 优先从 GitHub/Gitee release 下载预构建镜像（sha256 校验），失败回退源码构建
-/// （空白机全量 Rust release 构建需 1-3 小时，预构建下载仅需数分钟）。
+/// 只从当前源码树构建镜像；本机已有标签时还要核对 OCI revision，只有与当前源码
+/// 同一代才复用。仅凭标签存在就跳过会把上一次构建的旧代镜像带进这次新安装。
 /// K3s 用 `k3s ctr`，标准 K8s 用 `ctr`，两者都只操作本机 containerd。
 async fn ensure_runtime_image(multi: bool) -> Result<()> {
     const IMAGE: &str = "localhost/cogneva:local";
@@ -2905,16 +2904,11 @@ async fn ensure_runtime_image(multi: bool) -> Result<()> {
         info!("COGNEVA_IMAGE_REGISTRY 已配置，假定生产仓库供给，跳过本机镜像导入");
         return Ok(());
     }
-    if local_image_present(IMAGE).await {
-        info!("运行时镜像已存在于本机 containerd: {IMAGE}");
+    let source = ensure_source_tree().await?;
+    let revision = source_revision(&source);
+    if local_image_matches_revision(IMAGE, &revision).await {
+        info!(revision = %revision, "运行时镜像已在本机 containerd 且与当前源码同代: {IMAGE}");
         return Ok(());
-    }
-    match try_import_prebuilt(IMAGE).await {
-        Ok(()) => {
-            info!("预构建镜像已导入本机 containerd: {IMAGE}");
-            return Ok(());
-        }
-        Err(e) => warn!("预构建镜像不可用（{e:#}），回退源码构建"),
     }
     build_runtime_image_from_source(IMAGE).await
 }
@@ -2953,114 +2947,34 @@ async fn local_image_present(image: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 逐卷下载 {url}.part-aa/.part-ab... 并拼接为 tar。首卷不存在说明该
-/// release 没有分卷，返回 Err 让上层走源码构建回退；中间卷缺失视为损坏。
-async fn download_parts(url: &str, workdir: &Path, tar: &str) -> Result<()> {
-    let mut out = std::fs::File::create(tar)?;
-    for i in 0..usize::MAX {
-        let suffix = format!(
-            "{}{}",
-            (b'a' + (i / 26) as u8) as char,
-            (b'a' + (i % 26) as u8) as char
-        );
-        let part = workdir.join(format!("part-{suffix}"));
-        let got = curl_to_file(&format!("{url}.part-{suffix}"), &part, LARGE).await;
-        let part = part.to_string_lossy().into_owned();
-        match got {
-            Ok(()) => {
-                info!("分卷 part-{suffix} 下载完成");
-                let data = std::fs::read(&part)?;
-                std::io::Write::write_all(&mut out, &data)?;
-                cog_core::ignore_lost!(std::fs::remove_file(&part));
-            }
-            Err(e) if i == 0 => bail!("首卷 part-aa 不存在，该 release 无分卷（{e}）"),
-            Err(_) => break,
-        }
+/// 本机 containerd 镜像上的 OCI revision。读不到或不带标签返回 `None`，
+/// 调用方会重建成当前源码对应的镜像，而不是沿用未知代际。
+async fn local_image_revision(image: &str) -> Option<String> {
+    let (program, prefix) = local_ctr().await;
+    let mut args: Vec<&str> = prefix.to_vec();
+    args.extend(["-n", "k8s.io", "images", "inspect", "--content", image]);
+    let out = Command::new(program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
-    use std::io::Seek;
-    if out.stream_position()? == 0 {
-        bail!("分卷下载结果为空");
-    }
-    Ok(())
+    parse_oci_revision(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// 下载预构建镜像 tar.gz 并做 sha256 校验。返回（工作目录，tar 路径），
-/// 工作目录由调用方负责清理。任何失败（无 release、网络、sha 不匹配）返回 Err。
-async fn fetch_prebuilt_tar() -> Result<(PathBuf, String)> {
-    let version = env!("CARGO_PKG_VERSION");
-    let arch = std::env::consts::ARCH;
-    let name = format!("cogneva-image-v{version}-linux-{arch}.tar.gz");
-    let (url, expect_sha) = match std::env::var("COGNEVA_IMAGE_URL") {
-        Ok(u) => (u, std::env::var("COGNEVA_IMAGE_SHA256").ok()),
-        Err(_) => {
-            let base = if cn_mirror() {
-                format!("https://gitee.com/hcipengm/cogneva/releases/download/v{version}")
-            } else {
-                format!("https://github.com/hcipengm/cogneva/releases/download/v{version}")
-            };
-            let sha_body = download_string(&format!("{base}/{name}.sha256")).await?;
-            let sha = sha_body
-                .split_whitespace()
-                .next()
-                .context("sha256 文件格式异常")?
-                .to_string();
-            (format!("{base}/{name}"), Some(sha))
-        }
-    };
-    let expect_sha =
-        expect_sha.context("缺少预期 sha256（COGNEVA_IMAGE_SHA256 或 release .sha256 文件）")?;
-
-    let workdir = make_workdir("prebuilt")?;
-    let fetch = async {
-        let tar_path = workdir.join(&name);
-        let tar = tar_path.to_string_lossy().into_owned();
-        info!("下载预构建镜像 {url} ...");
-        let direct = curl_to_file(&url, &tar_path, LARGE).await;
-        if let Err(e) = direct {
-            // Gitee 附件单文件限 100MB，镜像包超限时按 .part-aa/.part-ab...
-            // 分卷发布；整包 404 时回退逐卷下载再拼接
-            info!("整包下载失败（{e}），尝试分卷下载...");
-            download_parts(&url, &workdir, &tar).await?;
-        }
-        let actual_sha = sha256_file(&tar).await?;
-        if !actual_sha.eq_ignore_ascii_case(&expect_sha) {
-            bail!("sha256 不匹配（期望 {expect_sha}，实际 {actual_sha}）");
-        }
-        info!("sha256 校验通过");
-        Ok(tar)
-    }
-    .await;
-    match fetch {
-        Ok(tar) => Ok((workdir, tar)),
-        Err(e) => {
-            cog_core::ignore_lost!(std::fs::remove_dir_all(&workdir));
-            Err(e)
-        }
-    }
+fn parse_oci_revision(inspect_output: &str) -> Option<String> {
+    let marker = "\"org.opencontainers.image.revision\": \"";
+    let start = inspect_output.find(marker)? + marker.len();
+    let value = inspect_output[start..].split('"').next()?.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
-/// 下载预构建镜像并导入本机 containerd。
-async fn try_import_prebuilt(image: &str) -> Result<()> {
-    let (workdir, tar) = fetch_prebuilt_tar().await?;
-    let result = async {
-        info!("导入本机 containerd...");
-        // containerd import 原生识别 gzip 压缩 tar
-        run_local_ctr(&["-n", "k8s.io", "images", "import", &tar]).await?;
-        // 确认导入后清单引用的标签存在
-        if !local_image_present(image).await {
-            bail!("导入后本机 containerd 中不存在标签 {image}（release 包内标签不符）");
-        }
-        // 补不可变版本 tag：归档内只有浮动签 :local，版本 tag 供追溯与
-        // 按版本引用（ManagementPlan 同步等路径）。失败不致命，:local 已就绪。
-        let versioned = format!("localhost/cogneva:{}", env!("CARGO_PKG_VERSION"));
-        if let Err(e) = run_local_ctr(&["-n", "k8s.io", "images", "tag", image, &versioned]).await {
-            warn!("版本标签 {versioned} 打标失败（不影响 :local 部署）: {e:#}");
-        }
-        Ok(())
-    }
-    .await;
-    cog_core::ignore_lost!(std::fs::remove_dir_all(&workdir));
-    result
+async fn local_image_matches_revision(image: &str, revision: &str) -> bool {
+    local_image_present(image).await
+        && local_image_revision(image).await.as_deref() == Some(revision)
 }
 
 /// 这套部署声明的命名空间。
@@ -3075,7 +2989,6 @@ fn declared_namespace() -> Result<String> {
 ///
 /// 坏文档整体失败而不是跳过，理由同 `rendered_object_ids`：`serde_yaml` 出错时交回
 /// 的迭代项不推进游标，一次 `continue` 就是永不返回的循环。
-#[cfg(test)]
 #[cfg(test)]
 fn declared_namespace_in(_root: &Path) -> Result<String> {
     declared_namespace()
@@ -3442,28 +3355,16 @@ async fn kick_image_pull_pending(namespace: &str) -> Result<()> {
     Ok(())
 }
 
-/// 取小文本（校验文件等）。走 curl 而不是 reqwest 裸调：reqwest 的默认客户端
-/// **既没有总超时也没有连接超时**，一个不响应的地址能让它无限期挂着，而这条路径
-/// 是取 `.sha256`，正好在防火墙最可能拦的位置上。
-async fn download_string(url: &str) -> Result<String> {
-    curl_to_string(url, MANDATORY).await
-}
-
-async fn sha256_file(path: &str) -> Result<String> {
-    let out = Command::new("sha256sum")
-        .arg(path)
-        .stdin(Stdio::null())
+fn source_revision(root: &Path) -> String {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(root)
         .output()
-        .await
-        .context("无法执行 sha256sum")?;
-    if !out.status.success() {
-        bail!("sha256sum 退出码 {:?}", out.status.code());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.split_whitespace()
-        .next()
-        .map(|s| s.to_string())
-        .context("sha256sum 输出为空")
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|revision| !revision.is_empty())
+        .unwrap_or_else(|| "source".into())
 }
 
 /// 镜像源码构建回退需要完整源码树（Dockerfile + 构建上下文）。预编译引导器
@@ -3544,17 +3445,10 @@ const CARGO_JOBS_BUILD_ARG: &str = "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS";
 async fn build_image_locally(image: &str) -> Result<()> {
     let root = ensure_source_tree().await?;
     info!("从源码构建运行时镜像 {image}（首次需较长时间）...");
-    // 同时打不可变版本 tag（:local 之外的追溯锚点，与 release 预构建流一致）
+    // 同时打不可变版本 tag（:local 之外的追溯锚点）
     let versioned = format!("localhost/cogneva:{}", env!("CARGO_PKG_VERSION"));
     // tarball 取码无 .git，revision 退化为 "source" 标识源码回退构建
-    let revision = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(&root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "source".into());
+    let revision = source_revision(&root);
     // The derived label is read from this source tree the same way the rev is,
     // and a failure to read it says the distance is unknown rather than inventing
     // one: the declared version alone covers dozens of commits, so reporting a
@@ -3623,7 +3517,7 @@ async fn build_image_locally(image: &str) -> Result<()> {
         if status.code() == Some(cog_core::build_budget::UNFIT_EXIT_CODE as i32) {
             bail!(
                 "本节点源码构建 unfit（单路实测超出预算或被 OOM/信号杀），跳过 source-build；\
-                 应改走 local / site-lan / prebuilt 可用路径"
+                 应改走 local / site-lan 已有镜像路径"
             );
         }
         bail!("运行时镜像构建失败（buildah 退出码 {:?}）", status.code());
@@ -4693,7 +4587,7 @@ async fn main() -> Result<()> {
 
     info!("== Cogneva 元启动引导器 ==");
 
-    // 预编译路径：引导器自带全部部署资产，解包后把 repo_root 指向解包目录。
+    // 独立二进制路径：引导器自带部署资产，解包后把 repo_root 指向解包目录。
     // 两种情况保持磁盘源码树优先：bootstrap.sh 源码构建会显式 export
     // COGNEVA_REPO_ROOT；开发者在仓库根直接运行时 cwd 下就是 deploy/。
     if std::env::var(REPO_ROOT_ENV).is_err() && !Path::new("config/cogneva.json").is_file() {
@@ -5409,8 +5303,7 @@ mod node_qos_wiring_tests {
             .next()
             .expect("ensure_runtime_image 之后没有下一段");
         for call in [
-            "local_image_present(",
-            "try_import_prebuilt(",
+            "local_image_matches_revision(",
             "build_runtime_image_from_source(",
         ] {
             assert!(supply.contains(call), "本机镜像供给没有走 {call}");
@@ -6116,6 +6009,31 @@ mod registry_port_tests {
 #[cfg(test)]
 #[path = "../../cogneva/tests/common/root.rs"]
 pub(crate) mod checkout;
+
+#[cfg(test)]
+mod image_revision_tests {
+    use super::parse_oci_revision;
+
+    #[test]
+    fn reads_the_oci_revision_from_ctr_inspect_output() {
+        let output = r#"      │   │      "Labels": {
+      │   │         "io.buildah.version": "1.33.7",
+      │   │         "org.opencontainers.image.revision": "c3904dc39",
+      │   │         "org.opencontainers.image.title": "cogneva"
+      │   │      },
+      │   │      "created_by": "LABEL org.opencontainers.image.revision=\"not-this\""#;
+        assert_eq!(parse_oci_revision(output).as_deref(), Some("c3904dc39"));
+    }
+
+    #[test]
+    fn missing_or_empty_revision_is_unknown() {
+        assert_eq!(parse_oci_revision("no labels here"), None);
+        assert_eq!(
+            parse_oci_revision(r#""org.opencontainers.image.revision": """#),
+            None
+        );
+    }
+}
 
 #[cfg(test)]
 mod measured_mirror_tests {

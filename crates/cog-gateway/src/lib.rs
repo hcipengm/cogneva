@@ -93,6 +93,7 @@ pub mod promotion_gate;
 pub mod raw_logs;
 pub mod readings;
 pub mod resource_frames;
+pub mod restore_admin;
 pub mod scm;
 pub mod search_admin;
 pub mod search_fallback;
@@ -989,6 +990,18 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route(
             "/api/v1/admin/backup/packages/{name}",
             get(backup_admin::download_handler).delete(backup_admin::delete_handler),
+        )
+        .route(
+            "/api/v1/admin/backup/restore/upload/{name}",
+            post(restore_admin::upload_handler),
+        )
+        .route(
+            "/api/v1/admin/backup/restore/start",
+            post(restore_admin::start_handler),
+        )
+        .route(
+            "/api/v1/admin/backup/restore/status",
+            get(restore_admin::status_handler),
         )
         .route(
             "/api/v1/admin/contribution-status",

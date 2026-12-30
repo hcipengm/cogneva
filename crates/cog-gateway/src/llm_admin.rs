@@ -1324,12 +1324,16 @@ fn apiserver_denies_ownership(status: u16) -> bool {
 }
 
 /// Minimal in-cluster Kubernetes API client (service account token + CA).
-pub(crate) struct KubeClient {
+pub struct KubeClient {
     http: reqwest::Client,
     /// The apiserver's own address, `https://<host>:<port>`, as this pod was
     /// handed it -- see [`api_base`].
     base: String,
-    token: String,
+    /// Projected service-account tokens rotate while a long-running restore
+    /// Job is alive. The token is therefore read at request time, not copied
+    /// once at process start.
+    token_dir: Option<std::path::PathBuf>,
+    token: Option<String>,
     namespace: String,
 }
 
@@ -1373,12 +1377,12 @@ fn api_base_from(host: Option<&str>, port: Option<&str>) -> String {
 }
 
 impl KubeClient {
-    pub(crate) fn in_cluster() -> Result<Self, String> {
+    pub fn in_cluster() -> Result<Self, String> {
         let read = |name: &str| {
             std::fs::read(format!("{SA_DIR}/{name}"))
                 .map_err(|e| format!("无法读取 {SA_DIR}/{name}（不在 K8s 集群内？）: {e}"))
         };
-        let token = String::from_utf8_lossy(&read("token")?).trim().to_string();
+        let _token = read("token")?;
         let namespace = read("namespace")
             .map(|b| String::from_utf8_lossy(&b).trim().to_string())
             .unwrap_or_else(|_| cog_core::topology::namespace());
@@ -1391,17 +1395,27 @@ impl KubeClient {
         Ok(Self {
             http,
             base: api_base(),
-            token,
+            token_dir: Some(std::path::PathBuf::from(SA_DIR)),
+            token: None,
             namespace,
         })
     }
 
+    fn token(&self) -> Result<String, String> {
+        if let Some(dir) = &self.token_dir {
+            return std::fs::read_to_string(dir.join("token"))
+                .map(|token| token.trim().to_string())
+                .map_err(|e| format!("读取 ServiceAccount token 失败: {e}"));
+        }
+        Ok(self.token.clone().unwrap_or_default())
+    }
+
     /// GET an apiserver path and return the parsed JSON body.
-    pub(crate) async fn get_json(&self, path: &str) -> Result<serde_json::Value, String> {
+    pub async fn get_json(&self, path: &str) -> Result<serde_json::Value, String> {
         let resp = self
             .http
             .get(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token()?)
             .send()
             .await
             .map_err(|e| format!("请求 apiserver 失败: {e}"))?;
@@ -1413,8 +1427,29 @@ impl KubeClient {
             .map_err(|e| format!("apiserver 响应解析失败: {e}"))
     }
 
+    /// GET，其中 404 是「对象还不存在」而不是一次失败。
+    pub async fn get_optional_json(&self, path: &str) -> Result<Option<serde_json::Value>, String> {
+        let resp = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(self.token()?)
+            .send()
+            .await
+            .map_err(|e| format!("请求 apiserver 失败: {e}"))?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("apiserver 返回 {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map(Some)
+            .map_err(|e| format!("apiserver 响应解析失败: {e}"))
+    }
+
     /// 当前命名空间。
-    pub(crate) fn namespace(&self) -> &str {
+    pub fn namespace(&self) -> &str {
         &self.namespace
     }
 
@@ -1423,7 +1458,7 @@ impl KubeClient {
     /// 它是本 crate 唯一一份配过集群 CA 的客户端，再建一个就是第二份设置；
     /// 各读数要的期限不同（轮询的读数只有几秒，apiserver 的往返走默认），
     /// 所以期限挂在请求上，而不是每个读数各建一个客户端。
-    pub(crate) fn http(&self) -> &reqwest::Client {
+    pub fn http(&self) -> &reqwest::Client {
         &self.http
     }
 
@@ -1433,11 +1468,11 @@ impl KubeClient {
     /// deployment 共享，能碰到它的只有一个（凭 ServiceAccount 的角色绑定）。判据
     /// 必须是 apiserver 自己的权限判决，不能是「集群里存在这份资源」这种每个进程
     /// 都成立的事实。
-    pub(crate) async fn can_get(&self, path: &str) -> Result<bool, String> {
+    pub async fn can_get(&self, path: &str) -> Result<bool, String> {
         let resp = self
             .http
             .get(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token()?)
             .send()
             .await
             .map_err(|e| format!("请求 apiserver 失败: {e}"))?;
@@ -1450,7 +1485,7 @@ impl KubeClient {
     /// the object it created, and the things that matter about it (the name
     /// the apiserver settled on, the uid a later read or delete has to name)
     /// exist only in that answer.
-    pub(crate) async fn post_json(
+    pub async fn post_json(
         &self,
         path: &str,
         body: serde_json::Value,
@@ -1458,7 +1493,7 @@ impl KubeClient {
         let resp = self
             .http
             .post(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token()?)
             .json(&body)
             .send()
             .await
@@ -1471,11 +1506,11 @@ impl KubeClient {
         serde_json::from_str(&text).map_err(|e| format!("apiserver 响应解析失败: {e}"))
     }
 
-    pub(crate) async fn patch(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
+    pub async fn patch(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
         let resp = self
             .http
             .patch(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token()?)
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/strategic-merge-patch+json",
@@ -1547,7 +1582,7 @@ impl KubeClient {
                 self.base,
                 crate::secret_layout::oob_secret_api_path(&self.namespace)
             ))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token()?)
             .send()
             .await
             .map_err(|e| format!("读取 secret 失败: {e}"))?;
@@ -1619,7 +1654,8 @@ impl KubeClient {
         Self {
             http: reqwest::Client::new(),
             base: "http://127.0.0.1:1".into(),
-            token: String::new(),
+            token_dir: None,
+            token: Some(String::new()),
             namespace: "test".into(),
         }
     }

@@ -73,6 +73,8 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             COMPONENT_GATEWAY,
             WORKLOAD_NAME,
         ),
+        role(inputs, "cogneva-restore", "restore", restore_rules()),
+        binding(inputs, "cogneva-restore", "restore", "cogneva-restore"),
     ]
 }
 
@@ -160,7 +162,18 @@ fn security_gateway_rules() -> Value {
 fn backup_export_rules() -> Value {
     json!([
         {"apiGroups": ["batch"], "resources": ["cronjobs"], "resourceNames": ["cogneva-backup"], "verbs": ["get"]},
-        {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["get", "list", "create"]}
+        {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["get", "list", "create"]},
+        {"apiGroups": ["apps"], "resources": ["statefulsets"], "resourceNames": ["patroni"], "verbs": ["get"]}
+    ])
+}
+
+fn restore_rules() -> Value {
+    json!([
+        {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get", "list", "patch"]},
+        {"apiGroups": ["apps"], "resources": ["statefulsets"], "verbs": ["get", "list"]},
+        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]},
+        {"apiGroups": ["batch"], "resources": ["cronjobs"], "resourceNames": ["evolution-standby-reconcile"], "verbs": ["get", "patch"]},
+        {"apiGroups": [""], "resources": ["secrets"], "resourceNames": [SECRET_INTERNAL], "verbs": ["get", "patch"]}
     ])
 }
 
@@ -172,14 +185,14 @@ mod tests {
     #[test]
     fn every_role_has_a_binding_in_the_delivery_namespace() {
         let docs = render(&crate::render::fixture_inputs_delivery(Profile::Multi));
-        assert_eq!(docs.len(), 10);
+        assert_eq!(docs.len(), 12);
         let roles: Vec<_> = docs.iter().filter(|doc| doc["kind"] == "Role").collect();
         let bindings: Vec<_> = docs
             .iter()
             .filter(|doc| doc["kind"] == "RoleBinding")
             .collect();
-        assert_eq!(roles.len(), 5);
-        assert_eq!(bindings.len(), 5);
+        assert_eq!(roles.len(), 6);
+        assert_eq!(bindings.len(), 6);
         for doc in &docs {
             assert_eq!(doc["metadata"]["namespace"], "delivery-ns");
         }
@@ -208,6 +221,10 @@ mod tests {
         assert!(gateway.contains("cogneva-secrets-oob"));
         let backup = serde_json::to_string(find("cogneva-backup-export")).unwrap();
         assert!(backup.contains("cogneva-backup"));
+        assert!(backup.contains("patroni"));
+        let restore = serde_json::to_string(find("cogneva-restore")).unwrap();
+        assert!(restore.contains("deployments"));
+        assert!(restore.contains("cogneva-secrets"));
     }
 
     #[test]

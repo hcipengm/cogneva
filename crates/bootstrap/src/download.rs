@@ -62,15 +62,6 @@ pub const MANDATORY: Timeouts = Timeouts {
     retry: 2,
 };
 
-/// 大件：镜像包（数百 MB）。慢网下每段仍会有字节进来，判据看的是字节，不是总时长。
-// cap: fixed — 大件在慢网上会长时间低速率，窗口放宽到两分钟；判据仍是「没字节」
-// keep: 删掉后慢网上的大件会一直占着下载位，不走重试与降级；由「大件两分钟没有新字节即停」兜住
-pub const LARGE: Timeouts = Timeouts {
-    connect: 15,
-    stall: 120,
-    retry: 2,
-};
-
 /// 可选组件：装不上就降级走别的形态，不该拖着装机流程（firecracker 即此类）。
 // cap: fixed — 降级比等待便宜：十几秒没字节就走别的形态
 // keep: 删掉后可选件等不到会一直等，拖住整条装机链路；由「降级比等待便宜」兜住
@@ -95,23 +86,6 @@ pub async fn curl_to_file(url: &str, dest: &Path, t: Timeouts) -> Result<()> {
     args.push(url.to_string());
     let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     run_curl(&refs, url).await
-}
-
-/// 下载到内存（小文件：校验文本、配置）。
-pub async fn curl_to_string(url: &str, t: Timeouts) -> Result<String> {
-    let mut args = t.curl_args();
-    args.push(url.to_string());
-    let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let out = Command::new("curl")
-        .args(&refs)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .with_context(|| format!("无法执行 curl 下载 {url}"))?;
-    if !out.status.success() {
-        bail!("下载失败 {url}（curl 退出码 {:?}）", out.status.code());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 async fn run_curl(args: &[&str], url: &str) -> Result<()> {
@@ -178,7 +152,7 @@ mod tests {
     /// 正常的线路，而它给出的读数看不出慢与卡死的区别。
     #[test]
     fn every_profile_judges_stalled_bytes_and_no_profile_caps_total_time() {
-        for t in [MANDATORY, LARGE, OPTIONAL] {
+        for t in [MANDATORY, OPTIONAL] {
             let args = t.curl_args();
             assert!(
                 args.contains(&"--speed-time".to_string()),
@@ -201,6 +175,5 @@ mod tests {
     /// 写成编译期判据——这组关系只依赖常量本身，不需要跑测试才发现被改坏。
     const _: () = {
         assert!(OPTIONAL.stall < MANDATORY.stall);
-        assert!(OPTIONAL.stall < LARGE.stall);
     };
 }

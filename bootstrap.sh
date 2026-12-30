@@ -3,9 +3,8 @@
 # 用法: curl -fsSL https://raw.githubusercontent.com/hcipengm/cogneva/main/bootstrap.sh | sh
 # Linux 裸机直接引导；macOS 自动经 Lima 虚拟机提供 Linux 运行层后走同一流程；
 # Windows 请用 bootstrap.ps1（WSL2）。
-# Linux 上默认下载 release 预编译静态引导器（内嵌全部部署资产）直接运行；
-# 下载/校验失败或 COGNEVA_BOOTSTRAP_FROM_SOURCE=1 时回退源码构建路径
-# （取码 → 装 Rust 工具链 → 编译引导器），两条路径最终都移交 Rust 引导器。
+# Linux 上始终取当前公开仓库源码，安装同一代的 Rust 工具链并编译引导器。
+# 引导器与运行时镜像共享这一份源码树，不再混用旧 release 的预编译制品。
 set -eu
 
 REPO_URL="https://github.com/hcipengm/cogneva.git"
@@ -673,69 +672,6 @@ ensure_cc() {
     fi
 }
 
-# ---------- 预编译静态引导器（默认路径） ----------
-# 下载 release 附件里的 musl 静态二进制（内嵌全部部署资产，无需源码/Rust），
-# sha256 校验通过后直接 exec，成功不返回。任何失败返回非零，由调用方回退到
-# 源码构建路径（fetch_source → cargo build），两条路径互不影响。
-fetch_prebuilt_bootstrap() {
-    case "$(uname -m)" in
-        x86_64|aarch64) arch="$(uname -m)" ;;
-        *) echo "[bootstrap] 预编译引导器无 $(uname -m) 架构产物，回退源码构建" >&2; return 1 ;;
-    esac
-    # 最新 release 标签与下载基址：CN 先 Gitee 后 GitHub，海外反之
-    if [ "$CN_MIRROR" = "1" ]; then
-        api_candidates="https://gitee.com/api/v5/repos/hcipengm/cogneva/releases/latest https://api.github.com/repos/hcipengm/cogneva/releases/latest"
-        dl_primary="https://gitee.com/hcipengm/cogneva/releases/download"
-        dl_secondary="https://github.com/hcipengm/cogneva/releases/download"
-    else
-        api_candidates="https://api.github.com/repos/hcipengm/cogneva/releases/latest https://gitee.com/api/v5/repos/hcipengm/cogneva/releases/latest"
-        dl_primary="https://github.com/hcipengm/cogneva/releases/download"
-        dl_secondary="https://gitee.com/hcipengm/cogneva/releases/download"
-    fi
-    tag=""
-    for api in $api_candidates; do
-        tag=$(curl --proto '=https' --tlsv1.2 -fsSL -m 10 "$api" 2>/dev/null \
-            | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-            | head -n1)
-        [ -n "$tag" ] && break
-    done
-    if [ -z "$tag" ]; then
-        echo "[bootstrap] 未能获取最新 release 标签（release 未发布或网络不可达），回退源码构建" >&2
-        return 1
-    fi
-    name="cogneva-bootstrap-${tag}-linux-${arch}"
-    bindir="$DEFAULT_HOME/bin"
-    binpath="$bindir/$name"
-    mkdir -p "$bindir"
-    if [ ! -x "$binpath" ]; then
-        tmp="$(mktemp -d)"
-        ok=0
-        for base in "$dl_primary" "$dl_secondary"; do
-            echo "[bootstrap] 下载预编译引导器 $name: $base/$tag/$name"
-            if curl --proto '=https' --tlsv1.2 -fsSL -m 300 --retry 2 \
-                    -o "$tmp/$name" "$base/$tag/$name" \
-                && curl --proto '=https' --tlsv1.2 -fsSL -m 30 \
-                    -o "$tmp/$name.sha256" "$base/$tag/$name.sha256"; then
-                if (cd "$tmp" && sha256sum -c "$name.sha256" >/dev/null 2>&1); then
-                    mv "$tmp/$name" "$binpath"
-                    chmod 0755 "$binpath"
-                    ok=1
-                    break
-                fi
-                echo "[bootstrap] sha256 校验失败，换下一个来源" >&2
-            else
-                echo "[bootstrap] 下载失败，换下一个来源: $base/$tag/$name" >&2
-            fi
-        done
-        rm -rf "$tmp"
-        [ "$ok" = "1" ] || return 1
-    fi
-    echo "[bootstrap] 使用预编译静态引导器 $tag（$arch），移交控制权..."
-    # 不 export COGNEVA_REPO_ROOT：二进制解包内嵌资产自取自用
-    export COGNEVA_CN_MIRROR="$CN_MIRROR"
-    run_launcher "$binpath"
-}
-
 # ---------- macOS：Lima 虚拟机提供 Linux 运行层 ----------
 # K3s 不能原生运行于 macOS；Lima（CNCF 项目）是最小 Linux VM 方案。
 # 所有依赖都装在 VM 内，宿主只需 limactl。
@@ -876,7 +812,6 @@ Cogneva 元启动入口（Shell 层：取引导器并移交控制权）
 
     COGNEVA_CN_MIRROR=1              强制国内镜像路径（0 强制海外），缺省自动探测
     COGNEVA_HOME=<目录>              安装目录，缺省 ~/.cogneva
-    COGNEVA_BOOTSTRAP_FROM_SOURCE=1  强制源码构建引导器（离线介质 / 本地改动调试）
     COGNEVA_BOOTSTRAP_NONINTERACTIVE=1   全程不提问（无人值守）
     COGNEVA_BOOTSTRAP_STANDALONE=1   不发现/加入已有集群，直接安装独立新集群（空白机恢复用）
     COGNEVA_REPO_ROOT=<目录>         引导器使用的部署资产目录
@@ -897,7 +832,7 @@ settle_args() {
                 exit 0
                 ;;
             -V|--version)
-                echo "[bootstrap] 本入口脚本无版本号：引导器版本在安装时按最新 release 选定。" >&2
+                echo "[bootstrap] 本入口脚本无版本号：引导器在安装时从当前公开仓库源码构建。" >&2
                 echo "  安装后可运行 cogneva-bootstrap --version 查看实际版本。" >&2
                 exit 2
                 ;;
@@ -930,14 +865,9 @@ main() {
     detect_restricted_net
     # 权限在此结算：后面每一步都要写系统目录，越早失败越省事，报错也才指得准。
     ensure_privileges
-    # 默认路径：预编译静态二进制（下载 → 校验 → 运行，无需源码与 Rust）；
-    # 失败自动回退源码构建路径（取码 → 装 Rust → cargo build）。
-    # COGNEVA_BOOTSTRAP_FROM_SOURCE=1 强制源码构建（离线介质 / 本地改动调试）。
-    # 参数已由 settle_args 结算，两条路径都不再透传任何参数。
-    if [ -z "${COGNEVA_BOOTSTRAP_FROM_SOURCE:-}" ] && fetch_prebuilt_bootstrap; then
-        exit 0
-    fi
-    echo "[bootstrap] 预编译引导器不可用，回退源码构建路径..."
+    # 一键入口只走一条路径：取当前源码 → 编译同一代的引导器。
+    # 引导器再使用同一份源码树构建运行时镜像，避免旧 release 制品与当前
+    # 源码混代；参数已由 settle_args 结算，不再透传任何参数。
     fetch_source
     ensure_rust
     ensure_cc

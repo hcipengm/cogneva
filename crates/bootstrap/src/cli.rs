@@ -99,7 +99,6 @@ Cogneva 元启动引导器
     COGNEVA_IMAGE_REGISTRY           运行时镜像来源 registry 覆盖
     COGNEVA_REGISTRY_MIRROR_HOST     节点 registries.yaml 里要改写的镜像 host（如 localhost:30500）
     COGNEVA_REGISTRY_MIRROR_ENDPOINT 该 host 在本站的 endpoint（如 http://localhost:30510）
-    COGNEVA_IMAGE_URL                运行时镜像包下载地址覆盖
     COGNEVA_REPO_ROOT                部署资产所在目录（缺省用二进制内嵌资产解包）
     COGNEVA_INTENT_CONFIG            intent_config.yaml 输出路径
     COGNEVA_MANAGEMENT_PLAN          management_plan.yaml 输出路径
@@ -230,7 +229,6 @@ mod tests {
             "COGNEVA_IMAGE_REGISTRY",
             "COGNEVA_REGISTRY_MIRROR_HOST",
             "COGNEVA_REGISTRY_MIRROR_ENDPOINT",
-            "COGNEVA_IMAGE_URL",
             "COGNEVA_REPO_ROOT",
             "COGNEVA_NODE_IO_WRITE_BYTES_PER_SEC",
             "COGNEVA_NODE_IO_DEVICE",

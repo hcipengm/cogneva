@@ -75,6 +75,7 @@ fn service_accounts(inputs: &Inputs) -> Vec<Value> {
         (WORKLOAD_NAME, COMPONENT_GATEWAY),
         (EVOLUTION, COMPONENT_EVOLUTION),
         (SECURITY_GATEWAY, COMPONENT_SECURITY_GATEWAY),
+        ("cogneva-restore", "restore"),
     ]
     .into_iter()
     .map(|(name, component)| {
@@ -182,7 +183,7 @@ mod tests {
             .iter()
             .filter(|doc| doc["kind"] == "ServiceAccount")
             .collect();
-        assert_eq!(accounts.len(), 3);
+        assert_eq!(accounts.len(), 4);
         for account in accounts {
             assert_eq!(account["metadata"]["namespace"], "delivery-ns");
             assert!(account["metadata"]["name"]

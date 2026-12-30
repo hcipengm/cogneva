@@ -8,6 +8,7 @@ pub mod archive_events;
 pub mod archive_facts;
 pub mod assembly;
 pub mod backup;
+pub mod backup_restore;
 pub mod bootstrap;
 pub mod build_info;
 pub mod build_plan_readings;
