@@ -1922,6 +1922,18 @@ pub(crate) fn stage_rollout_manifest(
 /// 放置运行时下一轮再把同一条绑定 patch 回去，第二次滚动就落在新 Pod 刚开始
 /// 干活之后，把正在进行任务的租约打断。清单自己声明的键仍以清单为准，这里只
 /// 补清单没写、现场已经绑定的键。
+/// A StatefulSet whose ordinals own per-replica PVCs is already pinned by each
+/// claim's volume node affinity. A template-wide host selector cannot express a
+/// placement for every ordinal and conflicts with the later ordinals' volumes as
+/// soon as the set scales past one replica, so it is never inherited or bound.
+pub(crate) fn statefulset_has_per_replica_claims(doc: &serde_json::Value) -> bool {
+    doc.get("kind").and_then(serde_json::Value::as_str) == Some("StatefulSet")
+        && doc
+            .pointer("/spec/volumeClaimTemplates")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|claims| !claims.is_empty())
+}
+
 pub(crate) fn preserve_live_node_selector(
     doc: &mut serde_json::Value,
     live_spec: &serde_json::Value,
@@ -1935,6 +1947,9 @@ pub(crate) fn preserve_live_node_selector(
     let Some(kind) = doc.get("kind").and_then(|v| v.as_str()) else {
         return false;
     };
+    if statefulset_has_per_replica_claims(doc) {
+        return false;
+    }
     let Some(entry) = workload_kind(kind) else {
         return false;
     };
@@ -3286,22 +3301,46 @@ impl RolloutExecutor {
     }
 
     /// 把实时 Pod 模板上的 `nodeSelector` 绑定补进暂存清单，避免 apply 抹掉
-    /// 放置运行时的单副本绑定后又被迫滚第二次。返回补进清单的键数。
+    /// 放置运行时的单副本绑定后又被迫滚第二次。返回补进清单的键数，以及需要
+    /// 从带单副本 host 绑定的「每副本 PVC」StatefulSet 模板上清掉旧绑定的对象名。
     async fn preserve_placement_bindings(
         &self,
         manifest: &Path,
         live_spec: &serde_json::Value,
-    ) -> SFResult<usize> {
+    ) -> SFResult<(usize, Vec<String>)> {
         let text = tokio::fs::read_to_string(manifest)
             .await
             .map_err(|e| SFError::IO(format!("read {}: {e}", manifest.display())))?;
         let origin = manifest.display().to_string();
         let docs = split_docs(&text, &origin)?;
         let mut changed = 0usize;
+        let mut clear_host_bindings = Vec::new();
         let mut kept = Vec::with_capacity(docs.len());
         for doc in docs {
             let mut as_json = serde_json::to_value(&doc)
                 .map_err(|e| SFError::Config(format!("{origin}: document is not JSON: {e}")))?;
+            if statefulset_has_per_replica_claims(&as_json) {
+                let declared = as_json
+                    .pointer("/spec/template/spec/nodeSelector")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|s| s.get("kubernetes.io/hostname"))
+                    .is_some();
+                let live_bound = live_spec
+                    .get("nodeSelector")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|s| s.get("kubernetes.io/hostname"))
+                    .is_some();
+                if live_bound && !declared {
+                    if let Some(name) = as_json
+                        .pointer("/metadata/name")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        clear_host_bindings.push(name.to_string());
+                    }
+                }
+                kept.push(doc);
+                continue;
+            }
             if preserve_live_node_selector(&mut as_json, live_spec) {
                 changed += 1;
                 let back = serde_json::from_value(as_json)
@@ -3317,7 +3356,29 @@ impl RolloutExecutor {
                 .await
                 .map_err(|e| SFError::IO(format!("write {}: {e}", manifest.display())))?;
         }
-        Ok(changed)
+        Ok((changed, clear_host_bindings))
+    }
+
+    async fn clear_statefulset_template_host_binding(&self, name: &str) -> SFResult<()> {
+        let body = serde_json::json!({
+            "spec": {"template": {"spec": {
+                "nodeSelector": {"kubernetes.io/hostname": serde_json::Value::Null}
+            }}}
+        });
+        self.run_kubectl(&[
+            "patch",
+            "statefulset",
+            name,
+            "--type=merge",
+            "-p",
+            &body.to_string(),
+        ])
+        .await?;
+        info!(
+            statefulset = %name,
+            "mainline rollout: cleared template host binding from a StatefulSet with per-replica claims"
+        );
+        Ok(())
     }
 
     /// 返回值是「这次删除没量成」的对象名（读不回来），不是失败：量不成不拦这一轮，
@@ -3341,16 +3402,19 @@ impl RolloutExecutor {
                     &staged_manifest_path(&format!("target-{}", t.deployment)),
                 )?;
                 if let Some(staged_path) = staged {
-                    if let Some(spec) = live_spec {
+                    let (_preserved, clear_host_bindings) = if let Some(spec) = live_spec {
                         let merged = self.preserve_placement_bindings(&staged_path, spec).await?;
-                        if merged > 0 {
+                        if merged.0 > 0 {
                             info!(
                                 deployment = %t.deployment,
-                                merged,
+                                merged = merged.0,
                                 "mainline rollout: preserved live nodeSelector placement binding in target manifest"
                             );
                         }
-                    }
+                        merged
+                    } else {
+                        (0, Vec::new())
+                    };
                     let path_arg = staged_path.to_string_lossy().to_string();
                     info!(
                         deployment = %t.deployment,
@@ -3378,6 +3442,9 @@ impl RolloutExecutor {
                     // 回收方认得它们。失败那一路也删——它派生自包里那份清单，包还在。
                     cog_core::ignore_lost!(tokio::fs::remove_file(&staged_path).await);
                     outcome?;
+                    for name in &clear_host_bindings {
+                        self.clear_statefulset_template_host_binding(name).await?;
+                    }
                     let readback = self.read_back_removals(&field_removals).await;
                     if !readback.not_taken.is_empty() {
                         return Err(SFError::Agent(field_removal_not_taken_message(
@@ -6862,6 +6929,46 @@ spec:
                 .pointer("/spec/template/spec/nodeSelector/kubernetes.io~1hostname")
                 .and_then(|v| v.as_str()),
             Some("placeholder-node-b")
+        );
+    }
+
+    #[test]
+    fn a_statefulset_with_per_replica_claims_does_not_inherit_a_template_host_binding() {
+        let live_spec = serde_json::json!({
+            "nodeSelector": {"kubernetes.io/hostname": "placeholder-node-a"}
+        });
+        let mut claimed = serde_json::json!({
+            "kind": "StatefulSet",
+            "metadata": {"name": "claimed-store"},
+            "spec": {
+                "replicas": 2,
+                "volumeClaimTemplates": [{"metadata": {"name": "data"}}],
+                "template": {"spec": {"containers": [{"name": "app"}]}}
+            }
+        });
+        assert!(
+            !preserve_live_node_selector(&mut claimed, &live_spec),
+            "a template-wide host selector cannot represent per-replica claims once the set scales"
+        );
+        assert!(claimed
+            .pointer("/spec/template/spec/nodeSelector")
+            .is_none());
+
+        let mut shared = serde_json::json!({
+            "kind": "StatefulSet",
+            "metadata": {"name": "shared-store"},
+            "spec": {
+                "replicas": 1,
+                "volumeClaimTemplates": [],
+                "template": {"spec": {"containers": [{"name": "app"}]}}
+            }
+        });
+        assert!(preserve_live_node_selector(&mut shared, &live_spec));
+        assert_eq!(
+            shared
+                .pointer("/spec/template/spec/nodeSelector/kubernetes.io~1hostname")
+                .and_then(|v| v.as_str()),
+            Some("placeholder-node-a")
         );
     }
 }

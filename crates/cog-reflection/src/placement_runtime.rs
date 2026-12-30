@@ -1208,6 +1208,25 @@ fn workload_already_bound(workloads: &Value, kind: &str, name: &str, host: &str)
         })
 }
 
+/// StatefulSet ordinals with their own volume claims are pinned by each PVC's
+/// node affinity. Binding the shared pod template to one host would pin every
+/// ordinal to that host and make scale-out beyond the first unschedulable.
+fn statefulset_claims_per_replica(workloads: &Value, kind: &str, name: &str) -> bool {
+    kind == "StatefulSet"
+        && workloads
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|item| {
+                item.get("kind").and_then(Value::as_str) == Some("StatefulSet")
+                    && item.pointer("/metadata/name").and_then(Value::as_str) == Some(name)
+            })
+            .and_then(|item| item.pointer("/spec/volumeClaimTemplates"))
+            .and_then(Value::as_array)
+            .is_some_and(|claims| !claims.is_empty())
+}
+
 async fn apply_single_replica_bindings(
     ns: &str,
     workloads: &Value,
@@ -1219,6 +1238,9 @@ async fn apply_single_replica_bindings(
         let Some((kind, name)) = unit_target(&unit_id) else {
             continue;
         };
+        if statefulset_claims_per_replica(workloads, kind, name) {
+            continue;
+        }
         if workload_already_bound(workloads, kind, name, &host) {
             applied.insert(unit_id, host);
             continue;
@@ -1797,5 +1819,32 @@ cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
         assert_eq!(solution.count("StatefulSet/db", "h-a"), 1);
         assert_eq!(solution.count("StatefulSet/db", "h-b"), 1);
         assert!(solution.balance.iter().all(|(_, _, load, _)| *load == 0));
+    }
+
+    #[test]
+    fn claimed_statefulsets_are_not_given_a_template_host_binding() {
+        let workloads = json!({"items": [
+            {"kind": "StatefulSet", "metadata": {"name": "claimed"},
+             "spec": {"volumeClaimTemplates": [{"metadata": {"name": "data"}}]}},
+            {"kind": "StatefulSet", "metadata": {"name": "shared"},
+             "spec": {"volumeClaimTemplates": []}},
+            {"kind": "Deployment", "metadata": {"name": "gw"},
+             "spec": {"template": {"spec": {}}}}
+        ]});
+        assert!(statefulset_claims_per_replica(
+            &workloads,
+            "StatefulSet",
+            "claimed"
+        ));
+        assert!(!statefulset_claims_per_replica(
+            &workloads,
+            "StatefulSet",
+            "shared"
+        ));
+        assert!(!statefulset_claims_per_replica(
+            &workloads,
+            "Deployment",
+            "gw"
+        ));
     }
 }
