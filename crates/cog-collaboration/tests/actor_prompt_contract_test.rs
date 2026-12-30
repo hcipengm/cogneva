@@ -114,11 +114,11 @@ fn gate_task() -> cog_core::Task {
     )
 }
 
-/// The two evaluator review roles and the fill-readings fallback are model
-/// calls too: their fixed instructions must ride the same stable contract key,
-/// not sit in the varying half ahead of this task's goal and items.
+/// The two evaluator review roles and the planner are model calls too: their
+/// fixed instructions must ride the same stable contract key, not sit in the
+/// varying half ahead of this task's goal and items.
 #[tokio::test]
-async fn review_completion_and_fill_readings_carry_a_stable_contract() {
+async fn review_completion_and_planner_carry_a_stable_contract() {
     use cog_core::contract::task_cells::{LedgerState, TaskCells};
 
     let item = |id: &str, now: &str| TaskCells {
@@ -153,56 +153,40 @@ async fn review_completion_and_fill_readings_carry_a_stable_contract() {
     assert!(first.1.get("contract").is_none());
     assert_eq!(first.1["goal"], "goal a");
 
-    let fill_agent = Recorder::new(serde_json::json!({
+    let single_call_agent = Recorder::new(serde_json::json!({
         "summary": "s",
         "plan": {},
         "sub_tasks": [],
         "acceptance_criteria": [],
         "targets": [],
         "definition": "what counts as done",
-        "items": [{"id": "i1", "terminal": "the world holds it", "now": "", "gap": ""}]
+        "items": [{"id": "i1", "terminal": "the world holds it", "now": "old", "gap": "missing"}]
     }));
-    PlannerActor::new(fill_agent.clone())
+    PlannerActor::new(single_call_agent.clone())
         .plan(&gate_task(), 1, None, None, None, None)
         .await;
-    let inputs = fill_agent.inputs();
     assert_eq!(
-        inputs.len(),
-        2,
-        "a plan missing now/gap buys the one fill_readings fallback"
+        single_call_agent.inputs().len(),
+        1,
+        "a plan is written once; empty or already-held readings never buy a second planner call"
     );
-    let fill = cog_core::contract::prompt::split_contract(inputs[1].clone());
-    let contract = fill
-        .0
-        .as_deref()
-        .expect("fill_readings sends a stable contract");
-    assert!(contract.contains("fill `now`"));
-    assert!(fill.1.get("contract").is_none());
-    assert!(fill.1["items"].is_array());
-
-    let judged_agent = Recorder::new(serde_json::json!({
+    let single_call_judged = Recorder::new(serde_json::json!({
         "summary": "s",
         "plan": {},
         "sub_tasks": [],
         "acceptance_criteria": [],
         "targets": [],
         "definition": "what counts as done",
-        "items": [{"id": "i1", "terminal": "the world holds it", "now": "", "gap": ""}]
+        "items": [{"id": "i1", "terminal": "the world holds it", "now": "old", "gap": ""}]
     }));
-    PlannerActor::new(judged_agent.clone())
+    PlannerActor::new(single_call_judged.clone())
         .plan_judged_downstream(&gate_task(), 1, None, None, None, None)
         .await;
-    let inputs = judged_agent.inputs();
     assert_eq!(
-        inputs.len(),
-        2,
-        "the judged planner path also buys the fill_readings fallback when cells are missing"
+        single_call_judged.inputs().len(),
+        1,
+        "the judged planner path also writes its plan once"
     );
-    let fill = cog_core::contract::prompt::split_contract(inputs[1].clone());
-    assert!(fill
-        .0
-        .as_deref()
-        .is_some_and(|contract| contract.contains("fill `now`")));
 }
 
 /// Two prompts from every actor that assembles one, the second with a varying

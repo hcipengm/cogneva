@@ -4110,7 +4110,6 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
-                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput::none(),
             final_evaluation: EvaluationResult {
@@ -4167,7 +4166,6 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
-                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput::none(),
             final_evaluation: EvaluationResult {
@@ -4210,7 +4208,6 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
-                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: serde_json::json!("done"),
@@ -4267,7 +4264,6 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
-                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: serde_json::json!("partial"),
@@ -4368,7 +4364,6 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
-                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: serde_json::json!("done"),
@@ -4429,7 +4424,6 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
                 definition: None,
-                design_doc_draft: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: "diff --git a/crates/x/src/lib.rs b/crates/x/src/lib.rs\n--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n".into(),
