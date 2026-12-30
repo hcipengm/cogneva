@@ -25,7 +25,7 @@ const VOLUME_PORT: u16 = 8080;
 const FILER_PORT: u16 = 8888;
 // cap: fixed — the S3 gateway's port, the one the app signs requests against and
 // the readiness probe waits on; an address.
-const S3_PORT: u16 = 8333;
+pub(crate) const S3_PORT: u16 = 8333;
 
 // cap: fixed — the startup probe contract: 60 attempts at five seconds is the
 // five-minute budget for the slowest legitimate start.

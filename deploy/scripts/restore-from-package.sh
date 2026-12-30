@@ -37,6 +37,13 @@ STAGE_POD="cogneva-restore-stage"
 # 调用方可以把名字定下来（空白机恢复要把 Job 名写进回执、事后按名字取日志）；
 # 没给就按时刻取一个。
 JOB_NAME="${COGNEVA_RESTORE_JOB_NAME:-cogneva-restore-$(date +%s)}"
+# 恢复默认不覆盖目标库已有的业务行；空白机安装路径会先启动应用与自进化，写进
+# 告警、意图与任务账本等表，它在自己的恢复入口显式把这个开关交给本脚本。普通
+# 换机/手动恢复仍保持默认拒绝，只有明确接受替换时才打开。
+RESTORE_OVERWRITE_ARG=""
+if [ "${COGNEVA_RESTORE_OVERWRITE:-0}" = "1" ]; then
+    RESTORE_OVERWRITE_ARG=" --overwrite"
+fi
 
 TMP="$(mktemp -d)"
 # 写者缩下去之后，任何一步失败都不能悄悄把它们停在 0 副本上：那是一条「装是装完了，
@@ -432,7 +439,7 @@ $EVOLUTION_AFFINITY
           image: $IMAGE
           command: ["/bin/sh", "-c"]
           args:
-            - "while [ ! -f /backups/.restore-ready ]; do sleep \"$RESTORE_POLL_INTERVAL_SECS\"; done; exec /opt/cogneva/cogneva restore /backups/$BASE"
+            - "while [ ! -f /backups/.restore-ready ]; do sleep \"$RESTORE_POLL_INTERVAL_SECS\"; done; exec /opt/cogneva/cogneva restore$RESTORE_OVERWRITE_ARG /backups/$BASE"
           env:
             - name: RESTORE_POLL_INTERVAL_SECS
               value: "$POLL_INTERVAL_SECS"

@@ -3159,8 +3159,12 @@ application/vnd.docker.distribution.manifest.list.v2+json, \
 application/vnd.oci.image.manifest.v1+json, \
 application/vnd.docker.distribution.manifest.v2+json";
 
-async fn web_builder_present(target: &str) -> bool {
-    let url = format!("http://{target}/v2/{WEB_BUILDER_REPOSITORY}/manifests/{WEB_BUILDER_TAG}");
+fn web_builder_manifest_url(registry_base: &str) -> String {
+    format!("http://{registry_base}/v2/{WEB_BUILDER_REPOSITORY}/manifests/{WEB_BUILDER_TAG}")
+}
+
+async fn web_builder_present(registry_base: &str) -> bool {
+    let url = web_builder_manifest_url(registry_base);
     // 本机 registry 检查不走环境里的 HTTP(S)_PROXY：有些节点会配代理出网，
     // 代理会把 localhost 也带走，把一个已在 registry 的镜像误判成缺失。
     crate::download::http_ok_with_accept(&url, MANIFEST_ACCEPTS, crate::download::PROBE, true).await
@@ -3174,8 +3178,9 @@ async fn ensure_web_builder_image(namespace: &str) -> Result<()> {
         "nodePort",
     )
     .await?;
-    let target = format!("localhost:{node_port}/{WEB_BUILDER_REPOSITORY}:{WEB_BUILDER_TAG}");
-    if web_builder_present(&target).await {
+    let registry_base = format!("localhost:{node_port}");
+    let target = format!("{registry_base}/{WEB_BUILDER_REPOSITORY}:{WEB_BUILDER_TAG}");
+    if web_builder_present(&registry_base).await {
         info!("Web 构建器镜像已在集群 registry: {target}");
         return Ok(());
     }
@@ -3193,7 +3198,7 @@ async fn ensure_web_builder_image(namespace: &str) -> Result<()> {
         ],
     )
     .await?;
-    if !web_builder_present(&target).await {
+    if !web_builder_present(&registry_base).await {
         bail!("已推送 {target} 但 registry 读不回该标签");
     }
     info!("Web 构建器镜像已就绪: {target}");
@@ -4797,6 +4802,9 @@ async fn main() -> Result<()> {
             // K3s：单节点本机装 server；多节点先起 server，其余节点自己加入。
             Distro::K3s if !decision.multi => {
                 install_k3s(&hw).await?;
+                // apiserver 答话不等于 Node 已注册；站点标签读的是 Node 对象，
+                // 在它出现前写会静默跳过，工作负载随后永远排不到这台机器上。
+                wait_all_nodes_ready(1).await?;
                 annotate_this_node().await;
             }
             Distro::K3s => ensure_multi_node_cluster(&hw).await?,
@@ -5493,6 +5501,14 @@ mod node_qos_wiring_tests {
         assert!(
             seed_at < builder_at && builder_at < ready_at,
             "Web 构建器镜像必须在 registry 播种之后、等待就绪之前供给"
+        );
+    }
+
+    #[test]
+    fn web_builder_manifest_url_uses_registry_base_not_image_reference() {
+        assert_eq!(
+            super::web_builder_manifest_url("localhost:30500"),
+            "http://localhost:30500/v2/cogneva/node-builder/manifests/22-slim"
         );
     }
 

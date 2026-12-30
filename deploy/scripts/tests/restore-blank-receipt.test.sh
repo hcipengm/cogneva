@@ -47,6 +47,7 @@ cat >"$TMP/restore.sh" <<'SH'
 #!/usr/bin/env bash
 # 假恢复：只证明调用方把包与 Job 名交了过来。
 printf '%s\n' "$COGNEVA_RESTORE_JOB_NAME $1 $2" >>"$FAKE_RESTORE_CALLS"
+printf '%s\n' "${COGNEVA_RESTORE_OVERWRITE:-}" >>"$FAKE_RESTORE_OVERWRITE"
 SH
 chmod +x "$TMP/restore.sh"
 
@@ -84,10 +85,12 @@ export PATH="$TMP/bin:$PATH"
 export COGNEVA_RESTORE_PACKAGE_CMD="$TMP/restore.sh"
 export COGNEVA_RESTORE_RECEIPT="$TMP/receipt"
 export FAKE_RESTORE_CALLS="$TMP/calls"
+export FAKE_RESTORE_OVERWRITE="$TMP/overwrite"
 export FAKE_JOB_LOG="$TMP/job.log"
 export FAKE_ALT_BOOTSTRAPPED="$TMP/alt-bootstrapped"
 export FAKE_KUBECTL_STUB="$TMP/kubectl-stub"
 : >"$FAKE_RESTORE_CALLS"
+: >"$FAKE_RESTORE_OVERWRITE"
 
 make_pkg good 1 1 # 1 个库 + 1 份统计 + 1 份工作区 = 3 项
 printf '%s\n' "artifact restored" "artifact restored" "artifact restored" >"$FAKE_JOB_LOG"
@@ -97,6 +100,7 @@ bash "$SCRIPT" "$TMP/good.tar.zst" >/dev/null || fail "第一遍没跑通"
 [ -s "$TMP/receipt/verify.txt" ] || fail "没有写回执"
 grep -q "artifacts_restored=3" "$TMP/receipt/verify.txt" || fail "回执里的读数不对"
 [ "$(wc -l <"$FAKE_RESTORE_CALLS")" = "1" ] || fail "恢复被调用的次数不对"
+[ "$(cat "$FAKE_RESTORE_OVERWRITE")" = "1" ] || fail "空白机恢复没有自动授权覆盖安装脚手架行"
 # 属主输入项：每一段都带这个数（事后能看出这条腿本来要人给东西），
 # 用掉包字节的两段要点名是它；引擎与对账两段不依赖属主到场。
 for f in package engine restore verify; do

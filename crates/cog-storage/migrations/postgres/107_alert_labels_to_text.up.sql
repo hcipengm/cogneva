@@ -7,13 +7,22 @@
 -- 守卫，那一步会在一张还没建的图上失败，而失败会被读成「包不可恢复」。
 -- 表不在时这一段什么也不做：新库那边由 store 的 DDL 直接建成 text。
 DO $mig$
+DECLARE
+    labels_type TEXT;
 BEGIN
     IF to_regclass('alerts') IS NULL THEN
         RETURN;
     END IF;
+    SELECT data_type INTO labels_type
+      FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'alerts'
+       AND column_name = 'labels';
     ALTER TABLE alerts ADD COLUMN IF NOT EXISTS source TEXT;
-    UPDATE alerts SET source = labels ->> 'source' WHERE source IS NULL;
-    ALTER TABLE alerts ALTER COLUMN labels TYPE TEXT USING labels::text;
+    IF labels_type = 'jsonb' THEN
+        UPDATE alerts SET source = labels ->> 'source' WHERE source IS NULL;
+        ALTER TABLE alerts ALTER COLUMN labels TYPE TEXT USING labels::text;
+    END IF;
     CREATE INDEX IF NOT EXISTS idx_alerts_source_firing ON alerts(source) WHERE state = 'firing';
 END
 $mig$;

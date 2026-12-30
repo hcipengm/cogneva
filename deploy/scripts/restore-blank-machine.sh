@@ -225,7 +225,10 @@ step_restore() {
     fi
     local job
     job="cogneva-restore-blank-$(date +%s)"
-    COGNEVA_RESTORE_JOB_NAME="$job" bash "$RESTORE_CMD" "$PKG" "$NS"
+    # 空白机恢复先由元启动建出目标 schema 与最小运行态，包里那份才是权威数据；
+    # 因此这一入口默认授权替换安装脚手架行，普通 restore-from-package 仍默认拒绝。
+    COGNEVA_RESTORE_OVERWRITE="${COGNEVA_RESTORE_OVERWRITE:-1}" \
+        COGNEVA_RESTORE_JOB_NAME="$job" bash "$RESTORE_CMD" "$PKG" "$NS"
     record restore "job=$job" package_bytes
     echo "    恢复 Job 完成：$job"
 }
