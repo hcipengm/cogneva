@@ -304,10 +304,6 @@ fn primary_node_port_service(inputs: &Inputs) -> Value {
     })
 }
 
-fn config_checksum(inputs: &Inputs) -> Result<String, super::RenderError> {
-    super::configmaps::config_checksum(inputs)
-}
-
 fn patroni_config_checksum(inputs: &Inputs) -> String {
     let doc = config(inputs);
     let text = doc["data"]["patroni.yml"].as_str().unwrap_or_default();
@@ -315,7 +311,6 @@ fn patroni_config_checksum(inputs: &Inputs) -> String {
 }
 
 fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
-    let checksum = config_checksum(inputs)?;
     let patroni_checksum = patroni_config_checksum(inputs);
     Ok(json!({
         "apiVersion": "apps/v1",
@@ -331,7 +326,6 @@ fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
                 "metadata": {
                     "labels": labels(),
                     "annotations": {
-                        "checksum/config": checksum,
                         "checksum/patroni-config": patroni_checksum,
                     },
                 },
