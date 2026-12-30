@@ -13097,56 +13097,6 @@ fn registry_component_selector() -> String {
     format!("{COMPONENT_LABEL}={CLUSTER_REGISTRY_COMPONENT}")
 }
 
-/// Whether this workload is the one that serves the images a rollout delivers.
-///
-/// A reference to the build inside it has to stay on the floating tag, and the
-/// reason is not taste. The cluster registry is the tag server every other
-/// container resolves against at start, and it is a single replica with a
-/// `Recreate` strategy on a ReadWriteOnce volume: moving any image in its pod
-/// template replaces the tag server. Its next start also runs a garbage
-/// collection over the whole store before it serves again — read at more than
-/// fifteen minutes on a 5.3 GB store — and every other container that (re)starts
-/// in that window fails to start, because a delivered image reference is
-/// `Always`: kubelet re-resolves the tag against the registry even when the
-/// bytes are already on the node, which is what the node's own event log
-/// recorded while the registry was being replaced. Two consecutive revisions
-/// were failed by exactly that window, one with redis's `aof-repair` init and
-/// one with the evolution pod's `seed-source` stuck in `ImagePullBackOff`. So
-/// pinning this workload means a delivery takes down the face that delivers it.
-/// What is left behind instead is a reading sidecar on the floating tag, which
-/// the node's cache advances on its own.
-///
-/// The identity is read off the workload's own label rather than a name list
-/// here, so the exemption travels with the manifest that declares what it is.
-fn serves_the_delivered_images(doc: &serde_yaml::Value) -> bool {
-    doc.get("metadata")
-        .and_then(|m| m.get("labels"))
-        .and_then(|l| l.get(COMPONENT_LABEL))
-        .and_then(|c| c.as_str())
-        == Some(CLUSTER_REGISTRY_COMPONENT)
-}
-
-/// 这份文档是不是一个「自己持有持久状态、重启一次要付出运行时代价」的工作负载。
-///
-/// 判据是结构而不是名字：`kind: StatefulSet` 且声明了 `volumeClaimTemplates`。
-/// 列表里写 `redis` / `postgres` 的名字会在有人给那份清单改名或换一种载体时
-/// 静默失效，而失效的样子是「某一版起每个滚动都重建一次消息队列」——队列本身
-/// 照样起得来，只有正在跟它说话的那些轮次断在半句上。声明式判据跟着清单走。
-///
-/// 为什么这一条和 [`serves_the_delivered_images`] 并列而不是合成一条：那边的
-/// 豁免理由是「重启会换掉正在供镜像的那张牌」，这边的理由是「重启会带走它正在
-/// 服务的整个运行时」，两条都指向「把它钉到本轮的 tag 上」，而只要其中一个理由
-/// 成立就该豁免。合成一条时，任一侧的判据一放宽，另一侧就跟着一起失去保护。
-fn keeps_durable_state(doc: &serde_yaml::Value) -> bool {
-    if doc.get("kind").and_then(|k| k.as_str()) != Some("StatefulSet") {
-        return false;
-    }
-    doc.get("spec")
-        .and_then(|s| s.get("volumeClaimTemplates"))
-        .and_then(|v| v.as_sequence())
-        .is_some_and(|claims| !claims.is_empty())
-}
-
 /// Rewrite every reference to *this* repository in a document — a container
 /// image, or a value that is nothing but the reference — to the image this
 /// rollout delivers, and report how many actually moved — a reference already
@@ -13174,9 +13124,7 @@ fn keeps_durable_state(doc: &serde_yaml::Value) -> bool {
 /// to come back and extend the list, and the reference that gets left out is
 /// exactly the one that stays on the floating tag and never picks up a new
 /// binary. Images from other repositories (redis, node-exporter, buildah) are
-/// left alone because their repository differs, and so is the workload that
-/// serves the delivered images, on its own declared label; see
-/// [`serves_the_delivered_images`].
+/// left alone because their repository differs.
 fn pin_app_image_refs(v: &mut serde_yaml::Value, repo: &str, image: &str) -> usize {
     const POD_LISTS: [&str; 2] = ["containers", "initContainers"];
     match v {
@@ -13571,13 +13519,10 @@ fn is_manifest_file(name: &str) -> bool {
 /// 名字对不上都是硬错误——静默回落 set image 会掩盖发布集漂移，让拓扑滞后
 /// 悄悄回来。targets 输出保持调用方给的滚动顺序（与集合里的文件顺序无关）。
 ///
-/// The pin set equals the roll set: every reference to this build's repository
-/// anywhere in the release set is rewritten to `image`, in the target manifests
-/// and in the support bundle alike. What is
-/// delivered and what is converged must be the same set of objects — a pin that
-/// nothing rolls is a delivery that silently does not happen, and it reads as
-/// healthy from every angle except the one that matters: the workload keeps
-/// running whatever binary it started with.
+/// Only the rolled target manifests are pinned to the immutable revision
+/// image. Support documents keep their app image references on the floating
+/// tag, so a code deployment does not rewrite infrastructure templates and
+/// restart databases, Redis or the registry with every revision.
 pub fn build_rollout_bundle(
     set: &ReleaseSet,
     targets: &[RolloutTargetConfig],
@@ -13618,62 +13563,23 @@ pub fn build_rollout_bundle(
             }
             None => {
                 let mut docs = namespace_docs(content, res)?;
-                // Everything else that runs this build travels with the rollout
-                // as well — a StatefulSet's repair init container, a backup
-                // CronJob. The support face is applied on every revision, so a
-                // pinned reference converges there: the image change moves the
-                // workload's generation and the existing settle wait, which
-                // already knows both `deploy` and `statefulset`, picks it up.
-                // Left on the floating tag, such a reference only ever moves
-                // when the node happens to drop its cached layer, and the pod
-                // that owns it may never restart at all. The one workload this
-                // must not be done to is the one serving those images — see
-                // [`serves_the_delivered_images`].
-                //
-                // There is a second one, and it is why this pass stopped being
-                // uniform: a pod that owns durable state pays for that
-                // convergence with its whole runtime. Redis is the specimen —
-                // its pod template carries the `aof-repair` init container, so
-                // pinning that one reference moves the StatefulSet's generation
-                // and Kubernetes replaces the pod. The queue is then gone for
-                // the length of a restart, which is exactly the window a
-                // rollout occupies, and every evolution round that was talking
-                // to it dies mid-sentence. Measured 2026-11-06: the image on
-                // that init container was the only difference between two
-                // controller revisions of the redis StatefulSet, redis-0 was
-                // rebuilt inside the rollout of `5dad1f95`, and the round that
-                // was running at that minute logged 251 name-resolution
-                // failures and never finished. A support binary's consumer is
-                // a start, not a rollout — so a durable store keeps the
-                // floating tag: it still names a build that converged here,
-                // and the pod picks the binary up the next time it starts on
-                // its own.
-                let mut pinned = 0usize;
-                let mut left_alone = 0usize;
+                // Support documents are config and infrastructure objects, not
+                // code rollout targets. Their app image references stay on the
+                // floating tag; only the four main workloads receive the
+                // immutable revision tag. The floating tag advances after a
+                // revision converges, so an unchanged support template keeps
+                // its generation and no support pod restarts with a code
+                // deployment.
+                let floating = format!("{}:{}", repo, LOCAL_TAG);
                 let mut floats = 0usize;
                 for d in docs.iter_mut() {
-                    if serves_the_delivered_images(d) {
-                        left_alone += 1;
-                        continue;
-                    }
-                    if keeps_durable_state(d) {
-                        // `:local` only advances after a revision converges
-                        // (`promote_local_tag`), so this names a build that
-                        // already proved itself here — never the one being
-                        // rolled right now.
-                        let floating = format!("{}:{}", repo, LOCAL_TAG);
-                        floats += pin_app_image_refs(d, repo, &floating);
-                        continue;
-                    }
-                    pinned += pin_app_image_refs(d, repo, image);
+                    floats += pin_app_image_refs(d, repo, &floating);
                 }
-                if pinned > 0 || left_alone > 0 || floats > 0 {
+                if floats > 0 {
                     info!(
                         origin = %res,
-                        pinned,
-                        left_alone,
                         floats,
-                        "support manifest: pinned every reference to this build, except in the workload that serves it and in the ones a restart would cost their runtime"
+                        "support manifest: kept app image references on the floating tag"
                     );
                 }
                 support_docs.extend(docs);
@@ -32367,13 +32273,12 @@ spec:
         );
     }
 
-    /// Anything outside the four rolled Deployments that runs this build is
-    /// pinned by the same pass, and the support face is where the convergence
-    /// comes from: it is applied on every revision and the settle wait already
-    /// knows StatefulSets. Pinning it is what makes the delivery actually
-    /// happen rather than sit on the floating tag.
+    /// Support documents stay on the floating tag; only the rolled targets
+    /// receive the immutable revision image. A support image change on every
+    /// revision would restart databases, Redis and the registry with each code
+    /// deployment.
     #[test]
-    fn build_rollout_bundle_pins_the_support_face_too() {
+    fn build_rollout_bundle_keeps_the_support_face_on_the_floating_tag() {
         let mut files = BTreeMap::new();
         files.insert(
             "deployment.yaml".to_string(),
@@ -32396,8 +32301,13 @@ spec:
         // support bundle and turns this red, so it cannot pass by standing
         // still.
         assert!(
-            bundle.support_yaml.contains("image: reg/cogneva:main-x"),
-            "support face kept the floating tag: {}",
+            bundle.support_yaml.contains("image: reg/cogneva:local"),
+            "support face moved off the floating tag: {}",
+            bundle.support_yaml
+        );
+        assert!(
+            !bundle.support_yaml.contains("main-x"),
+            "support face must not carry the rolled revision image: {}",
             bundle.support_yaml
         );
     }
@@ -32454,7 +32364,7 @@ spec:
         assert_eq!(
             image_of(redis, &["spec", "template", "spec", "initContainers"], 0).as_deref(),
             Some("reg/cogneva:local"),
-            "the durable store's support reference was pinned to this rollout, which rebuilds the \
+            "the durable store's support reference moved off the floating tag, which rebuilds the \
              queue: {}",
             bundle.support_yaml
         );
@@ -32479,8 +32389,8 @@ spec:
                 0
             )
             .as_deref(),
-            Some("reg/cogneva:main-x"),
-            "the support pin stopped pinning everything, not just the durable one: {}",
+            Some("reg/cogneva:local"),
+            "the support face must keep the floating tag so code deployments do not restart it: {}",
             bundle.support_yaml
         );
     }
@@ -32540,8 +32450,8 @@ spec:
             bundle.support_yaml
         );
         assert!(
-            bundle.support_yaml.contains("image: reg/cogneva:main-x"),
-            "the pin stopped pinning altogether, not just the tag server: {}",
+            !bundle.support_yaml.contains("main-x"),
+            "support face must stay on the floating tag for every workload: {}",
             bundle.support_yaml
         );
     }
@@ -33298,34 +33208,12 @@ exit 0
                 targets.len(),
                 "{profile}: {dir} does not deliver every rollout target"
             );
-            // The delivery face must equal the roll face. More than those four
-            // rolled containers reference this repository — evolution's
-            // seed-source, sandbox-executor's seed-sandbox, redis's aof-repair,
-            // the backup CronJob — and whichever one is left out belongs to a
-            // pod that keeps running its old binary until something else
-            // restarts it. The judgement reads the repository off this very
-            // release set instead of a name list, so one more reference on the
-            // producing side is one more assertion here.
-            // The workload that serves these images is taken out of the walk on
-            // the same declaration the pin reads, for the same reason: a
-            // reference inside it cannot be moved without replacing the tag
-            // server. What the exemption leaves behind is asserted below, so
-            // the two sides cannot drift into "nothing is pinned and nobody
-            // noticed".
+            // Support documents are infrastructure/config, not code rollout
+            // targets: every app reference there stays on :local; only target
+            // manifests carry the immutable revision image.
             let needle = format!("{repo}:");
-            // The builder leaves two kinds of document off the pin, so this walk
-            // has to take the same two off — under the same two predicates, not
-            // under a second copy of their meaning. 2026-11-06: the durable-state
-            // exemption landed in `build_rollout_bundle` and this check kept
-            // walking redis, so every rev from that commit on was red on Test and
-            // Code Coverage and the deployer held at the last rev before it. The
-            // gate was right about what it asserted and wrong about what the
-            // builder does; two files reading one rule is exactly how that
-            // happens.
             let floating = format!("{repo}:{LOCAL_TAG}");
-            let mut delivered: Vec<(String, String)> = Vec::new();
-            let mut left_floating = 0usize;
-            let mut left_on_local = 0usize;
+            let mut support_refs = 0usize;
             for doc in serde_yaml::Deserializer::from_str(&bundle.support_yaml) {
                 let Ok(v) = serde_yaml::Value::deserialize(doc) else {
                     continue;
@@ -33333,75 +33221,36 @@ exit 0
                 let Ok(text) = serde_yaml::to_string(&v) else {
                     continue;
                 };
-                if serves_the_delivered_images(&v) {
-                    left_floating += text.matches(&needle).count();
-                    continue;
-                }
-                // The durable store this rollout restarts would lose its runtime,
-                // so the builder keeps it on `:local` — a build that already
-                // converged here rather than the one being rolled. That is a
-                // pin of a different kind, not a drifted reference, so what this
-                // side asserts about it is that it is exactly that tag: any other
-                // reference left on this workload would still never move.
-                if keeps_durable_state(&v) {
-                    for (i, _) in text.match_indices(&needle) {
-                        assert!(
-                            text[i..].starts_with(&floating),
-                            "{profile}: {dir}/support.yaml — the workload that owns durable \
-                             state carries a reference that is neither this rollout's image \
-                             nor the floating tag the builder leaves it on: {}",
-                            text[i..]
-                                .chars()
-                                .take(needle.len() + 24)
-                                .collect::<String>()
-                        );
-                    }
-                    left_on_local += text.matches(&floating).count();
-                    continue;
-                }
-                delivered.push(("support.yaml".to_string(), text));
-            }
-            for t in &bundle.targets {
-                delivered.push((t.key.clone(), t.yaml.clone()));
-            }
-            for (origin, text) in &delivered {
                 for (i, _) in text.match_indices(&needle) {
                     assert!(
-                        text[i..].starts_with(&image),
-                        "{profile}: {dir}/{origin} delivers a reference to this build that the \
-                         rollout does not pin, so it never picks up a new binary: {}",
+                        text[i..].starts_with(&floating),
+                        "{profile}: {dir}/support.yaml — support workload reference moved off \
+                         the floating tag and would roll with code deploys: {}",
                         text[i..]
+                            .chars()
+                            .take(needle.len() + 24)
+                            .collect::<String>()
+                    );
+                    support_refs += 1;
+                }
+            }
+            assert!(
+                support_refs > 0,
+                "{profile}: {dir} — no support workload carries an app reference; read nothing"
+            );
+            for t in &bundle.targets {
+                for (i, _) in t.yaml.match_indices(&needle) {
+                    assert!(
+                        t.yaml[i..].starts_with(&image),
+                        "{profile}: {dir}/{} delivers a reference not pinned to this rollout: {}",
+                        t.key,
+                        t.yaml[i..]
                             .chars()
                             .take(needle.len() + 24)
                             .collect::<String>()
                     );
                 }
             }
-            // The reverse has to hold too, or the walk above passes by reading
-            // nothing at all.
-            assert!(
-                delivered.iter().any(|(_, text)| text.contains(&needle)),
-                "{profile}: {dir} — nothing outside the rolled containers references this \
-                 build, so this check read nothing"
-            );
-            // And the exemption has to be seen landing on the workload that
-            // serves the images: if it stopped carrying a reference to this
-            // build, the walk would be exempting the wrong workload and this
-            // check would go on passing.
-            assert!(
-                left_floating > 0,
-                "{profile}: {dir} — the workload serving the delivered images carries no \
-                 reference this rollout would pin, so the exemption is reading the wrong \
-                 workload and the walk above is checking the wrong one"
-            );
-            // Same shape for the second exemption: if the durable-state workload
-            // stopped carrying a floating reference, this walk would be skipping a
-            // document it should have checked, and would go on passing.
-            assert!(
-                left_on_local > 0,
-                "{profile}: {dir} — no workload owning durable state kept the floating tag, \
-                 so this check is exempting a document the builder pins, or reading none"
-            );
             checked.push((profile.to_string(), dir));
         }
         assert_eq!(checked.len(), 3, "profile set changed: {checked:?}");
