@@ -1,4 +1,3 @@
-// census-keep: shapes=file-destroys — rm -rf 删除的是本次 Job 的 emptyDir 里自建的 worktree 后再重新 clone；删除后可重取，不丢宿主或持久数据，由源码远端兜住
 //! Site image supply follows one fixed order of paths.
 //!
 //! A revision's image has to be present in every site that runs the revision.
