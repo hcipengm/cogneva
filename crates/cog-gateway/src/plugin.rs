@@ -527,11 +527,6 @@ impl cog_core::SystemPlugin for GatewayPlugin {
                 state.clone(),
                 (*shutdown_signal).clone(),
             );
-            let _timeout_handle = crate::executor::spawn_timeout_checker(
-                state.clone(),
-                (*shutdown_signal).clone(),
-                ctx.config().system.timeout_checker_interval_secs,
-            );
             // 计划基线的覆盖率。它只发读数，不往图里放活。
             let _project_control = crate::project_control::spawn_project_control(
                 state.clone(),

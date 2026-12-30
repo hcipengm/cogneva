@@ -531,11 +531,7 @@ impl TaskExecutorRouter {
     /// bound on a live LLM call, build or download. The loop only notices when
     /// a reclaimed attempt has been replaced by a newer run and drops the stale
     /// future without letting it publish a result.
-    async fn execute_watching_for_supersession(
-        &self,
-        task: &Task,
-        expected_lease_owner: Option<&str>,
-    ) -> SFResult<TaskResult> {
+    async fn execute_watching_for_supersession(&self, task: &Task) -> SFResult<TaskResult> {
         let mut run = std::pin::pin!(self.execute(task));
         loop {
             tokio::select! {
@@ -543,10 +539,7 @@ impl TaskExecutorRouter {
                 // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(stall_poll_interval()) => {}
             }
-            if self
-                .attempt_was_superseded(&task.id, expected_lease_owner)
-                .await
-            {
+            if self.attempt_was_superseded(&task.id).await {
                 return Err(SFError::Agent(
                     "attempt superseded by a newer run; stopping this execution".into(),
                 ));
@@ -559,25 +552,14 @@ impl TaskExecutorRouter {
     /// A reclaimed attempt can be restarted under a new lease while the old
     /// future is still running in this process. The old future must stop and
     /// must not publish a result against the newer attempt.
-    async fn attempt_was_superseded(
-        &self,
-        task_id: &str,
-        expected_lease_owner: Option<&str>,
-    ) -> bool {
+    async fn attempt_was_superseded(&self, task_id: &str) -> bool {
         let Some(orch) = self.orchestrator.as_ref() else {
             return false;
         };
-        match orch.get_task_checked(task_id).await {
-            Ok(Some(cur)) => {
-                // Leaving Running (cancelled, failed or completed) always ends
-                // this run, even when no lease owner was recorded for it. The
-                // lease is optional; the task state is not.
-                cur.status != TaskStatus::Running
-                    || expected_lease_owner
-                        .is_some_and(|expected| cur.lease_owner.as_deref() != Some(expected))
-            }
-            _ => false,
-        }
+        matches!(
+            orch.get_task_checked(task_id).await,
+            Ok(Some(cur)) if cur.status != TaskStatus::Running
+        )
     }
 
     pub async fn execute(&self, task: &Task) -> SFResult<TaskResult> {
@@ -1403,20 +1385,8 @@ impl TaskExecutorRouter {
         // 首个阶段（建 agent、读续跑点等）就卡住的尝试永远没有可判的静默起点，
         // 租约会被持有者一直续着，任务就永远停在 Running、占着项目 running 槽。
         cog_core::progress::beat(&task.id);
-        let attempt_lease_owner = match self.orchestrator.as_ref() {
-            Some(orch) => match orch.get_task_checked(&task.id).await {
-                Ok(Some(cur)) => cur.lease_owner,
-                _ => None,
-            },
-            None => None,
-        };
-        let result = self
-            .execute_watching_for_supersession(&task, attempt_lease_owner.as_deref())
-            .await;
-        if self
-            .attempt_was_superseded(&task.id, attempt_lease_owner.as_deref())
-            .await
-        {
+        let result = self.execute_watching_for_supersession(&task).await;
+        if self.attempt_was_superseded(&task.id).await {
             tracing::warn!(
                 task_id = %task.id, msg_id = %msg_id,
                 "attempt superseded while running; dropping its result and acking the ready message"
@@ -3106,7 +3076,7 @@ mod ready_permit_fast_lane_tests {
         let router =
             TaskExecutorRouter::new().with_orchestrator(Arc::new(OneRowGraph { task: cancelled }));
         assert!(
-            router.attempt_was_superseded("t-1", None).await,
+            router.attempt_was_superseded("t-1").await,
             "a cancelled task must stop its running loop even when no lease owner was recorded"
         );
 
@@ -3114,7 +3084,7 @@ mod ready_permit_fast_lane_tests {
         let router =
             TaskExecutorRouter::new().with_orchestrator(Arc::new(OneRowGraph { task: running }));
         assert!(
-            !router.attempt_was_superseded("t-1", None).await,
+            !router.attempt_was_superseded("t-1").await,
             "a running task without a lease owner is still running"
         );
     }

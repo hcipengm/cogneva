@@ -32,7 +32,6 @@ pub const DAG_CHECKPOINT_LOOP: &str = "orchestrator_dag_checkpoint";
 /// Loop name reported through the background-loop liveness family.
 pub const READY_TASK_PUBLISHER_LOOP: &str = "orchestrator_ready_task_publisher";
 /// Loop name reported through the background-loop liveness family.
-pub const TASK_LEASE_RENEWER_LOOP: &str = "orchestrator_task_lease_renewer";
 /// Loop name reported through the background-loop liveness family.
 pub const TASK_CHECKPOINT_LOOP: &str = "orchestrator_task_checkpoint";
 
@@ -673,51 +672,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                                 }
                                             }
                                             _ = pub_shutdown.wait() => break,
-                                        }
-                                    }
-                                }
-                            },
-                        ));
-
-                        // Lease renewer: every worker deployment claims tasks off
-                        // the shared ready queue, so every one of them has to keep
-                        // the leases of its own claims fresh — a deployment that
-                        // claimed a task and stopped renewing it would have that
-                        // task taken away by whoever sweeps next. The renewal is
-                        // scoped to this process's run id, so a deployment holding
-                        // no task renews nothing and the loop is a no-op query.
-                        let renew_shutdown = background_shutdown.clone();
-                        let renew_orchestrator = self
-                            .shared_orchestrator
-                            .clone()
-                            .expect("shared orchestrator");
-                        let renew_lease_secs = ctx.config().dag_executor.task_lease_secs;
-                        let cadence = std::time::Duration::from_secs((renew_lease_secs / 3).max(1));
-                        drop(cog_core::loop_health::spawn(
-                            TASK_LEASE_RENEWER_LOOP,
-                            cog_core::loop_health::Cadence::Periodic(cadence),
-                            renew_shutdown.clone(),
-                            // Rebuilt per attempt, so everything the body consumes is cloned here.
-                            move |beat| {
-                                let renew_orchestrator = renew_orchestrator.clone();
-                                let renew_shutdown = renew_shutdown.clone();
-                                async move {
-                                    let mut interval = tokio::time::interval(cadence);
-                                    interval.set_missed_tick_behavior(
-                                        tokio::time::MissedTickBehavior::Skip,
-                                    );
-                                    loop {
-                                        beat.beat();
-                                        tokio::select! {
-                                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                                            _ = interval.tick() => {
-                                                if let Err(e) =
-                                                    renew_orchestrator.renew_leases().await
-                                                {
-                                                    tracing::warn!("task lease renewal failed: {e}");
-                                                }
-                                            }
-                                            _ = renew_shutdown.wait() => break,
                                         }
                                     }
                                 }

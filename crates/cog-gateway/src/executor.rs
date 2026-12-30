@@ -7,58 +7,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 /// 循环名：本文件起的两个后台任务各一个，报在 `cogneva_loop_*` 的 `loop` 标签上。
-pub const TIMEOUT_CHECKER_LOOP: &str = "gateway_timeout_checker";
-/// 循环名，见 [`TIMEOUT_CHECKER_LOOP`] 的说明。
 pub const COLLABORATION_LISTENER_LOOP: &str = "gateway_collaboration_listener";
-
-/// Spawns the task timeout checker background task.
-pub fn spawn_timeout_checker(
-    state: Arc<crate::GatewayState>,
-    shutdown: cog_core::shutdown::ShutdownSignal,
-    interval_secs: u64,
-) -> tokio::task::JoinHandle<()> {
-    let interval = std::time::Duration::from_secs(interval_secs);
-    let stop = shutdown.clone();
-    cog_core::loop_health::spawn(
-        TIMEOUT_CHECKER_LOOP,
-        cog_core::loop_health::Cadence::Periodic(interval),
-        shutdown,
-        // The body is rebuilt per attempt, so handles it consumes are cloned
-        // in the closure; see spawn_polling_loop in cog-github.
-        move |beat| {
-            let stop = stop.clone();
-            let state = Arc::clone(&state);
-            async move {
-                let mut interval = tokio::time::interval(interval);
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    // Stamped every cycle, timeout or not: a round with nothing
-                    // due is the ordinary case and is not the loop having stopped.
-                    beat.beat();
-                    tokio::select! {
-                        biased;
-                        _ = stop.wait() => {
-                            info!("Task timeout checker shutting down");
-                            return;
-                        }
-                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                        _ = interval.tick() => {}
-                    }
-                    let timed_out = state.orchestrator.check_timeouts().await;
-                    if !timed_out.is_empty() {
-                        let ids: Vec<String> =
-                            timed_out.iter().map(|(id, _, _, _)| id.clone()).collect();
-                        warn!(
-                            "Task timeout checker detected {} expired task(s): {:?}",
-                            timed_out.len(),
-                            ids
-                        );
-                    }
-                }
-            }
-        },
-    )
-}
 
 /// 等一条监管者事件；这个部署没有监管者时永远等下去。
 ///
