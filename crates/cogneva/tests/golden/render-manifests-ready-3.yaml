@@ -1386,6 +1386,7 @@ spec:
   template:
     metadata:
       annotations:
+        checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
         checksum/patroni-config: 6a4d936d0972364efb20c8e01763a8015b00d21e4e3b8c5fd1d8a8c1af8dffd3
       labels:
         application: patroni
