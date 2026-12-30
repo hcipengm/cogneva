@@ -23,7 +23,7 @@ const OLD_TABLES: [&str; 6] = [
     "task_design_docs",
 ];
 
-const READ_VIEWS: [&str; 6] = [
+const READ_VIEWS: [&str; 5] = [
     "task_definition_read",
     "task_current_read",
     "task_transition_read",

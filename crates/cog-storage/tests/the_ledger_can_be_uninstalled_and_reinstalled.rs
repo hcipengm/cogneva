@@ -9,7 +9,7 @@ use sqlx::PgPool;
 
 use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};
 
-const VIEWS: [&str; 6] = [
+const VIEWS: [&str; 5] = [
     "task_definition_read",
     "task_current_read",
     "task_transition_read",
