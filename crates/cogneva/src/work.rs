@@ -903,10 +903,6 @@ fn claim_refused_reason(
             "task {task_id} states no acceptance criterion; taking it would start work nobody \
              can close"
         ),
-        Refused::WaitingForDesignDocProjection => format!(
-            "task {task_id} is waiting for its design doc draft to be projected; {unit} cannot \
-             start it before the projected citation is bound"
-        ),
     }
 }
 

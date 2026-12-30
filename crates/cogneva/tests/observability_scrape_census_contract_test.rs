@@ -503,14 +503,6 @@ const UNREGISTERED: &[(&str, Unread)] = &[
         Unread::Gap("arrivals whose source is outside the registered intent-source table; the reader owed is a rule on the increase, so an unregistered entry channel is told apart from ordinary traffic"),
     ),
     (
-        "cogneva_design_doc_pending_writebacks",
-        Unread::Gap("pending design-document writeback proposals on the scrape; the reader owed is an alert on a non-zero pending population beside the heartbeat age, so proposals stopped behind the host writeback runner reach someone"),
-    ),
-    (
-        "cogneva_design_doc_oldest_writeback_wait_seconds",
-        Unread::Gap("how long the oldest pending writeback proposal has waited; no rule reads it yet, and the reader owed is the same alert above so a projection stalled past its normal cadence is visible"),
-    ),
-    (
         "cogneva_easytier_key_age_seconds",
         Unread::Gap("the age itself, published beside the overdue flag the key-age rule pages on; no rule reads the raw age, because a threshold on it would be a second copy of the ceiling the flag already carries"),
     ),

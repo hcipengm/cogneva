@@ -157,7 +157,7 @@ fn secret_env_from(secret: &str, name: &str, key: &str) -> Value {
 
 /// CronJob that takes the daily physical PostgreSQL base backup and streams it
 /// to the shared object prefix alongside the WAL archive.
-fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
+fn pg_basebackup_job(inputs: &Inputs) -> Value {
     let ns = inputs.namespace.as_str();
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
     let shared_dir = crate::pg_wal_archive::PG_BASEBACKUP_SHARED_DIR;
@@ -209,7 +209,6 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                     "template": {
                         "metadata": {
                             "labels": labels("pg-basebackup", false),
-                            "annotations": {"checksum/config": config_checksum},
                         },
                         "spec": {
                             "restartPolicy": "Never",
@@ -442,7 +441,7 @@ fn coverage_hash(profile: Profile) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
-fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
+fn backup_job(inputs: &Inputs) -> Value {
     let ns = inputs.namespace.as_str();
     let data_claim = if inputs.profile == Profile::Multi {
         APP_DATA_CLAIM_MULTI
@@ -555,7 +554,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                     "template": {
                         "metadata": {
                             "labels": pod_labels("backup"),
-                            "annotations": {"checksum/config": config_checksum},
                         },
                         "spec": {
                             "restartPolicy": "Never",
@@ -587,7 +585,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     with_images(doc, &inputs.image)
 }
 
-fn backup_drill_job(inputs: &Inputs, config_checksum: &str) -> Value {
+fn backup_drill_job(inputs: &Inputs) -> Value {
     let ns = inputs.namespace.as_str();
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
     let multi = inputs.profile == Profile::Multi;
@@ -711,8 +709,6 @@ fn backup_drill_job(inputs: &Inputs, config_checksum: &str) -> Value {
                 "topologyKey": "kubernetes.io/hostname",
             }]},
         });
-        doc["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["annotations"] =
-            json!({"checksum/config": config_checksum});
     }
     with_images(doc, &inputs.image)
 }
@@ -767,7 +763,7 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
 
 /// CronJob on the worker site that copies the latest uploaded backup package
 /// onto the worker's local disk, after the nightly backup has run.
-fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
+fn backup_worker_copy_job(inputs: &Inputs) -> Value {
     let env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
         value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
@@ -803,7 +799,6 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
                     "template": {
                         "metadata": {
                             "labels": labels("backup-worker-copy", false),
-                            "annotations": {"checksum/config": config_checksum},
                         },
                         "spec": {
                             "restartPolicy": "Never",
@@ -845,7 +840,7 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
 /// autonomous replication decision (`worker-incremental`): no second SeaweedFS
 /// volume cluster, old objects stay on the worker, and the cursor/byte-rate
 /// status is the replication readout.
-fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
+fn object_replicator_job(inputs: &Inputs) -> Value {
     let env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
         value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
@@ -880,7 +875,6 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                     "template": {
                         "metadata": {
                             "labels": labels("object-replicator", false),
-                            "annotations": {"checksum/config": config_checksum},
                         },
                         "spec": {
                             "restartPolicy": "Never",
@@ -923,15 +917,14 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
 /// and the buildah DaemonSet.
 pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
     let mut out = Vec::new();
-    let config_checksum = super::configmaps::config_checksum(inputs)?;
     out.push(db_role_bootstrap_job(inputs));
-    out.push(backup_job(inputs, &config_checksum));
+    out.push(backup_job(inputs));
     if inputs.profile == Profile::Multi {
-        out.push(pg_basebackup_job(inputs, &config_checksum));
-        out.push(backup_worker_copy_job(inputs, &config_checksum));
-        out.push(object_replicator_job(inputs, &config_checksum));
+        out.push(pg_basebackup_job(inputs));
+        out.push(backup_worker_copy_job(inputs));
+        out.push(object_replicator_job(inputs));
     }
-    out.push(backup_drill_job(inputs, &config_checksum));
+    out.push(backup_drill_job(inputs));
     out.push(buildah_daemonset(inputs));
     Ok(out)
 }

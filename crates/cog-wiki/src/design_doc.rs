@@ -12,14 +12,6 @@ use cog_core::contract::event_doc_sync::DocSyncFact;
 use cog_core::{DesignDocRef, SFError, SFResult, WikiBackend};
 use sha2::{Digest, Sha256};
 
-/// Whether `text` is a 64-character lowercase hexadecimal sha256.
-pub(crate) fn is_sha256_hex(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Lowercase hex sha256 of the exact document bytes.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -123,45 +115,6 @@ pub async fn project_document(
         object_ref: None,
         commit: None,
         wiki_path: Some(wiki_path),
-        reason: None,
-        task_id: task_id.map(str::to_string),
-        agent_id: agent_id.map(str::to_string),
-    })
-}
-
-/// Build a `writeback_proposed` fact from a wiki edit carrying its baseline.
-#[allow(clippy::too_many_arguments)]
-pub fn propose_writeback(
-    doc_path: &str,
-    content: &str,
-    base_rev: &str,
-    base_sha256: &str,
-    object_ref: &str,
-    agent_id: Option<&str>,
-    task_id: Option<&str>,
-) -> SFResult<DocSyncFact> {
-    safe_doc_path(doc_path)?;
-    if base_rev.trim().is_empty() || !is_sha256_hex(base_sha256) {
-        return Err(SFError::Validation(
-            "a writeback proposal needs its base revision and base sha256".into(),
-        ));
-    }
-    if object_ref.trim().is_empty() {
-        return Err(SFError::Validation(
-            "a writeback proposal needs an object reference for its bytes".into(),
-        ));
-    }
-    Ok(DocSyncFact {
-        action: "writeback_proposed".into(),
-        doc_path: doc_path.to_string(),
-        source_rev: None,
-        sha256: None,
-        base_rev: Some(base_rev.to_string()),
-        base_sha256: Some(base_sha256.to_string()),
-        proposed_sha256: Some(sha256_hex(content.as_bytes())),
-        object_ref: Some(object_ref.to_string()),
-        commit: None,
-        wiki_path: Some(wiki_path_for(doc_path)),
         reason: None,
         task_id: task_id.map(str::to_string),
         agent_id: agent_id.map(str::to_string),
@@ -279,25 +232,5 @@ mod tests {
             sha256_hex(b"old body")
         );
         assert_eq!(docs.get(&old_path).map(String::as_str), Some("old body"));
-    }
-
-    #[test]
-    fn a_writeback_proposal_hashes_the_body_and_keeps_its_baseline() {
-        let sha = "a".repeat(64);
-        let fact = propose_writeback(
-            "specs/design.md",
-            "new body",
-            "rev1",
-            &sha,
-            "doc-sync/body",
-            Some("editor"),
-            Some("task-1"),
-        )
-        .unwrap();
-        assert_eq!(fact.action, "writeback_proposed");
-        assert_eq!(fact.base_rev.as_deref(), Some("rev1"));
-        assert_eq!(fact.proposed_sha256, Some(sha256_hex(b"new body")));
-        assert_eq!(fact.object_ref.as_deref(), Some("doc-sync/body"));
-        assert!(propose_writeback("specs/design.md", "x", "", &sha, "k", None, None).is_err());
     }
 }

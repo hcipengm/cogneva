@@ -123,15 +123,6 @@ impl LedgerView {
                 .collect(),
         };
         for task in tasks {
-            if task.input.get("wait_reason").and_then(|v| v.as_str())
-                == Some("awaiting_design_doc_projection")
-            {
-                view.held.insert(
-                    task.id.clone(),
-                    "等待文档投影（awaiting_design_doc_projection）".to_string(),
-                );
-                continue;
-            }
             let Some(mut item) = task.cells() else {
                 continue;
             };
@@ -639,15 +630,6 @@ mod tests {
                 "缺的是：还写着差距 ｜ touches: crates/c.rs",
             ),
             make("N06", TaskStatus::Pending, "缺的是：没标触点"),
-            {
-                let mut waiting = make(
-                    "N07",
-                    TaskStatus::Pending,
-                    "缺的是：等文档投影 ｜ touches: crates/d.rs",
-                );
-                waiting.input["wait_reason"] = serde_json::json!("awaiting_design_doc_projection");
-                waiting
-            },
         ];
         let view = LedgerView::from_tasks("任务图 test".into(), &tasks);
         let ids: Vec<&str> = view.items.iter().map(|i| i.id.as_str()).collect();
@@ -678,7 +660,6 @@ mod tests {
         );
         assert!(!view.touches.contains_key("N04"), "unknown 不是一份触点");
         assert!(!ids.contains(&"N06"), "未标触点的条目不进批");
-        assert!(!ids.contains(&"N07"), "等待文档投影的条目不进批");
         assert!(
             view.held
                 .get("N04")
@@ -688,10 +669,6 @@ mod tests {
         assert!(
             view.held.contains_key("N06"),
             "未标触点的条目仍要留在读面：它还是未落的活"
-        );
-        assert!(
-            view.held.contains_key("N07"),
-            "等文档投影的条目仍要留在读面：它只是还没进批"
         );
     }
 

@@ -4543,8 +4543,6 @@ spec:
       backoffLimit: 1
       template:
         metadata:
-          annotations:
-            checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
           labels:
             app.kubernetes.io/component: backup
             app.kubernetes.io/name: cogneva
@@ -4712,8 +4710,6 @@ spec:
       backoffLimit: 1
       template:
         metadata:
-          annotations:
-            checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
           labels:
             app.kubernetes.io/component: pg-basebackup
             app.kubernetes.io/name: cogneva
@@ -4818,8 +4814,6 @@ spec:
       backoffLimit: 1
       template:
         metadata:
-          annotations:
-            checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
           labels:
             app.kubernetes.io/component: backup-worker-copy
             app.kubernetes.io/name: cogneva
@@ -4904,8 +4898,6 @@ spec:
       backoffLimit: 1
       template:
         metadata:
-          annotations:
-            checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
           labels:
             app.kubernetes.io/component: object-replicator
             app.kubernetes.io/name: cogneva
@@ -4989,8 +4981,6 @@ spec:
       backoffLimit: 0
       template:
         metadata:
-          annotations:
-            checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
           labels:
             app.kubernetes.io/component: backup-drill
             app.kubernetes.io/name: cogneva

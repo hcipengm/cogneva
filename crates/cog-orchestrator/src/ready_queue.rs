@@ -105,21 +105,7 @@ pub fn is_stop_the_line(task: &Task) -> bool {
 /// submission path that accepted such a row -- and dropped the criterion its
 /// caller had stated -- is how two live rows sat here for a day.
 pub fn is_dispatchable_work(task: &Task) -> bool {
-    states_what_done_means(task)
-        && crate::task_retirement::retirement_reason(task).is_none()
-        && !is_waiting_for_design_doc_projection(task)
-}
-
-/// Whether the row is waiting for its design-doc draft to be committed and
-/// projected into the object store.
-///
-/// The row is held out of dispatch and out of claims while the wait reason is
-/// set: the planner's draft is not a verified citation until the host-side
-/// writer commits it and the projector records the projected revision, and a
-/// task that binds unprojected bytes would cite nothing. The wait is cleared
-/// by the task door when the projection lands, not by a timer.
-pub fn is_waiting_for_design_doc_projection(task: &Task) -> bool {
-    task.input.get("wait_reason").and_then(|v| v.as_str()) == Some("awaiting_design_doc_projection")
+    states_what_done_means(task) && crate::task_retirement::retirement_reason(task).is_none()
 }
 
 /// Whether the dispatcher is leaving this row alone for want of a criterion.
@@ -163,8 +149,6 @@ pub enum ClaimRefusal {
     /// 这条行不是一个能执行的体力活（面值班行、图节点）。
     /// 这条行没说怎么算做完。接走它只会让一件谁也关不掉的行看起来有人在干。
     NoCriterion,
-    /// 这条行在等终态设计文档回写投影完成，投影前不进入编辑。
-    WaitingForDesignDocProjection,
 }
 
 impl ClaimRefusal {
@@ -176,7 +160,6 @@ impl ClaimRefusal {
             ClaimRefusal::HeldByAnother(_) => "held_by_another",
             ClaimRefusal::NamesAnotherOwner(_) => "names_another_owner",
             ClaimRefusal::NoCriterion => "no_criterion",
-            ClaimRefusal::WaitingForDesignDocProjection => "waiting_for_design_doc_projection",
         }
     }
 }
@@ -225,9 +208,6 @@ pub fn approve_claim_for(
     }
     if !states_what_done_means(task) {
         return Err(ClaimRefusal::NoCriterion);
-    }
-    if is_waiting_for_design_doc_projection(task) {
-        return Err(ClaimRefusal::WaitingForDesignDocProjection);
     }
     match task.status {
         cog_core::TaskStatus::Pending | cog_core::TaskStatus::Scheduled => {}
@@ -1346,24 +1326,6 @@ mod tests {
 
         row.add_how_it_ends("账上同一身份的账行落到 landed");
         assert!(states_what_done_means(&row));
-        assert!(is_dispatchable_work(&row));
-
-        row.input["wait_reason"] = serde_json::json!("awaiting_design_doc_projection");
-        assert!(is_waiting_for_design_doc_projection(&row));
-        assert!(
-            !is_dispatchable_work(&row),
-            "等待设计文档投影的活不进入编辑"
-        );
-        assert_eq!(
-            approve_claim(
-                &row,
-                "E0412",
-                chrono::Duration::minutes(5),
-                chrono::Utc::now()
-            ),
-            Err(ClaimRefusal::WaitingForDesignDocProjection)
-        );
-        row.input.as_object_mut().unwrap().remove("wait_reason");
         assert!(is_dispatchable_work(&row));
     }
     #[test]
