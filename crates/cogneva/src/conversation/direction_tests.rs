@@ -413,10 +413,6 @@ impl cog_core::OrchestratorControl for HandoverGraph {
         Ok(())
     }
 
-    async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-        Vec::new()
-    }
-
     async fn get_dependents(&self, _task_id: &str) -> Option<Vec<cog_core::Task>> {
         None
     }

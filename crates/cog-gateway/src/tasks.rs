@@ -2023,24 +2023,6 @@ pub async fn move_task_handler(
     })))
 }
 
-pub async fn check_timeouts_handler(
-    State(state): State<Arc<GatewayState>>,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let results = state.orchestrator.check_timeouts().await;
-    let out: Vec<serde_json::Value> = results
-        .into_iter()
-        .map(|(id, retried, cancelled, dlq)| {
-            serde_json::json!({
-                "task_id": id,
-                "retried": retried,
-                "cancelled": cancelled,
-                "dlq_pushed": dlq,
-            })
-        })
-        .collect();
-    Ok(Json(out))
-}
-
 // ─── Batch ops ───────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]

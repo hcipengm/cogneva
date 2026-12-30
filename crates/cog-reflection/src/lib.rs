@@ -2333,9 +2333,6 @@ mod tests {
         async fn schedule_task(&self, _task_id: &str) -> cog_core::SFResult<()> {
             unimplemented!()
         }
-        async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-            unimplemented!()
-        }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<cog_core::Task>> {
             unimplemented!()
         }

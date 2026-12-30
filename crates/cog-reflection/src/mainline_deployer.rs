@@ -20459,9 +20459,6 @@ exec {real} "$@"
         async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
             unimplemented!("the hold submits through submit_goal_auto")
         }
-        async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<cog_core::Task>> {
             unimplemented!("the hold submits through submit_goal_auto")
         }

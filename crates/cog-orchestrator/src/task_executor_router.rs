@@ -1968,9 +1968,6 @@ mod ready_pipeline_tests {
             *row = claimed.clone();
             Ok(claimed)
         }
-        async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-            Vec::new()
-        }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<Task>> {
             None
         }
@@ -2875,9 +2872,6 @@ mod ready_permit_fast_lane_tests {
         }
         async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
             Ok(())
-        }
-        async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-            Vec::new()
         }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<Task>> {
             None

@@ -263,9 +263,6 @@ mod tests {
         async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
             unimplemented!("the gate only holds the orchestrator")
         }
-        async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-            unimplemented!("the gate only holds the orchestrator")
-        }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<Task>> {
             unimplemented!("the gate only holds the orchestrator")
         }

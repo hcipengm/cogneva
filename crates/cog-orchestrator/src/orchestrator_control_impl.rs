@@ -282,10 +282,6 @@ impl OrchestratorControl for OrchestratorControlImpl {
         self.dag_executor.claim_task(task_id, claimant).await
     }
 
-    async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-        self.dag_executor.check_timeouts().await
-    }
-
     async fn get_dependents(&self, task_id: &str) -> Option<Vec<Task>> {
         self.dag_executor.get_dependents(task_id).await
     }

@@ -4520,9 +4520,6 @@ pub(crate) mod tests {
         async fn schedule_task(&self, _t: &str) -> cog_core::SFResult<()> {
             unimplemented!()
         }
-        async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-            vec![]
-        }
         async fn get_dependents(&self, _t: &str) -> Option<Vec<Task>> {
             None
         }

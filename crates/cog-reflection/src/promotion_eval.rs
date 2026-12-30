@@ -827,9 +827,6 @@ mod tests {
         async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
             unimplemented!()
         }
-        async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-            vec![]
-        }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<Task>> {
             None
         }
