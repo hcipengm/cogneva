@@ -3952,56 +3952,6 @@ impl DagExecutor {
         results
     }
 
-    /// 心跳：把本进程持有的活跃任务租约整体推后一次。只碰自己起的任务，所以
-    /// 一个不执行任何任务的进程跑它等于空转查询。
-    pub async fn renew_leases(&self) -> SFResult<usize> {
-        let now = chrono::Utc::now();
-        let lease = self.task_lease;
-        let owner = self.run_id.clone();
-
-        if let Some(be) = self.fg() {
-            // 续期只对还在跑的行有用，所以读的也只是 Running 那一列：这一句在
-            // 心跳里，一个跑了一周的库里绝大多数行已经是历史。实测 2026-11-05：
-            // 一次整表读 9,990 行、2-5 秒；而 live 集还含积压里两千多条 pending，
-            // 把它们的整行搬回来同样只为了全都不续期。
-            let all = be
-                .dag_get_tasks_in_status(&self.workspace_id, TaskStatus::Running)
-                .await?;
-            let mut renewed = 0usize;
-            for mut task in all {
-                if !task.renew_lease(&owner, lease, now) {
-                    continue;
-                }
-                task.updated_at = now;
-                // CAS 在 Running 上：本进程读与写之间任务可能已经结束，那时这次
-                // 续期就该落空而不是把它写回 Running。
-                if be
-                    .dag_transition_task(
-                        &self.workspace_id,
-                        &task.id,
-                        &[TaskStatus::Running],
-                        &task,
-                    )
-                    .await
-                    .is_ok()
-                {
-                    renewed += 1;
-                }
-            }
-            return Ok(renewed);
-        }
-
-        let mut inner = self.inner.write().await;
-        let mut renewed = 0usize;
-        for task in inner.tasks.values_mut() {
-            if task.renew_lease(&owner, lease, now) {
-                task.updated_at = now;
-                renewed += 1;
-            }
-        }
-        Ok(renewed)
-    }
-
     /// 为本进程持有的在跑任务落检查点，并把续跑指针挂到各自的板上。
     ///
     /// 枚举面与续期同源（租约在本进程名下的 `Running` 任务）：续期证明「这些任务
@@ -7566,36 +7516,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_lease_heartbeat_reads_only_rows_that_can_still_run() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-live-heartbeat".into())
-            .with_task_lease_secs(60)
-            .with_state_backend(backend.clone());
-
-        let mut running = Task::new("t-running", TaskType::DagNode, serde_json::json!({}));
-        running.begin_run(
-            dag.run_id(),
-            chrono::Duration::seconds(60),
-            chrono::Utc::now(),
-        );
-        let mut done = Task::new("t-done", TaskType::DagNode, serde_json::json!({}));
-        done.status = TaskStatus::Completed;
-        backend.tasks.lock().await.extend([running, done]);
-
-        assert_eq!(dag.renew_leases().await.unwrap(), 1);
-        assert_eq!(
-            backend.narrow_reads(),
-            1,
-            "续期该读的是还能影响派发的那些行"
-        );
-        assert_eq!(
-            backend.wide_reads(),
-            0,
-            "整表读在这个库里是秒级开销，心跳每拍都付一次，付的是一整个控制面的响应"
-        );
-    }
-
     /// 看板列上限那一问只读同状态的行，不读整张图。
     ///
     /// 「这个项目的 running 列满了吗」在每一次开工尝试上都要问一次，而积压时
@@ -8084,73 +8004,6 @@ mod tests {
         );
     }
 
-    /// 心跳只续自己持有的、还在跑的任务。续别人的会让一个旁观者把另一个进程的
-    /// 死线不断推后，那个进程死了也永远判不到过期，回收就再也不会发生。
-    #[tokio::test]
-    async fn renewal_touches_only_own_live_claims() {
-        let dag = DagExecutor::new("ws-renew".into()).with_task_lease_secs(60);
-
-        let mine = Task::new("t-mine", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(mine).await.unwrap();
-        dag.schedule_task("t-mine").await.unwrap();
-        dag.start_task("t-mine").await.unwrap();
-
-        let mut theirs = Task::new("t-theirs", TaskType::DagNode, serde_json::json!({}));
-        theirs.begin_run(
-            "some-other-process",
-            chrono::Duration::seconds(60),
-            chrono::Utc::now(),
-        );
-        dag.add_task(theirs).await.unwrap();
-
-        let pending = Task::new("t-pending", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(pending).await.unwrap();
-
-        let mine_before = dag
-            .get_task("t-mine")
-            .await
-            .unwrap()
-            .lease_expires_at
-            .unwrap();
-        let theirs_before = dag
-            .get_task("t-theirs")
-            .await
-            .unwrap()
-            .lease_expires_at
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-
-        assert_eq!(
-            dag.renew_leases().await.unwrap(),
-            1,
-            "只有自己持有的 running 任务该被续期"
-        );
-        assert!(
-            dag.get_task("t-mine")
-                .await
-                .unwrap()
-                .lease_expires_at
-                .unwrap()
-                > mine_before,
-            "自己的租约要被推后"
-        );
-        assert_eq!(
-            dag.get_task("t-theirs")
-                .await
-                .unwrap()
-                .lease_expires_at
-                .unwrap(),
-            theirs_before,
-            "别人持有的租约一个字节都不能碰"
-        );
-        assert!(dag
-            .get_task("t-pending")
-            .await
-            .unwrap()
-            .lease_expires_at
-            .is_none());
-    }
-
     /// 换版把原进程连根拔掉时，它手里的任务停在 Running，而 Running 到不了任何
     /// 终态——没有回收就永久卡住。租约到期是"原进程不在了"的证据，接手它是对的，
     /// 所以这个原因不能被读成终止性失败，更不能记在任务自己的重试账上：一次部署
@@ -8465,56 +8318,6 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             0,
             "no transition write may be attempted from a stale expiry snapshot"
-        );
-    }
-
-    /// 心跳续期在存储行上做 CAS 校验身份：另一个进程即使扫到我的任务也不能替它
-    /// 续期，否则我的进程死了，它手里的租约被旁观者一直续着，永远不会被回收。
-    #[tokio::test]
-    async fn a_peer_process_cannot_renew_my_store_claim() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let pod_a = DagExecutor::new("ws-lease-renew-fg".into())
-            .with_state_backend(backend.clone())
-            .with_task_lease_secs(60);
-        let pod_b = DagExecutor::new("ws-lease-renew-fg".into()).with_state_backend(backend);
-
-        let task = Task::new("t-fg-renew", TaskType::DagNode, serde_json::json!({}));
-        pod_a.add_task(task).await.unwrap();
-        pod_a.schedule_task("t-fg-renew").await.unwrap();
-        pod_a.start_task("t-fg-renew").await.unwrap();
-
-        let before = pod_a
-            .get_task("t-fg-renew")
-            .await
-            .unwrap()
-            .lease_expires_at
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-
-        assert_eq!(
-            pod_b.renew_leases().await.unwrap(),
-            0,
-            "旁观者续不了别人的租约"
-        );
-        assert_eq!(
-            pod_b
-                .get_task("t-fg-renew")
-                .await
-                .unwrap()
-                .lease_expires_at
-                .unwrap(),
-            before
-        );
-
-        assert_eq!(pod_a.renew_leases().await.unwrap(), 1);
-        assert!(
-            pod_a
-                .get_task("t-fg-renew")
-                .await
-                .unwrap()
-                .lease_expires_at
-                .unwrap()
-                > before
         );
     }
 
