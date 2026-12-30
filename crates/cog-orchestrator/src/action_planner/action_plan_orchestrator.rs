@@ -165,7 +165,7 @@ mod tests {
 
         let mut probe = hint_task("probe-1");
         probe.add_how_it_ends("探针跑完并带回一条可判的结局");
-        probe.input["task_kind"] = serde_json::json!("capability_discovery");
+        probe.input["task_kind"] = serde_json::json!("work");
 
         inner.fail_task_reads_of("probe-1");
         let ids = planner
@@ -261,22 +261,20 @@ mod tests {
         let planner = ActionPlanOrchestrator::new().with_dag_executor(dag.clone());
         let registry = SkillRegistry::new();
 
-        let mut probe = Task::new(
-            "DSC-20261105-AAAA/t0",
-            TaskType::Custom("capability_discovery".into()),
+        let mut row = Task::new(
+            "work-stated-1",
+            TaskType::Custom("work".into()),
             serde_json::json!({
-                "goal": "Combining read_file and write_file may yield a new composite capability.",
-                "task_kind": "capability_discovery",
-                "explored_key": "tool:read_file+write_file",
-                "tools": ["read_file", "write_file"],
+                "goal": "Bring the two readers onto one implementation.",
+                "task_kind": "work",
             }),
         );
-        probe.add_how_it_ends("探针 `tool:read_file+write_file` 跑完并带回一条可判的结局");
+        row.add_how_it_ends("两次调用足够，不要第三次");
 
         let ids = planner
             .process_goal_impl(
-                "Combining read_file and write_file may yield a new composite capability.",
-                vec![probe],
+                "Bring the two readers onto one implementation.",
+                vec![row],
                 &registry,
             )
             .await
@@ -284,10 +282,10 @@ mod tests {
 
         assert_eq!(
             ids,
-            vec!["DSC-20261105-AAAA/t0".to_string()],
-            "the probe itself reaches the graph — that is the id its outcome is read back by"
+            vec!["work-stated-1".to_string()],
+            "the row itself reaches the graph as written"
         );
-        let stored = dag.get_task("DSC-20261105-AAAA/t0").await.unwrap();
+        let stored = dag.get_task("work-stated-1").await.unwrap();
         assert!(stored.action_planner_meta.as_ref().unwrap().verified);
     }
 

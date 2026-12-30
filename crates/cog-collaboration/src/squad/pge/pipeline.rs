@@ -1472,24 +1472,6 @@ mod tests {
 
         async fn start(&self) {}
 
-        async fn snapshot(
-            &self,
-            _task_id: String,
-        ) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-            Ok(cog_core::AgentCheckpoint {
-                checkpoint_id: String::new(),
-                task_id: String::new(),
-                agent_state: serde_json::Value::Null,
-                context_window: Vec::new(),
-                event_offset: 0,
-                timestamp: chrono::Utc::now(),
-            })
-        }
-
-        async fn restore(&self, _snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
         async fn continue_(
             &self,
             _input: serde_json::Value,
@@ -1514,10 +1496,6 @@ mod tests {
         }
 
         async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
-        async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
             Ok(())
         }
 
@@ -2239,22 +2217,6 @@ mod tests {
         }
 
         async fn start(&self) {}
-        async fn snapshot(
-            &self,
-            _task_id: String,
-        ) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-            Ok(cog_core::AgentCheckpoint {
-                checkpoint_id: String::new(),
-                task_id: String::new(),
-                agent_state: serde_json::Value::Null,
-                context_window: Vec::new(),
-                event_offset: 0,
-                timestamp: chrono::Utc::now(),
-            })
-        }
-        async fn restore(&self, _snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-            Ok(())
-        }
         async fn continue_(
             &self,
             _input: serde_json::Value,
@@ -2274,9 +2236,6 @@ mod tests {
             Ok(cog_core::AgentState::Idle)
         }
         async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-        async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
             Ok(())
         }
         async fn chat_stream(
@@ -2841,22 +2800,6 @@ mod tests {
             ))
         }
         async fn start(&self) {}
-        async fn snapshot(
-            &self,
-            _task_id: String,
-        ) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-            Ok(cog_core::AgentCheckpoint {
-                checkpoint_id: String::new(),
-                task_id: String::new(),
-                agent_state: serde_json::Value::Null,
-                context_window: Vec::new(),
-                event_offset: 0,
-                timestamp: chrono::Utc::now(),
-            })
-        }
-        async fn restore(&self, _snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-            Ok(())
-        }
         async fn continue_(
             &self,
             _input: serde_json::Value,
@@ -2876,9 +2819,6 @@ mod tests {
             Ok(cog_core::AgentState::Idle)
         }
         async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-        async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
             Ok(())
         }
         async fn chat_stream(

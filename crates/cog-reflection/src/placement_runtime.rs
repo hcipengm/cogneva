@@ -1154,8 +1154,8 @@ async fn fetch_json(args: &[&str]) -> Result<Value, String> {
 }
 
 /// Units whose solved assignment is exactly one pod on one host. Multi-replica
-/// bindings need per-replica node binding and are not expressed as a pod
-/// template selector.
+/// and StatefulSet bindings live in per-replica claims or per-ordinal
+/// admission, never in a shared pod-template selector.
 pub fn single_replica_assignments(solution: &PlacementSolution) -> Vec<(String, String)> {
     let mut by_unit: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for slot in &solution.slots {
@@ -1174,7 +1174,7 @@ pub fn single_replica_assignments(solution: &PlacementSolution) -> Vec<(String, 
 
 pub fn unit_target(unit_id: &str) -> Option<(&str, &str)> {
     let (kind, name) = unit_id.split_once('/')?;
-    matches!(kind, "Deployment" | "StatefulSet").then_some((kind, name))
+    matches!(kind, "Deployment").then_some((kind, name))
 }
 
 pub fn binding_patch(host: &str) -> Value {
@@ -1225,7 +1225,6 @@ async fn apply_single_replica_bindings(
         }
         let resource = match kind {
             "Deployment" => "deployment",
-            "StatefulSet" => "statefulset",
             _ => continue,
         };
         if crate::mainline_deployer::workload_kind_of_resource(resource).is_none() {
@@ -1556,6 +1555,7 @@ mod tests {
             vec![("Deployment/one".to_string(), "h-a".to_string())]
         );
         assert_eq!(unit_target("Deployment/one"), Some(("Deployment", "one")));
+        assert_eq!(unit_target("StatefulSet/db"), None);
         assert_eq!(unit_target("DaemonSet/x"), None);
         assert_eq!(
             binding_patch("h-a")["spec"]["template"]["spec"]["nodeSelector"]

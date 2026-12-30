@@ -16,7 +16,7 @@ pub struct SupervisorStatusSnapshot {
     /// Read off the supervisor's event channel: the timestamp of the last
     /// [`cog_core::SupervisorEvent::Rebalance`]. That event has two producers —
     /// the rebalance pass, when the plan it built is non-empty, and the health
-    /// pass, when a checkpoint recovery for dead agents produced one.
+    /// pass.
     ///
     /// This is not the control plane's `SupervisorStatus.last_rebalance`, which
     /// reads a mutex set on every successful rebalance pass (each

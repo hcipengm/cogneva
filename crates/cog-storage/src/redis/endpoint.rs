@@ -236,7 +236,6 @@ mod tests {
                 "backends/redis_state.rs",
                 include_str!("../backends/redis_state.rs"),
             ),
-            ("wal/mod.rs", include_str!("../wal/mod.rs")),
         ];
         for (name, source) in sources {
             assert!(

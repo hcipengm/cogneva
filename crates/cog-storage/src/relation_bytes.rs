@@ -53,9 +53,9 @@ mod tests {
 
     #[test]
     fn an_unmeasured_relation_is_named_in_the_error() {
-        let rendered = format!("{}", missing_relation("cog_checkpoints"));
+        let rendered = format!("{}", missing_relation("cog_events"));
         assert!(
-            rendered.contains("cog_checkpoints"),
+            rendered.contains("cog_events"),
             "读不到大小要点名是哪张表：{rendered}"
         );
         assert!(

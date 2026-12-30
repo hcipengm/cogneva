@@ -8,13 +8,10 @@ use tokio::sync::broadcast;
 
 use cog_core::{
     AgentEvent, AgentState, ClusterOverview, EventFilter, LogEntry, ObservabilityGateway,
-    RawLogIndex, SFError, SFResult, SquadState, SquadStatus, TaskCheckpoint, TaskMetrics,
+    RawLogIndex, SFError, SFResult, SquadState, SquadStatus, TaskMetrics,
 };
 
-use super::state_reads::{
-    agent_state_from_json, checkpoint_from_row, AgentStateRow, CheckpointRow, AGENT_STATE_SQL,
-    CHECKPOINT_SQL,
-};
+use super::state_reads::{agent_state_from_json, AgentStateRow, AGENT_STATE_SQL};
 
 // ─── DDL ───
 
@@ -628,16 +625,6 @@ impl ObservabilityGateway for PostgresObservabilityGateway {
         }
     }
 
-    async fn get_task_checkpoint(&self, task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        let row: Option<CheckpointRow> = sqlx::query_as(CHECKPOINT_SQL)
-            .bind(task_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| SFError::Database(format!("get_task_checkpoint failed: {}", e)))?;
-
-        row.map(|row| checkpoint_from_row(task_id, row)).transpose()
-    }
-
     async fn get_task_metrics(&self, task_id: &str) -> SFResult<TaskMetrics> {
         let row: Option<(i64, i64, i64, i32, i32, i64, DateTime<Utc>)> = sqlx::query_as(
             "SELECT total_tokens, prompt_tokens, completion_tokens, tool_calls, iterations, duration_ms, timestamp
@@ -1173,18 +1160,6 @@ fn extract_event_meta(
         AgentEvent::Heartbeat { agent_id, .. } => (Some(agent_id.clone()), None, None, None),
         // 一次写没有执行者、没有任务：这一行记的是「哪个前缀下的东西被改了」。
         AgentEvent::ResourceChanged { .. } => (None, None, None, None),
-        AgentEvent::CheckpointSaved {
-            agent_id,
-            task_id,
-            crew_id,
-            squad_id,
-            ..
-        } => (
-            Some(agent_id.clone()),
-            Some(task_id.clone()),
-            crew_id.clone(),
-            squad_id.clone(),
-        ),
     };
 
     (event_type, agent_id, task_id, crew_id, squad_id, timestamp)
@@ -1210,7 +1185,6 @@ fn event_timestamp(event: &AgentEvent) -> DateTime<Utc> {
         | AgentEvent::AgentError { timestamp, .. }
         | AgentEvent::ResourceAlert { timestamp, .. }
         | AgentEvent::Heartbeat { timestamp, .. }
-        | AgentEvent::CheckpointSaved { timestamp, .. }
         | AgentEvent::ResourceChanged { timestamp, .. } => *timestamp,
     }
 }

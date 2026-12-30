@@ -64,8 +64,6 @@ pub enum HookType {
     PgeRoundEnd,
     /// Workspace-wide alert (Supervisor / every Agent).
     SystemAlert,
-    /// Agent checkpoint persisted.
-    CheckpointSaved,
 }
 
 impl HookType {
@@ -90,9 +88,6 @@ impl HookType {
                 })
             }
             HookType::SystemAlert => Some(BroadcastScope::Global),
-            HookType::CheckpointSaved => crew_id.map(|c| BroadcastScope::Crew {
-                crew_id: c.to_string(),
-            }),
             HookType::ToolBefore
             | HookType::ToolAfter
             | HookType::StateTransition
@@ -127,7 +122,6 @@ impl HookType {
             },
             AgentEvent::AgentError { .. } => HookType::SystemAlert,
             AgentEvent::ResourceAlert { .. } => HookType::SystemAlert,
-            AgentEvent::CheckpointSaved { .. } => HookType::CheckpointSaved,
             _ => HookType::StateTransition,
         }
     }
@@ -461,23 +455,6 @@ mod tests {
     }
 
     #[test]
-    fn routing_checkpoint_saved_goes_to_crew_scope() {
-        let scope = HookType::CheckpointSaved.broadcast_scope(Some("crew:c1"), None);
-        assert_eq!(
-            scope,
-            Some(BroadcastScope::Crew {
-                crew_id: "crew:c1".into()
-            }),
-            "CheckpointSaved must route to Crew scope"
-        );
-    }
-
-    #[test]
-    fn routing_checkpoint_saved_without_crew_id_has_no_scope() {
-        assert_eq!(HookType::CheckpointSaved.broadcast_scope(None, None), None);
-    }
-
-    #[test]
     fn routing_system_alert_goes_to_global_scope() {
         let scope = HookType::SystemAlert.broadcast_scope(None, None);
         assert_eq!(scope, Some(BroadcastScope::Global));
@@ -514,19 +491,6 @@ mod tests {
     // ─────────────────────────────────────────────────────────────────────
     // AgentEvent → HookType classification
     // ─────────────────────────────────────────────────────────────────────
-
-    #[test]
-    fn classify_checkpoint_saved_as_checkpoint_saved() {
-        let evt = AgentEvent::CheckpointSaved {
-            agent_id: "a-1".into(),
-            checkpoint_id: "snap-1".into(),
-            task_id: "t-1".into(),
-            crew_id: Some("crew:c1".into()),
-            squad_id: None,
-            timestamp: Utc::now(),
-        };
-        assert_eq!(HookType::from_agent_event(&evt), HookType::CheckpointSaved);
-    }
 
     #[test]
     fn classify_agent_start_as_task_received() {
@@ -818,38 +782,32 @@ mod tests {
         let (tx, _join) = engine.clone().spawn_arc();
 
         let reported_at = Utc::now();
-        let report = AgentEvent::CheckpointSaved {
+        let report = AgentEvent::AgentStart {
             agent_id: "agent-reporter-7".into(),
-            checkpoint_id: "checkpoint-42".into(),
-            task_id: "task-9".into(),
             crew_id: Some("crew:upward".into()),
             squad_id: None,
             timestamp: reported_at,
         };
         let hook_event = LifecycleHookEvent::from_agent_event("agent-reporter-7", report.clone())
             .with_crew_id("crew:upward");
-        assert_eq!(hook_event.hook_type, HookType::CheckpointSaved);
+        assert_eq!(hook_event.hook_type, HookType::TaskReceived);
 
         // The Agent pushes its own report; nothing polls on its behalf.
         tx.send(hook_event).await.unwrap();
 
         let forwarded = forward_rx.recv().await.unwrap();
         match forwarded {
-            AgentEvent::CheckpointSaved {
+            AgentEvent::AgentStart {
                 agent_id,
-                checkpoint_id,
-                task_id,
                 crew_id,
                 timestamp,
                 ..
             } => {
                 assert_eq!(agent_id, "agent-reporter-7");
-                assert_eq!(checkpoint_id, "checkpoint-42");
-                assert_eq!(task_id, "task-9");
                 assert_eq!(crew_id.as_deref(), Some("crew:upward"));
                 assert_eq!(timestamp, reported_at);
             }
-            other => panic!("expected the agent's checkpoint report, got {other:?}"),
+            other => panic!("expected the agent's start report, got {other:?}"),
         }
     }
 }

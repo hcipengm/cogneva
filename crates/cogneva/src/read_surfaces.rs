@@ -211,11 +211,6 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "discover(",
     },
     ReadSurface {
-        function: "read_snapshots",
-        path: "crates/cog-gateway/src/lib.rs",
-        delegates: "state.snapshot_store.as_ref(",
-    },
-    ReadSurface {
         function: "read_traces",
         path: "crates/cog-gateway/src/lib.rs",
         delegates: "state.trace_store.as_ref(",

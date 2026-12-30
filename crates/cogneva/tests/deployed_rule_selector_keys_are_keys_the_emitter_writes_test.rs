@@ -126,16 +126,6 @@ const UNJUDGED: &[(&str, &str, &str)] = &[
         "同上",
     ),
     ("cogneva_redis_memory_used_bytes", "namespace", "同上"),
-    (
-        "cogneva_redis_wal_scan_interval_seconds",
-        "namespace",
-        "同上",
-    ),
-    (
-        "cogneva_redis_wal_scan_timestamp_seconds",
-        "namespace",
-        "同上",
-    ),
 ];
 
 /// 发点附近往前读多少行算「这一带」。往后读得少，因为标签集合写在调用之前。

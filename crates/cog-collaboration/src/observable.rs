@@ -443,12 +443,6 @@ pub struct CollaborationObservable {
     /// keeps it from growing with the run is indistinguishable from the bound
     /// never being reached, and both look like a classifier that works.
     ralph_history_bytes: Arc<std::sync::Mutex<HashMap<&'static str, u64>>>,
-    /// Resume outcomes, over the closed set in [`crate::resume::RESUME_OUTCOMES`].
-    /// The chain whose absence this measures is silent by construction: a task
-    /// whose progress was never resumed simply starts again, which is what a
-    /// first run looks like. Both cells are published so "no resume ever
-    /// happened" and "nothing needed resuming" stay different readings.
-    resume_outcomes: Arc<std::sync::Mutex<HashMap<String, u64>>>,
     /// How the pipeline's independent-review gate ended, over
     /// [`INDEPENDENT_REVIEW_OUTCOMES`].
     ///
@@ -783,17 +777,6 @@ impl CollaborationObservable {
         *map.entry((cause, band)).or_insert(0) += 1;
     }
 
-    /// Record one resume outcome. A synchronous lock: this counter is the only
-    /// evidence that a resumed task was resumed at all, so a dropped count
-    /// would read as a chain that never ran.
-    pub fn record_resume(&self, outcome: &str) {
-        let mut map = self
-            .resume_outcomes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *map.entry(outcome.to_string()).or_insert(0) += 1;
-    }
-
     /// Record which end one generation round's change artifact came from.
     ///
     /// Written to the store for the reason the yield counter is: the ratio of
@@ -1008,20 +991,6 @@ impl Observable for CollaborationObservable {
             // That reading is worth more across rollouts than within one, so it
             // belongs on the durable face -- and putting it on both would put
             // the same series in one scrape twice.
-
-            // 续跑链的恢复端：每个结局都发布，零也发布。
-            let resumes = self
-                .resume_outcomes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            for outcome in crate::resume::RESUME_OUTCOMES {
-                let count = resumes.get(outcome).copied().unwrap_or(0);
-                metrics.push(
-                    RawMetric::new("collab_task_resume_total", count as f64)
-                        .with_label(crate::LABEL_OUTCOME, outcome),
-                );
-            }
 
             // 分类可达性自查：某个已声明的分类在产生端声明过，却在记录端从未
             // 落成终止——事件在日志里不断发生而指标序列恒为 0，说明中间边界

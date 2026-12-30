@@ -197,9 +197,6 @@ pub trait Agent: Send + Sync {
         None
     }
 
-    async fn snapshot(&self, task_id: String) -> crate::SFResult<crate::snapshot::AgentCheckpoint>;
-    async fn restore(&self, snapshot: &crate::snapshot::AgentCheckpoint) -> crate::SFResult<()>;
-
     /// Continue the conversation with additional input. Context is preserved
     /// across calls.
     async fn continue_(&self, input: serde_json::Value) -> crate::SFResult<serde_json::Value>;
@@ -218,18 +215,6 @@ pub trait Agent: Send + Sync {
 
     /// Wait until the agent is no longer active or completing.
     async fn wait_for_idle(&self) -> crate::SFResult<()>;
-
-    /// Restore agent state from a persisted checkpoint by id.
-    async fn restore_from_id(&self, checkpoint_id: &str) -> crate::SFResult<()>;
-
-    /// Messages in the checkpoint the last restore applied, when the agent can say.
-    ///
-    /// `None` is "this agent does not expose it": a caller records "unknown", not
-    /// 0. A snapshot with no conversation and one whose conversation was not
-    /// restored are different facts, and a zero would merge them.
-    fn restored_messages(&self) -> Option<usize> {
-        None
-    }
 
     /// Subscribe to agent lifecycle events.
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<crate::AgentEvent>;
@@ -309,7 +294,6 @@ pub trait Agent: Send + Sync {
 pub enum AgentCommand {
     Kill { reason: String },
     Restart { preserve_context: bool },
-    Checkpoint { task_id: String },
     ConfigUpdate { config_json: Vec<u8> },
 }
 
@@ -357,18 +341,6 @@ pub trait AgentLifecycleServer: Send + Sync {
         self.push_command(agent_id, AgentCommand::Restart { preserve_context })
             .await?;
         Ok(true)
-    }
-
-    /// Convenience: ask an agent to checkpoint.
-    async fn checkpoint(&self, agent_id: &str, task_id: &str) -> SFResult<String> {
-        self.push_command(
-            agent_id,
-            AgentCommand::Checkpoint {
-                task_id: task_id.into(),
-            },
-        )
-        .await?;
-        Ok(task_id.into())
     }
 
     /// List currently connected agent IDs.
@@ -665,18 +637,6 @@ mod tests {
             Ok(serde_json::json!({ "saw": input }))
         }
         async fn start(&self) {}
-        async fn snapshot(
-            &self,
-            _task_id: String,
-        ) -> crate::SFResult<crate::snapshot::AgentCheckpoint> {
-            unimplemented!()
-        }
-        async fn restore(
-            &self,
-            _snapshot: &crate::snapshot::AgentCheckpoint,
-        ) -> crate::SFResult<()> {
-            unimplemented!()
-        }
         async fn continue_(&self, _input: serde_json::Value) -> crate::SFResult<serde_json::Value> {
             unimplemented!()
         }
@@ -693,9 +653,6 @@ mod tests {
             unimplemented!()
         }
         async fn wait_for_idle(&self) -> crate::SFResult<()> {
-            unimplemented!()
-        }
-        async fn restore_from_id(&self, _checkpoint_id: &str) -> crate::SFResult<()> {
             unimplemented!()
         }
         fn subscribe(&self) -> tokio::sync::broadcast::Receiver<crate::AgentEvent> {

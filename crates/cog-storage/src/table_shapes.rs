@@ -144,25 +144,11 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         },
     },
     DeclaredTable {
-        table: "cog_checkpoints",
-        shape: TableShape::Document {
-            why: "一个检查点是「这里能恢复」的当前值：同一个 id 再写一次就覆盖，恢复要读的是最新那一份。",
-        },
-    },
-    DeclaredTable {
         table: "cog_context_boards",
         shape: TableShape::Document {
             why: "一块上下文板是这一轮装配出来的当前内容：再装配一次就覆盖掉同一块板。\
                   它不是历史——读者要的是「这一轮喂给模型的是什么」，而上一轮的板子\
                   已经被下一轮取代，留下来只会让两个版本都被当成当前值。",
-        },
-    },
-    DeclaredTable {
-        table: "cog_dag_state",
-        shape: TableShape::Document {
-            why: "一个 DAG 的当前状态：`state` 是它的当前值，而它怎么走到这里的在事件里。\
-                  这张表存在的理由是「这一个 DAG 现在能不能继续推进」要一次读出，\
-                  不从事件流折——折一次要读完整条历史，而调度每轮都问。",
         },
     },
     DeclaredTable {
@@ -183,12 +169,6 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         shape: TableShape::Document {
             why: "一个 squad 的当前成员与状态：再上报一次就覆盖同一行。\
                   成员进出的历史不在库里，这一行回答的是「这个 squad 现在有谁」。",
-        },
-    },
-    DeclaredTable {
-        table: "cog_snapshots",
-        shape: TableShape::Document {
-            why: "一个执行快照：同一个 `snapshot_id` 再存一次就覆盖，恢复读的是最新那一份。",
         },
     },
     DeclaredTable {
@@ -559,24 +539,10 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "cog_checkpoints",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "检查点：一次任务执行中途的状态由写入方自己记，流上没有对应的事实种类",
-        },
-    },
-    CensusRow {
         table: "cog_context_boards",
         class: CensusClass::Legacy {
             successor: None,
             why: "上下文板：一次执行带着的那几格状态由写入方自己记，流上没有对应的事实种类",
-        },
-    },
-    CensusRow {
-        table: "cog_dag_state",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "DAG 运行状态的正本：那段编排状态由运行方自己记，流上没有对应的事实种类",
         },
     },
     CensusRow {
@@ -687,13 +653,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "观测里的小队状态：上报侧写的侧写，今天没有从流上重算它的命令",
-        },
-    },
-    CensusRow {
-        table: "cog_snapshots",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "快照记录本身：它是那份快照的索引，流上没有对应的事实种类",
         },
     },
     CensusRow {

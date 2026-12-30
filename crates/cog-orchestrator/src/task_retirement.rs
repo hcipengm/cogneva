@@ -31,6 +31,8 @@ const RETIRED_PLATFORM_AGENT_TASK: &str =
     "legacy platform_agent_task direct-answer branch retired: employee work enters through the five-cell task path";
 const RETIRED_IMPORT: &str =
     "historical imported ledger row retired for offline review: re-file a useful item as a structured task with explicit touches";
+const RETIRED_CAPABILITY_DISCOVERY: &str =
+    "capability_discovery probe retired: the self-discovery probe loop is gone; probes are not a work queue";
 
 fn retired_kind_reason(kind: &str) -> Option<&'static str> {
     match kind {
@@ -39,6 +41,7 @@ fn retired_kind_reason(kind: &str) -> Option<&'static str> {
         "self_signal_project" | "change_ledger_project" => Some(RETIRED_PROJECT_GROUP),
         "driver" | "reading" | "face" | "face-duty" | "front" | "goal" => Some(RETIRED_GOVERNANCE),
         "platform_agent_task" => Some(RETIRED_PLATFORM_AGENT_TASK),
+        "capability_discovery" => Some(RETIRED_CAPABILITY_DISCOVERY),
         _ => None,
     }
 }
@@ -92,6 +95,7 @@ mod tests {
             "self_signal_project",
             "change_ledger_project",
             "platform_agent_task",
+            "capability_discovery",
             "driver",
             "reading",
             "face",
@@ -119,7 +123,6 @@ mod tests {
     #[test]
     fn live_producer_rows_are_not_retired_by_kind_or_by_an_empty_gap() {
         for kind in [
-            "capability_discovery",
             "self_signal",
             "self_audit",
             "platform_issue_fix",

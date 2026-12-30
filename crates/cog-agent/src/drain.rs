@@ -29,7 +29,6 @@
 use cog_core::contract::shutdown::ShutdownSignal;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 
 /// 本进程的停机信号。装了才可能为真；没装（测试、内嵌运行）恒为假。
 static SIGNAL: OnceLock<Mutex<Option<ShutdownSignal>>> = OnceLock::new();
@@ -56,18 +55,6 @@ pub fn requested() -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(ShutdownSignal::is_triggered)
-}
-
-/// 离这次停机的排空预算还剩多久；信号没装就没有可算的基准。
-///
-/// 关停是多个阶段共用一个预算：先等执行器把手上任务的结果交回来，再等内核
-/// 回合走到边界。后一个阶段必须读已经花掉的那一段，不能把同一份预算再花一遍。
-pub fn remaining_of(budget: Duration) -> Option<Duration> {
-    slot()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|signal| signal.remaining_of(budget))
 }
 
 /// 一次正在跑的运行。落盘的对账（`leave`）在 `Drop` 里，panic 与提前返回都
@@ -97,21 +84,14 @@ pub fn in_flight() -> usize {
 /// 用的是全树同一条读取周期（[`cog_core::progress::WATCH_TICK`]）——两处各写一个
 /// 节拍时，同一个「多久看一次」会有两个答案，而两个答案平时都读得通。
 ///
-/// 等到手上的运行都结束，最多等 `limit`。返回是否等到了零。
+/// 等到手上的运行都走到回合边界（在飞数归零）。没有人为期限：kubelet
+/// 的宽限期本身不设停杀点，排空只等真实完成。
 ///
 /// 轮询而不是条件变量：在飞的数量本来就只在一头一尾各动一次，而一个条件变量
 /// 要多一套唤醒路径，多出来的东西比它省下的那点唤醒更贵。
-pub async fn wait_drained(limit: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + limit;
-    loop {
-        if in_flight() == 0 {
-            return true;
-        }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            return false;
-        }
-        tokio::time::sleep(cog_core::progress::WATCH_TICK.min(deadline - now)).await;
+pub async fn wait_drained() {
+    while in_flight() != 0 {
+        tokio::time::sleep(cog_core::progress::WATCH_TICK).await;
     }
 }
 

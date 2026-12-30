@@ -26,7 +26,6 @@ export type EventType =
   | 'agent_error'
   | 'resource_alert'
   | 'heartbeat'
-  | 'checkpoint_saved'
   | 'resource_changed';
 
 const KNOWN_TYPES: ReadonlySet<string> = new Set<EventType>([
@@ -48,7 +47,6 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set<EventType>([
   'agent_error',
   'resource_alert',
   'heartbeat',
-  'checkpoint_saved',
   'resource_changed',
 ]);
 

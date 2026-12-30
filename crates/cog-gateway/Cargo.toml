@@ -13,7 +13,6 @@ cog-core = { workspace = true }
 # （网关进程从 net 插件取，安全网关进程由 main 造好传入），所以这里只认契约。
 
 axum = { workspace = true }
-sqlx = { workspace = true }
 tower = { workspace = true }
 tower-http = { workspace = true }
 serde = { workspace = true }

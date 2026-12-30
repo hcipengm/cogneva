@@ -313,28 +313,6 @@ pub const BUILD_CACHE_OVER_CAP: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-core/src/build_cache.rs",
 };
 
-/// Discovery probes that ended without a usable answer.
-///
-/// A probe answers one question about a candidate and is supposed to end in a
-/// verdict. Expired, rejected, inconclusive and unanswered are the four ways it
-/// ends with nothing, and each was a silent outcome: the loop keeps starting
-/// probes, the face keeps showing the candidates, and the only reader was a
-/// panel. Summed over the four because the decision is the same for all of
-/// them — the probe machinery is failing to answer — while the split between
-/// them stays on the per-cause series for whoever asks why.
-pub const DISCOVERY_PROBES_UNANSWERED: ReadingSpec = ReadingSpec {
-    id: "discovery_probes_unanswered",
-    title: "没有给出结论的探测",
-    group: ReadingGroup::Delivery,
-    query: "sum(increase(cogneva_discovery_probe_expired[30m])) + sum(increase(cogneva_discovery_probe_rejected[30m])) + sum(increase(cogneva_discovery_probe_inconclusive[30m])) + sum(increase(cogneva_discovery_probe_unanswered[30m]))",
-    unit: "次",
-    warn: None,
-    crit: None,
-    higher_is_worse: true,
-    series: "cogneva_discovery_probe_rejected / expired / inconclusive / unanswered",
-    produced_by: "crates/cog-reflection/src/discovery_outcome_readings.rs",
-};
-
 /// How long until the pool probes again, and when an upstream said it would be back.
 ///
 /// Backoff is the pool's own answer to a bad window, and it is invisible from
@@ -470,12 +448,12 @@ pub const STORE_GROWTH: ReadingSpec = ReadingSpec {
     id: "store_growth",
     title: "追加表的行与字节",
     group: ReadingGroup::Infra,
-    query: "sum(metrics_samples_bytes) + sum(cogneva_checkpoints_bytes) + sum(cogneva_observability_events_bytes)",
+    query: "sum(metrics_samples_bytes) + sum(cogneva_observability_events_bytes)",
     unit: "字节",
     warn: None,
     crit: None,
     higher_is_worse: true,
-    series: "metrics_samples_bytes / cogneva_checkpoints_bytes / cogneva_observability_events_bytes / cogneva_task_events_rows / cogneva_task_events_tasks",
+    series: "metrics_samples_bytes / cogneva_observability_events_bytes / cogneva_task_events_rows / cogneva_task_events_tasks",
     produced_by: "crates/cog-storage/src/plugin.rs",
 };
 
@@ -1365,7 +1343,7 @@ pub const SANDBOX_CAGES_PER_REPLICA: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-extension/src/command_server.rs",
 };
 
-pub const READINGS: [&ReadingSpec; 67] = [
+pub const READINGS: [&ReadingSpec; 66] = [
     &DISK_FREE,
     &EVENT_STREAM_VOLUME,
     &EVENT_UNDECODABLE,
@@ -1384,7 +1362,6 @@ pub const READINGS: [&ReadingSpec; 67] = [
     &LLM_UPSTREAM_QUOTA_RESET,
     &LLM_UPSTREAMS_HEALTHY,
     &BUILD_CACHE_OVER_CAP,
-    &DISCOVERY_PROBES_UNANSWERED,
     &LLM_POOL_BACKOFF,
     &LLM_POOL_RESERVE,
     &SHUTDOWN_DRAIN_LOSS,

@@ -231,20 +231,6 @@ metric_names! {
     OBSERVABILITY_EVENTS_BYTES => "cogneva_observability_events_bytes",
     OBSERVABILITY_EVENT_SWEEP_FAILED => "cogneva_observability_event_sweep_failed",
 
-    // cog-storage — the checkpoint store's capacity: `cog_snapshots` held
-    // 54,452 rows over 924 MB on 2026-10-27, of which 39,610 rows — 580 MB
-    // measured the same day — no task board pointed at: the last checkpoint of
-    // every finished task, kept for good because nothing deletes a board. Same
-    // four cells and
-    // the same pass-outcome cell as the two logs above, for the same reason:
-    // what it holds, what it may hold, whether the floor is what stops it, what
-    // that costs on disk, and whether the pass itself answered.
-    CHECKPOINTS_ROWS => "cogneva_checkpoints_rows",
-    CHECKPOINTS_BUDGET_ROWS => "cogneva_checkpoints_budget_rows",
-    CHECKPOINTS_OVER_CAPACITY => "cogneva_checkpoints_over_capacity",
-    CHECKPOINTS_BYTES => "cogneva_checkpoints_bytes",
-    CHECKPOINT_SWEEP_FAILED => "cogneva_checkpoint_sweep_failed",
-
     // cog-storage — the per-task event archive's retention.
     //
     // `cog_events` files each iteration of a task's agent loop so a run that
@@ -1845,16 +1831,6 @@ metric_names! {
     CHANGE_LEDGER_MEASURE_UNSETTLED_TOTAL => "cogneva_change_ledger_measure_unsettled_total",
 
     // cog-orchestrator — keeping a running task's progress resumable.
-    //
-    // The write side of the resume chain: a task that loses its process (a
-    // version rollout, a killed pod) can only continue from progress that was
-    // already on disk before it died. Labelled by `outcome` because the ways
-    // this fails are not the same defect — a snapshot that never reached the
-    // store is a deployment with no checkpoint store configured, while a failed
-    // call is a run-time fault — and a single counter would report them as one
-    // "checkpointing is broken".
-    TASK_CHECKPOINT => "cogneva_task_checkpoint_total",
-
     // cog-orchestrator — what the SOP dispatch loop did with each configured face
     // on each tick, and what it found while compiling.
     //

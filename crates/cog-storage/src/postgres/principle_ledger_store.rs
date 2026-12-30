@@ -514,9 +514,7 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
                                    WHERE p LIKE '%' || replace(replace(pat, '*', '%'), '?', '_') || '%') \
                               OR EXISTS (SELECT 1 FROM json_array_elements_text( \
                                         NULLIF(principle_ledger.themes, '[]')::json) AS th \
-                                   WHERE th = p) \
-                              OR principle_ledger.platform_gate LIKE '%' || p || '%' \
-                              OR principle_ledger.where_red LIKE '%' || p || '%') h ON TRUE \
+                                   WHERE th = p)) h ON TRUE \
              WHERE h.hits > 0 OR ($3::boolean AND principle_ledger.cross_cutting) \
              ORDER BY slug \
              LIMIT $2",

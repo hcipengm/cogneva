@@ -19,14 +19,9 @@
 
 use crate::common;
 
-use chrono::Utc;
 use std::sync::Arc;
 
-use cog_core::{
-    AgentState, OrchestratorControl, SFError, SFResult, StateBackend, Task, TaskCheckpoint,
-    TaskType,
-};
-use cog_supervisor::lifecycle_coordinator::RecoveredCheckpoint;
+use cog_core::{AgentState, OrchestratorControl, SFError, SFResult, StateBackend, Task, TaskType};
 use cog_supervisor::registry::AgentRegistry;
 use cog_supervisor::task_rebalancer::{TaskRebalancer, TaskRebalancerConfig};
 use cog_test_support::{MemoryStateBackend, TaskGraphStub};
@@ -39,19 +34,6 @@ fn rebalancer_with(
     orch: Arc<dyn OrchestratorControl>,
 ) -> TaskRebalancer {
     TaskRebalancer::new(reg, backend, orch, TaskRebalancerConfig::default())
-}
-
-fn checkpoint(task_id: &str) -> RecoveredCheckpoint {
-    RecoveredCheckpoint {
-        agent_id: "a-dead".into(),
-        task_id: task_id.into(),
-        checkpoint: TaskCheckpoint {
-            task_id: task_id.into(),
-            snapshot_id: format!("snap-{task_id}"),
-            event_offset: 0,
-            timestamp: Utc::now(),
-        },
-    }
 }
 
 /// 只坏一面的状态后端：`get_agent_state` 对**一个** agent 答错，其余照常。
@@ -87,14 +69,6 @@ impl StateBackend for UnreadableFor {
         unreachable!("the rebalancer does not swap agent states")
     }
 
-    async fn get_checkpoint(&self, _task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        unreachable!("the rebalancer does not read checkpoints from the backend")
-    }
-
-    async fn save_checkpoint(&self, _checkpoint: &TaskCheckpoint) -> SFResult<()> {
-        unreachable!("the rebalancer does not save checkpoints")
-    }
-
     async fn append_event(&self, _task_id: &str, _event: &cog_core::Event) -> SFResult<u64> {
         unreachable!("the rebalancer does not append task events")
     }
@@ -114,10 +88,6 @@ impl StateBackend for UnreadableFor {
 
     async fn set_board_field(&self, _task_id: &str, _field: &str, _value: &str) -> SFResult<()> {
         unreachable!("the rebalancer does not write context boards")
-    }
-
-    async fn delete_checkpoint(&self, _task_id: &str) -> SFResult<()> {
-        unreachable!("the rebalancer does not delete checkpoints")
     }
 
     async fn delete_board(&self, _task_id: &str) -> SFResult<()> {
@@ -169,38 +139,6 @@ async fn a_task_table_that_cannot_be_read_fails_the_pass() {
         .plan()
         .await
         .expect_err("数不出在跑几件时，不能把它读成 0 件");
-    assert!(
-        format!("{err}").contains("task table unreachable"),
-        "判词要点名是那条读答不上来：{err}"
-    );
-}
-
-/// 恢复时读不到图：整份恢复计划算不成；读得到时，仍在图里的那条照旧恢复。
-#[tokio::test]
-async fn a_graph_that_cannot_be_read_fails_the_recovery_plan() {
-    let reg = Arc::new(AgentRegistry::new());
-    let backend: Arc<dyn StateBackend> = Arc::new(MemoryStateBackend::new());
-
-    // 读得到的那一半：检查点对应的任务还在图里，它就照旧被恢复。
-    let readable: Arc<dyn OrchestratorControl> = Arc::new(TaskGraphStub::holding(vec![Task::new(
-        "t-1",
-        TaskType::Planner,
-        serde_json::json!({}),
-    )]));
-    let plan = rebalancer_with(reg.clone(), backend.clone(), readable)
-        .recovery_plan(&[checkpoint("t-1")])
-        .await
-        .expect("读得到图时恢复计划照常给出");
-    assert_eq!(plan.checkpoint_recoveries.len(), 1);
-
-    // 读不到的那一半：不是「这条任务已经不在图里了」，是这一份计划算不成。
-    let unreadable: Arc<dyn OrchestratorControl> = Arc::new(TaskGraphStub::whose_task_read_fails(
-        "task table unreachable",
-    ));
-    let err = rebalancer_with(reg, backend, unreadable)
-        .recovery_plan(&[checkpoint("t-1")])
-        .await
-        .expect_err("读不到图时不能把每个检查点都读成「任务已不在图里」");
     assert!(
         format!("{err}").contains("task table unreachable"),
         "判词要点名是那条读答不上来：{err}"

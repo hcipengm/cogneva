@@ -556,29 +556,10 @@ impl Supervisor {
         let lifecycle_report = self.lifecycle.handle_health_report(&report).await?;
         if !lifecycle_report.transitioned.is_empty() {
             debug!(
-                "Lifecycle transitions: {} succeeded, {} failed, {} checkpoints recovered",
+                "Lifecycle transitions: {} succeeded, {} failed",
                 lifecycle_report.transitioned.len(),
                 lifecycle_report.failed.len(),
-                lifecycle_report.recovered_checkpoints.len(),
             );
-        }
-
-        // If checkpoints were recovered for dead agents, build a recovery
-        // plan so the orchestrator can re-queue those tasks.
-        if !lifecycle_report.recovered_checkpoints.is_empty() {
-            let recovery_plan = self
-                .rebalancer
-                .recovery_plan(&lifecycle_report.recovered_checkpoints)
-                .await?;
-            if !recovery_plan.checkpoint_recoveries.is_empty() {
-                let _ = self.event_tx.send(SupervisorEvent::Rebalance {
-                    ready_tasks: recovery_plan.ready_tasks,
-                    active_agents: recovery_plan.available_agents,
-                    plan_size: recovery_plan.assignments.len(),
-                    checkpoint_recoveries: recovery_plan.checkpoint_recoveries.len(),
-                    timestamp: Utc::now(),
-                });
-            }
         }
 
         // Legacy event emission for backward compatibility with subscribers
@@ -713,7 +694,6 @@ impl Supervisor {
                 ready_tasks: plan.ready_tasks,
                 active_agents: plan.available_agents,
                 plan_size: 0,
-                checkpoint_recoveries: plan.checkpoint_recoveries.len(),
                 timestamp: Utc::now(),
             });
         }
@@ -1234,37 +1214,6 @@ impl cog_core::Supervisor for Supervisor {
                 timestamp: chrono::Utc::now(),
             });
         Ok(dispatched)
-    }
-
-    async fn checkpoint_agent(&self, agent_id: &str, task_id: &str) -> cog_core::SFResult<String> {
-        let found = self.registry.get_agent(agent_id).is_some();
-        if !found {
-            return Err(cog_core::SFError::Agent(format!(
-                "agent {} not found in registry",
-                agent_id
-            )));
-        }
-        // The checkpoint id now comes from the dispatch path rather than from a
-        // locally minted UUID that no agent ever received.
-        let checkpoint_id = self
-            .lifecycle_server
-            .as_ref()
-            .ok_or_else(|| {
-                cog_core::SFError::Config(
-                    "no AgentLifecycleServer published: cannot dispatch checkpoint".into(),
-                )
-            })?
-            .checkpoint(agent_id, task_id)
-            .await?;
-        let _ = self
-            .event_tx
-            .send(cog_core::SupervisorEvent::CheckpointRequested {
-                agent_id: agent_id.into(),
-                task_id: task_id.into(),
-                checkpoint_id: checkpoint_id.clone(),
-                timestamp: chrono::Utc::now(),
-            });
-        Ok(checkpoint_id)
     }
 }
 

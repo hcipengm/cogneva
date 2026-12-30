@@ -5,15 +5,9 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 
 use cog_core::contract::outcome::FailureCause;
-use cog_core::{
-    AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, TaskCheckpoint,
-    UpstreamFailure,
-};
+use cog_core::{AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, UpstreamFailure};
 
-use super::state_reads::{
-    agent_state_from_json, checkpoint_from_row, AgentStateRow, CheckpointRow, AGENT_STATE_SQL,
-    CHECKPOINT_SQL,
-};
+use super::state_reads::{agent_state_from_json, AgentStateRow, AGENT_STATE_SQL};
 use super::task_ledger::{self, ledger_row_sql, ledger_rows_sql, ledger_sql, LedgerRow};
 
 /// The read of one task's event sequence from a position onward.
@@ -142,13 +136,6 @@ CREATE TABLE IF NOT EXISTS cog_agent_states (
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
 ;
-CREATE TABLE IF NOT EXISTS cog_checkpoints (
-                task_id TEXT PRIMARY KEY,
-                snapshot_id TEXT NOT NULL,
-                event_offset BIGINT NOT NULL,
-                timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-;
 CREATE TABLE IF NOT EXISTS cog_events (
                 id SERIAL PRIMARY KEY,
                 task_id TEXT NOT NULL,
@@ -195,22 +182,8 @@ CREATE TABLE IF NOT EXISTS cog_context_boards (
                 PRIMARY KEY (task_id, field_name)
             )
 ;
--- The checkpoint sweep asks, for each candidate row, whether any board field
--- names it; without this index that question is a sequential scan of every
--- board per candidate. A field value is an opaque string, so the index is on
--- the value alone -- and it has to be a hash index rather than a btree: a
--- btree keeps the value itself in the entry and refuses anything past a third
--- of a page, while boards do hold long values (one row of 11,456 bytes was
--- measured 2026-10-27). The question asked of it is equality only, which is
--- what a hash index answers.
 CREATE INDEX IF NOT EXISTS idx_cog_context_boards_field_value
     ON cog_context_boards USING hash (field_value)
-;
-CREATE TABLE IF NOT EXISTS cog_dag_state (
-                workspace_id TEXT PRIMARY KEY,
-                state TEXT  NOT NULL,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
 ;
 -- The task graph is a ledger, not a document: every state change is a row that
 -- is never updated, the definition is versioned rather than overwritten, and
@@ -455,6 +428,18 @@ impl PostgresStateBackend {
                     t.error_cause = None;
                 }
                 t.updated_at = Utc::now();
+                if previous == cog_core::TaskStatus::Running {
+                    task_ledger::close_attempt(
+                        &mut *conn,
+                        &child,
+                        cog_core::TaskStatus::Cancelled,
+                        None,
+                        t.error.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await?;
+                }
                 task_ledger::append_transition(
                     &mut *conn,
                     &task_ledger::Transition {
@@ -627,6 +612,31 @@ impl PostgresStateBackend {
         }
         task_ledger::save_definition(&mut tx, workspace_id, updated).await?;
         if updated.status != current {
+            match updated.status {
+                cog_core::TaskStatus::Running => {
+                    task_ledger::open_attempt(
+                        &mut tx,
+                        task_id,
+                        updated.lease_owner.as_deref(),
+                        updated.owner_unit.as_deref(),
+                    )
+                    .await?;
+                }
+                landed => {
+                    if current == cog_core::TaskStatus::Running {
+                        task_ledger::close_attempt(
+                            &mut tx,
+                            task_id,
+                            landed,
+                            None,
+                            updated.error.as_deref(),
+                            updated.result.as_ref(),
+                            updated.agent_id.as_deref(),
+                        )
+                        .await?;
+                    }
+                }
+            }
             task_ledger::append_transition(
                 &mut tx,
                 &task_ledger::Transition {
@@ -642,6 +652,21 @@ impl PostgresStateBackend {
             )
             .await?;
         }
+        // 租约存在事件流上：接活与续租都写一条 task.leased；读视图按状态为
+        // running 取最近一条。续租不新增转移，但到期时刻变了就是一条新事实。
+        if updated.status == cog_core::TaskStatus::Running {
+            if let Some(owner) = updated.lease_owner.as_deref() {
+                task_ledger::record_lease_event(
+                    &mut tx,
+                    task_id,
+                    owner,
+                    updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
+                    "store",
+                )
+                .await?;
+            }
+        }
+
         task_ledger::project_incremental(&mut tx, task_id).await?;
 
         tx.commit()
@@ -738,53 +763,6 @@ impl StateBackend for PostgresStateBackend {
             .await?;
 
         Ok(result.rows_affected() == 1)
-    }
-
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        let row: Option<CheckpointRow> = self
-            .retry(|| async {
-                sqlx::query_as(CHECKPOINT_SQL)
-                    .bind(task_id)
-                    .fetch_optional(&self.pool)
-                    .await
-            })
-            .await?;
-
-        row.map(|row| checkpoint_from_row(task_id, row)).transpose()
-    }
-
-    async fn save_checkpoint(&self, checkpoint: &TaskCheckpoint) -> SFResult<()> {
-        self.retry(|| async {
-            sqlx::query(
-                r#"
-                INSERT INTO cog_checkpoints (task_id, snapshot_id, event_offset, timestamp)
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (task_id) DO UPDATE SET
-                    snapshot_id = EXCLUDED.snapshot_id,
-                    event_offset = EXCLUDED.event_offset,
-                    timestamp = EXCLUDED.timestamp
-                "#,
-            )
-            .bind(&checkpoint.task_id)
-            .bind(&checkpoint.snapshot_id)
-            .bind(checkpoint.event_offset as i64)
-            .bind(checkpoint.timestamp)
-            .execute(&self.pool)
-            .await
-        })
-        .await?;
-        Ok(())
-    }
-
-    async fn delete_checkpoint(&self, task_id: &str) -> SFResult<()> {
-        self.retry(|| async {
-            sqlx::query("DELETE FROM cog_checkpoints WHERE task_id = $1")
-                .bind(task_id)
-                .execute(&self.pool)
-                .await
-        })
-        .await?;
-        Ok(())
     }
 
     async fn append_event(&self, task_id: &str, event: &Event) -> SFResult<u64> {
@@ -950,39 +928,6 @@ impl StateBackend for PostgresStateBackend {
         })
         .await?;
         Ok(())
-    }
-
-    async fn save_dag_state(&self, workspace_id: &str, state: &serde_json::Value) -> SFResult<()> {
-        self.retry(|| async {
-            sqlx::query(
-                r#"
-                INSERT INTO cog_dag_state (workspace_id, state, updated_at)
-                VALUES ($1, $2, NOW())
-                ON CONFLICT (workspace_id) DO UPDATE SET
-                    state = EXCLUDED.state,
-                    updated_at = NOW()
-                "#,
-            )
-            .bind(workspace_id)
-            .bind(state.to_string())
-            .execute(&self.pool)
-            .await
-        })
-        .await?;
-        Ok(())
-    }
-
-    async fn load_dag_state(&self, workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-        let row: Option<(String,)> = self
-            .retry(|| async {
-                sqlx::query_as("SELECT state FROM cog_dag_state WHERE workspace_id = $1")
-                    .bind(workspace_id)
-                    .fetch_optional(&self.pool)
-                    .await
-            })
-            .await?;
-
-        Ok(row.map(|r| serde_json::from_str::<serde_json::Value>(&r.0).unwrap_or_default()))
     }
 
     fn dag_supports_fine_grained(&self) -> bool {
@@ -1601,19 +1546,20 @@ SELECT t.to_state, COUNT(*)::bigint
                     r#"
                     WITH done AS (
                         -- 最近 30 天里跑完、并且完成之后再没有动过的任务。
-                        --
-                        -- `task_ledger_read` 是事件流上的非物化视图：`to_state` 是最后一条迁移的
-                        -- 状态，`state_at` 是那一刻，`started_at` 是最后一次尝试的
-                        -- 开工时刻。以前从三张视图（各扫一遍事件分区）加逐行
-                        -- LATERAL 现拼，现网 3.4 万行完成账上单次要跑 60–80 s；
-                        -- 这里直接读缓存的那一行，代价跟任务数走。
-                        SELECT t.kind,
-                               t.task_id,
-                               EXTRACT(EPOCH FROM (t.state_at - t.started_at)) AS dur
-                          FROM task_ledger_read t
-                         WHERE t.workspace_id = $1
-                           AND t.to_state = $3
-                           AND t.state_at > NOW() - INTERVAL '30 days'
+                        -- 状态先由事件流折叠视图收窄到已完成的那一批，再按 task_id
+                        -- 现算单条账；不再依赖已退役的兼容读视图。
+                        SELECT r.kind,
+                               r.task_id,
+                               EXTRACT(EPOCH FROM (r.state_at - r.started_at)) AS dur
+                          FROM (
+                                SELECT c.task_id
+                                  FROM task_current_read c
+                                 WHERE c.workspace_id = $1
+                                   AND c.state = $3
+                                   AND c.updated_at > NOW() - INTERVAL '30 days'
+                          ) ids
+                          CROSS JOIN LATERAL task_ledger_fold_row(ids.task_id) r
+                         WHERE r.workspace_id = $1
                     ),
                     joined AS (
                         SELECT d.kind,
@@ -1820,6 +1766,16 @@ SELECT t.to_state, COUNT(*)::bigint
             })
             .collect();
 
+        task_ledger::close_attempt(
+            &mut tx,
+            task_id,
+            cog_core::TaskStatus::Completed,
+            None,
+            None,
+            task.result.as_ref(),
+            task.agent_id.as_deref(),
+        )
+        .await?;
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {
@@ -1929,6 +1885,16 @@ SELECT t.to_state, COUNT(*)::bigint
             None
         };
 
+        // The attempt that failed ends here either way; a retry opens a new one
+        // when the task goes back to running.
+        task_ledger::record_failed_attempt(
+            &mut tx,
+            task_id,
+            task_ledger::cause_code(cause),
+            &error,
+        )
+        .await?;
+
         let from = if was_running {
             cog_core::TaskStatus::Running
         } else {
@@ -1997,6 +1963,18 @@ SELECT t.to_state, COUNT(*)::bigint
         task.error = Some(reason.clone());
         task.error_cause = None;
         task.updated_at = Utc::now();
+        if previous == cog_core::TaskStatus::Running {
+            task_ledger::close_attempt(
+                &mut tx,
+                task_id,
+                cog_core::TaskStatus::Cancelled,
+                None,
+                Some(&reason),
+                None,
+                None,
+            )
+            .await?;
+        }
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {

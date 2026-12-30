@@ -39,6 +39,28 @@ use sqlx::PgConnection;
 use cog_core::contract::outcome::FailureCause;
 use cog_core::{SFError, Task, TaskStatus, TaskType, UpstreamFailure};
 
+/// The spelling an upstream failure takes in the attempt's `error_code`, and
+/// the spelling back.
+///
+/// Written out rather than derived from the enum's `Debug`, because this string
+/// is a reading: a caller groups failures by it and must not have the grouping
+/// move when a variant is renamed for readability. The two directions live in
+/// one place for the same reason -- a write and a read that spell a code
+/// differently do not fail, they quietly lose the cause.
+pub(crate) fn cause_code(cause: Option<UpstreamFailure>) -> Option<&'static str> {
+    cause.map(|c| match c {
+        UpstreamFailure::RateLimited => "rate_limited",
+        UpstreamFailure::QuotaExhausted => "quota_exhausted",
+        UpstreamFailure::Auth => "auth",
+        UpstreamFailure::ServerError => "server_error",
+        UpstreamFailure::BadRequest => "bad_request",
+        UpstreamFailure::Transport => "transport",
+    })
+}
+
+/// The cause a stored code names. A code this build does not write reads as
+/// `None` rather than as a guess: the failure still says what it says, and
+/// inventing a cause would credit it to an environment nobody measured.
 pub(crate) fn cause_from_code(code: Option<&str>) -> Option<UpstreamFailure> {
     Some(match code? {
         "rate_limited" => UpstreamFailure::RateLimited,
@@ -911,6 +933,107 @@ fn transition_event_id(task_id: &str, seq: i64) -> String {
     hex.chars().take(26).collect()
 }
 
+/// 一条尝试事实的 id：由任务、尝试序号与 phase 哈希出 26 位。
+fn attempt_event_id(task_id: &str, attempt_no: i32, phase: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest =
+        Sha256::digest(format!("task.attempted:{task_id}:{attempt_no}:{phase}").as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02X}")).collect();
+    hex.chars().take(26).collect()
+}
+
+/// 一条任务最近一次被谁租下、租到什么时候——从流上读。
+///
+/// 当前行 `task_current` 也记着这两格，但那是投影；删掉它，这个读法仍答得出来。
+/// 回收不另立事件，所以这里答的是「最后一次有人接下它」，不是「租约还有效」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseReading {
+    pub event_id: String,
+    pub owner: String,
+    pub expires_at: DateTime<Utc>,
+    pub at: DateTime<Utc>,
+}
+
+pub async fn lease_from_stream(
+    pool: &sqlx::PgPool,
+    task_id: &str,
+) -> Result<Option<LeaseReading>, cog_core::SFError> {
+    let row: Option<(String, String, DateTime<Utc>, String)> = sqlx::query_as(
+        "SELECT event_id, task_id, at, attributes FROM cogneva_event \
+          WHERE kind IN ('task', 'task.leased') AND step = 'leased' AND task_id = $1 \
+          ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| cog_core::SFError::Database(format!("read lease of {task_id}: {e}")))?;
+    let Some((event_id, _subject, at, attributes)) = row else {
+        return Ok(None);
+    };
+    let value: serde_json::Value = serde_json::from_str(&attributes)
+        .map_err(|e| cog_core::SFError::Database(format!("task leased payload: {e}")))?;
+    let owner = value
+        .get("owner")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let expires_at = value
+        .get("expires_at")
+        .and_then(|v| v.as_str())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&Utc))
+        .unwrap_or(at);
+    Ok(Some(LeaseReading {
+        event_id,
+        owner,
+        expires_at,
+        at,
+    }))
+}
+
+/// 一条租约事件的 id：由任务、持有者与到期时刻哈希出 26 位。
+///
+/// 续租是同一持有者把到期时刻往后挪，因而也要成为一条新的 `task.leased`
+/// 事实；把到期时刻放进 id 才不会与上一次租约撞主键。
+pub(crate) fn lease_event_id(task_id: &str, owner: &str, expires_at: DateTime<Utc>) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(
+        format!(
+            "task.leased:{task_id}:{owner}:{}",
+            expires_at.timestamp_millis()
+        )
+        .as_bytes(),
+    );
+    let hex: String = digest.iter().map(|b| format!("{b:02X}")).collect();
+    hex.chars().take(26).collect()
+}
+
+/// 记下一条租约事实（接活或续租）。同一持有者同一到期时刻重放不会写第二条。
+pub(crate) async fn record_lease_event(
+    conn: &mut PgConnection,
+    task_id: &str,
+    owner: &str,
+    expires_at: DateTime<Utc>,
+    actor: &str,
+) -> Result<(), SFError> {
+    if owner.trim().is_empty() {
+        return Ok(());
+    }
+    let payload = cog_core::EventPayload::TaskLeased(cog_core::types::task::TaskLeasedFact {
+        task_id: task_id.to_string(),
+        owner: owner.to_string(),
+        expires_at,
+        actor: actor.to_string(),
+    });
+    let fields = payload.envelope(
+        &lease_event_id(task_id, owner, expires_at),
+        "storage",
+        chrono::Utc::now(),
+    );
+    super::event_log::append_on(conn, &fields).await
+}
+
+/// The state the last transition left the task in, if the task has one.
 pub(crate) async fn current_state(
     conn: &mut PgConnection,
     task_id: &str,
@@ -925,6 +1048,169 @@ pub(crate) async fn current_state(
     Ok(row.and_then(|(s,)| TaskStatus::parse(&s)))
 }
 
+/// Open the attempt a move into `running` starts.
+///
+/// 尝试也落在事件流上：`task.attempted` 的 `started` 事实带尝试号、开始时刻、
+/// 座位持有者、职务与工号；结束事实由 [`close_attempt`] / [`record_failed_attempt`]
+/// 追加，读视图按 `(task_id, attempt_no)` 把两条事实折成一行。
+pub(crate) async fn open_attempt(
+    conn: &mut PgConnection,
+    task_id: &str,
+    owner: Option<&str>,
+    person: Option<&str>,
+) -> Result<i32, SFError> {
+    let role = owner.and_then(|owner| cog_core::role_of_seat(task_id, owner));
+    let max: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(attempt_no), 0) FROM task_attempt_read WHERE task_id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| SFError::Database(e.to_string()))?;
+    let attempt_no = max + 1;
+    let now = chrono::Utc::now();
+    let fact = cog_core::types::task::TaskAttemptedFact {
+        phase: "started".into(),
+        attempt_no,
+        started_at: Some(now),
+        ended_at: None,
+        owner: owner.map(str::to_string),
+        agent_id: None,
+        outcome: None,
+        error_code: None,
+        error_text: None,
+        result: None,
+        role: role.map(str::to_string),
+        person: person.map(str::to_string),
+        task_id: task_id.to_string(),
+    };
+    append_attempt_fact(conn, &fact, now).await?;
+    Ok(attempt_no)
+}
+
+async fn append_attempt_fact(
+    conn: &mut PgConnection,
+    fact: &cog_core::types::task::TaskAttemptedFact,
+    at: DateTime<Utc>,
+) -> Result<(), SFError> {
+    let event_id = attempt_event_id(&fact.task_id, fact.attempt_no, &fact.phase);
+    let payload = cog_core::EventPayload::TaskAttempted(fact.clone());
+    let fields = payload.envelope(&event_id, "storage", at);
+    super::event_log::append_on(conn, &fields).await
+}
+
+/// Close the attempt that is still open, if there is one.
+///
+/// 结束事实与开始事实同一条流、同一个尝试号；`outcome` 是任务转入的状态，
+/// 结果正文按 JSON 文本落进载荷，读面不必回查转移表。
+pub(crate) async fn close_attempt(
+    conn: &mut PgConnection,
+    task_id: &str,
+    outcome: TaskStatus,
+    error_code: Option<&str>,
+    error_text: Option<&str>,
+    result: Option<&serde_json::Value>,
+    agent_id: Option<&str>,
+) -> Result<(), SFError> {
+    type Row = (
+        i32,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    );
+    let latest: Option<Row> = sqlx::query_as(
+        "SELECT attempt_no, started_at, owner, role, person, ended_at \
+           FROM task_attempt_read WHERE task_id = $1 \
+          ORDER BY attempt_no DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| SFError::Database(e.to_string()))?;
+    let Some((attempt_no, started_at, owner, role, person, ended_at)) = latest else {
+        return Ok(());
+    };
+    if ended_at.is_some() {
+        return Ok(());
+    }
+    let now = chrono::Utc::now();
+    let result = match result {
+        Some(value) => Some(serde_json::to_string(value)?),
+        None => None,
+    };
+    let fact = cog_core::types::task::TaskAttemptedFact {
+        phase: "ended".into(),
+        attempt_no,
+        started_at,
+        ended_at: Some(now),
+        owner,
+        agent_id: agent_id.map(str::to_string),
+        outcome: Some(outcome.as_str().to_string()),
+        error_code: error_code.map(str::to_string),
+        error_text: error_text.map(str::to_string),
+        result,
+        role,
+        person,
+        task_id: task_id.to_string(),
+    };
+    append_attempt_fact(conn, &fact, now).await
+}
+
+/// Record a failure as a closed attempt without starting the next one.
+///
+/// Used by the retry path: an open attempt ends with the error; when no
+/// attempt was open, the failure is still a fact about the task, so a closed
+/// attempt of its own is appended rather than disappearing.
+pub(crate) async fn record_failed_attempt(
+    conn: &mut PgConnection,
+    task_id: &str,
+    error_code: Option<&str>,
+    error_text: &str,
+) -> Result<(), SFError> {
+    type Row = (
+        i32,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    );
+    let latest: Option<Row> = sqlx::query_as(
+        "SELECT attempt_no, started_at, owner, role, person, ended_at \
+           FROM task_attempt_read WHERE task_id = $1 \
+          ORDER BY attempt_no DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| SFError::Database(e.to_string()))?;
+    let now = chrono::Utc::now();
+    let (attempt_no, started_at, owner, role, person) = match latest {
+        Some((no, started, owner, role, person, None)) => (no, started, owner, role, person),
+        Some((no, ..)) => (no + 1, Some(now), None, None, None),
+        None => (1, Some(now), None, None, None),
+    };
+    let fact = cog_core::types::task::TaskAttemptedFact {
+        phase: "ended".into(),
+        attempt_no,
+        started_at,
+        ended_at: Some(now),
+        owner,
+        agent_id: None,
+        outcome: Some(TaskStatus::Failed.as_str().to_string()),
+        error_code: error_code.map(str::to_string),
+        error_text: Some(error_text.to_string()),
+        result: None,
+        role,
+        person,
+        task_id: task_id.to_string(),
+    };
+    append_attempt_fact(conn, &fact, now).await
+}
+
+/// 读视图已经取代物理投影：`task_current_read` 直接从事件流折叠。
 pub(crate) async fn project(conn: &mut PgConnection, task_id: Option<&str>) -> Result<(), SFError> {
     let _ = (conn, task_id);
     Ok(())
@@ -970,6 +1256,30 @@ pub(crate) async fn write_task_as(
 
     let current = current_state(tx, &task.id).await?;
     if current != Some(task.status) {
+        match (current, task.status) {
+            (_, TaskStatus::Running) => {
+                open_attempt(
+                    tx,
+                    &task.id,
+                    task.lease_owner.as_deref(),
+                    task.owner_unit.as_deref(),
+                )
+                .await?;
+            }
+            (Some(TaskStatus::Running), landed) => {
+                close_attempt(
+                    tx,
+                    &task.id,
+                    landed,
+                    None,
+                    task.error.as_deref(),
+                    task.result.as_ref(),
+                    task.agent_id.as_deref(),
+                )
+                .await?;
+            }
+            _ => {}
+        }
         append_transition(
             tx,
             &Transition {
@@ -984,6 +1294,19 @@ pub(crate) async fn write_task_as(
             },
         )
         .await?;
+    }
+
+    if task.status == TaskStatus::Running {
+        if let Some(owner) = task.lease_owner.as_deref() {
+            record_lease_event(
+                tx,
+                &task.id,
+                owner,
+                task.lease_expires_at.unwrap_or_else(chrono::Utc::now),
+                "store",
+            )
+            .await?;
+        }
     }
 
     project(tx, Some(&task.id)).await?;

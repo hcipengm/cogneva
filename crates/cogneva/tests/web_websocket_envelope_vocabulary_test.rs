@@ -712,7 +712,7 @@ fn the_takeover_page_speaks_only_names_the_gateway_writes() {
         frames.len()
     );
     assert!(
-        events.len() >= 20,
+        events.len() >= 19,
         "只读出 {} 个 agent 事件的线上名字，读取器掉线了",
         events.len()
     );

@@ -18,7 +18,6 @@ pub mod runtime;
 pub mod subagent_files;
 pub mod tools;
 pub mod turn_triage;
-pub mod wal;
 pub mod web;
 
 /// The label naming how a reading ended.
@@ -144,7 +143,6 @@ pub use observable::AgentObservable;
 pub use runtime::{GlobalAgentManager, WorkerHandle};
 pub use tools::builtins;
 pub use tools::ToolRegistry;
-pub use wal::AgentWal;
 
 pub mod drain;
 pub mod plugin;

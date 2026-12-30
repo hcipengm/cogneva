@@ -6880,162 +6880,6 @@ tests:
 "#,
     },
     ObservabilityFile {
-        path: r#"tests/cogneva-json-checkpoint-cap.test.yaml"#,
-        contents: r#"# 续跑点存储（`cog_snapshots`）容量那三条规则的单测夹具。
-#
-# 三条各证一次「会响」，也各证一次「只在它该响的时候响」：
-#
-#   * `checkpoint_store_over_capacity` 读的是「任务板指针与读窗口把预算顶住了」这个
-#     判决，不是比值。第二格让它响；第一格给同样的行数但地板没顶住——清理跟得上。
-#   * `checkpoint_store_unpruned` 读的是「半小时里最低也没回到预算附近」。第四格让行数
-#     只在 30 分钟内超出、之前没有历史，证明「一小时里的点必须比半小时里多」那条腿会
-#     拦住一个比窗口还年轻的过程；第五格把行数放在预算上方但不到 5%，证明阈值那条腿
-#     不是「超了就响」；第三格把三条读数的时间戳全部钉在 0，证明三条的新鲜度腿各自都在
-#     起作用——删掉那半，这一格会响三条。
-#   * `checkpoint_store_sweep_failed` 与另两条日志的同名规则同形：写的是「这一趟没跑完」，
-#     读数冻结时另外两条读到的是旧值。
-#
-#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
-#   RULES_CASE=deploy/observability/tests/cogneva-json-checkpoint-cap.test.yaml \
-#   bash deploy/scripts/test-acceptance-census-alert-rules.sh
-rule_files:
-  - ../../../../deploy/assets/files/cogneva.json
-
-# rule: checkpoint_store_over_capacity
-# rule: checkpoint_store_unpruned
-# rule: checkpoint_store_sweep_failed
-
-evaluation_interval: 1m
-
-tests:
-  # 一切正常：表在预算内、地板没顶住、每一趟都跑完了。三条全静。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_checkpoints_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '20000x60'
-      - series: 'cogneva_checkpoints_rows_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '3500x60'
-      - series: 'cogneva_checkpoints_budget_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '40000x60'
-      - series: 'cogneva_checkpoints_over_capacity{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '0x60'
-      - series: 'cogneva_checkpoints_over_capacity_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '3500x60'
-      - series: 'cogneva_checkpoint_sweep_failed{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '0x60'
-      - series: 'cogneva_checkpoint_sweep_failed_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '3500x60'
-    alert_rule_test:
-      - eval_time: 60m
-        alertname: checkpoint_store_over_capacity
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: checkpoint_store_unpruned
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: checkpoint_store_sweep_failed
-        exp_alerts: []
-
-  # 坏消息：表 5 万行而预算 4 万、任务板指针顶住了预算、某一趟没跑完。三条全响。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_checkpoints_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '50000x60'
-      - series: 'cogneva_checkpoints_rows_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '3500x60'
-      - series: 'cogneva_checkpoints_budget_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '40000x60'
-      - series: 'cogneva_checkpoints_over_capacity{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '1x60'
-      - series: 'cogneva_checkpoints_over_capacity_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '3500x60'
-      - series: 'cogneva_checkpoint_sweep_failed{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '1x60'
-      - series: 'cogneva_checkpoint_sweep_failed_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '3500x60'
-    alert_rule_test:
-      # `deployment` 留在告警标签上：三条都用 `without (pod, container, instance)`
-      # 把进程维度的标签收掉，只有部署维度是「这是哪一本账」的身份。
-      - eval_time: 60m
-        alertname: checkpoint_store_over_capacity
-        exp_alerts:
-          - exp_labels:
-              deployment: cogneva
-              severity: warning
-      - eval_time: 60m
-        alertname: checkpoint_store_unpruned
-        exp_alerts:
-          - exp_labels:
-              deployment: cogneva
-              severity: warning
-      - eval_time: 60m
-        alertname: checkpoint_store_sweep_failed
-        exp_alerts:
-          - exp_labels:
-              deployment: cogneva
-              severity: warning
-
-  # 同样的坏消息，但三条读数的时间戳都停在 0：现在是涨是跌不知道。
-  # 删掉任何一条的新鲜度腿，这一格会响那一条。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_checkpoints_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '50000x60'
-      - series: 'cogneva_checkpoints_rows_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '0x60'
-      - series: 'cogneva_checkpoints_budget_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '40000x60'
-      - series: 'cogneva_checkpoints_over_capacity{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '1x60'
-      - series: 'cogneva_checkpoints_over_capacity_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '0x60'
-      - series: 'cogneva_checkpoint_sweep_failed{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '1x60'
-      - series: 'cogneva_checkpoint_sweep_failed_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '0x60'
-    alert_rule_test:
-      - eval_time: 60m
-        alertname: checkpoint_store_over_capacity
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: checkpoint_store_unpruned
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: checkpoint_store_sweep_failed
-        exp_alerts: []
-
-  # 表超出预算，但这条读数二十分钟前才开始报：比窗口还年轻的过程不能拿第一格
-  # 凑出「半小时」的结论。删掉「一小时里的点比半小时里的多」那条腿，这一格会响。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_checkpoints_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '_x40 50000x20'
-      - series: 'cogneva_checkpoints_rows_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '3500x60'
-      - series: 'cogneva_checkpoints_budget_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '40000x60'
-    alert_rule_test:
-      - eval_time: 60m
-        alertname: checkpoint_store_unpruned
-        exp_alerts: []
-
-  # 41000 行是超出预算，但阈值是预算上方 5%：42000 才响。
-  # 删掉阈值那条腿、只判「超过预算」，这一格会响。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_checkpoints_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '41000x60'
-      - series: 'cogneva_checkpoints_rows_observed_timestamp_seconds{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '3500x60'
-      - series: 'cogneva_checkpoints_budget_rows{pod="p1",container="app",instance="i1",deployment="cogneva"}'
-        values: '40000x60'
-    alert_rule_test:
-      - eval_time: 60m
-        alertname: checkpoint_store_unpruned
-        exp_alerts: []
-"#,
-    },
-    ObservabilityFile {
         path: r#"tests/cogneva-json-claim-memory.test.yaml"#,
         contents: r#"# 数据卷（claim）与记忆面那十五条读数的单测夹具。
 #
@@ -13740,14 +13584,14 @@ tests:
     },
     ObservabilityFile {
         path: r#"tests/cogneva-json-redis-stream.test.yaml"#,
-        contents: r#"# Redis 四件与总线流五件的单测夹具：重启过、内存逼近上限、INFO 读数过期、
-# WAL 普查过期、待领消息压太久、测量停更、测量在失败、消费者读不动、
+        contents: r#"# Redis 三件与总线流五件的单测夹具：重启过、内存逼近上限、INFO 读数过期、
+# 待领消息压太久、测量停更、测量在失败、消费者读不动、
 # 以及「没人领的积压」与「认领间隔」的对照。
 #
 # redis 一族的易错点：
 #   - `restarted` 除了「一小时里涨过」还要「五分钟内报过」：第三格让计数停在四十分钟前，
 #     卡在窗口里的涨幅仍然算得出来，只有新鲜腿能把它压住——删掉新鲜腿这一格会响。
-#   - `info_stale` / `wal_census_stale` 的界是**读出来的**（3 × 那个间隔读数），不是常数：
+#   - `info_stale` 的界是**读出来的**（3 × 那个间隔读数），不是常数：
 #     第四格把 INFO 时间戳放到过期，同时保持间隔 60 秒，才证明「3 ×」确实参与了判据。
 #   - `max without` 只丢掉点名的标签（pod/container/instance），`namespace` 留在结果上；
 #     而 `time()` 是标量，`time() - max without(...)` 保留右边那条序列的标签。所以两条
@@ -13767,7 +13611,6 @@ rule_files:
 # rule: redis_restarted
 # rule: redis_memory_near_limit
 # rule: redis_info_stale
-# rule: redis_wal_census_stale
 # rule: stream_pending_unreclaimed
 # rule: stream_pending_measure_stale
 # rule: stream_pending_measure_failing
@@ -13776,7 +13619,7 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # Redis 安分、总线顺：没重启过、内存八成、INFO 与 WAL 普查都新鲜、待领的最老的只有 15 秒、
+  # Redis 安分、总线顺：没重启过、内存八成、INFO 新鲜、待领的最老的只有 15 秒、
   # 测量在一分钟前、没有失败、消费者 10 秒前刚读到过。九条全静。
   - interval: 1m
     input_series:
@@ -13789,10 +13632,6 @@ tests:
       - series: 'cogneva_redis_info_updated_timestamp_seconds{namespace="cogneva",pod="redis-0"}'
         values: '3500x60'
       - series: 'cogneva_redis_info_interval_seconds{namespace="cogneva",pod="redis-0"}'
-        values: '60x60'
-      - series: 'cogneva_redis_wal_scan_timestamp_seconds{namespace="cogneva",pod="redis-0"}'
-        values: '3500x60'
-      - series: 'cogneva_redis_wal_scan_interval_seconds{namespace="cogneva",pod="redis-0"}'
         values: '60x60'
       - series: 'cogneva_stream_pending_unreclaimed_oldest_idle_seconds{stream="tasks"}'
         values: '15x60'
@@ -13819,9 +13658,6 @@ tests:
         alertname: redis_info_stale
         exp_alerts: []
       - eval_time: 60m
-        alertname: redis_wal_census_stale
-        exp_alerts: []
-      - eval_time: 60m
         alertname: stream_pending_unreclaimed
         exp_alerts: []
       - eval_time: 60m
@@ -13834,7 +13670,7 @@ tests:
         alertname: stream_consumer_stalled
         exp_alerts: []
 
-  # 全都在说坏消息：Redis 十分钟前重启过一次、内存九成五、INFO 与 WAL 普查都停在很久以前、
+  # 全都在说坏消息：Redis 十分钟前重启过一次、内存九成五、INFO 停在很久以前、
   # 最老的待领消息压了十分钟（认领间隔 100 秒）、测量十分钟没更新、一小时里失败三次、
   # 消费者六百秒没读到（阻塞时长 2 秒，门槛 24 秒）。八条全亮。
   - interval: 1m
@@ -13848,10 +13684,6 @@ tests:
       - series: 'cogneva_redis_info_updated_timestamp_seconds{namespace="cogneva",pod="redis-0"}'
         values: '1000x60'
       - series: 'cogneva_redis_info_interval_seconds{namespace="cogneva",pod="redis-0"}'
-        values: '60x60'
-      - series: 'cogneva_redis_wal_scan_timestamp_seconds{namespace="cogneva",pod="redis-0"}'
-        values: '1000x60'
-      - series: 'cogneva_redis_wal_scan_interval_seconds{namespace="cogneva",pod="redis-0"}'
         values: '60x60'
       - series: 'cogneva_stream_pending_unreclaimed_oldest_idle_seconds{stream="tasks"}'
         values: '600x60'
@@ -13883,12 +13715,6 @@ tests:
               severity: warning
       - eval_time: 60m
         alertname: redis_info_stale
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              namespace: cogneva
-      - eval_time: 60m
-        alertname: redis_wal_census_stale
         exp_alerts:
           - exp_labels:
               severity: warning
@@ -14757,12 +14583,10 @@ tests:
     },
     ObservabilityFile {
         path: r#"tests/cogneva-json-task-registry.test.yaml"#,
-        contents: r#"# 任务面四件（检查点没落库、检查点没被取代、断点续跑不可用、路由认领卡住）与
+        contents: r#"# 任务面一件（路由认领卡住）与
 # 制品库四件（走盘失败、维护轮次没走完、删标签被拒、回收欠账没还）的单测夹具。
 #
 # task 一族的易错点：
-#   - 前三条各自只认一个 `outcome` 值，`max by (outcome)` / `sum by (outcome)` 把它带回
-#     结果上；健康格里同时让 `outcome="other"` 在涨，四条仍静——选择器是判据的一部分。
 #   - `router_claim_stall` 是三段合取：等超界、有人正在等、还有空位。第二条与第三条各自
 #     单独一格证（在位为 0 时不许响），删掉任一条那一格就会响。
 #
@@ -14780,9 +14604,6 @@ tests:
 rule_files:
   - ../../../../deploy/assets/files/cogneva.json
 
-# rule: task_checkpoint_not_persisted
-# rule: task_checkpoint_not_superseded
-# rule: task_resume_point_unusable
 # rule: task_router_claim_stall
 # rule: registry_store_walk_failing
 # rule: registry_maintenance_round_incomplete
@@ -14792,19 +14613,10 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # 任务面健康：检查点全落库、全被取代、续跑没失败；路由有五个空位、有人等但没超界；
-  # 制品库走盘没失败、维护十分钟前刚跑完、删标签没被拒、没有回收欠账。
-  # 八条全静。同一格里「别的结局」在涨——它们不在任何一条的选择器里。
+  # 任务面健康：路由有五个空位、有人等但没超界；
+  # 制品库走盘没失败、维护十分钟前刚跑完、删标签没被拒、没有回收欠账。五条全静。
   - interval: 1m
     input_series:
-      - series: 'cogneva_task_checkpoint_total{outcome="unpersisted"}'
-        values: '0x60'
-      - series: 'cogneva_task_checkpoint_total{outcome="unsuperseded"}'
-        values: '0x60'
-      - series: 'cogneva_task_checkpoint_total{outcome="other"}'
-        values: '0x50 5x10'
-      - series: 'collab_task_resume_total{outcome="failed"}'
-        values: '0x60'
       - series: 'cogneva_task_router_claim_wait_seconds{stream="tasks"}'
         values: '10x60'
       - series: 'cogneva_task_router_claim_hold_bound_seconds{stream="tasks"}'
@@ -14827,15 +14639,6 @@ tests:
         values: '3500x60'
     alert_rule_test:
       - eval_time: 60m
-        alertname: task_checkpoint_not_persisted
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: task_checkpoint_not_superseded
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: task_resume_point_unusable
-        exp_alerts: []
-      - eval_time: 60m
         alertname: task_router_claim_stall
         exp_alerts: []
       - eval_time: 60m
@@ -14851,17 +14654,11 @@ tests:
         alertname: registry_reclaim_debt_unpaid
         exp_alerts: []
 
-  # 任务面在说坏消息：两小时里有一条检查点没落库、两条没被取代、一次续跑失败；
+  # 任务面在说坏消息：
   # 路由上有人等了 60 秒（界 30 秒）、有 3 个在飞、还有 5 个空位；
-  # 制品库走盘失败两次、删标签被拒一次、回收欠了一份没还。八条全亮。
+  # 制品库走盘失败两次、删标签被拒一次、回收欠了一份没还。五条全亮。
   - interval: 1m
     input_series:
-      - series: 'cogneva_task_checkpoint_total{outcome="unpersisted"}'
-        values: '0x50 1x10'
-      - series: 'cogneva_task_checkpoint_total{outcome="unsuperseded"}'
-        values: '0x48 2x12'
-      - series: 'collab_task_resume_total{outcome="failed"}'
-        values: '0x40 1x20'
       - series: 'cogneva_task_router_claim_wait_seconds{stream="tasks"}'
         values: '60x60'
       - series: 'cogneva_task_router_claim_hold_bound_seconds{stream="tasks"}'
@@ -14879,24 +14676,6 @@ tests:
       - series: 'cogneva_registry_gc_owed_observed_timestamp_seconds{pod="p1",container="app",instance="i1"}'
         values: '3500x60'
     alert_rule_test:
-      - eval_time: 60m
-        alertname: task_checkpoint_not_persisted
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              outcome: unpersisted
-      - eval_time: 60m
-        alertname: task_checkpoint_not_superseded
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              outcome: unsuperseded
-      - eval_time: 60m
-        alertname: task_resume_point_unusable
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              outcome: failed
       - eval_time: 60m
         alertname: task_router_claim_stall
         exp_alerts:

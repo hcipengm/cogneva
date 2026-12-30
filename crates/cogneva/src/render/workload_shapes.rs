@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 // Environment names used only by the workload shapes; each is declared once here.
 const SHAPE_ENV_APP_PASSWORD: &str = "APP_PASSWORD";
 const SHAPE_ENV_COGNEVA_REQUIRE_TOOL_IDENTITY: &str = "COGNEVA_REQUIRE_TOOL_IDENTITY";
-const SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS: &str = "COGNEVA_SHUTDOWN_TIMEOUT_MS";
 const SHAPE_ENV_FASTEMBED_CACHE_DIR: &str = "FASTEMBED_CACHE_DIR";
 const SHAPE_ENV_MEMORY_ENABLED: &str = cog_core::env::ENV_MEMORY_ENABLED;
 const SHAPE_ENV_GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
@@ -82,7 +81,7 @@ pub fn shape(
               },
               "spec": {
                 "serviceAccountName": "cogneva",
-                "terminationGracePeriodSeconds": number("termination_grace_45").expect("known shape number"),
+                "terminationGracePeriodSeconds": number("termination_grace_max").expect("known shape number"),
                 "affinity": {
                   "podAntiAffinity": {
                     "preferredDuringSchedulingIgnoredDuringExecution": [
@@ -139,10 +138,6 @@ pub fn shape(
                       {
                         "name": SHAPE_ENV_TZ,
                         "value": "Asia/Shanghai",
-                      },
-                      {
-                        "name": SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS,
-                        "value": super::defaults::SHUTDOWN_BUDGET_MS.to_string(),
                       },
                       {
                         "name": cog_core::paths::BUILD_GATE_LOCK_DIR_ENV,
@@ -556,7 +551,7 @@ pub fn shape(
               },
               "spec": {
                 "serviceAccountName": "cogneva",
-                "terminationGracePeriodSeconds": number("termination_grace_45").expect("known shape number"),
+                "terminationGracePeriodSeconds": number("termination_grace_max").expect("known shape number"),
                 "affinity": {
                   "podAntiAffinity": {
                     "preferredDuringSchedulingIgnoredDuringExecution": [
@@ -613,10 +608,6 @@ pub fn shape(
                       {
                         "name": SHAPE_ENV_TZ,
                         "value": "Asia/Shanghai",
-                      },
-                      {
-                        "name": SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS,
-                        "value": super::defaults::SHUTDOWN_BUDGET_MS.to_string(),
                       },
                       {
                         "name": cog_core::paths::BUILD_GATE_LOCK_DIR_ENV,
@@ -1011,7 +1002,7 @@ pub fn shape(
                   "cogneva.site": "server",
                 },
                 "serviceAccountName": "cogneva",
-                "terminationGracePeriodSeconds": number("termination_grace_45").expect("known shape number"),
+                "terminationGracePeriodSeconds": number("termination_grace_max").expect("known shape number"),
                 "affinity": {
                   "podAntiAffinity": {
                     "preferredDuringSchedulingIgnoredDuringExecution": [
@@ -1068,10 +1059,6 @@ pub fn shape(
                       {
                         "name": SHAPE_ENV_TZ,
                         "value": "Asia/Shanghai",
-                      },
-                      {
-                        "name": SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS,
-                        "value": super::defaults::SHUTDOWN_BUDGET_MS.to_string(),
                       },
                       {
                         "name": cog_core::paths::BUILD_GATE_LOCK_DIR_ENV,
@@ -1476,7 +1463,7 @@ pub fn shape(
               },
               "spec": {
                 "serviceAccountName": "cogneva",
-                "terminationGracePeriodSeconds": number("termination_grace_45").expect("known shape number"),
+                "terminationGracePeriodSeconds": number("termination_grace_max").expect("known shape number"),
                 "affinity": {
                   "nodeAffinity": {
                     "requiredDuringSchedulingIgnoredDuringExecution": {
@@ -1550,10 +1537,6 @@ pub fn shape(
                       {
                         "name": SHAPE_ENV_TZ,
                         "value": "Asia/Shanghai",
-                      },
-                      {
-                        "name": SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS,
-                        "value": super::defaults::SHUTDOWN_BUDGET_MS.to_string(),
                       },
                       {
                         "name": cog_core::paths::BUILD_GATE_LOCK_DIR_ENV,
@@ -1941,7 +1924,7 @@ pub fn shape(
               },
               "spec": {
                 "serviceAccountName": cog_core::topology::EVOLUTION,
-                "terminationGracePeriodSeconds": number("termination_grace_45").expect("known shape number"),
+                "terminationGracePeriodSeconds": number("termination_grace_max").expect("known shape number"),
                 "securityContext": {
                   "runAsUser": number("security_runAsUser_0").expect("known shape number"),
                   "runAsGroup": number("security_runAsGroup_0").expect("known shape number"),
@@ -2001,10 +1984,6 @@ pub fn shape(
                       {
                         "name": SHAPE_ENV_TZ,
                         "value": "Asia/Shanghai",
-                      },
-                      {
-                        "name": SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS,
-                        "value": super::defaults::SHUTDOWN_BUDGET_MS.to_string(),
                       },
                       {
                         "name": cog_core::paths::CONFIG_PATH_ENV,
@@ -2332,7 +2311,7 @@ pub fn shape(
               },
               "spec": {
                 "serviceAccountName": cog_core::topology::EVOLUTION,
-                "terminationGracePeriodSeconds": number("termination_grace_45").expect("known shape number"),
+                "terminationGracePeriodSeconds": number("termination_grace_max").expect("known shape number"),
                 "securityContext": {
                   "runAsUser": number("security_runAsUser_0").expect("known shape number"),
                   "runAsGroup": number("security_runAsGroup_0").expect("known shape number"),
@@ -2392,10 +2371,6 @@ pub fn shape(
                       {
                         "name": SHAPE_ENV_TZ,
                         "value": "Asia/Shanghai",
-                      },
-                      {
-                        "name": SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS,
-                        "value": super::defaults::SHUTDOWN_BUDGET_MS.to_string(),
                       },
                       {
                         "name": cog_core::paths::CONFIG_PATH_ENV,
@@ -2706,7 +2681,7 @@ pub fn shape(
               },
               "spec": {
                 "serviceAccountName": cog_core::topology::EVOLUTION,
-                "terminationGracePeriodSeconds": number("termination_grace_45").expect("known shape number"),
+                "terminationGracePeriodSeconds": number("termination_grace_max").expect("known shape number"),
                 "hostNetwork": true,
                 "dnsPolicy": "ClusterFirstWithHostNet",
                 "nodeSelector": {
@@ -2767,10 +2742,6 @@ pub fn shape(
                       {
                         "name": SHAPE_ENV_TZ,
                         "value": "Asia/Shanghai",
-                      },
-                      {
-                        "name": SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS,
-                        "value": super::defaults::SHUTDOWN_BUDGET_MS.to_string(),
                       },
                       {
                         "name": cog_core::paths::CONFIG_PATH_ENV,

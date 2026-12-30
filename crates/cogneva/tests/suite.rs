@@ -354,12 +354,8 @@ mod agent_name_is_one_object_test;
 mod agent_retirement_test;
 #[path = "agent_runtime_test.rs"]
 mod agent_runtime_test;
-#[path = "agent_snapshot_test.rs"]
-mod agent_snapshot_test;
 #[path = "agent_tools_test.rs"]
 mod agent_tools_test;
-#[path = "agent_wal_test.rs"]
-mod agent_wal_test;
 #[path = "agent_wrapper_test.rs"]
 mod agent_wrapper_test;
 #[path = "an_answer_never_waits_on_a_snapshot_that_never_lands_test.rs"]
@@ -466,8 +462,6 @@ mod crate_source_membership_contract_test;
 mod credential_reading_loops_have_a_home;
 #[path = "dag_executor_runtime_test.rs"]
 mod dag_executor_runtime_test;
-#[path = "dag_state_reclaimer_contract_test.rs"]
-mod dag_state_reclaimer_contract_test;
 #[path = "data_root_entries_are_declared_once_test.rs"]
 mod data_root_entries_are_declared_once_test;
 #[path = "data_root_subdirs.rs"]
@@ -766,8 +760,6 @@ mod supervisor_udp_heartbeat_test;
 mod task_claim_concurrency_wiring_test;
 #[path = "task_completion_events_and_timeout_semantics_test.rs"]
 mod task_completion_events_and_timeout_semantics_test;
-#[path = "task_resume_wiring_contract_test.rs"]
-mod task_resume_wiring_contract_test;
 #[path = "the_ceiling_follows_the_work_not_the_label_test.rs"]
 mod the_ceiling_follows_the_work_not_the_label_test;
 #[path = "the_fixture_reading_steps_are_written_once_test.rs"]
@@ -798,8 +790,6 @@ mod treatment_is_decided_without_the_label_test;
 mod unwired_modules_contract_test;
 #[path = "volume_footprint_declaration_test.rs"]
 mod volume_footprint_declaration_test;
-#[path = "wal_event_round_trip_test.rs"]
-mod wal_event_round_trip_test;
 #[path = "wall_call_sites_test.rs"]
 mod wall_call_sites_test;
 #[path = "web_chat_frames_read_fields_the_socket_writes_test.rs"]

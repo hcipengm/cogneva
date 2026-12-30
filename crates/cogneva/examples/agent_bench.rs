@@ -112,12 +112,6 @@ impl cog_core::Agent for FlakyMock {
     }
 
     async fn start(&self) {}
-    async fn snapshot(&self, task_id: String) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-        self.inner.snapshot(task_id).await
-    }
-    async fn restore(&self, snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-        self.inner.restore(snapshot).await
-    }
     async fn continue_(&self, input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
         self.inner.continue_(input).await
     }
@@ -135,9 +129,6 @@ impl cog_core::Agent for FlakyMock {
     }
     async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
         self.inner.wait_for_idle().await
-    }
-    async fn restore_from_id(&self, checkpoint_id: &str) -> cog_core::SFResult<()> {
-        self.inner.restore_from_id(checkpoint_id).await
     }
     async fn chat_stream(
         &self,

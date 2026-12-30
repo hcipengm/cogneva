@@ -22,7 +22,7 @@
 //!   still counts the history — length cannot tell the two apart, only the group
 //!   state can.
 //! - **Two passes must agree**, one full period apart, exactly as
-//!   [`crate::wal::confirmed_for_retirement`] requires for logs. A stream is
+//!   [`confirmed_for_retirement`] requires for logs. A stream is
 //!   created when its agent starts and the registration lands a moment later;
 //!   for that instant it has no owner, and deleting on one look would destroy
 //!   the inbox of an agent that is starting up.
@@ -34,7 +34,36 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::wal::RetireOutcome;
+/// What one retirement pass removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetireOutcome {
+    /// Logs removed because no session was left to append to them.
+    pub retired: u64,
+    /// Records those logs held.
+    pub records: u64,
+}
+
+/// Which of this pass's candidates may be removed, given the previous pass.
+///
+/// A candidate is confirmed only when the previous pass saw the same key at the
+/// same length. Two different facts are being checked together and neither is
+/// sufficient alone: the registry says nobody owns the name, and the length says
+/// nothing is being appended. Together they describe a log with no owner and no
+/// writer.
+pub fn confirmed_for_retirement(
+    candidates: Vec<(String, i64)>,
+    last_seen: &std::collections::HashMap<String, i64>,
+) -> (Vec<String>, std::collections::HashMap<String, i64>) {
+    let mut current = std::collections::HashMap::with_capacity(candidates.len());
+    let mut confirmed = Vec::with_capacity(candidates.len());
+    for (key, len) in candidates {
+        if last_seen.get(&key) == Some(&len) {
+            confirmed.push(key.clone());
+        }
+        current.insert(key, len);
+    }
+    (confirmed, current)
+}
 
 /// The loop's name in the process's loop readings.
 ///
@@ -403,12 +432,9 @@ impl InboxRetirement {
                                 // then failed to clean it must not read as clean.
                                 backend.readings().record(&scan);
                                 let (mut confirmed, current) =
-                                    crate::wal::confirmed_for_retirement(scan.empty, &last_seen);
+                                    confirmed_for_retirement(scan.empty, &last_seen);
                                 let (consumed, current_consumed) =
-                                    crate::wal::confirmed_for_retirement(
-                                        scan.consumed,
-                                        &last_seen_consumed,
-                                    );
+                                    confirmed_for_retirement(scan.consumed, &last_seen_consumed);
                                 confirmed.extend(consumed);
                                 if !confirmed.is_empty() {
                                     match backend.retire_streams(&confirmed).await {

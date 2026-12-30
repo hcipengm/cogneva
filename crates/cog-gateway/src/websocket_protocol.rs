@@ -680,9 +680,6 @@ pub fn task_event_as_status_change(event: &cog_core::TaskEvent) -> cog_core::Age
         TE::TaskRetried {
             task_id, timestamp, ..
         } => (task_id, "retried", timestamp),
-        TE::TaskLeaseExpired {
-            task_id, timestamp, ..
-        } => (task_id, "lease_expired", timestamp),
     };
     cog_core::AgentEvent::TaskStatusChange {
         task_id: task_id.clone(),
@@ -723,10 +720,7 @@ pub fn event_channels(event: &cog_core::AgentEvent) -> Vec<String> {
         | AgentEvent::ReActStepEnd { agent_id, .. }
         | AgentEvent::AgentError { agent_id, .. }
         | AgentEvent::ResourceAlert { agent_id, .. }
-        | AgentEvent::Heartbeat { agent_id, .. }
-        | AgentEvent::CheckpointSaved { agent_id, .. } => {
-            vec![format!("agent:{}", agent_id)]
-        }
+        | AgentEvent::Heartbeat { agent_id, .. } => vec![format!("agent:{}", agent_id)],
         // 一次写落在哪个前缀下。挂在它自己的通道上：只订了 `task:*` 的连接不该
         // 被设置页的保存吵醒，而订了 `resource:*` 的那一面正是为它订的。
         AgentEvent::ResourceChanged { domain, .. } => {

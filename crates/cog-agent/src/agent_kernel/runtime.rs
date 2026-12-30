@@ -193,13 +193,10 @@ impl RuntimeState {
         RuntimeState::Error,
     ];
 
-    /// The word this state is checkpointed under.
+    /// The word this state is spelled with.
     ///
-    /// One spelling, in one place. `Display` prints it and `parse` accepts it, so
-    /// the word `save` writes into a checkpoint and the word `restore` reads back
-    /// out of one cannot come to disagree: the checkpoint says "observing", the
-    /// restore matches none of its arms, and the agent comes back idle with
-    /// nothing anywhere saying a word was dropped.
+    /// One spelling, in one place: `Display` prints it and `parse` accepts it, so
+    /// the two cannot come to disagree.
     pub fn as_str(self) -> &'static str {
         match self {
             RuntimeState::Idle => "idle",
@@ -213,8 +210,7 @@ impl RuntimeState {
         }
     }
 
-    /// The state a checkpointed word names; `None` for a word this build does not
-    /// know.
+    /// The state a spelled word names; `None` for a word this build does not know.
     pub fn parse(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|state| state.as_str() == word)
     }
@@ -348,13 +344,10 @@ pub struct AgentRuntime {
     hook_engine: Option<mpsc::Sender<LifecycleHookEvent>>,
     hooks: AgentHooks,
     steps: Vec<RuntimeStep>,
-    wal: Option<Arc<crate::wal::AgentWal>>,
     raw_logger: Option<Arc<dyn cog_core::RawLogger>>,
     reflection_engine: Option<Arc<dyn cog_core::ReflectionEngine>>,
     /// Wall-clock start time for the current run, used for effectiveness tracking.
     start_time: Option<chrono::DateTime<chrono::Utc>>,
-    /// Optional checkpoint store for persisting/restoring agent state.
-    checkpoint_store: Option<Arc<dyn cog_core::CheckpointStore>>,
     /// Optional sandbox backend for WASM tool execution.
     sandbox_backend: Option<Arc<dyn cog_core::SandboxBackend>>,
     /// Optional plugin registry for fetching WASM tool bytes.
@@ -1047,11 +1040,9 @@ impl AgentRuntime {
             hook_engine: None,
             hooks: AgentHooks::default(),
             steps: Vec::new(),
-            wal: None,
             raw_logger: None,
             reflection_engine: None,
             start_time: None,
-            checkpoint_store: None,
             sandbox_backend: None,
             plugin_registry: None,
             external_skill_registry: None,
@@ -1102,8 +1093,8 @@ impl AgentRuntime {
     /// A reset is about the run, not about the runtime. Rebuilding the instance
     /// from its configuration would keep every field the configuration carries
     /// and drop every one the caller attached afterwards — the tool registry
-    /// above all, but also the hook engine, the WAL, the checkpoint store, the
-    /// sandbox backend and the registries. A loop rebuilt that way answers with
+    /// above all, but also the hook engine, the sandbox backend and the
+    /// registries. A loop rebuilt that way answers with
     /// nothing to call and still looks healthy: it starts, it thinks, it
     /// produces a final answer with no tool in it. Clearing in place cannot
     /// lose a field, including fields this type gains later.
@@ -1139,12 +1130,6 @@ impl AgentRuntime {
     /// that knows whose conversation this is hands it over.
     pub fn with_memory_source(mut self, source: Arc<dyn crate::memory::OwnerMemory>) -> Self {
         self.memory_source = Some(source);
-        self
-    }
-
-    /// Set the checkpoint store for persistence.
-    pub fn with_checkpoint_store(mut self, store: Arc<dyn cog_core::CheckpointStore>) -> Self {
-        self.checkpoint_store = Some(store);
         self
     }
 
@@ -1325,11 +1310,6 @@ impl AgentRuntime {
         self
     }
 
-    pub fn with_wal(mut self, wal: Arc<crate::wal::AgentWal>) -> Self {
-        self.wal = Some(wal);
-        self
-    }
-
     pub fn state(&self) -> RuntimeState {
         self.state
     }
@@ -1359,193 +1339,6 @@ impl AgentRuntime {
 
     pub fn role(&self) -> &str {
         self.config.role.as_str()
-    }
-
-    pub fn checkpoint_store(&self) -> &Option<Arc<dyn cog_core::CheckpointStore>> {
-        &self.checkpoint_store
-    }
-
-    /// Capture a checkpoint of the current agent state.
-    /// Returns a [`cog_core::AgentCheckpoint`] that can be persisted via a
-    /// [`cog_core::CheckpointStore`] and later restored to resume execution.
-    /// The keys a checkpoint's `agent_state` object carries.
-    ///
-    /// `checkpoint` writes them, `restore` reads them back, and the two are one
-    /// object seen twice. A key renamed on one side alone leaves the other
-    /// looking for a field that is not there -- and `restore` reads every one of
-    /// them as optional, so the agent comes back with the value it was
-    /// configured with and nothing anywhere says the snapshot was ignored.
-    const CHECKPOINT_KEY_AGENT_ID: &'static str = "agent_id";
-    const CHECKPOINT_KEY_ROLE: &'static str = "role";
-    const CHECKPOINT_KEY_STATE: &'static str = "state";
-    const CHECKPOINT_KEY_STEPS_LEN: &'static str = "steps_len";
-
-    pub fn checkpoint(&self, task_id: impl Into<String>) -> SFResult<cog_core::AgentCheckpoint> {
-        let snapshot_id = format!("snap-{}-{}", self.config.agent_id, uuid::Uuid::new_v4());
-        tracing::info!(
-            agent_id = %self.config.agent_id,
-            snapshot_id = %snapshot_id,
-            "Agent state checkpoint captured"
-        );
-        Ok(cog_core::AgentCheckpoint {
-            checkpoint_id: snapshot_id,
-            task_id: task_id.into(),
-            agent_state: serde_json::json!({
-                Self::CHECKPOINT_KEY_AGENT_ID: self.config.agent_id,
-                Self::CHECKPOINT_KEY_ROLE: self.config.role.to_string(),
-                Self::CHECKPOINT_KEY_STATE: self.state.to_string(),
-                Self::CHECKPOINT_KEY_STEPS_LEN: self.steps.len(),
-            }),
-            context_window: self.context.messages().to_vec(),
-            event_offset: self.wal.as_ref().map(|w| w.current_seq()).unwrap_or(0),
-            timestamp: chrono::Utc::now(),
-        })
-    }
-
-    /// Restore agent state from a [`cog_core::AgentCheckpoint`].
-    /// Reconstructs the context window and internal state so that
-    /// [`run`](Self::run) can continue from where the snapshot was taken.
-    /// Events after `snapshot.event_offset` can be replayed via
-    /// [`replay_events`](Self::replay_events).
-    pub fn restore(&mut self, snapshot: &cog_core::AgentCheckpoint) -> SFResult<()> {
-        // Restore context window
-        self.context
-            .restore_messages(snapshot.context_window.clone());
-
-        // Restore loop state from agent_state JSON
-        if let Some(state_str) = snapshot
-            .agent_state
-            .get(Self::CHECKPOINT_KEY_STATE)
-            .and_then(|v| v.as_str())
-        {
-            // A word this build does not know still lands on `Idle` -- restoring is
-            // not a judgement. What changed is that the words are no longer spelled
-            // here: `RuntimeState::parse` answers with the same table `Display`
-            // printed from, so there is no second list that can fall behind it.
-            self.state = RuntimeState::parse(state_str).unwrap_or_else(|| {
-                tracing::warn!(
-                    state = %state_str,
-                    "checkpoint 里有一个本版本不认识的状态词，按 Idle 续跑"
-                );
-                RuntimeState::Idle
-            });
-        }
-
-        // Optionally restore role if present and different
-        if let Some(role_str) = snapshot
-            .agent_state
-            .get(Self::CHECKPOINT_KEY_ROLE)
-            .and_then(|v| v.as_str())
-        {
-            self.config.role = role_str.to_string();
-        }
-
-        // Optionally restore agent_id if present
-        if let Some(agent_id) = snapshot
-            .agent_state
-            .get(Self::CHECKPOINT_KEY_AGENT_ID)
-            .and_then(|v| v.as_str())
-        {
-            self.config.agent_id = agent_id.to_string();
-        }
-
-        // Reset steps — they are ephemeral introspection data.
-        // The context window already contains the full conversation history.
-        self.steps.clear();
-
-        tracing::info!(
-            agent_id = %self.config.agent_id,
-            checkpoint_id = %snapshot.checkpoint_id,
-            "Agent state restored from checkpoint"
-        );
-
-        Ok(())
-    }
-
-    /// Capture a checkpoint and persist it to the configured store.
-    pub async fn checkpoint_and_save(&self, task_id: impl Into<String>) -> SFResult<String> {
-        let checkpoint = self.checkpoint(task_id)?;
-
-        let store = self
-            .checkpoint_store
-            .as_ref()
-            .ok_or_else(|| SFError::Agent("No checkpoint store configured".into()))?;
-        let id = store
-            .save(&checkpoint)
-            .await
-            .map_err(|e| SFError::Agent(format!("Checkpoint save failed: {e}")))?;
-        tracing::info!(
-            agent_id = %self.config.agent_id,
-            checkpoint_id = %id,
-            "Checkpoint persisted"
-        );
-        Ok(id)
-    }
-
-    /// Restore agent state from a persisted checkpoint by id.
-    pub async fn restore_from_store(&mut self, checkpoint_id: &str) -> SFResult<()> {
-        let store = self
-            .checkpoint_store
-            .as_ref()
-            .ok_or_else(|| SFError::Agent("No checkpoint store configured".into()))?;
-        let checkpoint = store
-            .load(checkpoint_id)
-            .await
-            .map_err(|e| SFError::Agent(format!("Checkpoint load failed: {e}")))?
-            .ok_or_else(|| SFError::Agent(format!("Checkpoint not found: {checkpoint_id}")))?;
-        tracing::info!(
-            agent_id = %self.config.agent_id,
-            checkpoint_id = %checkpoint_id,
-            "Checkpoint loaded, restoring state"
-        );
-        self.restore(&checkpoint)
-    }
-
-    /// Replay WAL events from the given offset onward.
-    /// Re-emits each event directly through the broadcast sink so that
-    /// downstream consumers (metrics, etc.) see the full history after a
-    /// snapshot restore. Replay bypasses the runtime mpsc: the bus delivery
-    /// path downstream of it only accepts live traffic.
-    /// Returns the number of events replayed.
-    pub async fn replay_events(
-        &self,
-        from_offset: u64,
-        sink: &tokio::sync::broadcast::Sender<AgentEvent>,
-    ) -> SFResult<usize> {
-        let Some(ref wal) = self.wal else {
-            return Ok(0);
-        };
-
-        let records = wal
-            .read_since(from_offset)
-            .await
-            .map_err(|e| SFError::Agent(format!("WAL replay failed: {e}")))?;
-
-        let mut count = 0;
-        for record in records {
-            // Reconstruct AgentEvent from WalRecord payload
-            let event = match wal_record_to_agent_event(&record) {
-                Ok(event) => event,
-                Err(e) => {
-                    // 读不回来的记录过去被 `if let Ok` 悄悄跳过：恢复以后少了一段历史，
-                    // 而盘上和日志里都没有痕迹说它丢过。留一行带序号与身份的日志，
-                    // 「重放比 WAL 短」这件事才可归因。
-                    tracing::warn!(
-                        session = %record.session_id,
-                        seq = record.seq,
-                        error = %e,
-                        "WAL replay skipped an undecodable record"
-                    );
-                    continue;
-                }
-            };
-            // 重放事件直发 broadcast（本地状态重建），不进运行时 mpsc：
-            // mpsc 下游的总线投递只认活体流量，重放再进总线会被摄取侧
-            // 当成新事件重复建档。无订阅者时 send 报错属正常，不算失败。
-            cog_core::ignore_lost!(sink.send(event));
-            count += 1;
-        }
-        Ok(count)
     }
 
     /// Stream the next turn using the loop's current context and tools,
@@ -4436,11 +4229,6 @@ impl AgentRuntime {
             }
         }
 
-        if let Some(ref wal) = self.wal {
-            if let Err(e) = wal.append(&event).await {
-                tracing::warn!("WAL append failed: {}", e);
-            }
-        }
         if let Some(ref hook_tx) = self.hook_engine {
             let mut hook_event =
                 LifecycleHookEvent::from_agent_event(self.config.agent_id.clone(), event.clone());
@@ -4484,62 +4272,6 @@ fn failure_class(error: &SFError) -> (&'static str, cog_core::ErrorSeverity) {
         other if other.is_environment_failure() => ("environment", ErrorSeverity::Critical),
         _ => ("internal", ErrorSeverity::Critical),
     }
-}
-
-/// Convert a [`WalRecord`] back into an [`AgentEvent`].
-/// This is the inverse of [`crate::wal::agent_event_to_wal`].
-fn wal_record_to_agent_event(
-    record: &cog_core::WalRecord,
-) -> Result<AgentEvent, serde_json::Error> {
-    use cog_core::WalEventType;
-
-    let type_str = match &record.event_type {
-        WalEventType::AgentStart => "agent_start",
-        WalEventType::AgentEnd => "agent_end",
-        WalEventType::TurnStart => "turn_start",
-        WalEventType::TurnEnd => "turn_end",
-        WalEventType::MessageStart => "message_start",
-        WalEventType::MessageDelta => "message_update",
-        WalEventType::MessageEnd => "message_end",
-        WalEventType::ToolExecutionStart => "tool_execution_start",
-        WalEventType::ToolExecutionDelta => "tool_execution_update",
-        WalEventType::ToolExecutionEnd => "tool_execution_end",
-        WalEventType::StateChange => "state_change",
-        WalEventType::TaskStatusChange => "task_status_change",
-        WalEventType::SelfReview => "self_review",
-        WalEventType::ReActStepStart => "react_step_start",
-        WalEventType::ReActStepEnd => "react_step_end",
-        WalEventType::AgentError => "agent_error",
-        WalEventType::ResourceAlert => "resource_alert",
-        WalEventType::Heartbeat => "heartbeat",
-        WalEventType::CheckpointSaved => "checkpoint_saved",
-        // 写盘那一侧过去把这七种事件写成 `Custom { name }`，而 `WalEventType` 里
-        // 它们各有专用变体。盘上已经躺着这样的记录，重启恢复时按 `Custom` 一律放弃，
-        // 于是报错、心跳、检查点、自审这几类在重放里静默消失（`replay_events` 用
-        // `if let Ok` 跳过，连日志都没有）。这七个名字照旧认回来，老记录才读得回。
-        WalEventType::Custom { name } => match name.as_str() {
-            "self_review" => "self_review",
-            "react_step_start" => "react_step_start",
-            "react_step_end" => "react_step_end",
-            "agent_error" => "agent_error",
-            "resource_alert" => "resource_alert",
-            "heartbeat" => "heartbeat",
-            "checkpoint_saved" => "checkpoint_saved",
-            // 这一种到今天仍然按自定义名字写盘：一次资源改动没有 agent、没有 task，
-            // `WalEventType` 里也没有对应变体。名字不在这张表上，写进去的每一行
-            // 都会在重放时被当成坏记录跳过——巡检看不见「这个前缀什么时候被改过」。
-            "resource_changed" => "resource_changed",
-            _ => {
-                return Err(serde::de::Error::custom(format!(
-                    "cannot replay custom WAL event: {name}"
-                )));
-            }
-        },
-    };
-
-    let mut payload = record.payload.clone();
-    payload["type"] = serde_json::Value::String(type_str.into());
-    serde_json::from_value(payload)
 }
 
 #[async_trait::async_trait]
@@ -4704,40 +4436,6 @@ mod tests {
     use super::*;
     use cog_core::SkillConfig;
     use serde_json::json;
-
-    /// What a checkpoint writes, a restore reads back: the state, the role and
-    /// the agent id.
-    ///
-    /// The writer builds a JSON object and the reader asks for each key with
-    /// `.get(..)`; a key renamed on one side alone leaves `.get` finding nothing,
-    /// and `restore` treats every one of these as optional -- so the agent comes
-    /// back with the values it was configured with, which is exactly what a
-    /// snapshot that never carried them would look like.
-    #[test]
-    fn a_checkpoint_restores_what_it_recorded() {
-        let config = RuntimeConfig {
-            agent_id: "before-the-snapshot".into(),
-            role: "reviewer".into(),
-            ..Default::default()
-        };
-        let (tx, _rx) = mpsc::channel(4);
-        let mut agent_loop = AgentRuntime::new(config, tx);
-        agent_loop.state = RuntimeState::Observing;
-        let snapshot = agent_loop.checkpoint("trip").expect("checkpoint");
-
-        let other = RuntimeConfig {
-            agent_id: "after-the-snapshot".into(),
-            role: "planner".into(),
-            ..Default::default()
-        };
-        let (tx, _rx) = mpsc::channel(4);
-        let mut restored = AgentRuntime::new(other, tx);
-        restored.restore(&snapshot).expect("restore");
-
-        assert_eq!(restored.state, RuntimeState::Observing);
-        assert_eq!(restored.role(), "reviewer");
-        assert_eq!(restored.config.agent_id, "before-the-snapshot");
-    }
 
     /// 声明的窗原样生效；0 秒被点名拒绝，而不是在这一层被换成 1 秒。
     ///
@@ -5136,13 +4834,8 @@ mod tests {
 
     /// A state word is spelled once: what `Display` prints is what `as_str`
     /// returns, and `parse` reads it back to the same state.
-    ///
-    /// These were two hand-written `match` blocks -- one in `Display`, one inline
-    /// in `restore` -- and the compiler compares neither. Renaming a word on one
-    /// side alone compiled, and `restore` then matched nothing and quietly came
-    /// back idle, which is indistinguishable from an agent that was idle.
     #[test]
-    fn every_state_word_survives_the_trip_through_a_checkpoint() {
+    fn every_state_word_round_trips() {
         for state in RuntimeState::ALL {
             assert_eq!(state.to_string(), state.as_str());
             assert_eq!(RuntimeState::parse(&state.to_string()), Some(state));
@@ -5155,8 +4848,8 @@ mod tests {
     ///
     /// The defect this replaces was not "reset forgot the tools" so much as
     /// "reset rebuilt the loop from a config": every attachment the caller had
-    /// made — the tools, the hook engine, the WAL, the checkpoint store, the
-    /// sandbox backend, the registries — was silently gone, and the rebuilt
+    /// made — the tools, the hook engine, the sandbox backend, the registries —
+    /// was silently gone, and the rebuilt
     /// loop then started, thought and answered with no tool call in it. Nothing
     /// about that run looks broken; it looks like a model that chose not to use
     /// its tools.
@@ -5179,24 +4872,9 @@ mod tests {
             "the fixture has to start with a tool, or the assertion below proves nothing"
         );
 
-        // Seed the conversation through the restore path, which is the only
-        // way in from outside: it exists precisely to put someone else's
-        // messages into this window.
-        let seeded = cog_core::AgentCheckpoint {
-            checkpoint_id: "reset-fixture".into(),
-            task_id: "reset-fixture".into(),
-            agent_state: serde_json::json!({}),
-            context_window: vec![cog_core::Message::user("a previous run's input")],
-            event_offset: 0,
-            timestamp: chrono::Utc::now(),
-        };
         agent_loop
-            .restore(&seeded)
-            .expect("fixture context restores");
-        assert!(
-            !agent_loop.get_context().messages().is_empty(),
-            "the fixture's conversation has to be in the window before a reset can be said to clear it"
-        );
+            .context
+            .add_message(cog_core::Message::user("a previous run's input"));
 
         agent_loop.reset();
 
@@ -5384,425 +5062,6 @@ mod tests {
             &crate::observable::AgentObservable::new(),
         );
         assert_eq!(agent_loop.config.max_iterations, 7);
-    }
-
-    // ─── Mock WAL backend for testing ───
-
-    #[derive(Debug, Default)]
-    struct MockWalBackend {
-        records: std::sync::Mutex<Vec<cog_core::WalRecord>>,
-    }
-
-    #[async_trait::async_trait]
-    impl cog_core::WalBackend for MockWalBackend {
-        async fn append(&self, record: cog_core::WalRecord) -> Result<u64, cog_core::WalError> {
-            let mut records = self.records.lock().unwrap();
-            records.push(record.clone());
-            Ok(record.seq)
-        }
-
-        async fn read_since(
-            &self,
-            _session_id: &str,
-            seq: u64,
-        ) -> Result<Vec<cog_core::WalRecord>, cog_core::WalError> {
-            let records = self.records.lock().unwrap();
-            Ok(records.iter().filter(|r| r.seq >= seq).cloned().collect())
-        }
-
-        async fn read_latest(
-            &self,
-            _session_id: &str,
-            limit: usize,
-        ) -> Result<Vec<cog_core::WalRecord>, cog_core::WalError> {
-            let records = self.records.lock().unwrap();
-            let start = records.len().saturating_sub(limit);
-            Ok(records[start..].to_vec())
-        }
-
-        async fn truncate_before(
-            &self,
-            _session_id: &str,
-            seq: u64,
-        ) -> Result<(), cog_core::WalError> {
-            let mut records = self.records.lock().unwrap();
-            records.retain(|r| r.seq >= seq);
-            Ok(())
-        }
-
-        async fn next_seq(&self, _session_id: &str) -> Result<u64, cog_core::WalError> {
-            let records = self.records.lock().unwrap();
-            Ok(records.last().map(|r| r.seq + 1).unwrap_or(0))
-        }
-    }
-
-    /// End-to-end test: checkpoint → persist → restore → replay.
-    /// Verifies that events written to WAL after a checkpoint can be
-    /// replayed onto a fresh AgentRuntime, restoring the exact event stream.
-    #[tokio::test]
-    async fn wal_checkpoint_restore_replay_e2e() {
-        let session_id = "test-session-42";
-        let agent_id = "test-agent";
-
-        // 1. Build runtime with WAL
-        let backend = Arc::new(MockWalBackend::default());
-        let agent_wal = crate::wal::AgentWal::new(backend.clone(), session_id)
-            .await
-            .expect("create AgentWal");
-
-        let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(100);
-        let config = RuntimeConfig {
-            agent_id: agent_id.into(),
-            ..Default::default()
-        };
-        let runtime = AgentRuntime::new(config, event_tx).with_wal(Arc::new(agent_wal));
-
-        // Spawn a drain task so emit_event never backpressures
-        let drain_handle = tokio::spawn(async move {
-            let mut count = 0usize;
-            while event_rx.recv().await.is_some() {
-                count += 1;
-            }
-            count
-        });
-
-        // 2. Emit pre-checkpoint events (seq 0, 1, 2)
-        let pre_events = vec![
-            AgentEvent::TurnStart {
-                agent_id: agent_id.into(),
-                timestamp: chrono::Utc::now(),
-            },
-            AgentEvent::StateChange {
-                agent_id: agent_id.into(),
-                from: "idle".into(),
-                to: "thinking".into(),
-                crew_id: None,
-                squad_id: None,
-                timestamp: chrono::Utc::now(),
-            },
-            AgentEvent::TurnStart {
-                agent_id: agent_id.into(),
-                timestamp: chrono::Utc::now(),
-            },
-        ];
-        for ev in &pre_events {
-            runtime
-                .emit_event(ev.clone())
-                .await
-                .expect("emit pre-checkpoint event");
-        }
-
-        // 3. Take checkpoint — captures event_offset = current seq (should be 3)
-        let checkpoint = runtime.checkpoint("task-1").expect("checkpoint");
-        assert_eq!(
-            checkpoint.event_offset, 3,
-            "checkpoint should capture offset 3"
-        );
-
-        // 4. Emit post-checkpoint events (seq 3, 4)
-        let post_events = vec![
-            AgentEvent::StateChange {
-                agent_id: agent_id.into(),
-                from: "thinking".into(),
-                to: "acting".into(),
-                crew_id: None,
-                squad_id: None,
-                timestamp: chrono::Utc::now(),
-            },
-            AgentEvent::TurnStart {
-                agent_id: agent_id.into(),
-                timestamp: chrono::Utc::now(),
-            },
-        ];
-        for ev in &post_events {
-            runtime
-                .emit_event(ev.clone())
-                .await
-                .expect("emit post-checkpoint event");
-        }
-
-        // Drop the original runtime so the drain task can finish
-        drop(runtime);
-        let original_received = drain_handle.await.expect("drain task");
-        assert_eq!(
-            original_received, 5,
-            "original runtime should have emitted 5 events"
-        );
-
-        // 5. Simulate restart: new runtime + restore checkpoint + replay WAL
-        let (new_event_tx, _new_event_rx) = mpsc::channel::<AgentEvent>(100);
-        let new_config = RuntimeConfig {
-            agent_id: agent_id.into(),
-            ..Default::default()
-        };
-        let new_wal = crate::wal::AgentWal::new(backend.clone(), session_id)
-            .await
-            .expect("create AgentWal for new runtime");
-        let mut new_runtime =
-            AgentRuntime::new(new_config, new_event_tx).with_wal(Arc::new(new_wal));
-
-        new_runtime
-            .restore(&checkpoint)
-            .expect("restore checkpoint");
-        let (replay_tx, mut replay_rx) = tokio::sync::broadcast::channel::<AgentEvent>(100);
-        let replayed = new_runtime
-            .replay_events(checkpoint.event_offset, &replay_tx)
-            .await
-            .expect("replay events");
-        assert_eq!(replayed, 2, "should replay 2 post-checkpoint events");
-
-        // 6. Collect replayed events from the broadcast receiver
-        let mut replayed_events = Vec::new();
-        while let Ok(Ok(ev)) =
-            tokio::time::timeout(std::time::Duration::from_millis(50), replay_rx.recv()).await
-        {
-            replayed_events.push(ev);
-        }
-
-        assert_eq!(
-            replayed_events.len(),
-            2,
-            "new runtime should receive 2 replayed events"
-        );
-        assert!(
-            matches!(replayed_events[0], AgentEvent::StateChange { .. }),
-            "first replayed event should be StateChange"
-        );
-        assert!(
-            matches!(replayed_events[1], AgentEvent::TurnStart { .. }),
-            "second replayed event should be TurnStart"
-        );
-    }
-
-    /// 每一种写进 WAL 的事件，都必须能原样读回来。
-    ///
-    /// 这里盯的是**写盘用了哪种记录类型**，不是读盘能不能兜住：过去七种事件被写成
-    /// `Custom { name }`，而 `WalEventType` 里它们各有专用变体；重放那条路对认不出的
-    /// 记录是 `if let Ok(...)`，于是那些记录重启后既不重放也不报错，盘上没有任何
-    /// 痕迹说它们丢过。七种改成专用变体之后，同一个形状再出现一次（新事件接着写
-    /// `Custom`）就靠这一条红。
-    #[tokio::test]
-    async fn every_written_event_reads_back() {
-        let now = chrono::Utc::now();
-        let agent = "agent-1".to_string();
-        let cases = vec![
-            AgentEvent::AgentStart {
-                agent_id: agent.clone(),
-                crew_id: Some("crew-1".into()),
-                squad_id: None,
-                timestamp: now,
-            },
-            AgentEvent::AgentEnd {
-                agent_id: agent.clone(),
-                messages: vec![Message::user("done")],
-                crew_id: None,
-                squad_id: None,
-                timestamp: now,
-            },
-            AgentEvent::TurnStart {
-                agent_id: agent.clone(),
-                timestamp: now,
-            },
-            AgentEvent::TurnEnd {
-                agent_id: agent.clone(),
-                message: Message::user("turn done"),
-                tool_results: Vec::new(),
-                timestamp: now,
-            },
-            AgentEvent::MessageStart {
-                agent_id: agent.clone(),
-                message: Message::user("hi"),
-                timestamp: now,
-            },
-            AgentEvent::MessageUpdate {
-                agent_id: agent.clone(),
-                assistant_event: AssistantMessageEvent::TextDelta {
-                    content_index: 0,
-                    delta: "partial".into(),
-                    timestamp: now,
-                },
-                timestamp: now,
-            },
-            AgentEvent::MessageEnd {
-                agent_id: agent.clone(),
-                message: Message::user("hi"),
-                timestamp: now,
-            },
-            AgentEvent::ToolExecutionStart {
-                agent_id: agent.clone(),
-                tool_call_id: "call-1".into(),
-                tool_name: "read_file".into(),
-                args: json!({ "path": "/tmp/x" }),
-                timestamp: now,
-            },
-            AgentEvent::ToolExecutionUpdate {
-                agent_id: agent.clone(),
-                tool_call_id: "call-1".into(),
-                partial_result: json!({ "bytes": 12 }),
-                timestamp: now,
-            },
-            AgentEvent::ToolExecutionEnd {
-                agent_id: agent.clone(),
-                tool_call_id: "call-1".into(),
-                result: json!({ "ok": true }),
-                is_error: false,
-                timestamp: now,
-            },
-            AgentEvent::StateChange {
-                agent_id: agent.clone(),
-                from: "idle".into(),
-                to: "thinking".into(),
-                crew_id: None,
-                squad_id: None,
-                timestamp: now,
-            },
-            AgentEvent::TaskStatusChange {
-                task_id: "task-1".into(),
-                status: "running".into(),
-                agent_id: Some(agent.clone()),
-                crew_id: None,
-                squad_id: None,
-                timestamp: now,
-            },
-            AgentEvent::SelfReview {
-                agent_id: agent.clone(),
-                status: "PASS".into(),
-                score: 0.9,
-                summary: Some("looks right".into()),
-                critique: None,
-                suggestions: Some(vec!["none".into()]),
-                timestamp: now,
-            },
-            AgentEvent::ReActStepStart {
-                agent_id: agent.clone(),
-                iteration: 2,
-                timestamp: now,
-            },
-            AgentEvent::ReActStepEnd {
-                agent_id: agent.clone(),
-                iteration: 2,
-                thought: "read the file".into(),
-                tool_calls: vec![ToolCall {
-                    id: "call-1".into(),
-                    name: "read_file".into(),
-                    arguments: json!({ "path": "/tmp/x" }),
-                }],
-                observations: vec![json!({ "ok": true })],
-                timestamp: now,
-            },
-            AgentEvent::AgentError {
-                agent_id: agent.clone(),
-                error_code: "llm_upstream".into(),
-                severity: cog_core::ErrorSeverity::Critical,
-                details: "429".into(),
-                crew_id: None,
-                squad_id: None,
-                timestamp: now,
-            },
-            AgentEvent::ResourceAlert {
-                agent_id: agent.clone(),
-                metric: "cpu".into(),
-                threshold: 0.9,
-                current: 0.95,
-                crew_id: None,
-                squad_id: None,
-                timestamp: now,
-            },
-            AgentEvent::Heartbeat {
-                agent_id: agent.clone(),
-                timestamp: now,
-            },
-            AgentEvent::CheckpointSaved {
-                agent_id: agent.clone(),
-                checkpoint_id: "ckpt-1".into(),
-                task_id: "task-1".into(),
-                crew_id: None,
-                squad_id: None,
-                timestamp: now,
-            },
-        ];
-
-        for event in cases {
-            let what = serde_json::to_value(&event).unwrap()["type"]
-                .as_str()
-                .expect("每种事件都带 type 字段")
-                .to_string();
-            let backend = Arc::new(MockWalBackend::default());
-            let wal = crate::wal::AgentWal::new(backend, "s").await.unwrap();
-            wal.append(&event).await.expect("append");
-            let records = wal.read_since(0).await.expect("read_since");
-            assert_eq!(records.len(), 1, "{what} 应该写进一条记录");
-            let record = &records[0];
-            assert!(
-                !matches!(record.event_type, cog_core::WalEventType::Custom { .. }),
-                "{what} 被写成了兜底类型 Custom：读盘那头只认专用变体，\
-                 这条记录会从重放里静默消失"
-            );
-            let decoded = wal_record_to_agent_event(record)
-                .unwrap_or_else(|e| panic!("{what} 读不回来：{e}"));
-            assert_eq!(decoded, event, "{what} 读回来的不是写进去的那条事件");
-        }
-    }
-
-    /// 专用变体之前写下的 `Custom { name }` 记录仍旧读得回来，未知名字仍旧报错。
-    #[test]
-    fn legacy_custom_wal_records_still_decode() {
-        let now = chrono::Utc::now();
-        let cases = vec![
-            (
-                "self_review",
-                json!({"agent_id":"a1","status":"PASS","score":0.9,"timestamp":now}),
-            ),
-            (
-                "react_step_start",
-                json!({"agent_id":"a1","iteration":1,"timestamp":now}),
-            ),
-            (
-                "react_step_end",
-                json!({"agent_id":"a1","iteration":1,"thought":"t","tool_calls":[],"observations":[],"timestamp":now}),
-            ),
-            (
-                "agent_error",
-                json!({"agent_id":"a1","error_code":"e","severity":"critical","details":"d","timestamp":now}),
-            ),
-            (
-                "resource_alert",
-                json!({"agent_id":"a1","metric":"cpu","threshold":0.9,"current":0.95,"timestamp":now}),
-            ),
-            ("heartbeat", json!({"agent_id":"a1","timestamp":now})),
-            (
-                "checkpoint_saved",
-                json!({"agent_id":"a1","checkpoint_id":"c1","task_id":"t1","timestamp":now}),
-            ),
-        ];
-        for (name, payload) in cases {
-            let record = cog_core::WalRecord::new(
-                0,
-                "s",
-                cog_core::WalEventType::Custom { name: name.into() },
-                payload,
-            );
-            let decoded = wal_record_to_agent_event(&record)
-                .unwrap_or_else(|e| panic!("盘上的老记录 {name} 读不回来：{e}"));
-            assert_eq!(
-                serde_json::to_value(&decoded).unwrap()["type"],
-                json!(name),
-                "老记录 {name} 读成了别的事件"
-            );
-        }
-
-        let unknown = cog_core::WalRecord::new(
-            0,
-            "s",
-            cog_core::WalEventType::Custom {
-                name: "no_such_kind".into(),
-            },
-            json!({ "agent_id": "a1" }),
-        );
-        assert!(
-            wal_record_to_agent_event(&unknown).is_err(),
-            "未知的 Custom 名字必须报错——静默返回一个凑合的事件，等于把它记成了没发生过"
-        );
     }
 
     // ─── Timing-controlled mock LLM for stall detection tests ───
@@ -6136,13 +5395,6 @@ mod tests {
         }
 
         async fn get_agent_state(&self, _agent_id: &str) -> SFResult<cog_core::AgentState> {
-            unimplemented!("the census path never reads")
-        }
-
-        async fn get_task_checkpoint(
-            &self,
-            _task_id: &str,
-        ) -> SFResult<Option<cog_core::TaskCheckpoint>> {
             unimplemented!("the census path never reads")
         }
 

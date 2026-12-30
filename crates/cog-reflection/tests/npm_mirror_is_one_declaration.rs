@@ -1,19 +1,13 @@
-//! Gate: the npm registry is one declaration, and both build paths read it.
+//! Gate: the npm registries are one declaration, and both build paths read them.
 //!
 //! 同一版源码有两条前端构建的路：镜像构建时的 `webbuilder` 阶段，和 overlay 每次
 //! 换二进制时重跑的那一趟。两边拉包的地址必须一致——不一致时没有任何读数会报错，
 //! 两份前端产物各自看起来都是完整的，而包可能不是同一批。这条门就是那句「一致」
 //! 的可执行形式。
 //!
-//! 两处在此之前各写一份字面量：`Dockerfile` 收一个 `NPM_REGISTRY` 构建参数
-//! （由 `deploy/scripts/build-release-image.sh` 在 CN 模式里传），部署器里是一个
-//! `const`。默认值恰好相等，但相等是巧合而不是判据——改一处、留一处，没有任何东西
-//! 会红。现在还多一层：部署器读 `COGNEVA_NPM_REGISTRY`，让测过的主机把地址递进来，
-//! 常量退化成默认值。默认值仍然要和镜像构建那一份对得上，否则「测不出来时用默认」
-//! 这句话在两条路上是两个不同的默认。
-//!
-//! 这里不判镜像构建脚本「该不该在 CN 模式里才传」——那是引导器的选择；判的是
-//! 凡它传了，传的就该是同一个地址。
+//! 候选地址只在 `bootstrap.sh` 声明一次；它先按测速选出首选，再把其余候选按
+//! 声明顺序附在后面。两条构建路都只消费这份列表，并跑同一个依赖安装脚本：
+//! 单个镜像站连接重置时切下一个候选，而不是让整段构建失败。
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -26,9 +20,9 @@ mod rust_production;
 use root::repo_root;
 use rust_production::{production_sources, relative_name};
 
-/// 部署器这一侧的名字：环境变量、npm 的设置项、装着默认值的那个常量。
+/// 旧的单源旋钮和现在成组传递的候选变量。
 const KNOB: &str = "COGNEVA_NPM_REGISTRY";
-const NPM_SETTING: &str = "NPM_CONFIG_REGISTRY";
+const NPM_REGISTRIES: &str = "NPM_REGISTRIES";
 
 /// 问生产源「谁认得这个旋钮」。
 fn files_naming(root: &Path, needle: &str) -> BTreeSet<String> {
@@ -69,7 +63,7 @@ fn url_after(text: &str, marker: &str) -> String {
 }
 
 /// npm 镜像候选与选源只在元启动 `bootstrap.sh` 声明一次：生产 Rust 源不得再写死
-/// 候选地址，部署器/构建脚本都调元启动；旧的 `COGNEVA_NPM_REGISTRY` 旋钮已删。
+/// 候选地址，部署器/构建脚本都调元启动；旧的单源旋钮已删。
 #[test]
 fn npm_mirror_is_declared_once_in_the_meta_bootstrap() {
     let root = repo_root();
@@ -79,7 +73,13 @@ fn npm_mirror_is_declared_once_in_the_meta_bootstrap() {
         "{KNOB} 已归集到元启动，生产源不该再认它：{files:?}"
     );
     let shell = text_of(&root, "bootstrap.sh");
-    assert!(shell.contains("pick_cn_npm_mirror"));
+    assert!(shell.contains("meta_bootstrap_npm_mirror_candidates"));
+    assert!(shell.contains("pick_cn_npm_mirrors"));
+    assert!(shell.contains("meta_bootstrap_pick_npm_registries"));
+    assert!(
+        shell.contains(r#"echo "NPM_REGISTRIES=$(pick_cn_npm_mirrors)""#),
+        "元启动构建参数没有把完整 npm 候选列表交给镜像构建"
+    );
     for needle in [
         "registry.npmmirror.com",
         "mirrors.cloud.tencent.com/npm",
@@ -105,24 +105,54 @@ fn npm_mirror_is_declared_once_in_the_meta_bootstrap() {
         }
     }
     let deployer = text_of(&root, "crates/cog-reflection/src/mainline_deployer.rs");
-    assert!(deployer.contains("meta_bootstrap_pick_npm_registry"));
+    assert!(deployer.contains("meta_bootstrap_pick_npm_registries"));
     assert!(deployer.contains("cog_core::bootstrap_sh::run_function"));
     let release = text_of(&root, "deploy/scripts/build-release-image.sh");
     assert!(release.contains("meta_bootstrap_build_mirror_args"));
     let dockerfile = text_of(&root, "Dockerfile");
-    assert!(dockerfile.contains("ARG NPM_REGISTRY"));
+    assert!(dockerfile.contains("ARG NPM_REGISTRIES"));
+    for (name, text) in [
+        ("Dockerfile", &dockerfile),
+        ("mainline_deployer.rs", &deployer),
+        (
+            "web-build.sh",
+            &text_of(&root, "deploy/scripts/web-build.sh"),
+        ),
+        ("npm-ci.sh", &text_of(&root, "web/scripts/npm-ci.sh")),
+    ] {
+        assert!(
+            !text.contains("NPM_REGISTRY"),
+            "{name} 又出现旧的单源 NPM_REGISTRY；两条构建路只应消费 NPM_REGISTRIES 候选列表"
+        );
+    }
 }
 
 /// 两条前端构建的路（Dockerfile 的 webbuilder 与部署器 overlay）都不自己选源：
-/// 参数名由元启动的 `meta_bootstrap_build_mirror_args` / `meta_bootstrap_pick_npm_registry`
-/// 产出，Dockerfile 真的把 `NPM_REGISTRY` 交给 npm，渲染器不再注入写死的 npm 地址。
+/// 候选列表由元启动的 `meta_bootstrap_build_mirror_args` /
+/// `meta_bootstrap_pick_npm_registries` 产出，两条路都把列表交给同一个安装脚本，
+/// 渲染器不再注入写死的 npm 地址。
 #[test]
 fn the_npm_mirror_reaches_both_build_paths_from_the_meta_bootstrap() {
     let root = repo_root();
     let dockerfile = text_of(&root, "Dockerfile");
     assert!(
-        dockerfile.contains(r#"npm config set registry "$NPM_REGISTRY""#),
-        "Dockerfile 收了 NPM_REGISTRY 却没设成 npm registry"
+        dockerfile.contains("COPY web/scripts/npm-ci.sh /tmp/npm-ci.sh")
+            && dockerfile.contains("RUN sh /tmp/npm-ci.sh"),
+        "Dockerfile 没收下并运行共用的 npm 安装脚本"
+    );
+    let installer = text_of(&root, "web/scripts/npm-ci.sh");
+    assert!(
+        installer.contains(r#"npm config set registry "$registry""#),
+        "共用安装脚本没有把候选 registry 交给 npm"
+    );
+    assert!(
+        installer.contains("for registry in \"$@\""),
+        "共用安装脚本没有逐个尝试候选 registry"
+    );
+    let deployer = text_of(&root, "crates/cog-reflection/src/mainline_deployer.rs");
+    assert!(
+        deployer.contains("sh scripts/npm-ci.sh && npm run build"),
+        "overlay 没走共用的 npm 安装脚本"
     );
     let renderer = text_of(&root, "crates/cogneva/src/render/workload_shapes.rs");
     assert!(
@@ -132,25 +162,23 @@ fn the_npm_mirror_reaches_both_build_paths_from_the_meta_bootstrap() {
     );
 }
 
-/// 构图脚本传的那个参数，Dockerfile 真的交给了 npm。
-///
-/// 参数名对得上、而 Dockerfile 根本没读它，是另一条同样静默的路：脚本里写着
-/// `https://registry.npmmirror.com`，镜像照样去 npmjs 拉包。
+/// 构图脚本传的服务列表，Dockerfile 真的交给了 npm。
 #[test]
 fn the_image_build_hands_the_argument_to_npm() {
     let root = repo_root();
     let dockerfile = text_of(&root, "Dockerfile");
     assert!(
-        dockerfile.contains("ARG NPM_REGISTRY"),
-        "Dockerfile 不再声明 `ARG NPM_REGISTRY`，构图脚本传的那个地址没有落点"
+        dockerfile.contains("ARG NPM_REGISTRIES"),
+        "Dockerfile 不再声明 `ARG NPM_REGISTRIES`，构图脚本传的候选列表没有落点"
     );
+    let installer = text_of(&root, "web/scripts/npm-ci.sh");
     assert!(
-        dockerfile.contains(r#"npm config set registry "$NPM_REGISTRY""#),
-        "Dockerfile 收了 `NPM_REGISTRY` 却没把它设成 npm 的 registry——参数在，作用没有"
+        installer.contains("${NPM_REGISTRIES:-}"),
+        "共用安装脚本没读 `NPM_REGISTRIES`，Dockerfile 的构建参数没有消费者"
     );
 }
 
-/// 两条前端构建的路都在 `npm ci` 之前先升级 npm。
+/// 两条前端构建的路都通过同一个脚本，在 `npm ci` 之前先升级 npm。
 ///
 /// node:22-slim 自带的 npm 有 "Exit handler never called!" 的已知 bug（npm/cli），
 /// 在容器里稳定复现；全量构建早就绕开了它，而 overlay 这一趟——每次换版都会跑的那
@@ -162,43 +190,36 @@ fn the_image_build_hands_the_argument_to_npm() {
 #[test]
 fn both_build_paths_upgrade_npm_before_ci() {
     let root = repo_root();
-
-    let dockerfile = text_of(&root, "Dockerfile");
-    let upgrade = dockerfile
+    let installer = text_of(&root, "web/scripts/npm-ci.sh");
+    let upgrade = installer
         .find("npm install -g npm@latest")
-        .unwrap_or_else(|| panic!("Dockerfile 不再升级 npm，它会撞上 node:22-slim 自带的那个 bug"));
-    let ci = dockerfile
+        .unwrap_or_else(|| {
+            panic!("共用安装脚本不再升级 npm，它会撞上 node:22-slim 自带的那个 bug")
+        });
+    let ci = installer
         .find("npm ci")
-        .unwrap_or_else(|| panic!("Dockerfile 里找不到 `npm ci`"));
+        .unwrap_or_else(|| panic!("共用安装脚本里找不到 `npm ci`"));
     assert!(
         upgrade < ci,
-        "Dockerfile 先 `npm ci` 再升级 npm——顺序反了等于没绕开那个 bug"
+        "共用安装脚本先 `npm ci` 再升级 npm——顺序反了等于没绕开那个 bug"
     );
-
+    let dockerfile = text_of(&root, "Dockerfile");
+    assert!(
+        dockerfile.contains("RUN sh /tmp/npm-ci.sh"),
+        "Dockerfile 没走共用的升级与安装脚本"
+    );
     let source = text_of(&root, "crates/cog-reflection/src/mainline_deployer.rs");
     let deployer = source
         .split("\n#[cfg(test)]\nmod tests {")
         .next()
         .expect("按定义总有第一段");
-    let overlay = deployer
-        .find("cd /src/web && npm install -g npm@latest")
-        .unwrap_or_else(|| {
-            panic!(
-                "overlay 这一趟没有在 `npm ci` 之前升级 npm——全量构建绕开的那个 bug，\
-                 在这一条上一次也没绕"
-            )
-        });
-    let after = &deployer[overlay..];
     assert!(
-        after.contains("npm ci"),
-        "overlay 的升级那句后面没有 `npm ci` 了——这一段形状变了，先确认现在跑的是什么"
+        deployer.contains("sh scripts/npm-ci.sh && npm run build"),
+        "overlay 没走共用的升级与安装脚本"
     );
 }
 
-/// overlay 这一趟用那个旋钮，而不是继续把常量钉死在命令行里。
-///
-/// 钉死的形式没有红过，因为默认值恰好是对的；只有在主机够不着默认地址那天才分家，
-/// 而那天部署器的报错是构建失败，与「这台机器连不上外网」读起来是两件事。
+/// overlay 这一趟从元启动拿完整候选列表，而不是继续把单源钉死在命令行里。
 #[test]
 fn the_overlay_takes_the_registry_from_the_resolver() {
     let root = repo_root();
@@ -212,24 +233,25 @@ fn the_overlay_takes_the_registry_from_the_resolver() {
 
     let sites: Vec<&str> = deployer
         .lines()
-        .filter(|line| line.contains(NPM_SETTING))
+        .filter(|line| line.contains(NPM_REGISTRIES))
         .collect();
     assert_eq!(
         sites.len(),
         1,
-        "传 {NPM_SETTING} 的地方有 {} 处：{sites:?}——多出来的每一处都是这条门看不见的一条路",
+        "传 {NPM_REGISTRIES} 的地方有 {} 处：{sites:?}——多出来的每一处都是这条门看不见的一条路",
         sites.len()
     );
     let site = sites[0];
     assert!(
-        site.contains("NPM_CONFIG_REGISTRY={registry}"),
-        "overlay 这一趟把 {NPM_SETTING} 钉在常量上：{site}"
+        site.contains("NPM_REGISTRIES={registries}"),
+        "overlay 这一趟没有把完整候选列表递进构建容器：{site}"
     );
     assert!(
-        deployer.contains("let registry = web_npm_registry().await;")
-            && deployer.contains("meta_bootstrap_pick_npm_registry"),
-        "overlay 的 registry 必须来自元启动选源（meta_bootstrap_pick_npm_registry），不是写死常量"
+        deployer.contains("let registries = web_npm_registries().await;")
+            && deployer.contains("meta_bootstrap_pick_npm_registries"),
+        "overlay 的候选列表必须来自元启动选源（meta_bootstrap_pick_npm_registries），不是写死常量"
     );
+    assert!(!deployer.contains("NPM_CONFIG_REGISTRY"));
 }
 
 /// 前端用哪个 node 版本，几处载体说的是同一个。

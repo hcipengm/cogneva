@@ -218,7 +218,7 @@ quiesce_writers() {
     # 按 Deployment 自己的 selector 等 Pod 全消失；卷是 RWO，最后一个读者走了才挂得上。
     for d in "${APP_DEPLOYMENTS[@]}"; do
         sel="$(kubectl -n "$NS" get deploy "$d" \
-            -o jsonpath='{range $k,$v := .spec.selector.matchLabels}{$k}={$v},{end}')"
+            -o go-template='{{range $k,$v := .spec.selector.matchLabels}}{{$k}}={{$v}},{{end}}')"
         sel="${sel%,}"
         if kubectl -n "$NS" get pods -l "$sel" -o name 2>/dev/null | grep -q .; then
             kubectl -n "$NS" wait --for=delete pod -l "$sel" --timeout="${WAIT_WORKLOAD_SECS}s" >/dev/null

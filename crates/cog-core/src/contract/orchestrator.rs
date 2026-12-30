@@ -285,10 +285,6 @@ pub trait OrchestratorControl: Send + Sync {
         Err(SFError::NotImplemented("claim_task".into()))
     }
 
-    /// Check for timed-out tasks and return their ids + side-effects.
-    /// Tuple is `(task_id, retried, cancelled_ids, dlq_pushed)`.
-    async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)>;
-
     /// Return direct dependents of a task.
     async fn get_dependents(&self, task_id: &str) -> Option<Vec<Task>>;
 
@@ -580,9 +576,6 @@ pub trait DagExecutor: Send + Sync {
     }
 
     // ─── Bulk / utility ──────────────────────────────────────────────────
-
-    /// Check for timed-out running tasks and drive retry/cancel logic.
-    async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)>;
 
     /// Remove a task from the graph.
     async fn delete_task(&self, task_id: &str) -> SFResult<()>;

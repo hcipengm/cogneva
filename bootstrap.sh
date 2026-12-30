@@ -284,12 +284,31 @@ pick_cn_rustup_mirror() {
     esac
 }
 
-# npm registry 镜像：按实际下载吞吐选最快。
-pick_cn_npm_mirror() {
-    pick_fastest_sample \
+# npm registry 候选：每行 "<registry>|<probe_url>"。候选地址只在这里声明一次；
+# 测速只决定首选顺序，不作为「某一家永不出错」的承诺。
+meta_bootstrap_npm_mirror_candidates() {
+    printf '%s\n' \
         "https://registry.npmmirror.com|https://registry.npmmirror.com/react" \
         "https://mirrors.cloud.tencent.com/npm|https://mirrors.cloud.tencent.com/npm/react" \
         "https://repo.huaweicloud.com/repository/npm|https://repo.huaweicloud.com/repository/npm/react"
+}
+
+# 按实测下载吞吐选最快作首选，其余按声明顺序作为失败回退；输出逗号分隔列表。
+pick_cn_npm_mirrors() {
+    set --
+    while IFS= read -r spec; do
+        set -- "$@" "$spec"
+    done <<EOF
+$(meta_bootstrap_npm_mirror_candidates)
+EOF
+    [ "$#" -gt 0 ] || return 0
+    primary="$(pick_fastest_sample "$@")"
+    printf '%s' "$primary"
+    for spec in "$@"; do
+        registry="${spec%%|*}"
+        [ "$registry" = "$primary" ] || printf ',%s' "$registry"
+    done
+    printf '\n'
 }
 
 # 按选定的 docker 镜像站推出各 registry 的镜像前缀（kubespray / 群组变量用）：
@@ -360,12 +379,12 @@ EOF
     printf '%s\n' "$result"
 }
 
-# 只给出 overlay 构建要用的 npm registry：国内环境按实测下载吞吐选最快，
-# 开放网络无输出（调用方让 npm 用官方默认）。
-meta_bootstrap_pick_npm_registry() {
+# 只给出 overlay 构建要用的 npm registry 候选列表（逗号分隔，首个为测速最快）：
+# 国内环境给完整回退次序，开放网络无输出（调用方让 npm 用官方默认）。
+meta_bootstrap_pick_npm_registries() {
     detect_restricted_net >&2
     [ "$CN_MIRROR" = "1" ] || return 0
-    pick_cn_npm_mirror
+    pick_cn_npm_mirrors
 }
 
 # 元启动对"这台机器的网络环境 + 如何下载"的唯一定义：探测环境分支，
@@ -386,7 +405,7 @@ meta_bootstrap_build_mirror_args() {
             host="${host%%/*}"
             echo "APT_MIRROR_HOST=$host" ;;
     esac
-    echo "NPM_REGISTRY=$(pick_cn_npm_mirror)"
+    echo "NPM_REGISTRIES=$(pick_cn_npm_mirrors)"
 }
 
 # 部署密钥路径；不存在就说明 SSH 通道结构上不可用（判据与网关/引导器同款）。

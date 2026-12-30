@@ -24,10 +24,6 @@ if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
   exit 2
 fi
 
-# CN 镜像：与镜像构建那段同一个变量名，一个部署只需要在一个地方说这件事。
-if [ -n "${NPM_REGISTRY:-}" ]; then
-  export npm_config_registry="$NPM_REGISTRY"
-fi
 # 三条都只是关掉与判据无关的噪声：审计与募捐不是这条变更的判据，更新提示只会
 # 在输出里占行。
 export npm_config_audit=false

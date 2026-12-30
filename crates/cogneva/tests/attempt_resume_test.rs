@@ -297,3 +297,29 @@ async fn a_delivered_attempt_is_not_replayed_into_the_next_run() {
         "a delivered attempt must not replay: {first}"
     );
 }
+
+/// 进程死在流里（响应还没落盘）时，唯一正本里仍有那次调用的请求消息。续跑
+/// 必须把它们接回来，而不是把任务当第一次跑：请求里已经有过的话不在新输入里。
+#[tokio::test]
+async fn a_missing_response_resumes_from_the_recorded_request() {
+    let _guard = cog_core::progress::async_test_lock().await;
+    let mut rec = call_record(vec![Message::user("{\"task\":\"old ask\"}")], Vec::new());
+    rec.response_body = None;
+    rec.response_body_oid = None;
+    let llm = FakeLlm {
+        latest: Some(rec),
+        seen: Mutex::new(Vec::new()),
+        calls: AtomicUsize::new(0),
+    };
+    let (mut rt, _events) = runtime("worker", "task", &[]);
+    rt.run(serde_json::json!({"task": "new ask"}), &llm)
+        .await
+        .expect("the resumed run finished");
+    let seen = llm.seen.lock().unwrap().clone();
+    assert!(!seen.is_empty(), "the model was asked");
+    let text = serde_json::to_string(&seen[0]).unwrap();
+    assert!(
+        text.contains("old ask"),
+        "the recorded request is restored before the new turn: {text}"
+    );
+}

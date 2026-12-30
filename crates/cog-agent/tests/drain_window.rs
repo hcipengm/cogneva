@@ -31,17 +31,19 @@ async fn a_run_in_flight_keeps_the_drain_waiting_until_it_ends() {
 
     let guard = enter_run();
     assert_eq!(in_flight(), 1, "守卫活着就是在飞的那一个");
+    let mut waiting = std::pin::pin!(wait_drained());
     assert!(
-        !wait_drained(Duration::from_millis(120)).await,
+        tokio::time::timeout(Duration::from_millis(120), &mut waiting)
+            .await
+            .is_err(),
         "有运行没结束时，排空不能读成已完成"
     );
 
     drop(guard);
     assert_eq!(in_flight(), 0, "守卫落下，计数回到进闸之前");
-    assert!(
-        wait_drained(Duration::from_millis(120)).await,
-        "守卫落下之后排空完成"
-    );
+    tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("守卫落下之后排空完成");
 }
 
 #[tokio::test]

@@ -586,7 +586,6 @@ fn build(
         login_rate_limiter: None,
         session_manager: None,
         heartbeat_history: None,
-        snapshot_store: None,
         object_backend: None,
         notification_store: None,
         supervisor: None,

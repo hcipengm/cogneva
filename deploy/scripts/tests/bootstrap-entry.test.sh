@@ -109,6 +109,17 @@ check "debian-security 走 -security 后缀" \
     "deb $DMIRROR-security bookworm-security main" \
     "$(printf '%s\n' 'deb http://security.debian.org/debian-security bookworm-security main' | rewrite_apt_sources "$DMIRROR")"
 
+# ---------- npm registry 候选 ----------
+# 单个镜像站可能测速最快却在后续大请求上重置连接，所以元启动必须交出完整候选；
+# 首选仍由测速决定，其余保留声明顺序作为回退。
+EXPECTED_NPM="https://registry.npmmirror.com,https://mirrors.cloud.tencent.com/npm,https://repo.huaweicloud.com/repository/npm"
+check "受限网络给完整 npm 候选，首个测速最优，其余按声明顺序兜底" \
+    "$EXPECTED_NPM" \
+    "$( (COGNEVA_CN_MIRROR=1; meta_bootstrap_pick_npm_registries 2>/dev/null) )"
+check "构建参数带完整 npm 候选列表" \
+    "NPM_REGISTRIES=$EXPECTED_NPM" \
+    "$( (COGNEVA_CN_MIRROR=1; meta_bootstrap_build_mirror_args 2>/dev/null) | grep '^NPM_REGISTRIES=' )"
+
 # ---------- git 选路（实测优先 + 策略表兜底） ----------
 # 假 git：ls-remote 的成败与耗时由 GIT_TEST_* 注入，clone 只记一次调用。
 # 这样测的是真实的候选次序判据，而不是把脚本里的常量抄一遍。

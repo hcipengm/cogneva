@@ -62,10 +62,6 @@ pub struct Squad {
     pub result: Option<serde_json::Value>,
     /// 当前 Squad 已被替换过几次（0 = 首次运行）。
     pub retry_count: u32,
-    /// 上一次失败时继承的快照 ID（用于从 ObjectBackend 检索）。
-    pub snapshot_id: Option<String>,
-    /// 上一次失败时继承的快照上下文（完整 Snapshot 结构）。
-    pub snapshot: Option<cog_core::AgentCheckpoint>,
 }
 
 /// 单个 Squad 执行结果。
@@ -95,7 +91,6 @@ pub struct SquadResult {
 #[derive(Default)]
 pub struct SquadExecutor {
     hook_engine: Option<Arc<dyn HookEngine>>,
-    object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
     agent_manager: Option<Arc<dyn cog_core::AgentManager>>,
     llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
@@ -134,7 +129,6 @@ pub struct SquadExecutor {
 #[derive(Clone, Default)]
 pub(crate) struct SquadDeps {
     pub hook_engine: Option<Arc<dyn HookEngine>>,
-    pub object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
     pub agent_manager: Option<Arc<dyn cog_core::AgentManager>>,
     pub llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     pub squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
@@ -185,12 +179,6 @@ impl SquadExecutor {
 
     pub fn with_hook_engine(mut self, engine: Arc<dyn HookEngine>) -> Self {
         self.hook_engine = Some(engine);
-        self
-    }
-
-    /// Inject an object backend for snapshot persistence.
-    pub fn with_object_backend(mut self, backend: Arc<dyn cog_core::ObjectBackend>) -> Self {
-        self.object_backend = Some(backend);
         self
     }
 
@@ -328,8 +316,6 @@ impl SquadExecutor {
             status: SquadStatus::Pending,
             result: None,
             retry_count: 0,
-            snapshot_id: None,
-            snapshot: None,
         };
 
         let hook_engine = self.hook_engine.clone();
@@ -358,7 +344,6 @@ impl SquadExecutor {
         let squad_start = std::time::Instant::now();
         let deps = SquadDeps {
             hook_engine: hook_engine.clone(),
-            object_backend: self.object_backend.clone(),
             agent_manager: self.agent_manager.clone(),
             llm_provider: self.llm_provider.clone(),
             squad_reflection: self.squad_reflection.clone(),
@@ -443,34 +428,34 @@ impl SquadExecutor {
         .await;
         let (planner, generator, evaluator) = match (agent_manager, llm_provider) {
             (Some(manager), Some(llm)) => {
-                let state = deps.state_backend.as_ref();
-                let planner = crate::resume::create_role_agent(
-                    manager,
-                    llm,
-                    state,
-                    &squad.task_id,
-                    cog_core::roles::PLANNER,
-                    squad.config.stated_directions.clone(),
-                )
-                .await;
-                let generator = crate::resume::create_role_agent(
-                    manager,
-                    llm,
-                    state,
-                    &squad.task_id,
-                    cog_core::roles::GENERATOR,
-                    squad.config.stated_directions.clone(),
-                )
-                .await;
-                let evaluator = crate::resume::create_role_agent(
-                    manager,
-                    llm,
-                    state,
-                    &squad.task_id,
-                    cog_core::roles::EVALUATOR,
-                    squad.config.stated_directions.clone(),
-                )
-                .await;
+                let stated_directions = squad.config.stated_directions.clone();
+                let planner = manager
+                    .create_agent_declaring(
+                        &cog_core::agent_id_for(&squad.task_id, cog_core::roles::PLANNER),
+                        cog_core::roles::PLANNER,
+                        llm.clone(),
+                        Some(&squad.task_id),
+                        stated_directions.clone(),
+                    )
+                    .await;
+                let generator = manager
+                    .create_agent_declaring(
+                        &cog_core::agent_id_for(&squad.task_id, cog_core::roles::GENERATOR),
+                        cog_core::roles::GENERATOR,
+                        llm.clone(),
+                        Some(&squad.task_id),
+                        stated_directions.clone(),
+                    )
+                    .await;
+                let evaluator = manager
+                    .create_agent_declaring(
+                        &cog_core::agent_id_for(&squad.task_id, cog_core::roles::EVALUATOR),
+                        cog_core::roles::EVALUATOR,
+                        llm.clone(),
+                        Some(&squad.task_id),
+                        stated_directions.clone(),
+                    )
+                    .await;
                 match (planner, generator, evaluator) {
                     (Ok(p), Ok(g), Ok(e)) => (Some(p), Some(g), Some(e)),
                     (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
@@ -556,62 +541,11 @@ impl SquadExecutor {
         }
     }
 
-    /// 从后端取回这一队点名的那份快照，取不回来就答 `None`。
-    ///
-    /// 三种失败都要留痕，因为它们与「这次本来就没有续跑点」在日志之外同形：
-    /// 指针指着一条不存在的路标、快照取不出来、取到了但反序列化不出来。
-    /// [`crate::resume::resume_if_checkpointed`] 的同族路径把同一件事写进
-    /// `collab_task_resume_total{outcome="failed"}`，这一队不能例外——尤其是
-    /// 反序列化那一支：滚动升级之后旧快照读不出来，重跑整队而 `snapshot_id`
-    /// 还会原样进 OnSquadRetry 的 hook payload，读的人会以为这一趟是从那份
-    /// 快照续上的。
-    async fn restore_snapshot(
-        backend: &Arc<dyn cog_core::ObjectBackend>,
-        snapshot_id: &str,
-    ) -> Option<cog_core::AgentCheckpoint> {
-        let bytes = match backend.get(snapshot_id).await {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => {
-                tracing::warn!(
-                    snapshot = snapshot_id,
-                    "the squad snapshot is named but not in the backend; this run starts from the beginning"
-                );
-                crate::observable::global_observable().record_resume("failed");
-                return None;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    snapshot = snapshot_id,
-                    error = %e,
-                    "the squad snapshot could not be read; this run starts from the beginning"
-                );
-                crate::observable::global_observable().record_resume("failed");
-                return None;
-            }
-        };
-        match serde_json::from_slice::<cog_core::AgentCheckpoint>(&bytes) {
-            Ok(snapshot) => {
-                crate::observable::global_observable().record_resume("restored");
-                Some(snapshot)
-            }
-            Err(e) => {
-                tracing::warn!(
-                    snapshot = snapshot_id,
-                    error = %e,
-                    "the squad snapshot could not be decoded; this run starts from the beginning"
-                );
-                crate::observable::global_observable().record_resume("failed");
-                None
-            }
-        }
-    }
-
     /// 运行单个 Squad。
     /// Ralph Loop 由配置面的迭代预算与停滞窗口止损（默认 50 轮/5 轮停滞窗），
     /// Squad 层不再做无意义重试。
     async fn run_squad_with_retries(mut squad: Squad, deps: SquadDeps) -> SquadResult {
         let hook_engine = &deps.hook_engine;
-        let object_backend = &deps.object_backend;
         let squad_reflection = &deps.squad_reflection;
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: deps.ralph.stagnation_window,
@@ -636,13 +570,6 @@ impl SquadExecutor {
         }
         if let Some(ref ledger) = deps.change_ledger {
             ralph = ralph.with_change_ledger(ledger.clone());
-        }
-
-        // 若 Squad 已携带快照，先从后端恢复
-        if let (Some(ref backend), Some(ref snap_id)) = (&object_backend, &squad.snapshot_id) {
-            if let Some(snapshot) = Self::restore_snapshot(backend, snap_id).await {
-                squad.snapshot = Some(snapshot);
-            }
         }
 
         squad.status = SquadStatus::Running;
@@ -1272,110 +1199,5 @@ mod tests {
         assert_eq!(generator.learnings[0].summary, "broken");
         assert_eq!(generator.learnings[0].details, "broken");
         assert_eq!(generator.errors.len(), 1);
-    }
-
-    /// 一个只存一份字节的后端：够 `restore_snapshot` 走三条路。
-    struct OneObject(Option<Vec<u8>>);
-
-    #[async_trait::async_trait]
-    impl cog_core::ObjectBackend for OneObject {
-        async fn put(&self, key: &str, _data: &[u8]) -> cog_core::SFResult<String> {
-            Ok(key.to_string())
-        }
-        async fn get(&self, _key: &str) -> cog_core::SFResult<Option<Vec<u8>>> {
-            Ok(self.0.clone())
-        }
-        async fn delete(&self, _key: &str) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-        async fn presign_url(&self, key: &str, _expiry_secs: u64) -> cog_core::SFResult<String> {
-            Ok(key.to_string())
-        }
-        async fn exists(&self, _key: &str) -> cog_core::SFResult<bool> {
-            Ok(self.0.is_some())
-        }
-        async fn list(&self, _prefix: Option<&str>) -> cog_core::SFResult<Vec<String>> {
-            Ok(Vec::new())
-        }
-    }
-
-    /// 这一格当前的值；断言用增量，进程里别的测试同时记数也不会让判定漂。
-    async fn resume_failed_cell() -> f64 {
-        use cog_core::observability::Observable;
-        crate::observable::global_observable()
-            .collect_metrics("D8")
-            .await
-            .unwrap()
-            .iter()
-            .filter(|m| {
-                m.name == "collab_task_resume_total"
-                    && m.labels.get(crate::LABEL_OUTCOME).map(String::as_str) == Some("failed")
-            })
-            .map(|m| m.value)
-            .sum()
-    }
-
-    /// 有指针、快照也取到了，但读不出来：这一队从零重跑，而这件事要留痕。
-    ///
-    /// 判据：把反序列化那一支改回 `if let Ok(...)` 静默丢弃，
-    /// `collab_task_resume_total{outcome="failed"}` 不会涨，这条红。
-    #[tokio::test]
-    async fn an_undecodable_snapshot_is_not_a_resume_that_never_happened() {
-        let backend: Arc<dyn cog_core::ObjectBackend> =
-            Arc::new(OneObject(Some(b"{\"checkpoint_id\": \"snap-1\"}".to_vec())));
-        let before = resume_failed_cell().await;
-        let restored = SquadExecutor::restore_snapshot(&backend, "squad-snap-1").await;
-        let after = resume_failed_cell().await;
-        assert!(
-            restored.is_none(),
-            "读不出来的快照没有可续的状态，这一队只能从零重跑"
-        );
-        assert!(
-            after > before,
-            "有指针却恢复失败要在 failed 格里留痕：{before} -> {after}"
-        );
-    }
-
-    /// 正向那一格：能读出来的快照要真的接上，并在 restored 格里留痕。
-    #[tokio::test]
-    async fn a_readable_snapshot_is_handed_back_and_counted_as_restored() {
-        use cog_core::observability::Observable;
-        let checkpoint = cog_core::AgentCheckpoint {
-            checkpoint_id: "snap-1".into(),
-            task_id: "task-1".into(),
-            agent_state: serde_json::json!({}),
-            context_window: Vec::new(),
-            event_offset: 0,
-            timestamp: chrono::Utc::now(),
-        };
-        let backend: Arc<dyn cog_core::ObjectBackend> = Arc::new(OneObject(Some(
-            serde_json::to_vec(&checkpoint).expect("checkpoint serialises"),
-        )));
-        let restored_cell = |metrics: Vec<cog_core::RawMetric>| {
-            metrics
-                .iter()
-                .filter(|m| {
-                    m.name == "collab_task_resume_total"
-                        && m.labels.get(crate::LABEL_OUTCOME).map(String::as_str)
-                            == Some("restored")
-                })
-                .map(|m| m.value)
-                .sum::<f64>()
-        };
-        let before = restored_cell(
-            crate::observable::global_observable()
-                .collect_metrics("D8")
-                .await
-                .unwrap(),
-        );
-        let restored = SquadExecutor::restore_snapshot(&backend, "squad-snap-1").await;
-        let after = restored_cell(
-            crate::observable::global_observable()
-                .collect_metrics("D8")
-                .await
-                .unwrap(),
-        );
-        assert_eq!(restored.map(|c| c.checkpoint_id), Some("snap-1".into()));
-        assert!(after > before, "接上的续跑要在 restored 格里留痕");
     }
 }

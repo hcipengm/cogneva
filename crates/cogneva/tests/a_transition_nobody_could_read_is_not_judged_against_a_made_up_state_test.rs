@@ -71,15 +71,8 @@ impl StateBackend for UnreadableState {
         self.inner.cas_agent_state(agent_id, expected, new).await
     }
 
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<cog_core::TaskCheckpoint>> {
-        self.inner.get_checkpoint(task_id).await
-    }
-
     // 协调器在这条路径上不碰这几个面；日后若开始碰，这里当场炸出是哪一个，
     // 而不是让一个静默的空实现替它回答。
-    async fn save_checkpoint(&self, _checkpoint: &cog_core::TaskCheckpoint) -> SFResult<()> {
-        unreachable!("the coordinator does not save checkpoints")
-    }
 
     async fn append_event(&self, _task_id: &str, _event: &cog_core::Event) -> SFResult<u64> {
         unreachable!("the coordinator does not append task events")
@@ -100,10 +93,6 @@ impl StateBackend for UnreadableState {
 
     async fn set_board_field(&self, _task_id: &str, _field: &str, _value: &str) -> SFResult<()> {
         unreachable!("the coordinator does not write context boards")
-    }
-
-    async fn delete_checkpoint(&self, _task_id: &str) -> SFResult<()> {
-        unreachable!("the coordinator does not delete checkpoints")
     }
 
     async fn delete_board(&self, _task_id: &str) -> SFResult<()> {

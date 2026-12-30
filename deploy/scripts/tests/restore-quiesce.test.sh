@@ -103,6 +103,14 @@ grep -q "scale --replicas=2 deployment/cogneva-slow$" "$CALLS" || fail "slow 没
 grep -q "wait --for=delete pod -l app.kubernetes.io/name=cogneva-slow" "$CALLS" \
     || fail "Pod 还在就往下走了"
 
+# selectors 必须用 go-template 读：kubectl 的 jsonpath 不支持 map 的双变量 range，
+# 写成 jsonpath={range $k,$v := ...} 会在第一次停写者时直接失败。
+grep -Fq -- 'go-template={{range $k,$v := .spec.selector.matchLabels}}' "$CALLS" \
+    || fail "selector 没有用 go-template 遍历 matchLabels"
+if grep -Fq 'jsonpath={range $k' "$CALLS"; then
+    fail "selector 仍在用 kubectl 不支持的 jsonpath map range"
+fi
+
 # 4. 每个部署只读一次副本数：停与放行共用同一份读数。
 reads="$(grep -c 'jsonpath={.spec.replicas}' "$CALLS")"
 [ "$reads" = "3" ] || fail "副本数读了 ${reads} 次（3 个部署应各一次；多读说明两处各取一遍）"

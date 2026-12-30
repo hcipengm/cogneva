@@ -60,20 +60,6 @@ impl Scratch {
         .expect("insert a scratch event");
     }
 
-    /// Record a resume point the way a checkpoint round does.
-    async fn checkpoint(&self, pool: &PgPool, task: &str, event_offset: i64) {
-        sqlx::query(
-            "INSERT INTO cog_checkpoints (task_id, snapshot_id, event_offset) \
-             VALUES ($1, $2, $3)",
-        )
-        .bind(task)
-        .bind(format!("snap-{task}"))
-        .bind(event_offset)
-        .execute(pool)
-        .await
-        .expect("insert a scratch checkpoint");
-    }
-
     async fn tasks(&self, pool: &PgPool) -> Vec<String> {
         sqlx::query("SELECT DISTINCT task_id FROM cog_events ORDER BY task_id")
             .fetch_all(pool)
@@ -126,7 +112,7 @@ async fn scratch(case: &str) -> (Scratch, PgPool) {
 async fn an_aged_archive_is_measured_and_retires_nothing() {
     let (scratch, pool) = scratch("nothing_retired").await;
 
-    // 一条六十天前就停了的流、一条最近还在写的流，以及一条被检查点指着的流。
+    // 一条六十天前就停了的流与一条最近还在写的流。
     for offset in 0..3 {
         scratch
             .event(&pool, "quiet", offset, ChronoDuration::days(60))
@@ -138,7 +124,6 @@ async fn an_aged_archive_is_measured_and_retires_nothing() {
     scratch
         .event(&pool, "pinned", 20, ChronoDuration::days(90))
         .await;
-    scratch.checkpoint(&pool, "pinned", 20).await;
 
     let outcome = scratch
         .sweep(&pool)

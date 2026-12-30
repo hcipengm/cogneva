@@ -15,7 +15,6 @@ use crate::{SFError, SFResult};
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -776,8 +775,6 @@ pub trait StateBackend: Send + Sync {
         new: &crate::AgentState,
     ) -> SFResult<bool>;
 
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<crate::TaskCheckpoint>>;
-    async fn save_checkpoint(&self, checkpoint: &crate::TaskCheckpoint) -> SFResult<()>;
     async fn append_event(&self, task_id: &str, event: &crate::Event) -> SFResult<u64>;
     async fn get_events(
         &self,
@@ -787,7 +784,6 @@ pub trait StateBackend: Send + Sync {
     ) -> SFResult<Vec<crate::Event>>;
     async fn get_board(&self, task_id: &str) -> SFResult<Option<crate::ContextBoard>>;
     async fn set_board_field(&self, task_id: &str, field: &str, value: &str) -> SFResult<()>;
-    async fn delete_checkpoint(&self, task_id: &str) -> SFResult<()>;
     async fn delete_board(&self, task_id: &str) -> SFResult<()>;
     async fn remove_board_field(&self, task_id: &str, field: &str) -> SFResult<()>;
 
@@ -837,19 +833,6 @@ pub trait StateBackend: Send + Sync {
         Err(SFError::NotImplemented("task_kind_records".into()))
     }
 
-    /// Save the full DAG executor state for a workspace.
-    async fn save_dag_state(&self, workspace_id: &str, state: &serde_json::Value) -> SFResult<()> {
-        let _ = workspace_id;
-        let _ = state;
-        Ok(())
-    }
-
-    /// Load the full DAG executor state for a workspace.
-    async fn load_dag_state(&self, workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-        let _ = workspace_id;
-        Ok(None)
-    }
-
     // ─── Fine-grained DAG state operations (multi-instance support) ───
     //
     // 存储权威模式的契约面。DagExecutor 在后端 supports_fine_grained()=true
@@ -869,7 +852,7 @@ pub trait StateBackend: Send + Sync {
     //   TaskFailed 且不写库，否则整体替换为 updated
 
     /// Whether this backend implements the fine-grained DAG operations.
-    /// `false` means only the snapshot methods above are available.
+    /// `false` means the backend has no fine-grained DAG support.
     fn dag_supports_fine_grained(&self) -> bool {
         false
     }
@@ -1439,143 +1422,6 @@ pub trait VectorBackend: Send + Sync {
 
     /// Check whether a collection exists.
     async fn collection_exists(&self, collection: &str) -> SFResult<bool>;
-}
-
-/// WAL (Write-Ahead Log) record for event persistence.
-/// Each record is a self-contained, serializable unit that can be
-/// appended to a durable log and replayed later for recovery.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WalRecord {
-    /// Monotonic sequence number within a session.
-    pub seq: u64,
-    /// Session identifier for grouping related records.
-    pub session_id: String,
-    /// Event type discriminator.
-    pub event_type: WalEventType,
-    /// JSON payload. Schema depends on event_type.
-    pub payload: serde_json::Value,
-    /// UTC timestamp of when the record was created.
-    pub timestamp: DateTime<Utc>,
-    /// Optional checksum for integrity verification (future).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub checksum: Option<String>,
-}
-
-/// Event type classification for WAL records.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WalEventType {
-    /// Agent lifecycle start.
-    AgentStart,
-    /// Agent lifecycle end.
-    AgentEnd,
-    /// A turn started.
-    TurnStart,
-    /// A turn ended.
-    TurnEnd,
-    /// LLM message started streaming.
-    MessageStart,
-    /// LLM message content delta.
-    MessageDelta,
-    /// LLM message finished.
-    MessageEnd,
-    /// Tool execution started.
-    ToolExecutionStart,
-    /// Tool execution progress.
-    ToolExecutionDelta,
-    /// Tool execution completed.
-    ToolExecutionEnd,
-    /// State machine transition.
-    StateChange,
-    /// Task status changed in orchestrator.
-    TaskStatusChange,
-    /// Self-review completed.
-    SelfReview,
-    /// A ReAct step started.
-    ReActStepStart,
-    /// A ReAct step ended.
-    ReActStepEnd,
-    /// Agent encountered an internal error.
-    AgentError,
-    /// Resource threshold breached.
-    ResourceAlert,
-    /// Heartbeat event.
-    Heartbeat,
-    /// Checkpoint saved successfully.
-    CheckpointSaved,
-    /// Custom application event.
-    Custom { name: String },
-}
-
-/// WAL operation errors.
-#[derive(Debug, thiserror::Error)]
-pub enum WalError {
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-
-    #[error("Serialization error: {0}")]
-    Serialization(#[from] serde_json::Error),
-
-    #[error("Backend error: {0}")]
-    Backend(String),
-
-    #[error("Record not found: session={session_id}, seq={seq}")]
-    NotFound { session_id: String, seq: u64 },
-
-    #[error("Corrupted record at seq={seq}: {reason}")]
-    Corrupted { seq: u64, reason: String },
-}
-
-/// WAL backend trait.
-/// Implementations provide durable storage for WAL records.
-/// Higher-level logic (batching, compression, retention) lives in the consumer layer.
-#[async_trait::async_trait]
-pub trait WalBackend: Send + Sync + std::fmt::Debug {
-    /// Append a single record to the log.
-    /// Returns the sequence number assigned to the record.
-    async fn append(&self, record: WalRecord) -> Result<u64, WalError>;
-
-    /// Read records starting from the given sequence number (inclusive).
-    async fn read_since(&self, session_id: &str, seq: u64) -> Result<Vec<WalRecord>, WalError>;
-
-    /// Read the latest N records for a session.
-    async fn read_latest(&self, session_id: &str, limit: usize)
-        -> Result<Vec<WalRecord>, WalError>;
-
-    /// Truncate records before the given sequence number for a session.
-    async fn truncate_before(&self, session_id: &str, seq: u64) -> Result<(), WalError>;
-
-    /// Get the next sequence number for a session.
-    async fn next_seq(&self, session_id: &str) -> Result<u64, WalError>;
-}
-
-/// Helper to build WAL records with auto timestamp.
-impl WalRecord {
-    pub fn new(
-        seq: u64,
-        session_id: impl Into<String>,
-        event_type: WalEventType,
-        payload: serde_json::Value,
-    ) -> Self {
-        Self {
-            seq,
-            session_id: session_id.into(),
-            event_type,
-            payload,
-            timestamp: Utc::now(),
-            checksum: None,
-        }
-    }
-
-    /// Encode this record as a JSON line (backward-compatible format).
-    pub fn encode_to_json_line(&self) -> Result<String, WalError> {
-        serde_json::to_string(self).map_err(WalError::Serialization)
-    }
-
-    /// Decode a record from a JSON line (backward-compatible format).
-    pub fn decode_from_json_line(line: &str) -> Result<Self, WalError> {
-        serde_json::from_str(line).map_err(WalError::Serialization)
-    }
 }
 
 // Hot/Warm/Cold tier migration for raw-data files.

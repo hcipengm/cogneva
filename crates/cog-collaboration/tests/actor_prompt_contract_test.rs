@@ -45,12 +45,6 @@ impl cog_core::Agent for Recorder {
         Ok(self.reply.clone())
     }
     async fn start(&self) {}
-    async fn snapshot(&self, _task_id: String) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-        Err(cog_core::SFError::NotImplemented("snapshot".into()))
-    }
-    async fn restore(&self, _snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-        Ok(())
-    }
     async fn continue_(&self, _input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
         Err(cog_core::SFError::NotImplemented("continue_".into()))
     }
@@ -67,9 +61,6 @@ impl cog_core::Agent for Recorder {
         Ok(cog_core::AgentState::Idle)
     }
     async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-        Ok(())
-    }
-    async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
         Ok(())
     }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<cog_core::AgentEvent> {

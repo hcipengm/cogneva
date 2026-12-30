@@ -597,8 +597,6 @@ pub trait ObservabilityGateway: Send + Sync {
 
     async fn get_agent_state(&self, agent_id: &str) -> SFResult<crate::AgentState>;
 
-    async fn get_task_checkpoint(&self, task_id: &str) -> SFResult<Option<crate::TaskCheckpoint>>;
-
     async fn get_task_metrics(&self, task_id: &str) -> SFResult<TaskMetrics>;
 
     /// Persist the census of one finished run against its task — the write side

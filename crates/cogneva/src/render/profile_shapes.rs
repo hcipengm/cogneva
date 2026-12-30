@@ -100,9 +100,9 @@ const SHAPE_STARTUPPROBE_PERIODSECONDS_5: i64 = 5;
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
 // wall: 等=探针一次应答 / 等不到=本次探针失败并按周期重试 / 续跑=下一个探针周期重新问
 const SHAPE_STARTUPPROBE_TIMEOUTSECONDS_5: i64 = 5;
-// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: termination_grace_45
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: termination_grace_max
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const SHAPE_TERMINATION_GRACE_45: i64 = SHUTDOWN_GRACE_SECONDS as i64;
+const SHAPE_TERMINATION_GRACE_MAX: i64 = SHUTDOWN_GRACE_SECONDS as i64;
 
 pub fn number(key: &str) -> Option<i64> {
     match key {
@@ -136,7 +136,7 @@ pub fn number(key: &str) -> Option<i64> {
         "startupProbe_failureThreshold_60" => Some(SHAPE_STARTUPPROBE_FAILURETHRESHOLD_60),
         "startupProbe_periodSeconds_5" => Some(SHAPE_STARTUPPROBE_PERIODSECONDS_5),
         "startupProbe_timeoutSeconds_5" => Some(SHAPE_STARTUPPROBE_TIMEOUTSECONDS_5),
-        "termination_grace_45" => Some(SHAPE_TERMINATION_GRACE_45),
+        "termination_grace_max" => Some(SHAPE_TERMINATION_GRACE_MAX),
         _ => None,
     }
 }
@@ -221,7 +221,7 @@ mod tests {
         let doc = shape("cogneva", Profile::Multi, "cogneva", "image:test").unwrap();
         assert_eq!(
             doc["spec"]["template"]["spec"]["terminationGracePeriodSeconds"],
-            45
+            crate::render::defaults::SHUTDOWN_GRACE_SECONDS as i64
         );
         let edge = shape("cogneva-edge", Profile::Multi, "cogneva", "image:test").unwrap();
         assert_eq!(edge["spec"]["replicas"], 1);

@@ -1,39 +1,11 @@
 //! Orchestrator plugin — implements [`cog_core::SystemPlugin`].
 //! 它在插件框架里自组装 DAG 执行器及其后台循环。
-// file-axis: one-axis — 触发: `start`：编排器的几条循环由同一次插件启动一起拉起
 
 use std::sync::Arc;
 use tracing::{info, warn};
 
-/// 整轮预期工期里留给节拍本身的余量。
-///
-/// 一轮检查点通常在下一拍到来之前就做完了；超过这个点还没有交还控制权，就
-/// 发一条告警（不会切断——见下面的 [`checkpoint_round_budget`]）。余量的取值
-/// 是「一拍要留多久给节拍本身」：小于一个 DB 往返的抖动就会天天误报。
-// cap: fixed — 只决定告警点落在哪；不取消任何一轮
-// keep: 删掉后告警点贴着轮次的预期落地，正常的一轮被读成超时；由「只决定告警点落在哪」兜住
-const CHECKPOINT_ROUND_MARGIN: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// 一轮检查点的预期工期，由它自己的节拍推出。
-///
-/// 随节拍动而不是写死：部署把间隔调大，这个预期跟着放大；节拍小于余量时预算
-/// 是零——那一轮的每一拍都超过了自己的预算，告警每轮都响。那不是在误报：它说的
-/// 是「这个部署的节拍比一轮的固定成本还紧」，修法在节拍那一侧。曾经这里有一个
-/// 10 秒的下限，注释自称「实测耗时上限」——它把这条真实的读数压掉了，而那个数
-/// 没有任何一次测量在更新它。
-///
-/// 过了预算只发一条告警并继续等：一轮里可能已经落下若干续跑点，切断会把它们
-/// 作废，而没轮到的任务下一拍还要从头再来。
-fn checkpoint_round_budget(cadence: std::time::Duration) -> std::time::Duration {
-    cadence.saturating_sub(CHECKPOINT_ROUND_MARGIN)
-}
-
-pub const DAG_CHECKPOINT_LOOP: &str = "orchestrator_dag_checkpoint";
 /// Loop name reported through the background-loop liveness family.
 pub const READY_TASK_PUBLISHER_LOOP: &str = "orchestrator_ready_task_publisher";
-/// Loop name reported through the background-loop liveness family.
-/// Loop name reported through the background-loop liveness family.
-pub const TASK_CHECKPOINT_LOOP: &str = "orchestrator_task_checkpoint";
 
 /// How many stall windows a task may wait behind a queue's undelivered
 /// entries before the sweep takes it back anyway.
@@ -58,8 +30,6 @@ pub struct OrchestratorPlugin {
     /// The outward loop's reading. Published in `init` because that is when
     /// the scrapers take their snapshot; `start` attaches the loop to it.
     outward_census: Option<Arc<crate::outward::OutwardCensus>>,
-    /// 关停时手上在飞任务最多等多久；来自 `system.shutdown_timeout_ms`。
-    drain_timeout_ms: std::sync::atomic::AtomicU64,
     /// 停机信号：与内核排空共用同一份预算，后跑的那一段只花剩下的。
     shutdown_signal: std::sync::Mutex<Option<cog_core::ShutdownSignal>>,
 }
@@ -73,7 +43,6 @@ impl OrchestratorPlugin {
             exec_loop: None,
             action_planner: None,
             outward_census: None,
-            drain_timeout_ms: std::sync::atomic::AtomicU64::new(0),
             shutdown_signal: std::sync::Mutex::new(None),
         }
     }
@@ -117,9 +86,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         // Snapshot config values to drop immutable borrow before publishing.
         let (
             workspace_id,
-            batch_persistence_enabled,
-            batch_persistence_max_changes,
-            batch_persistence_interval_secs,
             archive_enabled,
             archive_after_secs,
             archive_poll_interval_secs,
@@ -131,9 +97,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             let config = ctx.config();
             (
                 config.dag_executor.workspace_id.clone(),
-                config.dag_executor.batch_persistence_enabled,
-                config.dag_executor.batch_persistence_max_changes,
-                config.dag_executor.batch_persistence_interval_secs,
                 config.dag_executor.archive_enabled,
                 config.dag_executor.archive_after_secs,
                 config.dag_executor.archive_poll_interval_secs,
@@ -173,21 +136,13 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             .with_raw_logger(raw_logger.clone())
             .with_state_backend(state_backend.clone())
             .with_dlq(dlq)
-            .with_batch_persistence(
-                batch_persistence_enabled,
-                batch_persistence_max_changes,
-                batch_persistence_interval_secs,
-            )
             .with_archive_config(
                 archive_enabled,
                 archive_after_secs,
                 archive_poll_interval_secs,
             )
             .with_task_lease_secs(task_lease_secs);
-        if let Err(e) = dag_executor.load_from_backend().await {
-            warn!("DagExecutor failed to load state from backend: {}", e);
-        }
-        // Immediately archive old terminal tasks after loading snapshot
+        // Immediately archive old terminal tasks
         dag_executor.archive_terminated_tasks().await;
         let shared_orchestrator = Arc::new(dag_executor);
         self.shared_orchestrator = Some(shared_orchestrator.clone());
@@ -300,10 +255,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         self.outward_census = Some(outward_census);
 
         info!("OrchestratorPlugin observable published");
-        self.drain_timeout_ms.store(
-            ctx.config().system.shutdown_timeout_ms,
-            std::sync::atomic::Ordering::Relaxed,
-        );
 
         self.initialized = true;
         Ok(())
@@ -339,62 +290,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             // Start archive background loop
             if ctx.config().dag_executor.archive_enabled {
                 orch.start_archive_loop();
-            }
-            if let Some(broadcast_tx) = ctx.consume::<cog_core::ShutdownBroadcastTx>() {
-                let orch = orch.clone();
-                let shutdown_rx = broadcast_tx.0.subscribe();
-                let checkpoint_stop = cog_core::ShutdownSignal::new();
-                let checkpoint_guard = checkpoint_stop.clone();
-                // The receiver is shared across attempts: a restart that
-                // re-subscribed could miss a shutdown that fired while the loop
-                // was dead, and would then keep checkpointing for a process on
-                // its way out. This lock has one holder.
-                let shutdown_rx = std::sync::Arc::new(tokio::sync::Mutex::new(shutdown_rx));
-                // 同一个节拍只写一处：任务级检查点循环读的就是这个数，而这条
-                // DAG 级循环曾经自己写着 30，部署把间隔调大时两条循环就各走
-                // 各的——读数说一个墙，实际睡眠是另一个。
-                let dag_checkpoint_secs = ctx.config().dag_executor.task_checkpoint_interval_secs;
-                if dag_checkpoint_secs > 0 {
-                    drop(cog_core::loop_health::spawn(
-                        DAG_CHECKPOINT_LOOP,
-                        cog_core::loop_health::Cadence::Periodic(std::time::Duration::from_secs(
-                            dag_checkpoint_secs,
-                        )),
-                        checkpoint_guard,
-                        // Rebuilt per attempt, so everything the body consumes is cloned here.
-                        move |beat| {
-                            let orch = orch.clone();
-                            let shutdown_rx = std::sync::Arc::clone(&shutdown_rx);
-                            let checkpoint_stop = checkpoint_stop.clone();
-                            async move {
-                                let mut interval = tokio::time::interval(
-                                    std::time::Duration::from_secs(dag_checkpoint_secs),
-                                );
-                                interval.set_missed_tick_behavior(
-                                    tokio::time::MissedTickBehavior::Skip,
-                                );
-                                loop {
-                                    beat.beat();
-                                    let mut shutdown_rx = shutdown_rx.lock().await;
-                                    tokio::select! {
-                                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                                        _ = interval.tick() => {
-                                            orch.force_checkpoint().await;
-                                            tracing::debug!("DagExecutor periodic checkpoint saved");
-                                        }
-                                        _ = shutdown_rx.recv() => {
-                                            // The broadcast is this loop's own stop event, so
-                                            // it must also mark the exit as intended.
-                                            checkpoint_stop.trigger();
-                                            tracing::info!("DagExecutor checkpoint task shutting down gracefully");
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                    ));
-                }
             }
         }
 
@@ -677,113 +572,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                 }
                             },
                         ));
-
-                        // Task checkpoint producer: the write side of the resume
-                        // chain. A task knows its progress only while it runs, so
-                        // the checkpoint has to be written on a cadence — the
-                        // moment a task is killed or its version is rolled over
-                        // there is no time left to save anything. Every process
-                        // writes checkpoints for the tasks it holds; a process
-                        // holding none (the idle replica, the control-plane pod)
-                        // enumerates nothing and the round is a no-op query.
-                        let checkpoint_store =
-                            ctx.consume_service::<dyn cog_core::CheckpointStore>();
-                        let checkpoint_manager =
-                            ctx.consume_service::<dyn cog_core::AgentManager>();
-                        let checkpoint_interval_secs =
-                            ctx.config().dag_executor.task_checkpoint_interval_secs;
-                        match (checkpoint_store, checkpoint_manager) {
-                            (Some(store), Some(manager)) if checkpoint_interval_secs > 0 => {
-                                let agents =
-                                    Arc::new(crate::LiveCheckpointAgents::new(manager, store));
-                                let checkpoint_shutdown = dag_shutdown.clone();
-                                let checkpoint_orchestrator = self
-                                    .shared_orchestrator
-                                    .clone()
-                                    .expect("shared orchestrator");
-                                let cadence =
-                                    std::time::Duration::from_secs(checkpoint_interval_secs);
-                                // 单步超时的兜底：整轮（枚举本进程全部在跑任务并
-                                // 逐个落点）的总耗时也必须有界。预算随循环自己注册
-                                // 的节拍推导（留 5s 余量、至少 10s），不是写死的
-                                // 常量；节拍调大，这条判断跟着走。名册再大、下游再
-                                // 慢，控制权也会在节拍内回到循环顶部，beat 不会停。
-                                let round_budget = checkpoint_round_budget(cadence);
-                                // 申报 = 推导自施加方：工期界取施加它的对象
-                                // （整轮预算），节拍取循环真正睡眠的等待，所以
-                                // 告警的墙随二者一起动，而不是一个会过时的整数。
-                                let declared = cog_core::loop_health::Cadence::PeriodicWithWork {
-                                    period: cadence,
-                                    work: round_budget,
-                                };
-                                drop(cog_core::loop_health::spawn(
-                                    TASK_CHECKPOINT_LOOP,
-                                    declared,
-                                    checkpoint_shutdown.clone(),
-                                    // Rebuilt per attempt, so everything the body consumes is cloned here.
-                                    move |beat| {
-                                        let agents = agents.clone();
-                                        let checkpoint_orchestrator =
-                                            checkpoint_orchestrator.clone();
-                                        let checkpoint_shutdown = checkpoint_shutdown.clone();
-                                        async move {
-                                            let mut interval = tokio::time::interval(cadence);
-                                            interval.set_missed_tick_behavior(
-                                                tokio::time::MissedTickBehavior::Skip,
-                                            );
-                                            // 词表先落地：这一格只在真有任务在跑时才会
-                                            // 加值，没有任务的部署里整条计数器都查不到，
-                                            // 而那与「产出侧没接上」同形。发布在这里而
-                                            // 不是启动处，是因为它就该随循环的启用与否
-                                            // 出现——循环关掉时不该留下一条恒为 0 的读数。
-                                            checkpoint_orchestrator
-                                                .publish_checkpoint_outcomes()
-                                                .await;
-                                            loop {
-                                                beat.beat();
-                                                tokio::select! {
-                                                    // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
-                                                    _ = interval.tick() => {
-                                                        // 一轮超过预期就发一条告警继续等：切断会让
-                                                        // 这一轮已经落下的点作废、没轮到的那几个任务
-                                                        // 下一拍从头再来。等的时候 beat 照走，所以
-                                                        // 存活读数不会把「慢」读成「停」。
-                                                        let saved =
-                                                            cog_core::declared_wall::wait_past_wall_beating(
-                                                                round_budget,
-                                                                "task checkpoint round",
-                                                                || beat.beat(),
-                                                                checkpoint_orchestrator
-                                                                    .checkpoint_owned_tasks(
-                                                                        agents.as_ref(),
-                                                                    ),
-                                                            )
-                                                            .await;
-                                                        if saved > 0 {
-                                                            tracing::debug!(
-                                                                saved,
-                                                                "task checkpoint producer wrote resume points"
-                                                            );
-                                                        }
-                                                    }
-                                                    _ = checkpoint_shutdown.wait() => break,
-                                                }
-                                            }
-                                        }
-                                    },
-                                ));
-                            }
-                            // 0 关掉它：不登记一个永远不会做事的循环——「空转」与
-                            // 「这条链在工作」在读数上同形，那正是本链当初的病。
-                            (_, _) if checkpoint_interval_secs == 0 => {
-                                info!("task checkpoint producer disabled by config");
-                            }
-                            _ => {
-                                warn!(
-                                    "task checkpoint producer not started: the agent manager or the checkpoint store is unavailable, so a checkpoint could not be taken or read back"
-                                );
-                            }
-                        }
 
                         // TaskExecutorRouter task consumer.
                         let exec_shutdown = dag_shutdown.clone();
@@ -1081,30 +869,8 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
 
     async fn shutdown(&self) -> cog_core::SFResult<()> {
         if let Some(ref exec_loop) = self.exec_loop {
-            let total = std::time::Duration::from_millis(
-                self.drain_timeout_ms
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            );
-            let limit = self
-                .shutdown_signal
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .map(|signal| signal.remaining_of(total))
-                .unwrap_or(total);
-            if total.is_zero() {
-                warn!(
-                    in_flight = exec_loop.in_flight_count(),
-                    "no shutdown timeout was declared; in-flight tasks are left to their journals"
-                );
-            } else if exec_loop.wait_for_in_flight(limit).await {
-                info!("every in-flight task finished before shutdown");
-            } else {
-                warn!(
-                    in_flight = exec_loop.in_flight_count(),
-                    "shutdown ran out of time with task processing still in flight; they resume from their journals and stage records"
-                );
-            }
+            exec_loop.wait_for_in_flight().await;
+            info!("every in-flight task finished before shutdown");
         }
         info!("OrchestratorPlugin shutdown");
         Ok(())
@@ -1114,10 +880,10 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
 /// Static descriptor for auto-discovery.
 pub const DESCRIPTOR: cog_core::PluginDescriptor = cog_core::PluginDescriptor {
     name: "orchestrator",
-    // `agent` is a strong edge because the checkpoint producer reads the agent
-    // manager while this plugin's `init` wires it up: only `requires` orders
-    // `init` in this framework, and a soft edge would leave that read racing the
-    // pool's publish — losing the race does not fail, it silently leaves the
+    // `agent` is a strong edge because this plugin's `init` wires up the agent
+    // manager: only `requires` orders `init` in this framework, and a soft edge
+    // would leave that read racing the pool's publish — losing the race does not
+    // fail, it silently leaves the
     // resume chain without its write side, which is the state this edge exists
     // to end.
     requires: &["storage", "agent"],
@@ -1135,31 +901,3 @@ pub const DESCRIPTOR: cog_core::PluginDescriptor = cog_core::PluginDescriptor {
     ],
     factory: || Box::new(OrchestratorPlugin::new()),
 };
-
-#[cfg(test)]
-mod round_budget_tests {
-    use super::*;
-    use std::time::Duration;
-
-    /// 预算跟着节拍走，没有第二条下限：节拍短于余量时预算为零。
-    ///
-    /// 零不是「没有界」，是「这一轮的固定成本已经超过了留给它的全部时间」——
-    /// 那一拍该报，报的是节拍太紧，而不是让一个写死的 10 秒把这条读数压掉。
-    #[test]
-    fn the_round_budget_follows_the_cadence_and_has_no_floor() {
-        let base = Duration::from_secs(60);
-        let doubled = checkpoint_round_budget(base + base);
-        assert_eq!(doubled - checkpoint_round_budget(base), base);
-        assert!(checkpoint_round_budget(base) < base);
-
-        assert_eq!(
-            checkpoint_round_budget(Duration::from_secs(2)),
-            Duration::ZERO,
-            "节拍比余量还短时预算必须是零：这个部署的固定成本装不进一拍"
-        );
-        assert_eq!(
-            checkpoint_round_budget(CHECKPOINT_ROUND_MARGIN),
-            Duration::ZERO
-        );
-    }
-}

@@ -272,3 +272,87 @@ async fn nothing_to_ask_about_is_not_a_reason_to_scan() {
         .expect("an empty question is answered without touching the table");
     assert!(rows.is_empty());
 }
+
+/// Selection follows the principle's declared fields only: a prose gate path is
+/// not a declaration that this task is in scope. The live ledger's old rows
+/// carry `platform_gate`/`where_red` prose and empty structured fields; treating
+/// those prose paths as selectors injected hundreds of principles into one
+/// planner call. `select_principles` must ignore them, while
+/// `applies_to_paths`/`themes`/`cross_cutting` still select as declared.
+#[tokio::test]
+#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
+async fn selection_ignores_prose_gate_paths_and_honours_declared_fields() {
+    let _seat = fold_seat().await;
+    let (store, pool, marker) = store("selection-declared-fields").await;
+    let reading = |slug: String,
+                   applies: Vec<String>,
+                   themes: Vec<String>,
+                   cross: bool,
+                   gate: Option<&str>| PrincipleReading {
+        slug,
+        themes,
+        applies_to_paths: applies,
+        cross_cutting: cross,
+        source: "host".to_string(),
+        lead: Some("selection probe".into()),
+        body: None,
+        carrier_path: Some("memory/probe-selection.md".into()),
+        carrier_sha256: None,
+        host_gate: gate.map(str::to_string),
+        where_red: gate.map(str::to_string),
+        check_kind: Some(PrincipleCheckKind::Tree),
+        priority: None,
+    };
+    let prose_only = format!("{marker}/prose-only");
+    let declared = format!("{marker}/declared");
+    let themed = format!("{marker}/themed");
+    let cross = format!("{marker}/cross");
+    store
+        .declare(&[
+            reading(
+                prose_only.clone(),
+                vec![],
+                vec![],
+                false,
+                Some("crates/cog-gateway/tests/a_test.rs"),
+            ),
+            reading(
+                declared.clone(),
+                vec!["crates/cog-gateway/src/*.rs".into()],
+                vec![],
+                false,
+                None,
+            ),
+            reading(themed.clone(), vec![], vec!["flow".into()], false, None),
+            reading(cross.clone(), vec![], vec![], true, None),
+        ])
+        .await
+        .expect("write probe principles");
+
+    let selected: Vec<String> = store
+        .select_principles(
+            &["crates/cog-gateway/src/progress.rs".into()],
+            &["flow".into()],
+            true,
+            50,
+        )
+        .await
+        .expect("select")
+        .into_iter()
+        .map(|row| row.slug)
+        .filter(|slug| slug.starts_with(&marker))
+        .collect();
+    assert!(selected.contains(&declared), "{selected:?}");
+    assert!(selected.contains(&themed), "{selected:?}");
+    assert!(selected.contains(&cross), "{selected:?}");
+    assert!(
+        !selected.contains(&prose_only),
+        "a principle whose prose names the path but declares no scope was selected: {selected:?}"
+    );
+
+    sqlx::query("DELETE FROM principle_ledger WHERE slug LIKE $1")
+        .bind(format!("{marker}%"))
+        .execute(&pool)
+        .await
+        .expect("clean up");
+}

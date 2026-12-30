@@ -196,39 +196,6 @@ async fn test_agent_loop_chat_stream_returns_raw_stream() {
 }
 
 #[tokio::test]
-async fn test_agent_loop_checkpoint() {
-    let (event_tx, _event_rx) = mpsc::channel(128);
-    let agent_loop = AgentRuntime::new(
-        RuntimeConfig {
-            stated_directions: Vec::new(),
-            agent_id: "checkpoint-agent".into(),
-            role: "planner".to_string(),
-            max_iterations: 3,
-            context_window_size: Some(4000),
-            skill_cache_ttl_secs: 30,
-            think_stall_timeout_secs: 240,
-            skill_config: None,
-            crew_id: None,
-            squad_id: None,
-            owner_task_id: None,
-        },
-        event_tx,
-    );
-
-    let snap = agent_loop.checkpoint("task-42").unwrap();
-
-    assert_eq!(snap.task_id, "task-42");
-    assert!(snap.checkpoint_id.starts_with("snap-checkpoint-agent-"));
-    assert_eq!(snap.context_window.len(), 0); // no system prompt injected
-    assert_eq!(snap.event_offset, 0);
-
-    // Verify agent_state JSON payload
-    assert_eq!(snap.agent_state["agent_id"], "checkpoint-agent");
-    assert_eq!(snap.agent_state["role"], "planner");
-    assert_eq!(snap.agent_state["state"], "idle");
-}
-
-#[tokio::test]
 async fn test_react_loop_wraps_agent_loop() {
     let (event_tx, _event_rx) = mpsc::channel(128);
     let agent_loop = AgentRuntime::new(

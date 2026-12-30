@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cog_core::{AgentState, OrchestratorControl, StateBackend, TaskCheckpoint, TaskStatus};
+use cog_core::{AgentState, OrchestratorControl, StateBackend, TaskStatus};
 use tracing::warn;
 
 use crate::error::SupervisorResult;
-use crate::lifecycle_coordinator::RecoveredCheckpoint;
 use crate::registry::{AgentInfo, AgentRegistry};
 
 /// Rebalance plan emitted by the [`TaskRebalancer`].
@@ -20,24 +19,17 @@ pub struct RebalancePlan {
     /// Agents currently overloaded (running task count exceeds the
     /// configured per-agent limit).
     pub overloaded_agents: Vec<(String, usize)>,
-    /// Tasks that need checkpoint recovery after their agent died.
-    /// Each tuple is `(task_id, checkpoint)`.
-    pub checkpoint_recoveries: Vec<(String, TaskCheckpoint)>,
 }
 
 impl RebalancePlan {
     pub fn is_empty(&self) -> bool {
-        self.assignments.is_empty()
-            && self.overloaded_agents.is_empty()
-            && self.checkpoint_recoveries.is_empty()
+        self.assignments.is_empty() && self.overloaded_agents.is_empty()
     }
 
     /// Whether this plan contains any actionable work (assignments,
     /// recoveries, or overloaded agents to shed).
     pub fn has_work(&self) -> bool {
-        !self.assignments.is_empty()
-            || !self.checkpoint_recoveries.is_empty()
-            || !self.overloaded_agents.is_empty()
+        !self.assignments.is_empty() || !self.overloaded_agents.is_empty()
     }
 }
 
@@ -225,43 +217,5 @@ impl TaskRebalancer {
             .filter(|t| matches!(t.status, TaskStatus::Scheduled | TaskStatus::Running))
             .count();
         Ok(count)
-    }
-
-    /// Build a recovery plan for tasks whose agents were declared Dead.
-    /// Each [`RecoveredCheckpoint`] is turned into a
-    /// `(task_id, checkpoint)` entry in the plan's
-    /// `checkpoint_recoveries`.  The caller (typically the Supervisor)
-    /// can then re-submit these tasks to the orchestrator with their
-    /// checkpoint so a replacement agent resumes from the last known
-    /// good state.
-    /// This method **does not** assign the recovered tasks to specific
-    /// agents — that happens in the next regular `plan()` pass once the
-    /// orchestrator has re-queued them.
-    pub async fn recovery_plan(
-        &self,
-        recovered: &[RecoveredCheckpoint],
-    ) -> SupervisorResult<RebalancePlan> {
-        let mut plan = RebalancePlan::default();
-
-        // 一次读清楚这一趟的图。读不到就整份计划算不成——`get_all_tasks()` 读失败会给一个
-        // 空表，于是下面每一条检查点都读成「这条任务已经不在图里了」，恢复计划悄悄空掉，
-        // 而调用方看到的是一个成功的、什么也不做的计划。
-        let tasks = self.orchestrator.get_all_tasks_checked().await?;
-
-        for rc in recovered {
-            // Verify the task is still in the orchestrator and not already
-            // completed or assigned to another agent.
-            let still_relevant = tasks.iter().any(|t| {
-                t.id == rc.task_id
-                    && !matches!(t.status, TaskStatus::Completed | TaskStatus::Failed)
-            });
-
-            if still_relevant {
-                plan.checkpoint_recoveries
-                    .push((rc.task_id.clone(), rc.checkpoint.clone()));
-            }
-        }
-
-        Ok(plan)
     }
 }

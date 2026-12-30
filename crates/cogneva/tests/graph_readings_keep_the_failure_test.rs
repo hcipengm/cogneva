@@ -186,12 +186,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "每个 agent 都读成 0 条在跑，负载永远平衡，谁也不让谁",
     ),
     (
-        REBALANCER,
-        "pub async fn recovery_plan",
-        "get_all_tasks_checked",
-        "读失败让每个检查点都读成「任务已不在图里」，恢复计划悄悄空掉",
-    ),
-    (
         DAG_EXECUTOR,
         "pub async fn find_stalled_scheduled_tasks",
         "all_tasks_checked",
@@ -332,13 +326,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "async fn drop_if_its_task_cannot_run",
         "get_task_checked",
         "读不到被读成「这一行不能跑」，一条活任务的消息被 ack 掉",
-    ),
-    // CC26：发现环的结算。
-    (
-        PLUGIN,
-        "fn spawn_discovery_loop",
-        "get_task_checked",
-        "读不到被读成「这一条没带判词回来」，读失败那一格算进了「没有判词」",
     ),
     // CC27：自治监督的决策拍。
     (

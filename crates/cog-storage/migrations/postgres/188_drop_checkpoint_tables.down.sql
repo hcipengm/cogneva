@@ -1,0 +1,2 @@
+-- 188 down: the retired checkpoint tables are not recreated; the layer they
+-- belonged to no longer exists in code.

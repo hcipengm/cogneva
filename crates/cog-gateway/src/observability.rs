@@ -1412,8 +1412,6 @@ pub async fn events_handler(
     Ok(Json(events))
 }
 
-// ─── Task Checkpoint ───
-
 // ─── Snapshot URL ───
 
 pub async fn snapshot_url_handler(

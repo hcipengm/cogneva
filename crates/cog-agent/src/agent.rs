@@ -1,5 +1,5 @@
 use cog_core::{AgentEvent, AgentState, InboxMessage, SFError, SFResult};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 
@@ -70,10 +70,6 @@ pub enum AgentCommand {
         /// 排在这条命令后面的那次 prompt 不能跑在一段还没清完的对话上。
         result_tx: oneshot::Sender<SFResult<()>>,
     },
-    Snapshot {
-        task_id: String,
-        result_tx: oneshot::Sender<SFResult<cog_core::AgentCheckpoint>>,
-    },
 }
 
 /// High-level Agent wrapper with consumer-facing API.
@@ -108,7 +104,6 @@ pub struct Agent {
     llm: Arc<dyn cog_core::LlmClient>,
     event_tx: broadcast::Sender<AgentEvent>,
     inner: Arc<Mutex<AgentInner>>,
-    wal: Option<Arc<crate::wal::AgentWal>>,
     lifecycle: Option<Arc<LifecycleManager>>,
     raw_logger: Option<Arc<dyn cog_core::RawLogger>>,
     /// Global agent registry for multi-agent discovery.
@@ -121,8 +116,6 @@ pub struct Agent {
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
     /// Cross-session reflection engine for learning detection and promotion.
     reflection_engine: Option<Arc<dyn cog_core::ReflectionEngine>>,
-    /// Checkpoint store for agent state persistence.
-    checkpoint_store: Option<Arc<dyn cog_core::CheckpointStore>>,
     /// Sandbox backend for WASM tool execution.
     sandbox_backend: Option<Arc<dyn cog_core::SandboxBackend>>,
     /// Plugin registry for fetching WASM tool bytes.
@@ -153,12 +146,6 @@ pub struct Agent {
     heartbeat_interval_secs: u64,
     /// Poll interval for wait_for_idle in milliseconds.
     wait_for_idle_poll_ms: u64,
-    /// Messages in the checkpoint the last restore applied; `usize::MAX` = unknown.
-    ///
-    /// The consumer asks after a restore whether the snapshot carried a dialogue
-    /// at all: `restored` with zero messages and `restored` with a conversation
-    /// are different observations, and only this side knows which happened.
-    last_restored_messages: AtomicUsize,
     /// Set once this object has been retired, and never cleared.
     ///
     /// It is what keeps a retired object out of circulation: the manager's
@@ -211,7 +198,6 @@ impl Agent {
                 consumer_handle: None,
                 registry_heartbeat_handle: None,
             })),
-            wal: None,
             lifecycle: None,
             raw_logger: None,
             registry: None,
@@ -219,7 +205,6 @@ impl Agent {
             message_backend: None,
             state_backend: None,
             reflection_engine: None,
-            checkpoint_store: None,
             sandbox_backend: None,
             plugin_registry: None,
             external_skill_registry: None,
@@ -235,7 +220,6 @@ impl Agent {
             // not-a-bound: 心跳节拍：读的是「多久没动」，不是「一共跑了多久」
             heartbeat_interval_secs: 10,
             wait_for_idle_poll_ms: 50,
-            last_restored_messages: AtomicUsize::new(usize::MAX),
             retired: AtomicBool::new(false),
             intent_events: None,
         }
@@ -310,12 +294,6 @@ impl Agent {
         self
     }
 
-    /// Configure the checkpoint store for agent state persistence.
-    pub fn with_checkpoint_store(mut self, store: Arc<dyn cog_core::CheckpointStore>) -> Self {
-        self.checkpoint_store = Some(store);
-        self
-    }
-
     pub fn with_sandbox_backend(mut self, backend: Arc<dyn cog_core::SandboxBackend>) -> Self {
         self.sandbox_backend = Some(backend);
         self
@@ -371,11 +349,6 @@ impl Agent {
     /// it carried, and a run with no archive still happened.
     pub fn with_tool_call_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
         self.tool_call_events = Some(events);
-        self
-    }
-
-    pub fn with_wal(mut self, wal: Arc<crate::wal::AgentWal>) -> Self {
-        self.wal = Some(wal);
         self
     }
 
@@ -443,10 +416,8 @@ impl Agent {
         }
         let hooks = self.hooks.clone();
         let llm = self.llm.clone();
-        let wal = self.wal.clone();
         let raw_logger = self.raw_logger.clone();
         let reflection_engine = self.reflection_engine.clone();
-        let checkpoint_store = self.checkpoint_store.clone();
         let sandbox_backend = self.sandbox_backend.clone();
         let plugin_registry = self.plugin_registry.clone();
         let external_skill_registry = self.external_skill_registry.clone();
@@ -481,18 +452,12 @@ impl Agent {
                     agent_loop = agent_loop.with_external_skill_registry(esr.clone());
                 }
             }
-            if let Some(ref w) = wal {
-                agent_loop = agent_loop.with_wal(w.clone());
-            }
             if let Some(ref rl) = raw_logger {
                 agent_loop = agent_loop.with_raw_logger(rl.clone());
             }
             if let Some(ref re) = reflection_engine {
                 agent_loop = agent_loop.with_reflection_engine(re.clone());
                 let _reviewer_handle = re.start_reviewer();
-            }
-            if let Some(ref cp) = checkpoint_store {
-                agent_loop = agent_loop.with_checkpoint_store(cp.clone());
             }
             if let Some(ref ob) = observability {
                 agent_loop = agent_loop.with_observability(ob.clone());
@@ -1021,197 +986,6 @@ impl Agent {
         }
     }
 
-    /// Capture a snapshot of the current agent state.
-    /// Returns a [`cog_core::AgentCheckpoint`] that can be persisted and later
-    /// restored via [`Self::restore`].
-    pub async fn snapshot(
-        &self,
-        task_id: impl Into<String>,
-    ) -> SFResult<cog_core::AgentCheckpoint> {
-        self.start().await;
-        let (result_tx, result_rx) = oneshot::channel();
-
-        let inner = self.inner.lock().await;
-        let cmd_tx = inner
-            .cmd_tx
-            .as_ref()
-            .ok_or_else(|| SFError::Agent("Agent not started".into()))?;
-        cmd_tx
-            .send(AgentCommand::Snapshot {
-                task_id: task_id.into(),
-                result_tx,
-            })
-            .await
-            .map_err(|_| SFError::Agent("Command channel closed".into()))?;
-        drop(inner);
-
-        result_rx
-            .await
-            .map_err(|_| SFError::Agent("Snapshot task aborted".into()))?
-    }
-
-    /// Restore agent state from a snapshot.
-    /// Aborts any in-flight work, restores context and state from the
-    /// snapshot, and restarts the background task so that execution
-    /// can continue.
-    pub async fn restore(&self, snapshot: &cog_core::AgentCheckpoint) -> SFResult<()> {
-        // Abort current task and reset channels
-        {
-            let mut inner = self.inner.lock().await;
-            if let Some(handle) = inner.task_handle.take() {
-                handle.abort();
-            }
-            if let Some(handle) = inner.registry_heartbeat_handle.take() {
-                handle.abort();
-            }
-            inner.cmd_tx = None;
-            inner.state = AgentState::Idle;
-        }
-
-        self.last_restored_messages.store(
-            snapshot.context_window.len(),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        // Restart background task with restored snapshot
-        self.start_with_snapshot(snapshot.clone()).await;
-        Ok(())
-    }
-
-    /// Restore agent state from a persisted checkpoint by id.
-    /// Loads the checkpoint from the configured store, then restores
-    /// the agent state and replays events from the stored offset.
-    pub async fn restore_from_id(&self, checkpoint_id: &str) -> SFResult<()> {
-        let store = self
-            .checkpoint_store
-            .as_ref()
-            .ok_or_else(|| SFError::Agent("No checkpoint store configured".into()))?;
-        let checkpoint = store
-            .load(checkpoint_id)
-            .await
-            .map_err(|e| SFError::Agent(format!("Checkpoint load failed: {e}")))?
-            .ok_or_else(|| SFError::Agent(format!("Checkpoint not found: {checkpoint_id}")))?;
-        self.restore(&checkpoint).await
-    }
-
-    /// Start the background agent task with a pre-restored snapshot.
-    /// This is like [`start`](Self::start) but seeds the `AgentRuntime`
-    /// with state from a snapshot instead of a blank slate.
-    async fn start_with_snapshot(&self, snapshot: cog_core::AgentCheckpoint) {
-        let mut inner = self.inner.lock().await;
-        if inner.cmd_tx.is_some() {
-            return;
-        }
-
-        let (cmd_tx, cmd_rx) = mpsc::channel(self.cmd_channel_capacity);
-        let event_tx = self.event_tx.clone();
-        let config = self.config.clone();
-        let mut tools = self.tools.clone();
-        if let Some(ref sb) = self.sandbox_backend {
-            tools.set_sandbox_backend(sb.clone());
-        }
-        if let Some(ref gr) = self.guardrail {
-            tools.set_guardrail(gr.clone());
-        }
-        if let Some(ref pr) = self.plugin_registry {
-            tools.set_plugin_registry(pr.clone());
-        }
-        let hooks = self.hooks.clone();
-        let llm = self.llm.clone();
-        let wal = self.wal.clone();
-        let raw_logger = self.raw_logger.clone();
-        let reflection_engine = self.reflection_engine.clone();
-        let checkpoint_store = self.checkpoint_store.clone();
-        let sandbox_backend = self.sandbox_backend.clone();
-        let plugin_registry = self.plugin_registry.clone();
-        let event_bus_sink = self.event_bus_sink.clone();
-        let observability = self.observability.clone();
-        let metrics = self.metrics.clone();
-        let tool_output_archive = self.tool_output_archive.clone();
-        let tool_call_events = self.tool_call_events.clone();
-        let intent_events = self.intent_events.clone();
-        // 与 `start` 同一条理由：恢复出来的这个对象也是名册上的同一个人。
-        let roster = self.registry.clone();
-
-        let loop_event_cap = self.loop_event_channel_capacity;
-        let handle = tokio::spawn(async move {
-            let (loop_event_tx, mut loop_event_rx) = mpsc::channel(loop_event_cap);
-            let mut agent_loop = AgentRuntime::new(config, loop_event_tx)
-                .with_tools(tools)
-                .with_hooks(hooks);
-            if let Some(ref events) = intent_events {
-                agent_loop = agent_loop.with_intent_events(events.clone());
-            }
-            if let Some(ref roster) = roster {
-                agent_loop = agent_loop.with_roster(roster.clone());
-            }
-            if let Some(ref sb) = sandbox_backend {
-                agent_loop = agent_loop.with_sandbox_backend(sb.clone());
-            }
-            if let Some(ref pr) = plugin_registry {
-                agent_loop = agent_loop.with_plugin_registry(pr.clone());
-            }
-            if let Some(ref w) = wal {
-                agent_loop = agent_loop.with_wal(w.clone());
-            }
-            if let Some(ref rl) = raw_logger {
-                agent_loop = agent_loop.with_raw_logger(rl.clone());
-            }
-            if let Some(ref re) = reflection_engine {
-                agent_loop = agent_loop.with_reflection_engine(re.clone());
-                let _reviewer_handle = re.start_reviewer();
-            }
-            if let Some(ref cp) = checkpoint_store {
-                agent_loop = agent_loop.with_checkpoint_store(cp.clone());
-            }
-            if let Some(ref ob) = observability {
-                agent_loop = agent_loop.with_observability(ob.clone());
-            }
-            if let Some(ref m) = metrics {
-                agent_loop = agent_loop.with_metrics(m.clone());
-            }
-            if let Some(ref ar) = tool_output_archive {
-                agent_loop = agent_loop.with_tool_output_archive(ar.clone());
-            }
-            if let Some(ref events) = tool_call_events {
-                agent_loop = agent_loop.with_tool_call_events(events.clone());
-            }
-
-            // Restore state from snapshot before running
-            if let Err(e) = agent_loop.restore(&snapshot) {
-                tracing::error!("Failed to restore snapshot: {}", e);
-            }
-
-            // Replay events after snapshot offset if WAL is available.
-            // 重放直发 broadcast 做本地状态重建，不过运行时 mpsc——mpsc 下游
-            // 的总线投递只认活体流量，重放事件再进总线会被摄取侧当成新事件
-            // 重复建档。
-            if snapshot.event_offset > 0 {
-                if let Err(e) = agent_loop
-                    .replay_events(snapshot.event_offset, &event_tx)
-                    .await
-                {
-                    tracing::warn!("Event replay failed: {}", e);
-                }
-            }
-
-            // Forward events from AgentRuntime mpsc to Agent broadcast
-            let forward_event_tx = event_tx.clone();
-            let forward_sink = event_bus_sink.clone();
-            let forward_handle = tokio::spawn(async move {
-                while let Some(event) = loop_event_rx.recv().await {
-                    forward_event(event, &forward_event_tx, forward_sink.as_ref());
-                }
-            });
-
-            run_agent_task(&mut agent_loop, cmd_rx, event_tx, llm).await;
-
-            forward_handle.abort();
-        });
-
-        inner.cmd_tx = Some(cmd_tx);
-        inner.task_handle = Some(handle);
-    }
-
     /// Reset the agent, clearing all context and state.
     ///
     /// The reset runs on the agent's own command loop instead of tearing that
@@ -1532,14 +1306,6 @@ impl cog_core::Agent for Agent {
         self.start().await;
     }
 
-    async fn snapshot(&self, task_id: String) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-        self.snapshot(task_id).await
-    }
-
-    async fn restore(&self, snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-        self.restore(snapshot).await
-    }
-
     async fn continue_(&self, input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
         self.continue_(input).await
     }
@@ -1562,17 +1328,6 @@ impl cog_core::Agent for Agent {
 
     async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
         self.wait_for_idle().await
-    }
-
-    async fn restore_from_id(&self, checkpoint_id: &str) -> cog_core::SFResult<()> {
-        self.restore_from_id(checkpoint_id).await
-    }
-
-    fn restored_messages(&self) -> Option<usize> {
-        let messages = self
-            .last_restored_messages
-            .load(std::sync::atomic::Ordering::Relaxed);
-        (messages != usize::MAX).then_some(messages)
     }
 
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<cog_core::AgentEvent> {
@@ -1768,27 +1523,6 @@ async fn run_agent_task(
                 // still running its state machine normally.
                 agent_loop.reset();
                 cog_core::ignore_lost!(result_tx.send(Ok(())));
-            }
-            AgentCommand::Snapshot { task_id, result_tx } => {
-                let snap = agent_loop.checkpoint(&task_id);
-                if let Ok(ref checkpoint) = snap {
-                    let cfg = agent_loop.config();
-                    let _ = _event_tx.send(AgentEvent::CheckpointSaved {
-                        agent_id: cfg.agent_id.clone(),
-                        checkpoint_id: checkpoint.checkpoint_id.clone(),
-                        task_id: task_id.clone(),
-                        crew_id: cfg.crew_id.clone(),
-                        squad_id: cfg.squad_id.clone(),
-                        timestamp: chrono::Utc::now(),
-                    });
-                    // Persist to checkpoint store if configured
-                    if let Some(ref store) = agent_loop.checkpoint_store() {
-                        if let Err(e) = store.save(checkpoint).await {
-                            tracing::warn!("Checkpoint save failed: {}", e);
-                        }
-                    }
-                }
-                cog_core::ignore_lost!(result_tx.send(snap));
             }
         }
     }

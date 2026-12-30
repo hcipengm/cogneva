@@ -486,10 +486,6 @@ const CODE_ONLY: &[CodeOnly] = &[
         "`TaskEvent` 广播通道容量：同上",
     ),
     code_only(
-        "system.timeout_checker_interval_secs",
-        "超时回收的检查周期：一条 `Running` 任务能被发现停摆的延迟上界就是这个值",
-    ),
-    code_only(
         "tier_migrator.cold_compression_level",
         "zstd 级别 9 是「冷层才值得多花 CPU」的约定值（3 是同一条约定的另一半）；\
          样例写它会读成部署的压缩选择",

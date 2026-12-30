@@ -2,7 +2,6 @@
 //! principle: feedback_a_count_that_feeds_a_bound_must_not_include_rows_no_one_holds
 use cog_core::contract::outcome::FailureCause;
 use cog_core::{SFError, SFResult, Task, TaskStatus, TaskType, UpstreamFailure};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
@@ -10,25 +9,12 @@ use uuid::Uuid;
 
 use super::circuit_registry::CircuitBreakerRegistry;
 use super::retry_matrix::RetryMatrix;
-use super::task_checkpoint::{
-    self, checkpoint_task_expecting, CheckpointAgents, CheckpointRound, CHECKPOINT_STEP_EXPECTATION,
-};
 use super::task_phase::PhasedTask;
 use cog_core::contract::outcome::GuardrailRefusal;
 use cog_core::{DeadLetterEntry, DeadLetterQueue, RetryAttempt, SuggestedAction};
 
 /// Loop name reported through the background-loop liveness family.
 pub const ARCHIVE_LOOP: &str = "orchestrator_task_archive";
-
-/// Serializable snapshot of the DAG executor state for persistence.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DagStateSnapshot {
-    tasks: HashMap<String, Task>,
-    dependencies: HashMap<String, HashSet<String>>,
-    dependents: HashMap<String, HashSet<String>>,
-    retry_history: HashMap<String, Vec<RetryAttempt>>,
-    phased_tasks: HashMap<String, PhasedTask>,
-}
 
 /// Mutable state protected by a RwLock so that [`DagExecutor`] methods
 /// can all take `&self` and be called concurrently.
@@ -38,8 +24,6 @@ struct Inner {
     dependents: HashMap<String, HashSet<String>>,
     retry_history: HashMap<String, Vec<RetryAttempt>>,
     phased_tasks: HashMap<String, PhasedTask>,
-    pending_changes: u32,
-    last_persist: Option<std::time::Instant>,
 }
 
 /// One snapshot of the graph, answering every question admission asks.
@@ -82,9 +66,6 @@ pub struct DagExecutor {
     event_tx: Option<broadcast::Sender<cog_core::TaskEvent>>,
     raw_logger: Option<Arc<dyn cog_core::RawLogger>>,
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
-    batch_persistence_enabled: bool,
-    batch_persistence_max_changes: u32,
-    batch_persistence_interval_secs: u64,
     archive_enabled: bool,
     archive_after_secs: u64,
     archive_poll_interval_secs: u64,
@@ -127,77 +108,6 @@ pub struct DagExecutor {
     /// `scheduled`」，这里拦「进 `running`」，两处必须是**同一个对象**，否则看板
     /// 上印的上限与真正拦住的那个数会在有人只改了一边的那天分家。
     board_wip_limits: std::sync::RwLock<cog_core::BoardWipLimits>,
-}
-
-/// 为什么一个 Running 任务需要被回收。
-///
-/// 两个原因对下游是相反的判定：一个说「换个进程重来」，另一个说「这一轮确实
-/// 停住了」。它们所以是两种类型而不是同一句话里的两种措辞，是因为读到它们的是
-/// 重试判定，而那个判定只认类型与带内标记，不认散文。
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ReclaimCause {
-    /// 持有者的心跳停了：原进程被换掉了，这一轮没有产出。接手它是对的——环境
-    /// 确实换了人，同一份输入在下一个进程里未必重蹈覆辙。所以这个原因**不**
-    /// 声明自己是终止性的，也不记在任务的重试账上。
-    LeaseExpired {
-        owner: Option<String>,
-        expired_at: chrono::DateTime<chrono::Utc>,
-    },
-}
-
-impl ReclaimCause {
-    /// 失败原因文本。带内标记由 `cog_core::contract::outcome` 定义，判定读的是
-    /// 那个常量而不是这里的字面量——两边各写一份，改一处就会静默失配。
-    fn error(&self) -> String {
-        match self {
-            Self::LeaseExpired { owner, .. } => format!(
-                "run lease expired: the process that held this task ({}) stopped renewing it, so the run never produced a result",
-                owner.as_deref().unwrap_or("unknown")
-            ),
-        }
-    }
-
-    /// 这次回收要不要记在任务自己的重试账上。
-    ///
-    /// 判据是「这笔账该不该由任务来付」，不是「这次回收严重不严重」。租约过期读
-    /// 到的事实是**持有者不在了**——进程被换掉、被杀掉，都不是任务做的，B11 那
-    /// 条链的设计里就写死了「转移不计重试」。而这条路上原本唯一的判决是拿回收
-    /// 原因去走通用的失败处理，那个处理只认预算：`retry_count < max_retries`，
-    /// 于是每滚一次版就替任务扣一格，三次部署就能把一条刚跑起来、没出过任何错的
-    /// 回炉判死。类型本来就分好了，这里只是把它读到判定里，不新加读数。
-    ///
-    /// 停住那档相反：它读到的是这个尝试自己一步都没动，那笔账由任务买单，仍然
-    /// 走通用的失败处理。
-    ///
-    /// 不记账的回投不是无界的：租约过期每回收一次都要有一个真实的持有者先消失，
-    /// 而它要再被回收，得先有新持有者接手、再消失——这一圈里没有任务自己的动作
-    /// 在驱动，也没有时钟在驱动，是环境的节拍在驱动。
-    fn charges_retry_budget(&self) -> bool {
-        false
-    }
-}
-
-/// 回收判据。只有 Running 的任务需要被回收，且必须有一条证据：持有者的租约过期
-/// （原进程不在了），或这个尝试按实测的步间隔算是停住了。两条证据都没有就不动它
-/// ——「没看到续期」与「看到过期」是两回事，前者在租约还新的时候就是常态；
-/// 「本进程没有它的信标」与「它停住了」也是两回事，前者说的是跑它的不是这个进程。
-/// 回收判据。只有 Running 的任务需要被回收，且必须有一条证据：持有者的租约过期
-/// （原进程不在了）。静默时长不是判据：观测到的历史最大间隔不是任何活的上界。
-fn reclaim_cause(
-    task: &Task,
-    lease: chrono::Duration,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Option<ReclaimCause> {
-    if task.status != TaskStatus::Running {
-        return None;
-    }
-    let expired_at = task
-        .lease_expiry(lease)
-        .filter(|expired_at| *expired_at < now)?;
-    Some(ReclaimCause::LeaseExpired {
-        owner: task.lease_owner.clone(),
-        expired_at,
-    })
 }
 
 /// 一条活被「不记账地交回来」几次之后，等待开始随次数翻倍。
@@ -296,8 +206,6 @@ impl DagExecutor {
                 dependents: HashMap::new(),
                 retry_history: HashMap::new(),
                 phased_tasks: HashMap::new(),
-                pending_changes: 0,
-                last_persist: None,
             }),
             retry_matrix: RetryMatrix::defaults(),
             dlq: None,
@@ -305,10 +213,6 @@ impl DagExecutor {
             event_tx: None,
             raw_logger: None,
             state_backend: None,
-            batch_persistence_enabled: false,
-            batch_persistence_max_changes: 10,
-            // not-a-bound: 批量落盘的节拍
-            batch_persistence_interval_secs: 5,
             archive_enabled: false,
             // not-a-bound: 归档年龄：到期归档是搬走，不是删除工作
             archive_after_secs: 3600,
@@ -758,18 +662,6 @@ impl DagExecutor {
         self.state_backend.clone()
     }
 
-    pub fn with_batch_persistence(
-        mut self,
-        enabled: bool,
-        max_changes: u32,
-        interval_secs: u64,
-    ) -> Self {
-        self.batch_persistence_enabled = enabled;
-        self.batch_persistence_max_changes = max_changes;
-        self.batch_persistence_interval_secs = interval_secs;
-        self
-    }
-
     pub fn with_archive_config(
         mut self,
         enabled: bool,
@@ -802,90 +694,8 @@ impl DagExecutor {
         }
     }
 
-    async fn do_persist(&self) {
-        if self.fg().is_some() {
-            return;
-        }
-        if let Some(ref backend) = self.state_backend {
-            let inner = self.inner.read().await;
-            let snapshot = DagStateSnapshot {
-                tasks: inner.tasks.clone(),
-                dependencies: inner.dependencies.clone(),
-                dependents: inner.dependents.clone(),
-                retry_history: inner.retry_history.clone(),
-                phased_tasks: inner.phased_tasks.clone(),
-            };
-            drop(inner);
-            let workspace_id = self.workspace_id.clone();
-            let backend = backend.clone();
-            tokio::spawn(async move {
-                match serde_json::to_value(&snapshot) {
-                    Ok(value) => {
-                        if let Err(e) = backend.save_dag_state(&workspace_id, &value).await {
-                            tracing::warn!("DagExecutor persist_state failed: {}", e);
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("DagExecutor state serialization failed: {}", e);
-                    }
-                }
-            });
-        }
-    }
-
-    async fn persist_state(&self) {
-        if !self.batch_persistence_enabled {
-            self.do_persist().await;
-            return;
-        }
-        let mut inner = self.inner.write().await;
-        inner.pending_changes += 1;
-        let now = std::time::Instant::now();
-        let should_persist = inner.pending_changes >= self.batch_persistence_max_changes
-            || inner
-                .last_persist
-                .map(|t| {
-                    now.duration_since(t)
-                        >= std::time::Duration::from_secs(self.batch_persistence_interval_secs)
-                })
-                .unwrap_or(true);
-        if should_persist {
-            drop(inner);
-            self.do_persist().await;
-            let mut inner = self.inner.write().await;
-            inner.pending_changes = 0;
-            inner.last_persist = Some(now);
-        }
-    }
-
-    /// Force an immediate full-state checkpoint (same as persist_state but public).
-    pub async fn force_checkpoint(&self) {
-        self.do_persist().await;
-        let mut inner = self.inner.write().await;
-        inner.pending_changes = 0;
-        inner.last_persist = Some(std::time::Instant::now());
-    }
-
-    /// 多副本读穿修复：任务不在本 pod 内存时，从共享存储整体恢复快照后重查。
-    /// 修复多副本下结果消息被没有该任务内存态的 pod 消费时报
-    /// "Task not found"（2026-08-06 遗留断点）。
-    /// 注意此处故意不先 do_persist：本 pod 内存可能比共享快照旧，先刷会
-    /// 用过期快照覆盖其他副本写入的新任务。残余限制：批持久化窗口内
-    /// （默认 5s/10 变更）对端刚提交的任务仍可能查不到；彻底解法是让共享
-    /// 存储成为权威状态（trait 细粒度 dag_* 面已具备，postgres 尚未实现）。
+    /// 任务只在本进程内存里时（没有存储权威后端），任务不在内存就不在。
     async fn ensure_task_present(&self, task_id: &str) -> SFResult<()> {
-        if self.inner.read().await.tasks.contains_key(task_id) {
-            return Ok(());
-        }
-        if self.state_backend.is_none() {
-            return Err(cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: "Task not found".into(),
-            });
-        }
-        if let Err(e) = self.load_from_backend().await {
-            tracing::warn!("ensure_task_present reload failed for {}: {}", task_id, e);
-        }
         if self.inner.read().await.tasks.contains_key(task_id) {
             Ok(())
         } else {
@@ -893,37 +703,6 @@ impl DagExecutor {
                 task_id: task_id.into(),
                 reason: "Task not found".into(),
             })
-        }
-    }
-
-    /// Load state from the configured backend, if any.
-    pub async fn load_from_backend(&self) -> SFResult<bool> {
-        // 存储权威模式下内存无状态，快照加载无意义
-        if self.fg().is_some() {
-            return Ok(false);
-        }
-        if let Some(ref backend) = self.state_backend {
-            match backend.load_dag_state(&self.workspace_id).await {
-                Ok(Some(value)) => {
-                    let snapshot: DagStateSnapshot =
-                        serde_json::from_value(value).map_err(SFError::Serialization)?;
-                    let mut inner = self.inner.write().await;
-                    inner.tasks = snapshot.tasks;
-                    inner.dependencies = snapshot.dependencies;
-                    inner.dependents = snapshot.dependents;
-                    inner.retry_history = snapshot.retry_history;
-                    inner.phased_tasks = snapshot.phased_tasks;
-                    tracing::info!(
-                        "DagExecutor state restored for workspace {}",
-                        self.workspace_id
-                    );
-                    Ok(true)
-                }
-                Ok(None) => Ok(false),
-                Err(e) => Err(e),
-            }
-        } else {
-            Ok(false)
         }
     }
 
@@ -1064,7 +843,7 @@ impl DagExecutor {
     /// counter through `increase()`, which returns nothing over a window
     /// holding no samples — so a kind that has never been emitted is
     /// indistinguishable from one whose series was never wired.
-    pub const TASK_EVENT_KINDS: [&str; 8] = [
+    pub const TASK_EVENT_KINDS: [&str; 7] = [
         "task_created",
         "task_scheduled",
         "task_started",
@@ -1072,7 +851,6 @@ impl DagExecutor {
         "task_failed",
         "task_cancelled",
         "task_retried",
-        "task_lease_expired",
     ];
 
     fn event_kind(event: &cog_core::TaskEvent) -> &'static str {
@@ -1085,7 +863,6 @@ impl DagExecutor {
             E::TaskFailed { .. } => "task_failed",
             E::TaskCancelled { .. } => "task_cancelled",
             E::TaskRetried { .. } => "task_retried",
-            E::TaskLeaseExpired { .. } => "task_lease_expired",
         }
     }
 
@@ -1350,7 +1127,6 @@ impl DagExecutor {
         }
 
         drop(inner);
-        self.persist_state().await;
         Ok(added)
     }
 
@@ -1395,7 +1171,6 @@ impl DagExecutor {
             *slot = task.clone();
         }
         self.persist_task_fine_grained(&task).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -1469,7 +1244,6 @@ impl DagExecutor {
         if let Some(ref t) = task_snapshot {
             self.persist_task_fine_grained(t).await;
         }
-        self.persist_state().await;
         Ok(())
     }
 
@@ -2023,115 +1797,6 @@ impl DagExecutor {
             .await;
         }
         Ok(cancelled)
-    }
-
-    async fn check_timeouts_store(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-        let be = self.fg().expect("store mode");
-        let now = chrono::Utc::now();
-        // 回收判据只对还在跑的行成立：`reclaim_cause` 的第一句就是「不是 Running
-        // 一律 None」。所以这一趟要读的就是 `Running` 那一列，而读还能影响派发的
-        // 整份 live 集是把判据的条件放宽到别的状态上去——答案一样，价钱不一样：
-        // 本机这台 cogneva 库（2026-11-07 实测）live 集 2,697 行 / 12 MB，`running`
-        // 只有 2 行，而这一趟在每个网关进程里每十几秒走一次。
-        //
-        // 读不成时明说，不再 `unwrap_or_default()`：空集与读失败在判据上恰好是
-        // 同一个答案——「这一趟没有要回收的」——于是回收会在一次读失败之后永远
-        // 沉默，而沉默的表现与对象本身是同一个数：Running 那几行一动不动。留下
-        // 具名的一行日志，读失败才与「确实没有过期任务」分得开。
-        let all = match be
-            .dag_get_tasks_in_status(&self.workspace_id, TaskStatus::Running)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(e) => {
-                tracing::warn!(
-                    workspace_id = %self.workspace_id,
-                    error = %e,
-                    "cannot read the running column; this reclaim pass judges nothing because it could not see, and this line is the only thing that says so"
-                );
-                Vec::new()
-            }
-        };
-        let reclaimable: Vec<(Task, ReclaimCause)> = all
-            .into_iter()
-            .filter_map(|t| reclaim_cause(&t, self.task_lease, now).map(|c| (t, c)))
-            .collect();
-
-        let mut results = Vec::new();
-        for (t, _) in reclaimable {
-            // 再确认仍 Running，并且租约此刻仍然过期：扫描那一读可能很慢，
-            // 这期间持有者可能已经续期。只看状态不看租约会拿陈旧快照把一条
-            // 已续期、仍在正常工作的行提前回收，并留下一个还在跑的旧进程。
-            let cur = match be.dag_get_task(&self.workspace_id, &t.id).await {
-                Ok(Some(cur)) if cur.status == TaskStatus::Running => cur,
-                _ => continue,
-            };
-            let Some(cause) = reclaim_cause(&cur, self.task_lease, chrono::Utc::now()) else {
-                continue;
-            };
-            self.emit_reclaim(&cur, &cause).await;
-            // 这一次尝试结束了，它的信标不该留在进程里等下一轮：下一个尝试
-            // 如果没有先打一拍就被读到，读到的会是这一次的时刻，一个刚起来的
-            // 尝试会立刻被判成停住。
-            cog_core::progress::forget(&t.id);
-            // 该不该记账由类型说了算（见 `ReclaimCause::charges_retry_budget`）：
-            // 不记账的回收不走通用的失败处理——那条路只认 `retry_count`，而租约
-            // 过期不是任务做的。停住相反：它记在任务账上，走通用失败处理。
-            if !cause.charges_retry_budget() {
-                match self
-                    .requeue_without_charge_store(
-                        &t.id,
-                        RequeueFailure {
-                            error: &cause.error(),
-                            cause: None,
-                            payer: None,
-                        },
-                        None,
-                        &[TaskStatus::Running],
-                        None,
-                    )
-                    .await
-                {
-                    Ok(true) => results.push((t.id.clone(), true, Vec::new(), false)),
-                    Ok(false) => {}
-                    Err(e) => tracing::warn!(
-                        task_id = %t.id,
-                        "cannot re-arm a task whose owner is gone: {e}"
-                    ),
-                }
-                continue;
-            }
-            // 回收是编排层观测到的事实，不是传输层给的信号：没有状态码可依，
-            // 类型留空，让下游知道这次失败只有文本。
-            //
-            // 写不成要说出来：这一条已经是判过期的，落不下去就是「它还占着那个
-            // 执行位置」——而它的表现与「没有过期任务」在读数上是同一个：没有任何
-            // 状态变化。`if let Ok` 把这条错吞掉，下一次判据仍然是同一条，于是每
-            // 一拍都判过期、每一拍都写不成，谁也不说。
-            match self.fail_task(&t.id, cause.error(), None).await {
-                Ok((retried, cancelled, dlq_pushed)) => {
-                    if retried {
-                        let _ = self
-                            .store_transition(
-                                &t.id,
-                                &[TaskStatus::Pending],
-                                "Cannot transition task in {} state",
-                                |task| task.clear_run(),
-                                None,
-                            )
-                            .await;
-                    }
-                    results.push((t.id.clone(), retried, cancelled, dlq_pushed));
-                }
-                Err(e) => tracing::warn!(
-                    task_id = %t.id,
-                    error = %e,
-                    cause = %cause.error(),
-                    "cannot reclaim a task that is already past its own bound; it keeps holding its execution slot until this write lands"
-                ),
-            }
-        }
-        results
     }
 
     /// The row a task becomes when the cause of the failure is the
@@ -2727,7 +2392,6 @@ impl DagExecutor {
             .await;
         }
         self.persist_task_fine_grained(&claimed).await;
-        self.persist_state().await;
         Ok(claimed)
     }
 
@@ -2772,7 +2436,6 @@ impl DagExecutor {
         })
         .await;
         self.persist_task_fine_grained(&task_snapshot).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -2832,7 +2495,6 @@ impl DagExecutor {
         let task_snapshot = task.clone();
         drop(inner);
         self.persist_task_fine_grained(&task_snapshot).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -2942,7 +2604,6 @@ impl DagExecutor {
         })
         .await;
         self.persist_task_fine_grained(&task_snapshot).await;
-        self.persist_state().await;
         Ok(())
     }
 
@@ -3091,7 +2752,6 @@ impl DagExecutor {
 
         crate::observable::global_observable().record_task(true);
 
-        self.force_checkpoint().await;
         self.on_task_terminal(task_id).await;
         Ok(scheduled)
     }
@@ -3385,7 +3045,6 @@ impl DagExecutor {
             })
             .await;
             self.persist_task_fine_grained(&next).await;
-            self.force_checkpoint().await;
             return Ok((true, Vec::new(), false));
         }
 
@@ -3454,7 +3113,6 @@ impl DagExecutor {
                     })
                     .await;
                     self.persist_task_fine_grained(&next).await;
-                    self.force_checkpoint().await;
                     return Ok((true, Vec::new(), false));
                 }
             }
@@ -3503,7 +3161,6 @@ impl DagExecutor {
             if let Some(ref t) = task_snapshot {
                 self.persist_task_fine_grained(t).await;
             }
-            self.force_checkpoint().await;
             return Ok((true, Vec::new(), false));
         }
 
@@ -3562,7 +3219,6 @@ impl DagExecutor {
             }
 
             crate::observable::global_observable().record_task(false);
-            self.force_checkpoint().await;
             Ok((true, Vec::new(), false)) // retried
         } else {
             task.status = TaskStatus::Failed;
@@ -3640,7 +3296,6 @@ impl DagExecutor {
             }
 
             crate::observable::global_observable().record_task(false);
-            self.force_checkpoint().await;
             self.on_task_terminal(task_id).await;
             for dep_id in &cancelled {
                 self.on_task_terminal(dep_id).await;
@@ -3787,7 +3442,6 @@ impl DagExecutor {
         }
 
         drop(inner);
-        self.persist_state().await;
         self.on_task_terminal(task_id).await;
         for dep_id in &cancelled {
             self.on_task_terminal(dep_id).await;
@@ -3861,277 +3515,12 @@ impl DagExecutor {
         })
         .await;
         self.persist_task_fine_grained(&task_snapshot).await;
-        self.persist_state().await;
         Ok(())
     }
 
     pub async fn all_completed(&self) -> bool {
         let tasks = self.all_tasks_unified().await;
         !tasks.is_empty() && tasks.iter().all(|t| t.status == TaskStatus::Completed)
-    }
-
-    pub async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-        if self.fg().is_some() {
-            return self.check_timeouts_store().await;
-        }
-        let now = chrono::Utc::now();
-        let reclaimable: Vec<(Task, ReclaimCause)> = {
-            let inner = self.inner.read().await;
-            inner
-                .tasks
-                .values()
-                .filter_map(|t| reclaim_cause(t, self.task_lease, now).map(|c| (t.clone(), c)))
-                .collect()
-        };
-
-        let mut results = Vec::new();
-        for (task, cause) in reclaimable {
-            let task_id = task.id.clone();
-
-            // Re-verify under read lock before failing: the task may have been
-            // completed by the executor between the scan above and now.
-            let still_running = {
-                let inner = self.inner.read().await;
-                inner
-                    .tasks
-                    .get(&task_id)
-                    .map(|t| t.status == TaskStatus::Running)
-                    .unwrap_or(false)
-            };
-            if !still_running {
-                tracing::info!(task_id = %task_id, "Task no longer Running, skipping reclaim");
-                continue;
-            }
-
-            self.emit_reclaim(&task, &cause).await;
-            // 同一个理由见存储那条路：这次尝试的信标到此为止。
-            cog_core::progress::forget(&task_id);
-
-            // 该不该记账由类型说了算（见 `ReclaimCause::charges_retry_budget`）：
-            // 不记账的回收不走通用的失败处理——那条路只认 `retry_count`，而租约
-            // 过期不是任务做的。停住相反：它记在任务账上，走通用失败处理。
-            if !cause.charges_retry_budget() {
-                let mut inner = self.inner.write().await;
-                let Some(current) = inner.tasks.get_mut(&task_id) else {
-                    continue;
-                };
-                if current.status != TaskStatus::Running {
-                    continue;
-                }
-                let delay = self
-                    .retry_matrix
-                    .delay(&current.task_type, current.retry_count);
-                *current =
-                    Self::requeued_without_charge(current, &cause.error(), None, None, delay);
-                let snapshot = current.clone();
-                drop(inner);
-                self.persist_task_fine_grained(&snapshot).await;
-                self.emit_event(cog_core::TaskEvent::TaskRetried {
-                    task_id: task_id.clone(),
-                    retry_count: snapshot.retry_count,
-                    timestamp: chrono::Utc::now(),
-                })
-                .await;
-                results.push((task_id, true, Vec::new(), false));
-                continue;
-            }
-
-            if let Ok((retried, cancelled, dlq_pushed)) =
-                self.fail_task(&task_id, cause.error(), None).await
-            {
-                if retried {
-                    let mut inner = self.inner.write().await;
-                    if let Some(t) = inner.tasks.get_mut(&task_id) {
-                        t.clear_run();
-                    }
-                }
-                results.push((task_id, retried, cancelled, dlq_pushed));
-            }
-        }
-
-        results
-    }
-
-    /// 心跳：把本进程持有的活跃任务租约整体推后一次。只碰自己起的任务，所以
-    /// 一个不执行任何任务的进程跑它等于空转查询。
-    pub async fn renew_leases(&self) -> SFResult<usize> {
-        let now = chrono::Utc::now();
-        let lease = self.task_lease;
-        let owner = self.run_id.clone();
-
-        if let Some(be) = self.fg() {
-            // 续期只对还在跑的行有用，所以读的也只是 Running 那一列：这一句在
-            // 心跳里，一个跑了一周的库里绝大多数行已经是历史。实测 2026-11-05：
-            // 一次整表读 9,990 行、2-5 秒；而 live 集还含积压里两千多条 pending，
-            // 把它们的整行搬回来同样只为了全都不续期。
-            let all = be
-                .dag_get_tasks_in_status(&self.workspace_id, TaskStatus::Running)
-                .await?;
-            let mut renewed = 0usize;
-            for mut task in all {
-                if !task.renew_lease(&owner, lease, now) {
-                    continue;
-                }
-                task.updated_at = now;
-                // CAS 在 Running 上：本进程读与写之间任务可能已经结束，那时这次
-                // 续期就该落空而不是把它写回 Running。
-                if be
-                    .dag_transition_task(
-                        &self.workspace_id,
-                        &task.id,
-                        &[TaskStatus::Running],
-                        &task,
-                    )
-                    .await
-                    .is_ok()
-                {
-                    renewed += 1;
-                }
-            }
-            return Ok(renewed);
-        }
-
-        let mut inner = self.inner.write().await;
-        let mut renewed = 0usize;
-        for task in inner.tasks.values_mut() {
-            if task.renew_lease(&owner, lease, now) {
-                task.updated_at = now;
-                renewed += 1;
-            }
-        }
-        Ok(renewed)
-    }
-
-    /// 为本进程持有的在跑任务落检查点，并把续跑指针挂到各自的板上。
-    ///
-    /// 枚举面与续期同源（租约在本进程名下的 `Running` 任务）：续期证明「这些任务
-    /// 是我的」，而检查点写的是同一批任务——两处对「我的」的定义必须是同一个，
-    /// 否则会给别人的任务写续跑点。
-    ///
-    /// 返回本轮真正写下的续跑点数。
-    pub async fn checkpoint_owned_tasks(&self, agents: &dyn CheckpointAgents) -> usize {
-        let Some(state) = self.state_backend.clone() else {
-            tracing::debug!(
-                "no state backend attached: a checkpoint would have nowhere to hang its resume pointer"
-            );
-            return 0;
-        };
-        let mut saved = 0usize;
-        for task_id in self.owned_running_tasks().await {
-            // 每个动作都带上单步等待上限：一个卡死的 agent 快照或存储调用只
-            // 计一次 `failed`，其余 agent/任务照常落检查点，毒不倒整轮。
-            // spawn 处另有随节拍推导、并向存活体系申报的整轮预算兜底。
-            let round =
-                checkpoint_task_expecting(&task_id, agents, &state, CHECKPOINT_STEP_EXPECTATION)
-                    .await;
-            saved += round.saved;
-            self.record_task_checkpoint(&round).await;
-        }
-        saved
-    }
-
-    /// 本进程持有的在跑任务 id。
-    ///
-    /// 持有者就是本进程的运行身份（`run_id`），没有第二份注册表：进程消亡时它
-    /// 随之失效，这正是「这一份进度已经没人管了」可以被读出来的方式。
-    async fn owned_running_tasks(&self) -> Vec<String> {
-        let owner = self.run_id.as_str();
-        let ours = |task: &Task| {
-            task.status == TaskStatus::Running && task.lease_owner.as_deref() == Some(owner)
-        };
-        if let Some(be) = self.fg() {
-            // 判据只要还在跑的行；终态的行既不可能属于「本进程正在跑」，也不该
-            // 出现在这一趟检查点里。读表的范围跟着判据走。
-            return be
-                .dag_get_tasks_in_status(&self.workspace_id, TaskStatus::Running)
-                .await
-                .map(|all| {
-                    all.iter()
-                        .filter(|t| ours(t))
-                        .map(|t| t.id.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
-        let inner = self.inner.read().await;
-        inner
-            .tasks
-            .values()
-            .filter(|t| ours(t))
-            .map(|t| t.id.clone())
-            .collect()
-    }
-
-    /// 产出侧自己的读数。四个量各记各的（标签 `outcome`），失败不与成功共用
-    /// 同一个计数器——那正是「修好了」与「没修好」分不开的方式。
-    async fn record_task_checkpoint(&self, round: &CheckpointRound) {
-        // 静默轮也记：「这一轮没有要写的」与「这个任务没有产出方」是两件事，
-        // 只在有 agent 时计数的话，第二种情况在读数上不存在。
-        let backend = self.metrics_backend();
-        let Some(backend) = backend else {
-            tracing::debug!(
-                saved = round.saved,
-                unpersisted = round.unpersisted,
-                failed = round.failed,
-                "task checkpoints written; no metrics backend attached"
-            );
-            return;
-        };
-        for (outcome, value) in task_checkpoint::outcome_counts(round) {
-            if value == 0.0 {
-                continue;
-            }
-            self.write_checkpoint_outcome(&backend, outcome, value)
-                .await;
-        }
-    }
-
-    /// 把产出侧的结局词表按零发布一遍。
-    ///
-    /// 产出侧的格子只在真有任务在跑时才会有值：一个手上没有在跑任务的进程，每一轮
-    /// 什么都不写，于是这个计数器**整条**都查不到——「产出侧接上了、此刻没有工作」
-    /// 与「产出侧从来没接上」在读数上同形，而这条链失败的样子正是这样（任务从头
-    /// 跑，没有错误、没有日志、没有规则）。恢复端对同一件事就是这么办的：两个结局
-    /// 都发布、零也发布（见 `cog-collaboration` 的 `RESUME_OUTCOMES`）。这里照同一
-    /// 套，且只在循环起手时做一次：词表落地，值由各轮去加。
-    pub async fn publish_checkpoint_outcomes(&self) {
-        let Some(backend) = self.metrics_backend() else {
-            tracing::debug!("task checkpoint outcomes have no metrics backend to land on");
-            return;
-        };
-        for outcome in task_checkpoint::CHECKPOINT_OUTCOMES {
-            self.write_checkpoint_outcome(&backend, outcome, 0.0).await;
-        }
-    }
-
-    /// 产出侧读数的一格：一个计数器，一格一个 `outcome`。
-    async fn write_checkpoint_outcome(
-        &self,
-        backend: &Arc<dyn cog_core::MetricsBackend>,
-        outcome: &str,
-        value: f64,
-    ) {
-        let labels = HashMap::from([(crate::LABEL_OUTCOME.to_string(), outcome.to_string())]);
-        if let Err(e) = backend
-            .record_counter(cog_core::metric_names::TASK_CHECKPOINT, value, labels)
-            .await
-        {
-            tracing::warn!(error = %e, outcome, "cannot record the task checkpoint count");
-        }
-    }
-
-    async fn emit_reclaim(&self, task: &Task, cause: &ReclaimCause) {
-        let event = match cause {
-            ReclaimCause::LeaseExpired { owner, expired_at } => {
-                cog_core::TaskEvent::TaskLeaseExpired {
-                    task_id: task.id.clone(),
-                    owner: owner.clone(),
-                    expired_at: *expired_at,
-                    timestamp: chrono::Utc::now(),
-                }
-            }
-        };
-        self.emit_event(event).await;
     }
 
     pub async fn get_task(&self, task_id: &str) -> Option<Task> {
@@ -4771,10 +4160,6 @@ impl cog_core::DagExecutor for DagExecutor {
         self.graph_checked().await
     }
 
-    async fn check_timeouts(&self) -> Vec<(String, bool, Vec<String>, bool)> {
-        self.check_timeouts().await
-    }
-
     async fn delete_task(&self, task_id: &str) -> SFResult<()> {
         self.delete_task(task_id).await
     }
@@ -4890,9 +4275,7 @@ fn claim_refusal_as_error(
 mod tests {
     use super::*;
     use crate::test_support::warn_text;
-    use cog_core::{
-        AgentState, ContextBoard, Event, MetricsBackend, StateBackend, TaskCheckpoint, TaskType,
-    };
+    use cog_core::{AgentState, ContextBoard, Event, StateBackend, TaskType};
 
     /// 本部署读哪些就绪队列——清扫器的范围判据，与运行期同一个函数。
     fn served(workspace: &str, executor_role: bool) -> Vec<String> {
@@ -4934,26 +4317,6 @@ mod tests {
     /// Silence is never a reclaim verdict: an observed historical max gap is
     /// not a bound on how long a live step (an LLM call, a build, a download)
     /// may take. Only a lease that its holder stopped renewing reclaims a row.
-    #[test]
-    fn a_silent_running_task_is_not_reclaimed() {
-        let _serial = cog_core::progress::test_lock();
-        cog_core::progress::reset_for_tests();
-        let lease = chrono::Duration::seconds(600);
-        let now = chrono::Utc::now();
-        let mut task = evolution_task("judged-by-silence");
-        task.status = TaskStatus::Running;
-        task.started_at = Some(now - chrono::Duration::hours(9));
-        task.lease_expires_at = Some(now + lease);
-        task.lease_owner = Some("this-process".into());
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
-        cog_core::progress::seed_beat_for_tests(&task.id, std::time::Duration::from_secs(30));
-        assert_eq!(
-            reclaim_cause(&task, lease, now),
-            None,
-            "静默再久也不判死；只有租约过期（持有者消失）才是证据"
-        );
-        cog_core::progress::reset_for_tests();
-    }
     /// 行自己的提交写了判据，行上就必须有。
     ///
     /// 带 `planner.verified` 的提交不经过分解，没有 planner 会把「怎样算做完」
@@ -5226,81 +4589,6 @@ mod tests {
         }
     }
 
-    /// 只实现 DAG 快照存取的最小 StateBackend，模拟两个 pod 共享的存储。
-    #[derive(Default)]
-    struct StubStateBackend {
-        snapshots: tokio::sync::Mutex<HashMap<String, serde_json::Value>>,
-    }
-
-    #[async_trait::async_trait]
-    impl StateBackend for StubStateBackend {
-        async fn get_agent_state(&self, _agent_id: &str) -> SFResult<Option<AgentState>> {
-            Ok(None)
-        }
-        async fn set_agent_state(&self, _agent_id: &str, _state: &AgentState) -> SFResult<()> {
-            Ok(())
-        }
-        async fn cas_agent_state(
-            &self,
-            _agent_id: &str,
-            _expected: &AgentState,
-            _new: &AgentState,
-        ) -> SFResult<bool> {
-            Ok(true)
-        }
-        async fn get_checkpoint(&self, _task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-            Ok(None)
-        }
-        async fn save_checkpoint(&self, _checkpoint: &TaskCheckpoint) -> SFResult<()> {
-            Ok(())
-        }
-        async fn append_event(&self, _task_id: &str, _event: &Event) -> SFResult<u64> {
-            Ok(0)
-        }
-        async fn get_events(
-            &self,
-            _task_id: &str,
-            _offset: u64,
-            _limit: usize,
-        ) -> SFResult<Vec<Event>> {
-            Ok(Vec::new())
-        }
-        async fn get_board(&self, _task_id: &str) -> SFResult<Option<ContextBoard>> {
-            Ok(None)
-        }
-        async fn set_board_field(
-            &self,
-            _task_id: &str,
-            _field: &str,
-            _value: &str,
-        ) -> SFResult<()> {
-            Ok(())
-        }
-        async fn delete_checkpoint(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn delete_board(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn remove_board_field(&self, _task_id: &str, _field: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn save_dag_state(
-            &self,
-            workspace_id: &str,
-            state: &serde_json::Value,
-        ) -> SFResult<()> {
-            self.snapshots
-                .lock()
-                .await
-                .insert(workspace_id.to_string(), state.clone());
-            Ok(())
-        }
-        async fn load_dag_state(&self, workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-            Ok(self.snapshots.lock().await.get(workspace_id).cloned())
-        }
-    }
-
     /// A store that answers both listers and records which one was asked.
     ///
     /// The two read the same rows and differ only in the query they cost, so an
@@ -5358,9 +4646,6 @@ mod tests {
         fn narrow_reads(&self) -> usize {
             self.narrow_reads.load(std::sync::atomic::Ordering::Relaxed)
         }
-        fn live_reads(&self) -> usize {
-            self.live_reads.load(std::sync::atomic::Ordering::Relaxed)
-        }
         fn task_reads_taken(&self) -> usize {
             self.task_reads_taken
                 .load(std::sync::atomic::Ordering::Relaxed)
@@ -5386,12 +4671,6 @@ mod tests {
         ) -> SFResult<bool> {
             Ok(true)
         }
-        async fn get_checkpoint(&self, _task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-            Ok(None)
-        }
-        async fn save_checkpoint(&self, _checkpoint: &TaskCheckpoint) -> SFResult<()> {
-            Ok(())
-        }
         async fn append_event(&self, _task_id: &str, _event: &Event) -> SFResult<u64> {
             Ok(0)
         }
@@ -5414,24 +4693,11 @@ mod tests {
         ) -> SFResult<()> {
             Ok(())
         }
-        async fn delete_checkpoint(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
         async fn delete_board(&self, _task_id: &str) -> SFResult<()> {
             Ok(())
         }
         async fn remove_board_field(&self, _task_id: &str, _field: &str) -> SFResult<()> {
             Ok(())
-        }
-        async fn save_dag_state(
-            &self,
-            _workspace_id: &str,
-            _state: &serde_json::Value,
-        ) -> SFResult<()> {
-            Ok(())
-        }
-        async fn load_dag_state(&self, _workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-            Ok(None)
         }
         async fn dag_get_task(&self, _workspace_id: &str, task_id: &str) -> SFResult<Option<Task>> {
             let nth = self
@@ -5646,41 +4912,6 @@ mod tests {
         ) -> SFResult<()> {
             Ok(())
         }
-    }
-
-    /// 多副本读穿：pod B 内存没有该任务（没走 load_from_backend 启动恢复），
-    /// get_task/状态迁移必须从共享快照回填而不是报 "Task not found"。
-    #[tokio::test]
-    async fn test_read_through_recovers_task_from_shared_snapshot() {
-        let backend = Arc::new(StubStateBackend::default());
-
-        let pod_a = DagExecutor::new("ws-rt".into()).with_state_backend(backend.clone());
-        let task = Task::new("t-rt-1", TaskType::Generator, serde_json::json!({}));
-        let task_id = task.id.clone();
-        pod_a.add_task(task).await.unwrap();
-        // do_persist 是 tokio::spawn 的异步落盘，等它写完
-        for _ in 0..100 {
-            if backend.snapshots.lock().await.contains_key("ws-rt") {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(backend.snapshots.lock().await.contains_key("ws-rt"));
-
-        // pod B：同一共享存储、全新内存，故意不调 load_from_backend
-        let pod_b = DagExecutor::new("ws-rt".into()).with_state_backend(backend);
-        assert!(pod_b.inner.read().await.tasks.is_empty());
-
-        let found = pod_b.get_task(&task_id).await;
-        assert!(found.is_some(), "read-through should hydrate from snapshot");
-        assert!(pod_b.inner.read().await.tasks.contains_key(&task_id));
-
-        // 状态迁移同样读穿
-        pod_b.schedule_task(&task_id).await.unwrap();
-        assert_eq!(
-            pod_b.get_task(&task_id).await.unwrap().status,
-            TaskStatus::Scheduled
-        );
     }
 
     /// 无共享存储时行为不变：仍然是 "Task not found"。
@@ -6145,7 +5376,7 @@ mod tests {
         let (pod_a, pod_b) = fg_pods();
         pod_a.add_tasks_batch(chain(&["t1", "t2"])).await.unwrap();
 
-        // pod B 内存为空、不调 load_from_backend，依然全量可见
+        // pod B 内存为空，依然全量可见
         assert!(pod_b.inner.read().await.tasks.is_empty());
         assert!(pod_b.get_task("t1").await.is_some());
         assert_eq!(pod_b.get_all_tasks().await.len(), 2);
@@ -7298,54 +6529,6 @@ mod tests {
         );
     }
 
-    /// 超时回收只读 `Running` 那一列，不读整份 live 集。
-    ///
-    /// 判据的第一句就是「不是 `Running` 一律 None」（见 `reclaim_cause`），所以
-    /// 两种读法的答案一样，只有请求的字节数不一样：本机这台 cogneva 库上
-    /// （2026-11-07 实测）live 集 2,697 行 / 12 MB，`running` 只有 2 行，而这一趟
-    /// 在每个网关进程里每十几秒走一次。这条测试钉的是读的范围——答案正确区分
-    /// 不了这两种读法。
-    #[tokio::test]
-    async fn the_timeout_reclaim_reads_only_the_running_column() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-reclaim-read".into())
-            .with_task_lease_secs(600)
-            .with_state_backend(backend.clone());
-
-        // 租约已经过期：判据只有 Running 才成立，而这一条两条证据都满足。
-        let mut over = Task::new("t-over-budget", TaskType::DagNode, serde_json::json!({}));
-        over.status = TaskStatus::Running;
-        over.started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(1200));
-        over.lease_expires_at = Some(chrono::Utc::now() - chrono::Duration::seconds(60));
-        let waiting = Task::new("t-waiting", TaskType::DagNode, serde_json::json!({}));
-        assert!(
-            reclaim_cause(&over, dag.task_lease, chrono::Utc::now()).is_some(),
-            "判据本身必须认定这一条过期：租约到期时刻在过去 {over:?}"
-        );
-        backend.tasks.lock().await.extend([over, waiting]);
-
-        let reclaimed = dag.check_timeouts().await;
-        assert!(
-            backend.narrow_reads() >= 1,
-            "这一趟根本没读到库（live={} narrow={}）: {reclaimed:?}",
-            backend.live_reads(),
-            backend.narrow_reads()
-        );
-        assert!(
-            reclaimed.iter().any(|(id, ..)| id == "t-over-budget"),
-            "用光了预算的那一条必须被回收，否则它连同它占着的执行位置一起停在那里: {reclaimed:?}"
-        );
-        assert_eq!(
-            backend.live_reads(),
-            0,
-            "判据只要 Running，读整份 live 集是把条件放宽到别的状态上去，价钱却按行数算"
-        );
-        assert!(
-            backend.narrow_reads() >= 1,
-            "这一问至少要读一次 Running 那些行，否则答案是从别处猜的"
-        );
-    }
-
     /// 心跳读的是「还能影响派发的行」，不是整张表。
     ///
     /// 两者给同一个答案，差别只在库那边付多少：实测 2026-11-05，一个跑了一周
@@ -7563,36 +6746,6 @@ mod tests {
             warns.any("cannot re-read the row after a refused conditional write"),
             "两份错误都要留在屏幕上：{:?}",
             warns.said()
-        );
-    }
-
-    #[tokio::test]
-    async fn the_lease_heartbeat_reads_only_rows_that_can_still_run() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-live-heartbeat".into())
-            .with_task_lease_secs(60)
-            .with_state_backend(backend.clone());
-
-        let mut running = Task::new("t-running", TaskType::DagNode, serde_json::json!({}));
-        running.begin_run(
-            dag.run_id(),
-            chrono::Duration::seconds(60),
-            chrono::Utc::now(),
-        );
-        let mut done = Task::new("t-done", TaskType::DagNode, serde_json::json!({}));
-        done.status = TaskStatus::Completed;
-        backend.tasks.lock().await.extend([running, done]);
-
-        assert_eq!(dag.renew_leases().await.unwrap(), 1);
-        assert_eq!(
-            backend.narrow_reads(),
-            1,
-            "续期该读的是还能影响派发的那些行"
-        );
-        assert_eq!(
-            backend.wide_reads(),
-            0,
-            "整表读在这个库里是秒级开销，心跳每拍都付一次，付的是一整个控制面的响应"
         );
     }
 
@@ -8081,440 +7234,6 @@ mod tests {
         assert!(
             folded.ready.is_empty() && folded.columns.is_empty(),
             "旧的这一读仍然按折叠语义交回白板：改的是新读，不是它"
-        );
-    }
-
-    /// 心跳只续自己持有的、还在跑的任务。续别人的会让一个旁观者把另一个进程的
-    /// 死线不断推后，那个进程死了也永远判不到过期，回收就再也不会发生。
-    #[tokio::test]
-    async fn renewal_touches_only_own_live_claims() {
-        let dag = DagExecutor::new("ws-renew".into()).with_task_lease_secs(60);
-
-        let mine = Task::new("t-mine", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(mine).await.unwrap();
-        dag.schedule_task("t-mine").await.unwrap();
-        dag.start_task("t-mine").await.unwrap();
-
-        let mut theirs = Task::new("t-theirs", TaskType::DagNode, serde_json::json!({}));
-        theirs.begin_run(
-            "some-other-process",
-            chrono::Duration::seconds(60),
-            chrono::Utc::now(),
-        );
-        dag.add_task(theirs).await.unwrap();
-
-        let pending = Task::new("t-pending", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(pending).await.unwrap();
-
-        let mine_before = dag
-            .get_task("t-mine")
-            .await
-            .unwrap()
-            .lease_expires_at
-            .unwrap();
-        let theirs_before = dag
-            .get_task("t-theirs")
-            .await
-            .unwrap()
-            .lease_expires_at
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-
-        assert_eq!(
-            dag.renew_leases().await.unwrap(),
-            1,
-            "只有自己持有的 running 任务该被续期"
-        );
-        assert!(
-            dag.get_task("t-mine")
-                .await
-                .unwrap()
-                .lease_expires_at
-                .unwrap()
-                > mine_before,
-            "自己的租约要被推后"
-        );
-        assert_eq!(
-            dag.get_task("t-theirs")
-                .await
-                .unwrap()
-                .lease_expires_at
-                .unwrap(),
-            theirs_before,
-            "别人持有的租约一个字节都不能碰"
-        );
-        assert!(dag
-            .get_task("t-pending")
-            .await
-            .unwrap()
-            .lease_expires_at
-            .is_none());
-    }
-
-    /// 换版把原进程连根拔掉时，它手里的任务停在 Running，而 Running 到不了任何
-    /// 终态——没有回收就永久卡住。租约到期是"原进程不在了"的证据，接手它是对的，
-    /// 所以这个原因不能被读成终止性失败，更不能记在任务自己的重试账上：一次部署
-    /// 就扣一格的话，三次部署就能把一条没出过错的回炉判死。
-    #[tokio::test]
-    async fn a_lease_expired_task_is_reclaimed_without_spending_its_budget() {
-        let dag = DagExecutor::new("ws-expired".into()).with_task_lease_secs(60);
-        let task = Task::new("t-expired", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task("t-expired").await.unwrap();
-        dag.start_task("t-expired").await.unwrap();
-
-        // 心跳停了：租约到期时刻被推回过去，而这一轮离预算耗尽还远。
-        {
-            let mut inner = dag.inner.write().await;
-            let t = inner.tasks.get_mut("t-expired").unwrap();
-            t.lease_expires_at = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
-            t.started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
-            t.declared_duration_seconds = 3600;
-        }
-
-        let results = dag.check_timeouts().await;
-        assert_eq!(results.len(), 1);
-        assert!(results[0].1, "租约过期必须回到队列里，不是被判死");
-
-        let view = dag.get_task("t-expired").await.unwrap();
-        assert_eq!(view.status, TaskStatus::Pending);
-        let reason = view.error.expect("a failure reason");
-        assert!(reason.contains("run lease expired"), "{reason}");
-        assert!(
-            !cog_core::contract::outcome::is_deterministic_failure(&reason),
-            "部署换人不是确定性失败；标成确定性会让 discovery 把这条意图永久 Blocked 掉"
-        );
-        assert!(view.lease_owner.is_none(), "回收后租约要清干净");
-        assert_eq!(
-            view.retry_count, 0,
-            "换了持有者不是任务做的：这次回收一格预算都不该扣"
-        );
-        assert!(
-            view.retry_not_before
-                .is_some_and(|due| due > chrono::Utc::now()),
-            "回 Pending 的任务带着退避死线"
-        );
-    }
-
-    /// 回归：一次版本滚动就能把一条**预算已经用光**的回炉判死，因为回收这条路
-    /// 唯一的判决是 `retry_count < max_retries`，而它读的是任务自己烧了多少格，
-    /// 不是这次回收该不该由任务付账。这里把预算先摆到用完，回收后任务仍要活着，
-    /// 且账面上那格数**不能**再涨——重复出现的同一个数就是「这一轮没动预算」。
-    #[tokio::test]
-    async fn a_budget_exhausted_task_whose_owner_is_replaced_is_not_judged() {
-        let dag = DagExecutor::new("ws-expired-spent".into()).with_task_lease_secs(60);
-        let task = Task::new("t-spent", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task("t-spent").await.unwrap();
-        dag.start_task("t-spent").await.unwrap();
-        let spent = dag.retry_matrix.max_retries(&TaskType::DagNode).max(1);
-
-        {
-            let mut inner = dag.inner.write().await;
-            let t = inner.tasks.get_mut("t-spent").unwrap();
-            t.retry_count = spent;
-            t.lease_expires_at = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
-            t.started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
-            t.declared_duration_seconds = 3600;
-        }
-
-        let results = dag.check_timeouts().await;
-        assert_eq!(results.len(), 1);
-        assert!(results[0].1, "预算用完也不许把这次回收判成终态");
-
-        let view = dag.get_task("t-spent").await.unwrap();
-        assert_eq!(view.status, TaskStatus::Pending);
-        assert_eq!(view.retry_count, spent, "回收不动任务的重试账");
-    }
-
-    /// 存储模式走的是另一条实现，判据必须一样：换了持有者不记账，任务回到队列。
-    #[tokio::test]
-    async fn a_store_claim_whose_owner_is_replaced_keeps_its_budget() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-lease-nc-fg".into())
-            .with_state_backend(backend.clone())
-            .with_task_lease_secs(60);
-        dag.add_task(Task::new(
-            "t-nc-fg",
-            TaskType::DagNode,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        dag.schedule_task("t-nc-fg").await.unwrap();
-        dag.start_task("t-nc-fg").await.unwrap();
-
-        let mut row = backend
-            .dag_get_task("ws-lease-nc-fg", "t-nc-fg")
-            .await
-            .unwrap()
-            .expect("the row was persisted");
-        let spent = dag.retry_matrix.max_retries(&TaskType::DagNode).max(1);
-        row.retry_count = spent;
-        row.lease_expires_at = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
-        row.started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
-        row.declared_duration_seconds = 3600;
-        backend
-            .dag_set_task("ws-lease-nc-fg", "t-nc-fg", &row)
-            .await
-            .unwrap();
-
-        assert_eq!(dag.check_timeouts().await.len(), 1);
-        let after = backend
-            .dag_get_task("ws-lease-nc-fg", "t-nc-fg")
-            .await
-            .unwrap()
-            .expect("the row is still there");
-        assert_eq!(
-            after.status,
-            TaskStatus::Pending,
-            "换了持有者不是任务做的，预算用完也不能判死"
-        );
-        assert_eq!(after.retry_count, spent, "回收不动任务的重试账");
-    }
-
-    /// 本进程没有它的信标就不判：那些任务由别的进程驱动，这里的「看不见」不是
-    /// 「它死了」。折成停住，第一次扫描就会把整类执行器收掉。
-    #[tokio::test]
-    async fn a_task_this_process_cannot_see_is_not_reclaimed_as_stalled() {
-        let _serial = cog_core::progress::async_test_lock().await;
-        cog_core::progress::reset_for_tests();
-        let dag = DagExecutor::new("ws-unseen".into()).with_task_lease_secs(600);
-        let task = Task::new("t-unseen", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task("t-unseen").await.unwrap();
-        dag.start_task("t-unseen").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            let t = inner.tasks.get_mut("t-unseen").unwrap();
-            t.lease_expires_at = Some(chrono::Utc::now() + chrono::Duration::seconds(600));
-            t.started_at = Some(chrono::Utc::now() - chrono::Duration::hours(9));
-        }
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
-
-        assert!(
-            dag.check_timeouts().await.is_empty(),
-            "没有信标 = 看不见 = 不猜"
-        );
-        cog_core::progress::reset_for_tests();
-    }
-
-    /// 行上声明的预算不是判词。判断这一条要不要收，只认两条证据：持有者的租约
-    /// 过期，与这个尝试按实测的步间隔算是停住了。
-    ///
-    /// 这条把两个数摆到最刺眼的位置——`declared_duration_seconds = 1`、开跑在一周前
-    /// ——而持有者刚续过租约、信标也从没停过，于是它必须原样留在 `Running`。这个数
-    /// 曾是一道按时钟砍人的墙，代价见
-    /// `a_stalled_attempt_is_reclaimed_and_charged_to_the_task` 里那笔实测。判据挪走
-    /// 之后，它只剩「行声明自己会花多久」这一种读法（台账的 `past_its_declaration`
-    /// 数它，评审的册子拿它当「该有结局了」的尺度）。
-    #[tokio::test]
-    async fn a_row_past_its_declared_budget_is_not_reclaimed_while_its_lease_is_live() {
-        let _serial = cog_core::progress::async_test_lock().await;
-        cog_core::progress::reset_for_tests();
-        let dag = DagExecutor::new("ws-budget-reading".into()).with_task_lease_secs(600);
-        dag.add_task(Task::new(
-            "t-budget-reading",
-            TaskType::DagNode,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        dag.schedule_task("t-budget-reading").await.unwrap();
-        dag.start_task("t-budget-reading").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            let t = inner.tasks.get_mut("t-budget-reading").unwrap();
-            t.declared_duration_seconds = 1;
-            t.started_at = Some(chrono::Utc::now() - chrono::Duration::days(7));
-            t.lease_expires_at = Some(chrono::Utc::now() + chrono::Duration::seconds(600));
-        }
-        // 信标刚刚动过：这条判据要判的是「行过了自己声明的时长老不算证据」，
-        // 而不是「没有信标所以看不见」——那是另一条用例的事。
-        cog_core::progress::beat("t-budget-reading");
-        cog_core::progress::seed_gaps_for_tests(std::time::Duration::ZERO, 1000);
-
-        let now = chrono::Utc::now();
-        let row = dag.get_task("t-budget-reading").await.unwrap();
-        assert!(
-            reclaim_cause(&row, dag.task_lease, now).is_none(),
-            "租约还新、信标没停，行比它自己声明的时长老了六天也不构成回收的证据: {row:?}"
-        );
-        assert!(
-            dag.check_timeouts().await.is_empty(),
-            "清扫读的是同一条判据：预算不是它的输入"
-        );
-        let view = dag.get_task("t-budget-reading").await.unwrap();
-        assert_eq!(view.status, TaskStatus::Running, "这一面不改行，只读行");
-        assert!(view.error.is_none(), "没有人判过它失败: {:?}", view.error);
-        cog_core::progress::reset_for_tests();
-    }
-
-    /// 部署前起的任务行里没有租约字段。没有租约就没有"到期时刻"，但 started_at
-    /// 加上租约仍然是它该被回收的时刻——否则这些存量行要么永远 Running，要么
-    /// 得白等满整条租约。
-    #[tokio::test]
-    async fn a_legacy_claim_without_a_lease_expires_from_its_start_time() {
-        let dag = DagExecutor::new("ws-legacy".into()).with_task_lease_secs(60);
-        let mut task = Task::new("t-legacy", TaskType::DagNode, serde_json::json!({}));
-        task.status = TaskStatus::Running;
-        task.started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(120));
-        task.declared_duration_seconds = 3600;
-        dag.add_task(task).await.unwrap();
-
-        assert_eq!(
-            dag.check_timeouts().await.len(),
-            1,
-            "存量 Running 行必须按 started_at 判过期"
-        );
-        assert!(dag
-            .get_task("t-legacy")
-            .await
-            .unwrap()
-            .error
-            .unwrap()
-            .contains("run lease expired"));
-    }
-
-    /// 没在跑的任务不是回收对象：等退避或被依赖挡住是 Pending 的常态，把它们
-    /// 当僵尸清扫会直接吃掉整条 DAG。
-    #[tokio::test]
-    async fn a_pending_task_is_never_reclaimed() {
-        let dag = DagExecutor::new("ws-pending".into()).with_task_lease_secs(60);
-        let mut task = Task::new("t-pending", TaskType::DagNode, serde_json::json!({}));
-        task.started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(3600));
-        task.declared_duration_seconds = 1;
-        dag.add_task(task).await.unwrap();
-
-        assert!(dag.check_timeouts().await.is_empty());
-        assert_eq!(
-            dag.get_task("t-pending").await.unwrap().status,
-            TaskStatus::Pending
-        );
-    }
-
-    /// 落库模式下回收同样成立：这是两个部署实际走的路径，租约的权威在存储行上，
-    /// 不在任何一个进程的内存里。
-    #[tokio::test]
-    async fn a_lease_expired_store_claim_is_reclaimed() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-lease-fg".into())
-            .with_state_backend(backend.clone())
-            .with_task_lease_secs(60);
-        let task = Task::new("t-fg", TaskType::DagNode, serde_json::json!({}));
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task("t-fg").await.unwrap();
-        dag.start_task("t-fg").await.unwrap();
-
-        // 直接改存储行：持有者心跳停了，而这一轮离预算耗尽还远。
-        let mut row = backend
-            .dag_get_task("ws-lease-fg", "t-fg")
-            .await
-            .unwrap()
-            .expect("the row was persisted");
-        row.lease_expires_at = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
-        row.started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
-        row.declared_duration_seconds = 3600;
-        backend
-            .dag_set_task("ws-lease-fg", "t-fg", &row)
-            .await
-            .unwrap();
-
-        assert_eq!(dag.check_timeouts().await.len(), 1);
-        let view = dag.get_task("t-fg").await.unwrap();
-        assert_eq!(view.status, TaskStatus::Pending);
-        assert!(!cog_core::contract::outcome::is_deterministic_failure(
-            view.error.as_deref().unwrap()
-        ));
-    }
-
-    /// 慢读交出的过期快照不能拿来回收一条随后已经续期的行。
-    ///
-    /// The reclaim pass reads the Running column and then re-reads the row
-    /// before writing. If the first read was taken before a renewal, only
-    /// checking the status lets a stale expiry reclaim a live process and
-    /// leave it writing LLM calls under a requeued row.
-    #[tokio::test]
-    async fn a_stale_expired_read_does_not_reclaim_a_renewed_running_task() {
-        let store = Arc::new(CountingTaskStore::default());
-        let now = chrono::Utc::now();
-        let mut stale = Task::new("t-renewed", TaskType::DagNode, serde_json::json!({}));
-        stale.status = TaskStatus::Running;
-        stale.started_at = Some(now - chrono::Duration::seconds(30));
-        stale.lease_owner = Some("holder".into());
-        stale.lease_expires_at = Some(now - chrono::Duration::seconds(5));
-        stale.declared_duration_seconds = 3600;
-        *store.stale_running_column.lock().await = Some(vec![stale.clone()]);
-
-        let mut fresh = stale.clone();
-        fresh.lease_expires_at = Some(now + chrono::Duration::seconds(60));
-        store.tasks.lock().await.push(fresh);
-
-        let backend: Arc<dyn StateBackend> = store.clone();
-        let dag = DagExecutor::new("ws-stale-lease".into())
-            .with_state_backend(backend)
-            .with_task_lease_secs(60);
-
-        assert!(
-            dag.check_timeouts().await.is_empty(),
-            "a stale expired snapshot must not reclaim a row whose lease was renewed"
-        );
-        assert_eq!(
-            store
-                .transition_calls
-                .load(std::sync::atomic::Ordering::Relaxed),
-            0,
-            "no transition write may be attempted from a stale expiry snapshot"
-        );
-    }
-
-    /// 心跳续期在存储行上做 CAS 校验身份：另一个进程即使扫到我的任务也不能替它
-    /// 续期，否则我的进程死了，它手里的租约被旁观者一直续着，永远不会被回收。
-    #[tokio::test]
-    async fn a_peer_process_cannot_renew_my_store_claim() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let pod_a = DagExecutor::new("ws-lease-renew-fg".into())
-            .with_state_backend(backend.clone())
-            .with_task_lease_secs(60);
-        let pod_b = DagExecutor::new("ws-lease-renew-fg".into()).with_state_backend(backend);
-
-        let task = Task::new("t-fg-renew", TaskType::DagNode, serde_json::json!({}));
-        pod_a.add_task(task).await.unwrap();
-        pod_a.schedule_task("t-fg-renew").await.unwrap();
-        pod_a.start_task("t-fg-renew").await.unwrap();
-
-        let before = pod_a
-            .get_task("t-fg-renew")
-            .await
-            .unwrap()
-            .lease_expires_at
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-
-        assert_eq!(
-            pod_b.renew_leases().await.unwrap(),
-            0,
-            "旁观者续不了别人的租约"
-        );
-        assert_eq!(
-            pod_b
-                .get_task("t-fg-renew")
-                .await
-                .unwrap()
-                .lease_expires_at
-                .unwrap(),
-            before
-        );
-
-        assert_eq!(pod_a.renew_leases().await.unwrap(), 1);
-        assert!(
-            pod_a
-                .get_task("t-fg-renew")
-                .await
-                .unwrap()
-                .lease_expires_at
-                .unwrap()
-                > before
         );
     }
 
@@ -9142,46 +7861,6 @@ mod tests {
         assert_eq!(after.retry_count, 0);
     }
 
-    /// 产出侧的词表必须在没有任何任务时也落到指标面上。
-    ///
-    /// 这是「链接上了、只是没活干」唯一能被读到的形状：产出侧的格子只在真有任务
-    /// 在跑时才加值，没有任务的部署里整条计数器查不到——而那与「产出侧从没接上」
-    /// 同形，正是这条链失败时的样子。
-    #[tokio::test]
-    async fn the_producer_publishes_its_outcome_vocabulary_before_any_work_arrives() {
-        use std::collections::BTreeSet;
-
-        let metrics = Arc::new(cog_test_support::MemoryMetricsBackend::new());
-        let executor = DagExecutor::new("ws-vocabulary".to_string());
-        executor.attach_metrics(metrics.clone());
-
-        executor.publish_checkpoint_outcomes().await;
-
-        let totals = metrics
-            .query_counter_totals(cog_core::metric_names::TASK_CHECKPOINT.as_str())
-            .await
-            .expect("the published counter totals");
-        let published: BTreeSet<&str> = totals
-            .iter()
-            .map(|sample| {
-                sample
-                    .labels
-                    .get(crate::LABEL_OUTCOME)
-                    .map(String::as_str)
-                    .unwrap_or("")
-            })
-            .collect();
-        let expected: BTreeSet<&str> = task_checkpoint::CHECKPOINT_OUTCOMES
-            .iter()
-            .copied()
-            .collect();
-        assert_eq!(published, expected, "each outcome is a series of its own");
-        assert!(
-            totals.iter().all(|sample| sample.value == 0.0),
-            "the vocabulary lands at zero; the rounds add the values"
-        );
-    }
-
     /// 行里存的预算就是判决用的那个数。判决读矩阵（失败类还会把它压到 0），
     /// 而任务上原带的是提交时声明的数；不写回来的话，同一行上「还剩几次」
     /// 有两个答案——读的人按行里那个数算，调度器按另一个数收账。
@@ -9406,12 +8085,6 @@ mod tests {
             cog_core::TaskEvent::TaskRetried {
                 task_id: "t".into(),
                 retry_count: 1,
-                timestamp: now,
-            },
-            cog_core::TaskEvent::TaskLeaseExpired {
-                task_id: "t".into(),
-                owner: None,
-                expired_at: now,
                 timestamp: now,
             },
         ];

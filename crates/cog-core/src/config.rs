@@ -234,17 +234,6 @@ pub struct DagExecutorConfig {
     pub max_retries: u32,
     #[serde(default = "default_ready_task_poll_interval_secs")]
     pub ready_task_poll_interval_secs: u64,
-    /// How often the process holding a task writes a checkpoint of that task's
-    /// progress (seconds), so a task that loses its process can be resumed
-    /// instead of re-run from the start.
-    ///
-    /// The write has to happen while the task runs: what a task is killed by —
-    /// a version rollout, an evicted pod, a spent memory limit — never leaves
-    /// time for a last write on the way out. This interval is therefore the
-    /// bound on how much progress a handover loses, and it is paid for by a
-    /// snapshot command per agent per tick.
-    #[serde(default = "default_task_checkpoint_interval_secs")]
-    pub task_checkpoint_interval_secs: u64,
     /// How long a task may sit in `Scheduled` before the publisher treats its
     /// ready message as lost and puts the task back on the queue (seconds).
     ///
@@ -265,12 +254,6 @@ pub struct DagExecutorConfig {
     /// `Scheduled` is one whose message is gone.
     #[serde(default = "default_scheduled_task_stall_secs")]
     pub scheduled_task_stall_secs: u64,
-    #[serde(default = "default_batch_persistence_enabled")]
-    pub batch_persistence_enabled: bool,
-    #[serde(default = "default_batch_persistence_max_changes")]
-    pub batch_persistence_max_changes: u32,
-    #[serde(default = "default_batch_persistence_interval_secs")]
-    pub batch_persistence_interval_secs: u64,
     /// Archive terminated tasks from memory after they have been in a
     /// terminal state for longer than `archive_after_secs`.
     #[serde(default = "default_archive_enabled")]
@@ -320,7 +303,7 @@ pub struct DagExecutorConfig {
     /// that stops stepping loses it. There is deliberately no elapsed-time
     /// budget beside it — a run that is producing is never cut, and a run that
     /// stopped is caught by the missing steps, not by the clock. Keep it above the timeout-checker cadence
-    /// (`system.timeout_checker_interval_secs`) so a reclaim lands on the next
+    /// the reclaim's next tick so a reclaim lands in time
     /// sweep rather than on a stale read, and low enough that a task killed by
     /// a rolling replacement is picked up long before the next one.
     #[serde(default = "default_task_lease_secs")]
@@ -539,11 +522,7 @@ impl Default for DagExecutorConfig {
             consumer_group: String::new(),
             max_retries: DAG_NODE_MAX_RETRIES,
             ready_task_poll_interval_secs: default_ready_task_poll_interval_secs(),
-            task_checkpoint_interval_secs: default_task_checkpoint_interval_secs(),
             scheduled_task_stall_secs: default_scheduled_task_stall_secs(),
-            batch_persistence_enabled: default_batch_persistence_enabled(),
-            batch_persistence_max_changes: default_batch_persistence_max_changes(),
-            batch_persistence_interval_secs: default_batch_persistence_interval_secs(),
             archive_enabled: default_archive_enabled(),
             archive_after_secs: default_archive_after_secs(),
             archive_poll_interval_secs: default_archive_poll_interval_secs(),
@@ -823,24 +802,8 @@ fn default_ready_task_poll_interval_secs() -> u64 {
 /// 任务白跑半分钟，代价小于更密的快照对 agent 命令通道的占用。
 // cap: fixed — 一拍＝一个消费者阻塞读预算（`DEFAULT_READY_CLAIM_IDLE_SECS`）：一次检查点最多让重跑等一拍
 // keep: 删掉后回到「一拍＝一个消费者阻塞读预算（`DEFAULT_READY_CLAIM_IDLE_SECS`）：一次检查点最多让重跑等一拍」所描述的情形；由这条约定兜住
-fn default_task_checkpoint_interval_secs() -> u64 {
-    (crate::day::SECONDS_PER_MINUTE / 2) as u64
-}
 fn default_scheduled_task_stall_secs() -> u64 {
     DEFAULT_READY_CLAIM_IDLE_SECS
-}
-fn default_batch_persistence_enabled() -> bool {
-    false
-}
-// cap: fixed — 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
-// not-a-bound: 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
-fn default_batch_persistence_max_changes() -> u32 {
-    0
-}
-// cap: fixed — 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
-// not-a-bound: 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
-fn default_batch_persistence_interval_secs() -> u64 {
-    0
 }
 fn default_archive_enabled() -> bool {
     false
@@ -1327,8 +1290,6 @@ pub struct SystemConfig {
     pub task_event_channel_capacity: usize,
     /// Graceful shutdown timeout in milliseconds.
     pub shutdown_timeout_ms: u64,
-    /// Interval between timeout-checker ticks (seconds).
-    pub timeout_checker_interval_secs: u64,
     /// How many times in a row a background loop may be run again after
     /// panicking. 0 disables the restart entirely, which makes a panic as
     /// fatal as it was before the mechanism existed. A loop past its budget
@@ -1398,7 +1359,6 @@ impl Default for SystemConfig {
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
             task_event_channel_capacity: DEFAULT_TASK_EVENT_CHANNEL_CAPACITY,
             shutdown_timeout_ms: (30 * crate::day::MILLIS_PER_SECOND) as u64,
-            timeout_checker_interval_secs: (crate::day::SECONDS_PER_MINUTE / 2) as u64,
             loop_restart_max_consecutive: crate::contract::loop_health::RestartSettings::default()
                 .max_consecutive,
             loop_restart_backoff_floor_secs:

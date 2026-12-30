@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-// cap: fixed — verify-landing-evidence.sh 的 CI 读（curl --max-time 20）加两格 self-hosted 跑完的预算；900s 是一次子进程的余量，不是跟随读数的界
+// cap: fixed — verify-landing-evidence.sh 的 CI 读（curl --max-time 20）加各 self-hosted 格跑完的预算；900s 是一次子进程的余量，不是跟随读数的界
 const LANDING_EVIDENCE_BUDGET_SECS: u64 = 900;
 
 /// What the self-hosted leg said about one rev.
@@ -135,7 +135,7 @@ async fn run_gate(
             .env_remove(cog_core::env::LANDING_EVIDENCE_SCRIPT);
     }
     let run = command.status();
-    // wall: 等=CI 与两格 self-hosted 脚本跑完 / 等不到=900s 后按「未判」hold，不改已存状态 / 续跑=能，下一拍用同一 rev 重问
+    // wall: 等=CI 与按 lane 发现的 self-hosted 格跑完 / 等不到=900s 后按「未判」hold，不改已存状态 / 续跑=能，下一拍用同一 rev 重问
     match tokio::time::timeout(Duration::from_secs(LANDING_EVIDENCE_BUDGET_SECS), run).await {
         Ok(Ok(status)) => match status.code() {
             Some(0) => LandingEvidence::Green,

@@ -10,20 +10,15 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cog_core::contract::outcome::FailureCause;
-use cog_core::{
-    AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, TaskCheckpoint,
-    UpstreamFailure,
-};
+use cog_core::{AgentState, ContextBoard, Event, SFError, SFResult, StateBackend, UpstreamFailure};
 use std::collections::HashMap;
 use std::sync::RwLock;
 
 #[derive(Debug, Default)]
 struct MemoryStore {
     agent_states: HashMap<String, AgentState>,
-    checkpoints: HashMap<String, TaskCheckpoint>,
     events: HashMap<String, Vec<Event>>,
     boards: HashMap<String, ContextBoard>,
-    dag_states: HashMap<String, serde_json::Value>,
     dag_tasks: HashMap<String, HashMap<String, cog_core::Task>>,
     dag_retries: HashMap<String, HashMap<String, Vec<cog_core::RetryAttempt>>>,
     promotions: Vec<cog_core::PromotionRecord>,
@@ -101,25 +96,6 @@ impl StateBackend for MemoryStateBackend {
         }
     }
 
-    async fn get_checkpoint(&self, task_id: &str) -> SFResult<Option<TaskCheckpoint>> {
-        let store = self
-            .store
-            .read()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        Ok(store.checkpoints.get(task_id).cloned())
-    }
-
-    async fn save_checkpoint(&self, checkpoint: &TaskCheckpoint) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store
-            .checkpoints
-            .insert(checkpoint.task_id.clone(), checkpoint.clone());
-        Ok(())
-    }
-
     async fn append_event(&self, task_id: &str, event: &Event) -> SFResult<u64> {
         let mut store = self
             .store
@@ -175,15 +151,6 @@ impl StateBackend for MemoryStateBackend {
         Ok(())
     }
 
-    async fn delete_checkpoint(&self, task_id: &str) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store.checkpoints.remove(task_id);
-        Ok(())
-    }
-
     async fn delete_board(&self, task_id: &str) -> SFResult<()> {
         let mut store = self
             .store
@@ -203,23 +170,6 @@ impl StateBackend for MemoryStateBackend {
             board.updated_at = Utc::now();
         }
         Ok(())
-    }
-
-    async fn save_dag_state(&self, workspace_id: &str, state: &serde_json::Value) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store.dag_states.insert(workspace_id.into(), state.clone());
-        Ok(())
-    }
-
-    async fn load_dag_state(&self, workspace_id: &str) -> SFResult<Option<serde_json::Value>> {
-        let store = self
-            .store
-            .read()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        Ok(store.dag_states.get(workspace_id).cloned())
     }
 
     fn dag_supports_fine_grained(&self) -> bool {
@@ -662,7 +612,6 @@ impl StateBackend for MemoryStateBackend {
             .map_err(|_| SFError::Agent("lock poisoned".into()))?;
         store.dag_tasks.remove(workspace_id);
         store.dag_retries.remove(workspace_id);
-        store.dag_states.remove(workspace_id);
         Ok(())
     }
 }

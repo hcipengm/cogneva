@@ -1996,24 +1996,6 @@ mod tests {
 
         async fn start(&self) {}
 
-        async fn snapshot(
-            &self,
-            _task_id: String,
-        ) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-            Ok(cog_core::AgentCheckpoint {
-                checkpoint_id: String::new(),
-                task_id: String::new(),
-                agent_state: serde_json::Value::Null,
-                context_window: Vec::new(),
-                event_offset: 0,
-                timestamp: chrono::Utc::now(),
-            })
-        }
-
-        async fn restore(&self, _snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
         async fn continue_(
             &self,
             _input: serde_json::Value,
@@ -2038,10 +2020,6 @@ mod tests {
         }
 
         async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
-        async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
             Ok(())
         }
 
@@ -2507,24 +2485,6 @@ mod tests {
 
         async fn start(&self) {}
 
-        async fn snapshot(
-            &self,
-            _task_id: String,
-        ) -> cog_core::SFResult<cog_core::AgentCheckpoint> {
-            Ok(cog_core::AgentCheckpoint {
-                checkpoint_id: String::new(),
-                task_id: String::new(),
-                agent_state: serde_json::Value::Null,
-                context_window: Vec::new(),
-                event_offset: 0,
-                timestamp: chrono::Utc::now(),
-            })
-        }
-
-        async fn restore(&self, _snapshot: &cog_core::AgentCheckpoint) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
         async fn continue_(
             &self,
             _input: serde_json::Value,
@@ -2549,10 +2509,6 @@ mod tests {
         }
 
         async fn wait_for_idle(&self) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
-        async fn restore_from_id(&self, _checkpoint_id: &str) -> cog_core::SFResult<()> {
             Ok(())
         }
 
@@ -3325,9 +3281,6 @@ mod tests {
         assert!(!ralph.is_stagnated());
     }
 
-    /// A debate that ended without anyone judging anything, carrying the cause
-    /// the round itself composed.
-
     #[tokio::test]
     async fn unrecoverable_stop_is_counted_on_the_metric_plane() {
         use cog_core::contract::outcome::TERMINAL_ENV_FAILURE_PREFIX;
@@ -3858,20 +3811,6 @@ mod tests {
             Ok(false)
         }
 
-        async fn get_checkpoint(
-            &self,
-            _task_id: &str,
-        ) -> cog_core::SFResult<Option<cog_core::TaskCheckpoint>> {
-            Ok(None)
-        }
-
-        async fn save_checkpoint(
-            &self,
-            _checkpoint: &cog_core::TaskCheckpoint,
-        ) -> cog_core::SFResult<()> {
-            Ok(())
-        }
-
         async fn append_event(
             &self,
             task_id: &str,
@@ -3983,10 +3922,6 @@ mod tests {
                 verdict.clone(),
                 actor.to_string(),
             ));
-            Ok(())
-        }
-
-        async fn delete_checkpoint(&self, _task_id: &str) -> cog_core::SFResult<()> {
             Ok(())
         }
 
@@ -4945,9 +4880,6 @@ mod tests {
             other => panic!("expected Unrecoverable, got {other:?}"),
         }
     }
-
-    /// 同一件事在 Roundtable 上的镜像：评审器耗尽预算的那一轮，真因是评审器，
-    /// 而它的生成是正常交付的。从 final_generation 推导在这里会得出相反的结论。
 
     #[tokio::test]
     async fn ralph_without_history_store_runs_in_memory_only() {
