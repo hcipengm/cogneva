@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-fn repo_root() -> &'static Path {
+fn tree_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -17,7 +17,7 @@ fn repo_root() -> &'static Path {
 
 #[test]
 fn dockerfile_reuses_cargo_fingerprints_instead_of_touching_all_sources() {
-    let dockerfile = std::fs::read_to_string(repo_root().join("Dockerfile")).unwrap();
+    let dockerfile = std::fs::read_to_string(tree_root().join("Dockerfile")).unwrap();
     assert!(
         dockerfile.contains("COPY Cargo.toml Cargo.lock ./"),
         "Dockerfile must copy the workspace manifests"
@@ -39,7 +39,7 @@ fn dockerfile_reuses_cargo_fingerprints_instead_of_touching_all_sources() {
 #[test]
 fn site_build_mounts_persistent_target_and_cargo_home_and_reuses_checkout() {
     let supply =
-        std::fs::read_to_string(repo_root().join("crates/cog-reflection/src/site_image_supply.rs"))
+        std::fs::read_to_string(tree_root().join("crates/cog-reflection/src/site_image_supply.rs"))
             .unwrap();
     assert!(supply.contains("SITE_CARGO_TARGET=\"$site_cache/target\""));
     assert!(supply.contains("SITE_CARGO_HOME=\"$site_cache/cargo-home\""));
