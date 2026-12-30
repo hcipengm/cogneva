@@ -221,7 +221,7 @@ mod tests {
         let doc = shape("cogneva", Profile::Multi, "cogneva", "image:test").unwrap();
         assert_eq!(
             doc["spec"]["template"]["spec"]["terminationGracePeriodSeconds"],
-            45
+            crate::render::defaults::SHUTDOWN_GRACE_SECONDS as i64
         );
         let edge = shape("cogneva-edge", Profile::Multi, "cogneva", "image:test").unwrap();
         assert_eq!(edge["spec"]["replicas"], 1);
