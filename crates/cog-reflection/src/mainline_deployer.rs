@@ -197,12 +197,12 @@ const WEB_DIST_DEST: &str = cog_core::paths::APP_WEB_DIR;
 const WEB_BUILD_SRC: &str = "/src/web";
 
 /// 环境探测与下载选源只在元启动实现一次：经 cog-core 的共享入口执行
-/// `bootstrap.sh` 的 meta_bootstrap_pick_npm_registry（国内环境按测速选源，
-/// 开放网络无输出）。
-async fn meta_bootstrap_npm_registry() -> Option<String> {
-    match cog_core::bootstrap_sh::run_function("meta_bootstrap_pick_npm_registry", &[]).await {
+/// `bootstrap.sh` 的 meta_bootstrap_pick_npm_registries（国内环境给出按测速排序的
+/// 完整回退列表，开放网络无输出）。
+async fn meta_bootstrap_npm_registries() -> Option<String> {
+    match cog_core::bootstrap_sh::run_function("meta_bootstrap_pick_npm_registries", &[]).await {
         Ok(output) if output.success => {
-            let value = npm_registry_from_output(&output.stdout);
+            let value = npm_registries_from_output(&output.stdout);
             if value.is_empty() {
                 None
             } else {
@@ -212,25 +212,25 @@ async fn meta_bootstrap_npm_registry() -> Option<String> {
         Ok(output) => {
             tracing::warn!(
                 stderr = %output.stderr.trim(),
-                "内嵌 bootstrap.sh 的 meta_bootstrap_pick_npm_registry 失败"
+                "内嵌 bootstrap.sh 的 meta_bootstrap_pick_npm_registries 失败"
             );
             None
         }
         Err(error) => {
-            tracing::warn!(%error, "执行内嵌 bootstrap.sh 的 meta_bootstrap_pick_npm_registry 失败");
+            tracing::warn!(%error, "执行内嵌 bootstrap.sh 的 meta_bootstrap_pick_npm_registries 失败");
             None
         }
     }
 }
 
-fn npm_registry_from_output(stdout: &str) -> String {
+fn npm_registries_from_output(stdout: &str) -> String {
     stdout.trim().to_string()
 }
 
-/// 这一次 overlay 构建该用的 npm registry：只问元启动的选源结果；开放网络
+/// 这一次 overlay 构建该用的 npm registry 候选：只问元启动的选源结果；开放网络
 /// 无输出（空串）时不注入环境变量，让 npm 用官方默认。
-async fn web_npm_registry() -> String {
-    let Some(value) = meta_bootstrap_npm_registry().await else {
+async fn web_npm_registries() -> String {
+    let Some(value) = meta_bootstrap_npm_registries().await else {
         return String::new();
     };
     value
@@ -10807,21 +10807,20 @@ impl MainlineDeployer {
             &["copy", ctr, web_root.to_str().unwrap(), WEB_BUILD_SRC],
         )
         .await?;
-        let registry = web_npm_registry().await;
+        let registries = web_npm_registries().await;
         let mut web_args: Vec<String> = vec!["run".to_string()];
-        if !registry.is_empty() {
+        if !registries.is_empty() {
             web_args.push("--env".to_string());
-            web_args.push(format!("NPM_CONFIG_REGISTRY={registry}"));
+            web_args.push(format!("NPM_REGISTRIES={registries}"));
         }
-        // 与全量构建那段 `webbuilder` 逐字对齐：node:22-slim 自带的 npm 有
-        // "Exit handler never called!" 的已知 bug，先升级 npm 再 `npm ci`。
-        // 重试与退避是 npm 协议参数（cap: fixed），另加 --prefer-offline 让本机缓存先答。
+        // 与镜像 `webbuilder` 段共用同一份依赖安装脚本：候选回退、npm 升级和
+        // 有界重试只有一处实现。
         web_args.extend([
             ctr.to_string(),
             "--".to_string(),
             "sh".to_string(),
             "-c".to_string(),
-            "cd /src/web && npm install -g npm@latest --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 && npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 --prefer-offline && npm run build".to_string(),
+            "cd /src/web && sh scripts/npm-ci.sh && npm run build".to_string(),
         ]);
         let web_arg_refs: Vec<&str> = web_args.iter().map(|s| s.as_str()).collect();
         self.buildah_step("web-build", &web_arg_refs).await?;
@@ -35342,14 +35341,14 @@ exit 0
         cog_core::ignore_lost!(std::fs::remove_dir_all(&root));
     }
 
-    /// 元启动输出里的 npm registry 原样采用（去两边空白）；空输出表示开放网络，
-    /// 不注入 registry 环境变量，让 npm 用官方默认。
+    /// 元启动输出里的 npm registry 候选原样采用（去两边空白）；空输出表示开放网络，
+    /// 不注入候选环境变量，让 npm 用官方默认。
     #[test]
-    fn the_npm_registry_comes_from_the_meta_bootstrap_measurement() {
-        assert_eq!(npm_registry_from_output("\n  "), "");
+    fn the_npm_registries_come_from_the_meta_bootstrap_measurement() {
+        assert_eq!(npm_registries_from_output("\n  "), "");
         assert_eq!(
-            npm_registry_from_output("  https://mirror.example/npm\n"),
-            "https://mirror.example/npm"
+            npm_registries_from_output("  https://a.example/npm,https://b.example/npm\n"),
+            "https://a.example/npm,https://b.example/npm"
         );
     }
 
