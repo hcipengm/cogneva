@@ -4,9 +4,6 @@
 use std::sync::Arc;
 use tracing::{info, warn};
 
-/// Loop name reported through the background-loop liveness family.
-pub const READY_TASK_PUBLISHER_LOOP: &str = "orchestrator_ready_task_publisher";
-
 /// How many stall windows a task may wait behind a queue's undelivered
 /// entries before the sweep takes it back anyway.
 ///
@@ -77,8 +74,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
 
         let raw_logger = ctx.require_service::<dyn cog_core::RawLogger>()?;
 
-        let message_backend = ctx.consume_service::<dyn cog_core::MessageBackend>();
-
         // Consume all TaskExecutors from plugins (pin-style)
         let task_executors: Vec<Arc<dyn cog_core::TaskExecutor>> =
             ctx.consume_all_services::<dyn cog_core::TaskExecutor>();
@@ -93,8 +88,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             archive_enabled,
             archive_after_secs,
             archive_poll_interval_secs,
-            redis_url,
-            consumer_group,
             max_retries,
             task_lease_secs,
         ) = {
@@ -104,8 +97,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 config.dag_executor.archive_enabled,
                 config.dag_executor.archive_after_secs,
                 config.dag_executor.archive_poll_interval_secs,
-                config.dag_executor.redis_url.clone(),
-                config.dag_executor.consumer_group.clone(),
                 config.dag_executor.max_retries,
                 config.dag_executor.task_lease_secs,
             )
@@ -145,6 +136,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 archive_after_secs,
                 archive_poll_interval_secs,
             )
+            .with_retry_matrix(crate::dag_executor::retry_matrix_for(max_retries))
             .with_task_lease_secs(task_lease_secs);
         // Immediately archive old terminal tasks
         dag_executor.archive_terminated_tasks().await;
@@ -173,39 +165,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         let planner_concrete = Arc::new(action_plan_orchestrator);
         self.action_planner = Some(planner_concrete.clone());
         let planner: Arc<dyn cog_core::ActionPlanner> = planner_concrete;
-
-        // ── Build DagExecutorRuntime ──
-        let runtime_backend = match message_backend.clone() {
-            Some(b) => b,
-            None => {
-                return Err(cog_core::SFError::Config(
-                    "No message backend available for DagExecutorRuntime".into(),
-                ));
-            }
-        };
-        let runtime_config = crate::DagExecutorConfig {
-            redis_url,
-            workspace_id,
-            consumer_group,
-            max_retries,
-            result_claim_idle_secs: ctx.config().dag_executor.result_claim_idle_secs,
-            result_claim_interval_secs: ctx.config().dag_executor.result_claim_interval_secs,
-            result_claim_batch: ctx.config().dag_executor.result_claim_batch,
-            ready_task_poll_interval_secs: ctx
-                .config()
-                .dag_executor
-                .effective_ready_task_poll_interval_secs(),
-        };
-        let skill_registry: Option<Arc<tokio::sync::RwLock<cog_core::SkillRegistry>>> =
-            ctx.consume::<tokio::sync::RwLock<cog_core::SkillRegistry>>();
-        let dag_executor_runtime =
-            crate::DagExecutorRuntime::new_with_dyn_backend(runtime_config, runtime_backend)
-                .with_orchestrator(shared_orchestrator.clone())
-                .with_action_planner(planner.clone())
-                .with_skill_registry(skill_registry.clone());
-
-        ctx.publish(Arc::new(dag_executor_runtime));
-        info!("OrchestratorPlugin DAG executor runtime published");
 
         let skill_registry: Option<Arc<tokio::sync::RwLock<cog_core::SkillRegistry>>> =
             ctx.consume::<tokio::sync::RwLock<cog_core::SkillRegistry>>();
@@ -306,179 +265,147 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             }
         }
 
-        // ── DagExecutorRuntime consumers (message-queue-driven mode) ──
-        if let Some(runtime_holder) = ctx.consume::<crate::DagExecutorRuntime>() {
-            // 入队准入读的是池自己的读数。在这里取而不是 init：supervisor 与
-            // 本插件都在 init 发布，谁先谁后不由本 crate 决定，而 start 是所有
-            // init 都跑完之后才开始的。取不到就是一个进程内的部署——池的判定
-            // 本来也没有第二个读者，准入随之不设界（读不到不等于关窗）。
-            match ctx.consume_service::<dyn cog_core::LlmPoolStatusSource>() {
-                Some(source) => runtime_holder.attach_pool_status_source(source),
-                None => info!(
-                    "OrchestratorPlugin: no LLM pool status source; ready-queue admission admits everything"
-                ),
-            }
-            // 计划预算那道准入读的是每条任务自己的 token 清点。取不到就是没有
-            // 这个读面：预算不设界，而不是拦下全部——读不到花销不等于花销是零。
-            match ctx.consume_service::<dyn cog_core::ObservabilityGateway>() {
-                Some(gateway) => runtime_holder.attach_observability(gateway),
-                None => info!(
-                    "OrchestratorPlugin: no observability gateway; the plan budget does not gate dispatch"
-                ),
-            }
-            // 门类与产品活之间那道先后，读的是变更账上最近落地的构成。取不到
-            // 就是没有账可读（进程内后端、或者没跑迁移的部署）：这一拍不按类
-            // 分先后，而不是把门类整类拦下——读不到一个占比不等于门类该停。
-            match ctx.consume_service::<dyn cog_core::ChangeLedgerStore>() {
-                Some(store) => runtime_holder.attach_change_ledger(store),
-                None => info!(
-                    "OrchestratorPlugin: no change ledger store; the principle gate's share of the ready queue is not read, so no class is ordered ahead of another"
-                ),
-            }
-            runtime_holder.orchestrator().seed_event_bus_kinds().await;
-            if let Some(ref exec_loop) = self.exec_loop {
-                let slots = Arc::new(tokio::sync::Semaphore::new(
-                    crate::task_executor_router::claim_concurrency(),
-                ));
-                let total = crate::task_executor_router::claim_concurrency();
-                *self.direct_slots.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some((slots.clone(), total));
-                let orchestrator = self
-                    .shared_orchestrator
-                    .clone()
-                    .expect("shared orchestrator");
-                let exec_loop = exec_loop.clone();
-                let poll_secs = ctx
-                    .config()
-                    .dag_executor
-                    .effective_ready_task_poll_interval_secs()
-                    .max(1);
-                let owns_executor_role = ctx.config().self_evolution.executor_enabled;
-                if let Some(broadcast_tx) = ctx.consume::<cog_core::ShutdownBroadcastTx>() {
-                    let mut shutdown_rx = broadcast_tx.0.subscribe();
-                    let slots_in_loop = slots.clone();
-                    tokio::spawn(async move {
-                        let mut ticker =
-                            tokio::time::interval(std::time::Duration::from_secs(poll_secs));
-                        let running = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<
-                            String,
-                        >::new(
-                        )));
-                        loop {
-                            tokio::select! {
-                                _ = shutdown_rx.recv() => break,
-                                _ = ticker.tick() => {}
-                            }
-                            if !owns_executor_role {
+        if let Some(ref orch) = self.shared_orchestrator {
+            orch.seed_event_bus_kinds().await;
+        }
+        if let Some(ref exec_loop) = self.exec_loop {
+            let slots = Arc::new(tokio::sync::Semaphore::new(
+                crate::task_executor_router::claim_concurrency(),
+            ));
+            let total = crate::task_executor_router::claim_concurrency();
+            *self.direct_slots.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((slots.clone(), total));
+            let orchestrator = self
+                .shared_orchestrator
+                .clone()
+                .expect("shared orchestrator");
+            let exec_loop = exec_loop.clone();
+            let poll_secs = ctx
+                .config()
+                .dag_executor
+                .effective_ready_task_poll_interval_secs()
+                .max(1);
+            let owns_executor_role = ctx.config().self_evolution.executor_enabled;
+            if let Some(broadcast_tx) = ctx.consume::<cog_core::ShutdownBroadcastTx>() {
+                let mut shutdown_rx = broadcast_tx.0.subscribe();
+                let slots_in_loop = slots.clone();
+                tokio::spawn(async move {
+                    let mut ticker =
+                        tokio::time::interval(std::time::Duration::from_secs(poll_secs));
+                    let running = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<
+                        String,
+                    >::new()));
+                    loop {
+                        tokio::select! {
+                            _ = shutdown_rx.recv() => break,
+                            _ = ticker.tick() => {}
+                        }
+                        if !owns_executor_role {
+                            continue;
+                        }
+                        let tasks = match orchestrator.all_tasks_checked().await {
+                            Ok(tasks) => tasks,
+                            Err(e) => {
+                                warn!(error = %e, "direct runner could not read tasks");
                                 continue;
                             }
-                            let tasks = match orchestrator.all_tasks_checked().await {
-                                Ok(tasks) => tasks,
-                                Err(e) => {
-                                    warn!(error = %e, "direct runner could not read tasks");
-                                    continue;
-                                }
-                            };
-                            let by_id: std::collections::HashMap<&str, &cog_core::Task> =
-                                tasks.iter().map(|t| (t.id.as_str(), t)).collect();
-                            let now = chrono::Utc::now();
-                            let mut candidates: Vec<cog_core::Task> = tasks
-                                .iter()
-                                .filter(|t| match t.status {
-                                    cog_core::TaskStatus::Running => true,
-                                    cog_core::TaskStatus::Scheduled => true,
-                                    cog_core::TaskStatus::Pending => {
-                                        crate::ready_queue::is_dispatchable_work(t)
-                                            && t.retry_not_before.is_none_or(|due| due <= now)
-                                            && t.blocked_by.iter().all(|dep| {
-                                                by_id.get(dep.as_str()).is_some_and(|d| {
-                                                    d.status == cog_core::TaskStatus::Completed
-                                                })
+                        };
+                        let by_id: std::collections::HashMap<&str, &cog_core::Task> =
+                            tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+                        let now = chrono::Utc::now();
+                        let mut candidates: Vec<cog_core::Task> = tasks
+                            .iter()
+                            .filter(|t| match t.status {
+                                cog_core::TaskStatus::Running => true,
+                                cog_core::TaskStatus::Scheduled => true,
+                                cog_core::TaskStatus::Pending => {
+                                    crate::ready_queue::is_dispatchable_work(t)
+                                        && t.retry_not_before.is_none_or(|due| due <= now)
+                                        && t.blocked_by.iter().all(|dep| {
+                                            by_id.get(dep.as_str()).is_some_and(|d| {
+                                                d.status == cog_core::TaskStatus::Completed
                                             })
-                                    }
-                                    _ => false,
-                                })
-                                .cloned()
-                                .collect();
-                            candidates.sort_by_key(|t| -t.priority);
-                            for task in candidates {
-                                let id = task.id.clone();
-                                if running
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .contains(&id)
-                                {
+                                        })
+                                }
+                                _ => false,
+                            })
+                            .cloned()
+                            .collect();
+                        candidates.sort_by_key(|t| -t.priority);
+                        for task in candidates {
+                            let id = task.id.clone();
+                            if running
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains(&id)
+                            {
+                                continue;
+                            }
+                            let Ok(permit) = slots_in_loop.clone().try_acquire_owned() else {
+                                break;
+                            };
+                            if task.status == cog_core::TaskStatus::Pending {
+                                if let Err(e) = orchestrator.schedule_task(&id).await {
+                                    warn!(task_id = %id, error = %e, "direct runner could not schedule task");
                                     continue;
                                 }
-                                let Ok(permit) = slots_in_loop.clone().try_acquire_owned() else {
-                                    break;
-                                };
-                                if task.status == cog_core::TaskStatus::Pending {
-                                    if let Err(e) = orchestrator.schedule_task(&id).await {
-                                        warn!(task_id = %id, error = %e, "direct runner could not schedule task");
-                                        continue;
+                            }
+                            if task.status != cog_core::TaskStatus::Running {
+                                if let Err(e) = orchestrator.start_task(&id).await {
+                                    warn!(task_id = %id, error = %e, "direct runner could not start task");
+                                    continue;
+                                }
+                            }
+                            let run_task = orchestrator.get_task(&id).await.unwrap_or(task);
+                            running
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(id.clone());
+                            let orch = orchestrator.clone();
+                            let execs = exec_loop.clone();
+                            let run_id = id.clone();
+                            let running_done = running.clone();
+                            tokio::spawn(async move {
+                                let result = execs.execute(&run_task).await;
+                                match result {
+                                    Ok(r) => {
+                                        if let Err(e) = orch.complete_task(&run_id, r.output).await
+                                        {
+                                            warn!(task_id = %run_id, error = %e, "direct runner could not complete task");
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let cause = e.upstream_failure();
+                                        let payer = e.environment_cause();
+                                        let retry_after = e.retry_after_secs();
+                                        let text = e.to_string();
+                                        let applied = if payer.is_some() {
+                                            orch.fail_task_after_paid(
+                                                &run_id,
+                                                text,
+                                                cause,
+                                                payer,
+                                                retry_after,
+                                            )
+                                            .await
+                                            .map(|_| ())
+                                        } else {
+                                            orch.fail_task(&run_id, text, cause).await.map(|_| ())
+                                        };
+                                        if let Err(e) = applied {
+                                            warn!(task_id = %run_id, error = %e, "direct runner could not apply task failure");
+                                        }
                                     }
                                 }
-                                if task.status != cog_core::TaskStatus::Running {
-                                    if let Err(e) = orchestrator.start_task(&id).await {
-                                        warn!(task_id = %id, error = %e, "direct runner could not start task");
-                                        continue;
-                                    }
-                                }
-                                let run_task = orchestrator.get_task(&id).await.unwrap_or(task);
-                                running
+                                running_done
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .insert(id.clone());
-                                let orch = orchestrator.clone();
-                                let execs = exec_loop.clone();
-                                let run_id = id.clone();
-                                let running_done = running.clone();
-                                tokio::spawn(async move {
-                                    let result = execs.execute(&run_task).await;
-                                    match result {
-                                        Ok(r) => {
-                                            if let Err(e) =
-                                                orch.complete_task(&run_id, r.output).await
-                                            {
-                                                warn!(task_id = %run_id, error = %e, "direct runner could not complete task");
-                                            }
-                                        }
-                                        Err(e) => {
-                                            let cause = e.upstream_failure();
-                                            let payer = e.environment_cause();
-                                            let retry_after = e.retry_after_secs();
-                                            let text = e.to_string();
-                                            let applied = if payer.is_some() {
-                                                orch.fail_task_after_paid(
-                                                    &run_id,
-                                                    text,
-                                                    cause,
-                                                    payer,
-                                                    retry_after,
-                                                )
-                                                .await
-                                                .map(|_| ())
-                                            } else {
-                                                orch.fail_task(&run_id, text, cause)
-                                                    .await
-                                                    .map(|_| ())
-                                            };
-                                            if let Err(e) = applied {
-                                                warn!(task_id = %run_id, error = %e, "direct runner could not apply task failure");
-                                            }
-                                        }
-                                    }
-                                    running_done
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .remove(&run_id);
-                                    drop(permit);
-                                });
-                            }
+                                    .remove(&run_id);
+                                drop(permit);
+                            });
                         }
-                    });
-                }
+                    }
+                });
             }
         }
 

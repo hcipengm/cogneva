@@ -4576,10 +4576,6 @@ mod tests {
         fn narrow_reads(&self) -> usize {
             self.narrow_reads.load(std::sync::atomic::Ordering::Relaxed)
         }
-        fn task_reads_taken(&self) -> usize {
-            self.task_reads_taken
-                .load(std::sync::atomic::Ordering::Relaxed)
-        }
     }
 
     #[async_trait::async_trait]
@@ -6496,74 +6492,6 @@ mod tests {
         assert!(
             backend.narrow_reads() >= 1,
             "这一问至少要读一次 Scheduled 那些行"
-        );
-    }
-
-    /// 归属核对读不到那一行：三条出路各说各的话。
-    ///
-    /// 别人的行 ⇒ 丢掉并 ack；自己的行 ⇒ 照常往下走；读不到 ⇒ **不 ack**。
-    /// 第三条是最要紧的那条：ack 是唯一不可逆的一步，ack 之后这条结果再也不会
-    /// 被重投。折成「不是别的单元的」让它照常应用，是替别人把工作做掉；折成
-    /// 「是别的单元的」直接丢，是把别人的结果扔掉。
-    #[tokio::test]
-    async fn a_result_whose_owner_cannot_be_read_is_left_for_redelivery() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = Arc::new(
-            DagExecutor::new("ws-owner-unreadable".into()).with_state_backend(backend.clone()),
-        );
-        let runtime = crate::dag_executor::DagExecutorRuntime::new_with_backend(
-            crate::dag_executor::DagExecutorConfig {
-                redis_url: "memory".into(),
-                workspace_id: "ws-owner-unreadable".into(),
-                consumer_group: "grp-owner-unreadable".into(),
-                max_retries: 1,
-                ..Default::default()
-            },
-            cog_test_support::MemoryMessageBackend::new(),
-        )
-        .with_orchestrator(dag.clone());
-
-        // 行真的在那儿，而且真是别人的：这一问要拦的正是它。
-        let mut row = Task::new("t-unread", TaskType::DagNode, serde_json::json!({}));
-        row.owner_unit = Some("unit-8b".into());
-        backend.tasks.lock().await.push(row);
-
-        let warns = warn_text();
-        let body = serde_json::to_vec(&cog_core::DagMessage::TaskComplete {
-            message_id: "m-1".into(),
-            timestamp: chrono::Utc::now(),
-            task_id: "t-unread".into(),
-            result: serde_json::json!({"ok": true}),
-            sender: "unit-8b".into(),
-            recipient: "executor".into(),
-        })
-        .expect("这条消息按契约写得出来");
-        backend
-            .task_read_fail_on
-            .store(1, std::sync::atomic::Ordering::Relaxed);
-        runtime
-            .handle_result_message(
-                "results:ws-owner-unreadable",
-                "grp-owner-unreadable",
-                "m-1",
-                &body,
-            )
-            .await;
-
-        assert!(
-            warns.any("cannot read the task this result names; leaving it for redelivery"),
-            "读不到就要说出来，调用方凭这一行知道它被留着重投：{:?}",
-            warns.said()
-        );
-        assert_eq!(
-            backend.task_reads_taken(),
-            1,
-            "读不到之后再读第二次，就是把它当成「没有这一行」照常往下走了"
-        );
-        assert_eq!(
-            backend.tasks.lock().await[0].status,
-            TaskStatus::Pending,
-            "结果没有被写进那一行"
         );
     }
 

@@ -460,8 +460,6 @@ mod crate_dependency_contract_test;
 mod crate_source_membership_contract_test;
 #[path = "credential_reading_loops_have_a_home.rs"]
 mod credential_reading_loops_have_a_home;
-#[path = "dag_executor_runtime_test.rs"]
-mod dag_executor_runtime_test;
 #[path = "data_root_entries_are_declared_once_test.rs"]
 mod data_root_entries_are_declared_once_test;
 #[path = "data_root_subdirs.rs"]
@@ -680,8 +678,6 @@ mod raw_stream_words_are_words_both_sides_write_test;
 mod reading_series_have_a_producer_test;
 #[path = "redis_connection_contract_test.rs"]
 mod redis_connection_contract_test;
-#[path = "redis_streams_cluster_test.rs"]
-mod redis_streams_cluster_test;
 #[path = "repeated_path_components_are_named_once_test.rs"]
 mod repeated_path_components_are_named_once_test;
 #[path = "replies_render_markdown_test.rs"]

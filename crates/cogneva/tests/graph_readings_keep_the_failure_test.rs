@@ -204,12 +204,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "读不到被读成「这一行不在了」，目标行永远停在 Pending 而没人知道为什么",
     ),
     (
-        DAG_CONSUMER,
-        "async fn result_names_another_owner",
-        "get_task_checked",
-        "读不到被读成「不是别的单元的」，别人的结果被照常应用",
-    ),
-    (
         ACTION_PLANNER,
         "async fn held_status",
         "get_task_checked",
