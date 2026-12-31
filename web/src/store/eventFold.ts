@@ -135,8 +135,40 @@ export function foldFact(state: TaskFoldState, fact: FactEnvelope): TaskFoldStat
       if (known !== undefined && rev <= known) return state;
       const row = normalizeTaskRow(attrs.task, taskId);
       if (!row) return state;
+      // 定义只带定义格；状态、结局、租约、重试和最近时刻只由各自的
+      // transition/attempted/leased 事实携带。旧事件的定义快照里可能留着
+      // 写入那一刻的 running，不能拿它覆盖当前行。
+      const current = state.rows[taskId];
+      const definitionRuntime = {
+        status: 'pending',
+        result: null,
+        error: null,
+        error_cause: null,
+        retry_count: 0,
+        retry_not_before: null,
+        started_at: null,
+        lease_owner: null,
+        lease_expires_at: null,
+        updated_at: fact.at,
+      };
+      const merged: TaskRow = current
+        ? {
+            ...row,
+            status: current.status,
+            result: current.result,
+            error: current.error,
+            error_cause: current.error_cause,
+            retry_count: current.retry_count,
+            retry_not_before: current.retry_not_before,
+            started_at: current.started_at,
+            lease_owner: current.lease_owner,
+            lease_expires_at: current.lease_expires_at,
+            updated_at: current.updated_at,
+            ...(current.cells ? { cells: current.cells } : {}),
+          }
+        : { ...row, ...definitionRuntime };
       return advance({
-        rows: { ...state.rows, [taskId]: row },
+        rows: { ...state.rows, [taskId]: merged },
         revs: { ...state.revs, [taskId]: rev },
       });
     }
