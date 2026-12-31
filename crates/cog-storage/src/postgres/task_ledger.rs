@@ -90,6 +90,8 @@ pub(crate) struct LedgerRow {
     pub created_at: DateTime<Utc>,
     pub priority: i32,
     // db-column: task_definition_fold.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
+    // db-column: task_definition_read.declared_duration_seconds — not-a-bound — 任务自己声明的时长（回滚窗口视图从事件流折出，不是我们设的界）
+    // db-column: task_ledger_read.declared_duration_seconds — not-a-bound — 任务自己声明的时长（回滚窗口视图从事件流折出，不是我们设的界）
     pub declared_duration_seconds: i64,
     pub blocked_by: Vec<String>,
     pub agent_id: Option<String>,
