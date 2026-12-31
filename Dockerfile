@@ -37,9 +37,13 @@ ARG RUSTUP_UPDATE_ROOT
 ARG RUSTUP_INIT_URL
 ARG CARGO_REGISTRY_SPARSE
 ARG APT_MIRROR_HOST
-ENV RUSTUP_HOME=/usr/local/rustup \
-    CARGO_HOME=/usr/local/cargo \
-    PATH=/usr/local/cargo/bin:$PATH
+# The bootstrap and site builds bind-mount their persistent Cargo/Rustup cache
+# at these builder-only paths. Buildah volumes apply to every stage, so mounting
+# them over /usr/local would shadow the Rust toolchain the runtime stage must
+# install into the image and leave the shipped image with an empty directory.
+ENV RUSTUP_HOME=/build/rustup-home \
+    CARGO_HOME=/build/cargo-home \
+    PATH=/build/cargo-home/bin:$PATH
 
 WORKDIR /build
 
@@ -49,24 +53,26 @@ RUN if [ -n "$APT_MIRROR_HOST" ]; then \
     /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true; \
     fi
 
-# Install build dependencies (libssl-dev for rustls-tls, pkg-config for sqlx,
+# Install build dependencies (libssl-dev for rustls-tls, zlib1g-dev for the
+# native -lz link required by libz-sys/zstd-sys, pkg-config for sqlx,
 # protobuf-compiler for etcd-client, build-essential 提供 cc/g++/libstdc++.so
 # —— ort 的 ONNX Runtime C++ 库最终链接需要）
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config \
     libssl-dev \
+    zlib1g-dev \
     ca-certificates \
     curl \
     protobuf-compiler \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /usr/local/cargo /usr/local/rustup /build/target
+    && mkdir -p /build/cargo-home /build/rustup-home /build/target
 
 # Install the Rust toolchain via rustup (ubuntu 基底不自带 Rust)。
 # Cargo.lock contains crates requiring 1.91+, 按 RUST_TOOLCHAIN 钉版本。
 # 注意 TUNA 不托管 rustup-init.sh 脚本（404），CN 模式直接拉
 # $RUSTUP_UPDATE_ROOT/dist/<arch>-unknown-linux-gnu/rustup-init 二进制。
-RUN if [ ! -x /usr/local/cargo/bin/rustup ]; then \
+RUN if [ ! -x "$CARGO_HOME/bin/rustup" ]; then \
     if [ -n "$RUSTUP_DIST_SERVER" ]; then \
     export RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT; \
     arch=$(uname -m); \
@@ -76,23 +82,24 @@ RUN if [ ! -x /usr/local/cargo/bin/rustup ]; then \
     curl --proto '=https' --tlsv1.2 -sSf "$RUSTUP_INIT_URL" | sh -s -- -y --default-toolchain none; \
     fi; \
     fi && \
-    /usr/local/cargo/bin/rustup toolchain install "$RUST_TOOLCHAIN" && \
-    /usr/local/cargo/bin/rustup default "$RUST_TOOLCHAIN"
+    "$CARGO_HOME/bin/rustup" toolchain install "$RUST_TOOLCHAIN" && \
+    "$CARGO_HOME/bin/rustup" default "$RUST_TOOLCHAIN"
 
 # 受限网络：crates 走 sparse 镜像。注意 TUNA 的 crates 镜像只镜像索引、
 # crate 文件回源 static.crates.io（其 config.json 的 dl 字段），国内必挂；
 # 必须用 rsproxy（字节 CDN）或 USTC 这类索引+文件都自托管的镜像。
 # multiplexing=false 强制 HTTP/1.1，规避 HTTP/2 被中间设备干扰（PROTOCOL_ERROR 重置）
-RUN if [ -n "$CARGO_REGISTRY_SPARSE" ] && [ ! -s /usr/local/cargo/config.toml ]; then \
-    mkdir -p /usr/local/cargo && \
-    printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\ntimeout = 30\n\n[net]\nretry = 1\n' "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml; \
+RUN if [ -n "$CARGO_REGISTRY_SPARSE" ] && [ ! -s "$CARGO_HOME/config.toml" ]; then \
+    mkdir -p "$CARGO_HOME" && \
+    printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\ntimeout = 30\n\n[net]\nretry = 1\n' "$CARGO_REGISTRY_SPARSE" > "$CARGO_HOME/config.toml"; \
     fi
 
-# Copy the workspace and its compile-time inputs. The site build mounts the
-# node's persistent target cache at /build/target and the reused checkout keeps
-# unchanged mtimes, so Cargo's fingerprints recompile only changed crates and
-# their dependents. Do not touch every crate's sources here: touching them
-# forces a full workspace rebuild on every revision and defeats the cache.
+# Copy the workspace and its compile-time inputs. The bootstrap and site builds
+# mount the node's persistent target/cargo/rustup caches at /build/{target,
+# cargo-home,rustup-home} and the reused checkout keeps unchanged mtimes, so
+# Cargo's fingerprints recompile only changed crates and their dependents. Do
+# not touch every crate's sources here: touching them forces a full workspace
+# rebuild on every revision and defeats the cache.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 # 元启动 bootstrap.sh 在编译期内嵌进 cog-core（共享入口），构建上下文必须带上它。

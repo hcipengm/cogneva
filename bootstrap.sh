@@ -704,11 +704,11 @@ ensure_cc() {
     echo "[bootstrap] 未检测到 C/OpenSSL/protobuf 构建依赖或 git（Rust 链接、依赖 build script 与自进化仓库需要），尝试自动安装..."
     if command -v apt-get >/dev/null 2>&1; then
         ensure_apt_mirror
-        $SUDO apt-get update -qq && $SUDO apt-get install -y build-essential git pkg-config libssl-dev protobuf-compiler
+        $SUDO apt-get update -qq && $SUDO apt-get install -y build-essential git pkg-config libssl-dev zlib1g-dev protobuf-compiler
     elif command -v dnf >/dev/null 2>&1; then
-        $SUDO dnf install -y gcc gcc-c++ make git pkgconf-pkg-config openssl-devel protobuf-compiler
+        $SUDO dnf install -y gcc gcc-c++ make git pkgconf-pkg-config openssl-devel zlib-devel protobuf-compiler
     elif command -v yum >/dev/null 2>&1; then
-        $SUDO yum install -y gcc gcc-c++ make git pkgconfig openssl-devel protobuf-compiler
+        $SUDO yum install -y gcc gcc-c++ make git pkgconfig openssl-devel zlib-devel protobuf-compiler
     elif command -v apk >/dev/null 2>&1; then
         $SUDO apk add build-base git pkgconf openssl-dev protobuf
     else

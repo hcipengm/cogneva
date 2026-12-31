@@ -329,7 +329,9 @@ runroot=/var/lib/containers/runroot
 mkdir -p "$root" "$runroot" /work
 # Persistent cargo toolchain/dependency artifacts live on the node's buildah
 # hostPath so a source rebuild reuses the compiled dependencies across
-# revisions instead of cold-compiling the whole workspace.
+# revisions instead of cold-compiling the whole workspace. Mount them only at
+# the builder-only paths: buildah volumes apply to every stage, and mounting
+# over /usr/local would hide the Rust toolchain the runtime stage installs.
 site_cache=/var/lib/containers/site-build-cache
 SITE_CARGO_TARGET="$site_cache/target"
 SITE_CARGO_HOME="$site_cache/cargo-home"
@@ -536,7 +538,7 @@ cat > /work/site-build-cmd.sh <<'CMD'
 #!/bin/sh
 set -eu
 # shellcheck disable=SC2086
-exec buildah --root "$SITE_BUILD_ROOT" --runroot "$SITE_BUILD_RUNROOT" bud --layers --isolation chroot --network host --tls-verify=false --volume "$SITE_CARGO_TARGET:/build/target" --volume "$SITE_CARGO_HOME:/usr/local/cargo" --volume "$SITE_RUSTUP_HOME:/usr/local/rustup" --build-arg "VERSION=$SITE_BUILD_REV" --build-arg "GIT_REVISION=$SITE_BUILD_REV" --build-arg "VERSION_ID=$SITE_BUILD_REV" --build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS" $SITE_BUILD_MIRROR_ARGS -t "$SITE_BUILD_PUSH_IMAGE" -f Dockerfile .
+exec buildah --root "$SITE_BUILD_ROOT" --runroot "$SITE_BUILD_RUNROOT" bud --layers --isolation chroot --network host --tls-verify=false --volume "$SITE_CARGO_TARGET:/build/target" --volume "$SITE_CARGO_HOME:/build/cargo-home" --volume "$SITE_RUSTUP_HOME:/build/rustup-home" --build-arg "VERSION=$SITE_BUILD_REV" --build-arg "GIT_REVISION=$SITE_BUILD_REV" --build-arg "VERSION_ID=$SITE_BUILD_REV" --build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS" $SITE_BUILD_MIRROR_ARGS -t "$SITE_BUILD_PUSH_IMAGE" -f Dockerfile .
 CMD
 chmod +x /work/site-build-cmd.sh
 mirrors_configured=0
@@ -993,8 +995,8 @@ mod tests {
         assert!(script.contains("meta_bootstrap_build_mirror_args"));
         assert!(script.contains("site-build-cache"));
         assert!(script.contains("--volume \"$SITE_CARGO_TARGET:/build/target\""));
-        assert!(script.contains("--volume \"$SITE_CARGO_HOME:/usr/local/cargo\""));
-        assert!(script.contains("--volume \"$SITE_RUSTUP_HOME:/usr/local/rustup\""));
+        assert!(script.contains("--volume \"$SITE_CARGO_HOME:/build/cargo-home\""));
+        assert!(script.contains("--volume \"$SITE_RUSTUP_HOME:/build/rustup-home\""));
         assert!(script.contains("git checkout -q -f"));
         assert!(script.contains("pick_cn_docker_mirror"));
         for host in [
@@ -1087,6 +1089,15 @@ mod tests {
                 );
             }
         }
+        let script = build_script();
+        assert!(script.contains("--volume \"$SITE_CARGO_HOME:/build/cargo-home\""));
+        assert!(script.contains("--volume \"$SITE_RUSTUP_HOME:/build/rustup-home\""));
+        assert!(
+            !script.contains(":/usr/local/cargo") && !script.contains(":/usr/local/rustup"),
+            "buildah 卷会作用到所有阶段；不能遮住运行镜像里的 Rust 工具链"
+        );
+        assert!(dockerfile.contains("CARGO_HOME=/build/cargo-home"));
+        assert!(dockerfile.contains("RUSTUP_HOME=/build/rustup-home"));
     }
 
     #[test]

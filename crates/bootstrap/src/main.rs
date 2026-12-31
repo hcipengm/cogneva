@@ -3491,9 +3491,10 @@ async fn build_image_locally(image: &str) -> Result<()> {
     if cn_mirror() {
         build_args.extend(meta_bootstrap_mirror_build_args().await?);
     }
-    // 宿主刚在 root/target 里编过同一棵树；Dockerfile 的 builder 也把
-    // CARGO_HOME/RUSTUP_HOME 固定为 /usr/local/{cargo,rustup}。把这三份目录
-    // 挂进 buildah，外部依赖的编译产物直接复用，而不是在容器里从零再编一遍。
+    // 宿主刚在 root/target 里编过同一棵树。三份缓存挂到 builder 专用路径，
+    // 不能覆盖 /usr/local/{cargo,rustup}：buildah 的 --volume 对所有阶段生效，
+    // 挂在那里会把 runtime 阶段要装进镜像的 Rust 工具链遮住，导出后的镜像里
+    // 只剩空目录，自进化 Pod 启动时找不到 cargo。
     let cargo_home = match std::env::var_os("CARGO_HOME") {
         Some(path) if !path.is_empty() => PathBuf::from(path),
         _ => home_dir(std::env::var("HOME").ok().as_deref())
@@ -3509,8 +3510,8 @@ async fn build_image_locally(image: &str) -> Result<()> {
     let cargo_target = root.join("target");
     for (host, guest) in [
         (&cargo_target, "/build/target"),
-        (&cargo_home, "/usr/local/cargo"),
-        (&rustup_home, "/usr/local/rustup"),
+        (&cargo_home, "/build/cargo-home"),
+        (&rustup_home, "/build/rustup-home"),
     ] {
         std::fs::create_dir_all(host)
             .with_context(|| format!("无法创建构建缓存目录 {}", host.display()))?;
@@ -5402,6 +5403,28 @@ mod node_qos_wiring_tests {
             supply_at < deploy_at && deploy_at < seed_at,
             "顺序必须是：本机导入镜像 → apply 清单 → 播种 registry"
         );
+    }
+
+    #[test]
+    fn the_build_cache_does_not_shadow_the_runtime_rust_toolchain() {
+        let src = include_str!("main.rs");
+        let build = src
+            .split("async fn build_image_locally(")
+            .nth(1)
+            .expect("build_image_locally 不在 main.rs 里")
+            .split("/// 从本机 buildah 存储导出")
+            .next()
+            .expect("build_image_locally 之后没有下一段");
+        assert!(build.contains("(&cargo_home, \"/build/cargo-home\")"));
+        assert!(build.contains("(&rustup_home, \"/build/rustup-home\")"));
+        assert!(
+            !build.contains("\"/usr/local/cargo\"") && !build.contains("\"/usr/local/rustup\""),
+            "buildah 卷会作用到所有阶段；覆盖 /usr/local 会把运行镜像里的 Rust 工具链遮成空目录"
+        );
+        let dockerfile = include_str!("../../../Dockerfile");
+        assert!(dockerfile.contains("CARGO_HOME=/build/cargo-home"));
+        assert!(dockerfile.contains("RUSTUP_HOME=/build/rustup-home"));
+        assert!(dockerfile.contains("--default-toolchain stable"));
     }
 
     /// 默认交付镜像必须就是播种进 registry 的那个 `:local` 引用：两边各拼一个 tag
