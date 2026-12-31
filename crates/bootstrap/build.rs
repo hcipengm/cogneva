@@ -29,6 +29,7 @@ fn main() {
     const SYSTEM_PROMPTS_REL: &str = concat!("prompts/system_", "prompts.yaml");
     let asset_roots: &[(&str, bool)] = &[
         ("deploy/scripts/init-secrets.sh", false),
+        ("deploy/scripts/fetch-model-weights.sh", false),
         ("config/cogneva.json", false),
         ("prompts/default.yaml", false),
         (SYSTEM_PROMPTS_REL, false),

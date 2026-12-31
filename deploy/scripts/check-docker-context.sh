@@ -125,6 +125,30 @@ def copy_context_errors(repo: Path, patterns: list[str], dockerfile: Path) -> li
     return out
 
 
+def bootstrap_asset_paths(repo: Path) -> list[str]:
+    """crates/bootstrap/build.rs 里的 asset_roots 会在编译期变成 include_bytes!。
+
+    它们不出现在 Rust 源码的 include_bytes! 文本里，所以要单独从构建脚本读出，
+    否则新增内嵌资产时 Dockerfile/`.dockerignore` 漏一行不会被这道门看见。
+    """
+    text = (repo / "crates/bootstrap/build.rs").read_text()
+    consts: dict[str, str] = {}
+    for name, body in re.findall(
+        r"const\s+(\w+)\s*:\s*&str\s*=\s*concat!\(([^;]+)\);", text
+    ):
+        consts[name] = "".join(re.findall(r'"([^"]*)"', body))
+    paths: list[str] = []
+    for line in text.splitlines():
+        literal = re.match(r'\s*\(\s*"([^"]+)"\s*,\s*(?:true|false)\s*\)', line)
+        if literal:
+            paths.append(literal.group(1))
+            continue
+        named = re.match(r"\s*\(\s*([A-Z_][A-Z0-9_]*)\s*,\s*(?:true|false)\s*\)", line)
+        if named and named.group(1) in consts:
+            paths.append(consts[named.group(1)])
+    return sorted(set(paths))
+
+
 def covers(sources: list[str], path: str) -> bool:
     for source in sources:
         s = source.lstrip("./").rstrip("/")
@@ -186,6 +210,13 @@ def main() -> int:
         return 1
 
     bad = copy_context_errors(repo, patterns, repo / "Dockerfile")
+    for asset in bootstrap_asset_paths(repo):
+        if not (repo / asset).exists():
+            bad.append(f"crates/bootstrap/build.rs 声明的内嵌资产 {asset} 不存在")
+        elif not in_context(patterns, asset):
+            bad.append(f"crates/bootstrap/build.rs 声明的内嵌资产 {asset} 被 .dockerignore 排除")
+        elif not covers(sources, asset):
+            bad.append(f"crates/bootstrap/build.rs 声明的内嵌资产 {asset} 没有被 Dockerfile COPY")
     for rs, where, target in targets:
         crate = rs.relative_to(repo).parts[1]  # crates/<crate>/...
         if target.startswith(f"crates/{crate}/") or target in ALLOWED:

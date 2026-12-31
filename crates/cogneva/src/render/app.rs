@@ -49,6 +49,7 @@ fn shape(workload: &'static str, inputs: &Inputs) -> Result<Value, RenderError> 
                 RenderError::Stateful(format!("{workload} shape missing for this profile"))
             })?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
+    super::mark_restore_quiesce(&mut doc);
     set_images(&mut doc, &inputs.image);
     set_config_checksum(&mut doc, inputs)?;
     let replicas = super::stateful_replicas(inputs)?;

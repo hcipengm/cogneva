@@ -95,6 +95,14 @@ pub const LABEL_NAME: &str = "app.kubernetes.io/name";
 /// See [`LABEL_NAME`].
 pub const LABEL_COMPONENT: &str = "app.kubernetes.io/component";
 
+/// 恢复期间必须停止写入、等数据恢复完成后再放行的 Deployment。
+///
+/// 恢复 Job 按这个显式声明选写者，不再从容器镜像反推：只读边车（例如
+/// registry 的 volume-walker）可以和主程序共用镜像，却不应被恢复停掉。
+pub const RESTORE_QUIESCE_LABEL: &str = "cogneva.io/restore-quiesce";
+/// [`RESTORE_QUIESCE_LABEL`] 的唯一取值。
+pub const RESTORE_QUIESCE_LABEL_VALUE: &str = "true";
+
 /// 数据库卷 claim 上的固定标签。
 ///
 /// Patroni 每个实例一张 claim（`data-patroni-0/1`），名字随实例序号与迁移变；

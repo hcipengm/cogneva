@@ -167,6 +167,16 @@ impl VectorBackend for MemoryVectorBackend {
             .map_err(|_| SFError::Agent("lock poisoned".into()))?;
         Ok(cols.contains_key(collection))
     }
+
+    async fn collection_points_count(&self, collection: &str) -> SFResult<Option<u64>> {
+        let cols = self
+            .collections
+            .read()
+            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
+        Ok(Some(
+            cols.get(collection).map_or(0, |store| store.len() as u64),
+        ))
+    }
 }
 
 /// An in-memory object store, for the same reason as the vector one above:

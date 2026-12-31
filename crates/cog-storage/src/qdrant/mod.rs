@@ -428,6 +428,15 @@ impl VectorBackend for QdrantVectorBackend {
             .map_err(|e| SFError::Validation(format!("qdrant collection check failed: {e}")))?;
         Ok(exists)
     }
+
+    async fn collection_points_count(&self, collection: &str) -> SFResult<Option<u64>> {
+        let info = self
+            .client
+            .collection_info(collection)
+            .await
+            .map_err(|e| SFError::Validation(format!("qdrant collection info failed: {e}")))?;
+        Ok(info.result.and_then(|result| result.points_count))
+    }
 }
 
 #[cfg(test)]

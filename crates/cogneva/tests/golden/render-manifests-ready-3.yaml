@@ -3042,6 +3042,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/version: 0.5.10
+    cogneva.io/restore-quiesce: 'true'
   name: cogneva-security-gateway
   namespace: cogneva
 spec:
@@ -3320,6 +3321,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/version: 0.5.10
+    cogneva.io/restore-quiesce: 'true'
   name: cogneva
   namespace: cogneva
 spec:
@@ -3590,6 +3592,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/version: 0.5.10
+    cogneva.io/restore-quiesce: 'true'
   name: cogneva-edge
   namespace: cogneva
 spec:
@@ -3859,6 +3862,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/version: 0.5.10
+    cogneva.io/restore-quiesce: 'true'
   name: cogneva-evolution
   namespace: cogneva
 spec:
@@ -4157,6 +4161,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: evolution-standby
     app.kubernetes.io/version: 0.5.10
+    cogneva.io/restore-quiesce: 'true'
   name: evolution-standby
   namespace: cogneva
 spec:
@@ -4660,8 +4665,6 @@ spec:
                   name: cogneva-secrets
             - name: COGNEVA_DATABASE_URL
               value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
-            - name: COGNEVA_QDRANT_HTTP_URL
-              value: http://qdrant.cogneva.svc.cluster.local:6333
             - name: COGNEVA_INSTANCE_FINGERPRINT
               valueFrom:
                 secretKeyRef:

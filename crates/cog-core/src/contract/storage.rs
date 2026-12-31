@@ -1327,6 +1327,16 @@ pub trait VectorBackend: Send + Sync {
 
     /// Check whether a collection exists.
     async fn collection_exists(&self, collection: &str) -> SFResult<bool>;
+
+    /// Number of points in a collection, when the backend can read it cheaply.
+    ///
+    /// A derived index uses this to distinguish an empty collection that must be
+    /// rebuilt after restore from a populated one that startup should leave alone.
+    /// `None` means this backend has no cheap count; callers then choose their own
+    /// idempotent fallback instead of reading `None` as zero.
+    async fn collection_points_count(&self, _collection: &str) -> SFResult<Option<u64>> {
+        Ok(None)
+    }
 }
 
 // Hot/Warm/Cold tier migration for raw-data files.

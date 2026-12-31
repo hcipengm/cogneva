@@ -335,20 +335,14 @@ impl VectorSummaryBackend {
             if !entry.embedding.is_empty() {
                 let bytes = entry.embedding.len() * 4 + meta_bytes + 64;
                 if !dense.is_empty() && dense_bytes + bytes > UPSERT_REQUEST_BUDGET_BYTES {
-                    if let Ok(ids) = self
-                        .vector
-                        .insert(
-                            &self.collection,
+                    let ids = self
+                        .insert_dense_rebuild_batch(
                             std::mem::take(&mut dense),
                             std::mem::take(&mut dense_meta),
                         )
-                        .await
-                    {
-                        for (owner, vec_id) in dense_owners.drain(..).zip(ids) {
-                            rebuilt.insert(owner, vec_id);
-                        }
-                    } else {
-                        dense_owners.clear();
+                        .await?;
+                    for (owner, vec_id) in dense_owners.drain(..).zip(ids) {
+                        rebuilt.insert(owner, vec_id);
                     }
                     dense_bytes = 0;
                 }
@@ -363,14 +357,11 @@ impl VectorSummaryBackend {
                     + meta_bytes
                     + 64;
                 if !sparse.is_empty() && sparse_bytes + bytes > UPSERT_REQUEST_BUDGET_BYTES {
-                    let _ = self
-                        .vector
-                        .insert_sparse(
-                            &self.collection,
-                            std::mem::take(&mut sparse),
-                            std::mem::take(&mut sparse_meta),
-                        )
-                        .await;
+                    self.insert_sparse_rebuild_batch(
+                        std::mem::take(&mut sparse),
+                        std::mem::take(&mut sparse_meta),
+                    )
+                    .await?;
                     sparse_bytes = 0;
                 }
                 sparse.push(sparse_vector.clone());
@@ -379,21 +370,14 @@ impl VectorSummaryBackend {
             }
         }
         if !dense.is_empty() {
-            if let Ok(ids) = self
-                .vector
-                .insert(&self.collection, dense, dense_meta)
-                .await
-            {
-                for (owner, vec_id) in dense_owners.drain(..).zip(ids) {
-                    rebuilt.insert(owner, vec_id);
-                }
+            let ids = self.insert_dense_rebuild_batch(dense, dense_meta).await?;
+            for (owner, vec_id) in dense_owners.drain(..).zip(ids) {
+                rebuilt.insert(owner, vec_id);
             }
         }
         if !sparse.is_empty() {
-            let _ = self
-                .vector
-                .insert_sparse(&self.collection, sparse, sparse_meta)
-                .await;
+            self.insert_sparse_rebuild_batch(sparse, sparse_meta)
+                .await?;
         }
         let mut vec_ids = self
             .vec_ids
@@ -401,6 +385,40 @@ impl VectorSummaryBackend {
             .map_err(|_| SFError::Agent("lock poisoned".into()))?;
         *vec_ids = rebuilt;
         Ok(())
+    }
+
+    async fn insert_dense_rebuild_batch(
+        &self,
+        dense: Vec<Vec<f32>>,
+        metadata: Vec<serde_json::Value>,
+    ) -> SFResult<Vec<String>> {
+        let points = dense.len();
+        self.vector
+            .insert(&self.collection, dense, metadata)
+            .await
+            .map_err(|e| {
+                SFError::Agent(format!(
+                    "summary vector rebuild could not insert {points} dense point(s) into {}: {e}",
+                    self.collection
+                ))
+            })
+    }
+
+    async fn insert_sparse_rebuild_batch(
+        &self,
+        sparse: Vec<cog_core::contract::storage::SparseEmbedding>,
+        metadata: Vec<serde_json::Value>,
+    ) -> SFResult<Vec<String>> {
+        let points = sparse.len();
+        self.vector
+            .insert_sparse(&self.collection, sparse, metadata)
+            .await
+            .map_err(|e| {
+                SFError::Agent(format!(
+                    "summary vector rebuild could not insert {points} sparse point(s) into {}: {e}",
+                    self.collection
+                ))
+            })
     }
 
     /// Index one entry's dense and sparse vectors into the collection,
@@ -947,6 +965,75 @@ mod tests {
             vector.max_batch.load(std::sync::atomic::Ordering::SeqCst),
             10,
             "一批里要装着这一批的全部记忆"
+        );
+    }
+
+    /// A vector insert that fails during startup must fail `load`, not leave a
+    /// healthy process with an empty collection and a green summary backend.
+    #[tokio::test]
+    async fn a_failed_dense_insert_fails_the_load_instead_of_leaving_an_empty_index() {
+        struct RefusingInsert {
+            inner: cog_test_support::MemoryVectorBackend,
+        }
+        #[async_trait]
+        impl VectorBackend for RefusingInsert {
+            async fn create_collection(&self, c: &str, d: usize) -> SFResult<()> {
+                self.inner.create_collection(c, d).await
+            }
+            async fn delete_collection(&self, c: &str) -> SFResult<()> {
+                self.inner.delete_collection(c).await
+            }
+            async fn insert(
+                &self,
+                _c: &str,
+                _vectors: Vec<Vec<f32>>,
+                _metadata: Vec<serde_json::Value>,
+            ) -> SFResult<Vec<String>> {
+                Err(SFError::Validation("simulated qdrant write failure".into()))
+            }
+            async fn insert_sparse(
+                &self,
+                c: &str,
+                sparse: Vec<cog_core::contract::storage::SparseEmbedding>,
+                metadata: Vec<serde_json::Value>,
+            ) -> SFResult<Vec<String>> {
+                self.inner.insert_sparse(c, sparse, metadata).await
+            }
+            async fn search(
+                &self,
+                c: &str,
+                v: &[f32],
+                k: usize,
+            ) -> SFResult<Vec<cog_core::contract::storage::VectorSearchResult>> {
+                self.inner.search(c, v, k).await
+            }
+            async fn delete(&self, c: &str, ids: &[String]) -> SFResult<()> {
+                self.inner.delete(c, ids).await
+            }
+            async fn collection_exists(&self, c: &str) -> SFResult<bool> {
+                self.inner.collection_exists(c).await
+            }
+        }
+
+        let store = Arc::new(DurableStubStore::new());
+        store.upsert(&entry("s1")).await.unwrap();
+        let backend = VectorSummaryBackend::new(
+            Arc::new(RefusingInsert {
+                inner: cog_test_support::MemoryVectorBackend::new(),
+            }),
+            4,
+        )
+        .with_store(store);
+
+        let error = backend
+            .load()
+            .await
+            .expect_err("load must not hide a failed insert");
+        assert!(
+            error
+                .to_string()
+                .contains("summary vector rebuild could not insert"),
+            "the error must name the rebuild step and the backend failure: {error}"
         );
     }
 

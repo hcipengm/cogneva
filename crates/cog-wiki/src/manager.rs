@@ -244,6 +244,65 @@ impl WikiManager {
         Ok(canonical.len())
     }
 
+    /// Refill a blank derived semantic index from canonical object storage.
+    ///
+    /// Qdrant is derived state and is absent from backup packages. A restored
+    /// wiki therefore starts with canonical pages in the object store and no
+    /// points in Qdrant. A populated collection is left alone so normal startup
+    /// does not embed the whole wiki again; an empty one is rebuilt from the
+    /// canonical pages. Point ids are path-derived, so the fallback for a backend
+    /// without a cheap count is an idempotent upsert rather than a duplicate.
+    pub async fn rebuild_semantic_index_if_empty(&self) -> SFResult<usize> {
+        let Some(index) = self.vector_index.as_ref() else {
+            return Ok(0);
+        };
+        match index.points_count().await? {
+            Some(count) if count > 0 => return Ok(0),
+            Some(_) => {}
+            None => tracing::warn!(
+                collection = crate::vector_index::DEFAULT_WIKI_COLLECTION,
+                "vector backend cannot report a point count; checking the semantic wiki index by idempotent upsert"
+            ),
+        }
+        let canonical = self.list_documents().await?;
+        if canonical.is_empty() {
+            return Ok(0);
+        }
+        let mut indexed = 0usize;
+        for doc in &canonical {
+            match index.index_document(doc).await? {
+                IndexOutcome::Indexed => indexed += 1,
+                IndexOutcome::NoEmbedder => {
+                    tracing::warn!(
+                        documents = canonical.len(),
+                        "canonical wiki documents exist but no embedding provider is published; \
+                         the semantic index stays empty until the model becomes available"
+                    );
+                    return Ok(0);
+                }
+                IndexOutcome::EmptyEmbedding => {
+                    return Err(SFError::Agent(format!(
+                        "embedding provider returned an empty vector for wiki document {}",
+                        doc.path
+                    )));
+                }
+            }
+        }
+        if let Some(count) = index.points_count().await? {
+            if count != canonical.len() as u64 {
+                return Err(SFError::IO(format!(
+                    "rebuilt semantic wiki index holds {count} point(s), canonical store has {}",
+                    canonical.len()
+                )));
+            }
+        }
+        tracing::info!(
+            documents = indexed,
+            "rebuilt empty semantic wiki index from canonical object store"
+        );
+        Ok(indexed)
+    }
+
     /// Put one document into the semantic face, reporting what happened.
     ///
     /// Never fails the ingest. By the time this runs the document is already in
@@ -573,6 +632,122 @@ mod tests {
         data: Mutex<HashMap<String, Vec<u8>>>,
     }
 
+    #[derive(Default)]
+    struct MemoryVectors {
+        collections: Mutex<HashMap<String, HashMap<String, Vec<f32>>>>,
+    }
+
+    impl MemoryVectors {
+        fn count(&self, collection: &str) -> usize {
+            self.collections
+                .lock()
+                .unwrap()
+                .get(collection)
+                .map_or(0, HashMap::len)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::VectorBackend for MemoryVectors {
+        async fn create_collection(&self, collection: &str, _dimension: usize) -> SFResult<()> {
+            self.collections
+                .lock()
+                .unwrap()
+                .entry(collection.to_string())
+                .or_default();
+            Ok(())
+        }
+
+        async fn delete_collection(&self, collection: &str) -> SFResult<()> {
+            self.collections.lock().unwrap().remove(collection);
+            Ok(())
+        }
+
+        async fn insert(
+            &self,
+            collection: &str,
+            vectors: Vec<Vec<f32>>,
+            metadata: Vec<serde_json::Value>,
+        ) -> SFResult<Vec<String>> {
+            let mut ids = Vec::with_capacity(vectors.len());
+            let mut store = self.collections.lock().unwrap();
+            let points = store.entry(collection.to_string()).or_default();
+            for (index, (vector, metadata)) in vectors.into_iter().zip(metadata).enumerate() {
+                let id = metadata
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("point-{index}"));
+                points.insert(id.clone(), vector);
+                ids.push(id);
+            }
+            Ok(ids)
+        }
+
+        async fn insert_sparse(
+            &self,
+            _collection: &str,
+            _sparse: Vec<cog_core::contract::storage::SparseEmbedding>,
+            _metadata: Vec<serde_json::Value>,
+        ) -> SFResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        async fn search(
+            &self,
+            _collection: &str,
+            _vector: &[f32],
+            _top_k: usize,
+        ) -> SFResult<Vec<cog_core::contract::storage::VectorSearchResult>> {
+            Ok(Vec::new())
+        }
+
+        async fn delete(&self, collection: &str, ids: &[String]) -> SFResult<()> {
+            if let Some(points) = self.collections.lock().unwrap().get_mut(collection) {
+                for id in ids {
+                    points.remove(id);
+                }
+            }
+            Ok(())
+        }
+
+        async fn collection_exists(&self, collection: &str) -> SFResult<bool> {
+            Ok(self.collections.lock().unwrap().contains_key(collection))
+        }
+
+        async fn collection_points_count(&self, collection: &str) -> SFResult<Option<u64>> {
+            Ok(Some(self.count(collection) as u64))
+        }
+    }
+
+    struct FixedEmbedder;
+
+    #[async_trait::async_trait]
+    impl cog_core::EmbeddingProvider for FixedEmbedder {
+        async fn embed(&self, texts: Vec<String>) -> SFResult<Vec<Vec<f32>>> {
+            Ok(texts.into_iter().map(|_| vec![1.0, 0.0]).collect())
+        }
+
+        async fn embed_sparse(
+            &self,
+            _texts: Vec<String>,
+        ) -> SFResult<Vec<cog_core::SparseEmbedding>> {
+            Ok(Vec::new())
+        }
+
+        fn supports_sparse(&self) -> bool {
+            false
+        }
+
+        fn model_id(&self) -> &str {
+            "fixed/test"
+        }
+
+        fn dimension(&self) -> usize {
+            2
+        }
+    }
+
     #[async_trait::async_trait]
     impl ObjectBackend for MemoryObjects {
         async fn put(&self, key: &str, data: &[u8]) -> SFResult<String> {
@@ -778,6 +953,36 @@ mod tests {
             .insert("obsolete.md".into(), "kept".into());
         assert_eq!(wiki.rebuild_text_index_if_empty().await.unwrap(), 0);
         assert!(index.docs.lock().unwrap().contains_key("obsolete.md"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_semantic_index_is_refilled_once_from_canonical_objects() {
+        let objects = Arc::new(MemoryObjects::default());
+        let backend: Arc<dyn ObjectBackend> = objects.clone();
+        backend
+            .put("wiki/specs/one.md", b"# One\n\nbody one")
+            .await
+            .unwrap();
+        backend
+            .put("wiki/concepts/two.md", b"# Two\n\nbody two")
+            .await
+            .unwrap();
+
+        let ctx = cog_core::PluginContext::new(cog_core::Config::default());
+        ctx.as_owner("wiki-test")
+            .publish_service::<dyn cog_core::EmbeddingProvider>(Arc::new(FixedEmbedder));
+        let vector = Arc::new(MemoryVectors::default());
+        let index = Arc::new(crate::vector_index::WikiVectorIndex::new(
+            vector.clone(),
+            "wiki",
+            cog_core::LateService::new(ctx.clone()),
+        ));
+        let wiki = WikiManager::new(objects).with_vector_index(index);
+
+        assert_eq!(wiki.rebuild_semantic_index_if_empty().await.unwrap(), 2);
+        assert_eq!(vector.count("wiki"), 2);
+        assert_eq!(wiki.rebuild_semantic_index_if_empty().await.unwrap(), 0);
+        assert_eq!(vector.count("wiki"), 2);
     }
 
     #[tokio::test]

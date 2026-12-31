@@ -13,7 +13,7 @@
 
 use super::agents::{BUILDAH_ROOT, PODMAN_ROOT};
 use super::defaults::CLUSTER_TIMEZONE;
-use super::network_policies::{LOKI_PUSH_PORT, POSTGRES_PORT, QDRANT_PORT};
+use super::network_policies::{LOKI_PUSH_PORT, POSTGRES_PORT};
 use super::pvcs::{APP_DATA_CLAIM_MULTI, APP_DATA_CLAIM_SINGLE};
 use super::{Inputs, Profile, PER_SITE_KEY, PLACEMENT_LABEL, SITE_SERVER, SITE_WORKER};
 use cog_core::env::{DATABASE_URL, IMAGE_REF, INSTANCE_FINGERPRINT};
@@ -469,7 +469,6 @@ fn backup_job(inputs: &Inputs) -> Value {
         value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
         secret_env("APP_PASSWORD", "app-password", false),
         value_env(DATABASE_URL, &format!("postgres://cog_app:$(APP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
-        value_env(cog_core::env::QDRANT_HTTP_URL, &format!("http://{}:{}", host("qdrant"), QDRANT_PORT)),
         secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
         {"name": cog_core::env::NAMESPACE, "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
         value_env(IMAGE_REF, &inputs.image),

@@ -57,6 +57,7 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
         RenderError::Stateful("security-gateway shape missing for this profile".into())
     })?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
+    super::mark_restore_quiesce(&mut doc);
     // Explicitly pin the pod to the CNI network namespace. Older manifests set
     // hostNetwork: true and client-side apply kept that field when the ported
     // shape stopped emitting it, which made every replica contend for the same
