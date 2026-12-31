@@ -45,7 +45,7 @@ fn fill_vocabulary(template: &str) -> String {
     for kind in PrincipleCheckKind::ALL {
         slots.push(("kind", kind.as_str()));
     }
-    super::fill_slots(template, &slots)
+    cog_core::fill_slots(template, &slots)
 }
 
 /// A read over the ledger's own columns, with every state word filled in.

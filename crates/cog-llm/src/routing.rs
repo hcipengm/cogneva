@@ -9,8 +9,8 @@ use futures::StreamExt;
 use std::sync::Arc;
 use tracing::warn;
 
-use crate::{AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions};
 use cog_core::LlmClient as LLMProvider;
+use cog_core::{AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions};
 
 /// 故障转移那一跳留多少帧给读者。
 ///
@@ -42,7 +42,7 @@ fn status_from_own_message(msg: &str) -> Option<u16> {
 /// 都说得通），只有这一格能把它们分开。写在这里而不是照着正文那句中文判：那句话
 /// 是给人看的，会随措辞改，而改的人不会知道有一层故障转移在认它。**写它的一方
 /// 在网关**，所以这个词住在契约层，两处读同一份。
-pub use cog_core::FACE_WITHOUT_A_MEMBER;
+use cog_core::FACE_WITHOUT_A_MEMBER;
 
 /// 这段错误文本是不是在说「这一面一个能接的成员都没有」。
 ///
@@ -532,7 +532,7 @@ mod tests {
                 provider: "mock".into(),
                 model: "mock".into(),
                 response_id: None,
-                usage: crate::Usage::default(),
+                usage: cog_core::Usage::default(),
                 stop_reason: if self.error_msg.is_some() {
                     StopReason::Error
                 } else {
@@ -560,7 +560,7 @@ mod tests {
                 provider: "mock".into(),
                 model: "mock".into(),
                 response_id: None,
-                usage: crate::Usage::default(),
+                usage: cog_core::Usage::default(),
                 stop_reason: if self.error_msg.is_some() {
                     StopReason::Error
                 } else {
@@ -1206,7 +1206,7 @@ mod tests {
                     provider: "mock".into(),
                     model: "mock".into(),
                     response_id: None,
-                    usage: crate::Usage::default(),
+                    usage: cog_core::Usage::default(),
                     stop_reason: StopReason::Stop,
                     error_message: None,
                     upstream_failure: None,

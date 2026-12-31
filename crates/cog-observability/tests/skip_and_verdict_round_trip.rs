@@ -37,10 +37,10 @@ mod common;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use sqlx::PgPool;
 
-use cog_core::{EventPayload, EventStore, FactEvent, LlmSkipRecord, LlmSkipSink};
+use cog_core::{EventPayload, EventStore, FactEvent, LlmSkipRecord, LlmSkipSink, LlmUsageRecord};
 use cog_observability::skip_store::LlmSkipStore;
 use cog_observability::spend_verdict::SpendVerdictStore;
-use cog_observability::usage_store::{LlmUsageRecord, LlmUsageStore};
+use cog_observability::usage_store::LlmUsageStore;
 
 /// The model every row this probe writes carries, so clearing up after itself
 /// can never touch a row it did not write.

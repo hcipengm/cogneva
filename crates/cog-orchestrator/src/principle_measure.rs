@@ -70,11 +70,7 @@ pub const HOST_RETIRED_PREFIX: &str = "retired:";
 /// The window is re-exported with it and for the same reason: which pathspecs
 /// may carry a declaration is now asked from more than one crate, and a gate
 /// that one reader counts while another cannot report it red is half a gate.
-pub use cog_core::{
-    PLATFORM_DECLARATION_PREFIX, PLATFORM_DECLARATION_PREFIXES, PLATFORM_DEPLOY_GATES,
-    PLATFORM_ITEM_DECLARATION_PREFIX, PLATFORM_REGISTRY_FILES, PLATFORM_REGISTRY_SOURCES,
-    PLATFORM_REPO_GATES, PLATFORM_SHELL_DECLARATION_PREFIX,
-};
+use cog_core::{PLATFORM_DECLARATION_PREFIX, PLATFORM_DECLARATION_PREFIXES};
 
 /// The expression the platform's registry is read with: the prefix at the start
 /// of a line, after whatever indentation the item it speaks for is nested at.
@@ -641,6 +637,10 @@ mod tests {
     use super::*;
     use crate::test_support::declarations;
     use chrono::{TimeZone, Utc};
+    use cog_core::{
+        PLATFORM_DEPLOY_GATES, PLATFORM_ITEM_DECLARATION_PREFIX, PLATFORM_REGISTRY_FILES,
+        PLATFORM_REGISTRY_SOURCES, PLATFORM_REPO_GATES, PLATFORM_SHELL_DECLARATION_PREFIX,
+    };
 
     fn row(slug: &str, host: Option<&str>) -> PrincipleRow {
         PrincipleRow {

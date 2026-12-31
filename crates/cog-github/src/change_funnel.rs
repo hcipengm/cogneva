@@ -21,7 +21,7 @@ use cog_core::{EvolutionIntent, GeneratedChange};
 use crate::landing::{load_records, LandingRecord, LandingState};
 
 /// How many changes sit at each stage, by the entry point that produced them.
-pub use cog_core::metric_names::CHANGE_FUNNEL as CHANGE_FUNNEL_METRIC;
+use cog_core::metric_names::CHANGE_FUNNEL as CHANGE_FUNNEL_METRIC;
 
 /// How long a census cell may stand unchanged before it is stamped again.
 ///
@@ -40,7 +40,7 @@ pub use cog_core::metric_names::CHANGE_FUNNEL as CHANGE_FUNNEL_METRIC;
 /// easier to hold than two, and the readers of both are compared to it. That
 /// is why the value is declared once, in the crate both of them build on,
 /// rather than copied here.
-pub use cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT as CENSUS_HEARTBEAT;
+use cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT as CENSUS_HEARTBEAT;
 
 /// Whether a census cell needs a row now.
 ///
@@ -75,7 +75,7 @@ pub(crate) fn census_needs_write(
 /// nothing, which reads exactly like "nothing was ever staged". The label names
 /// the question — which way did it end — and its values are the only ones it
 /// can take.
-pub use cog_core::metric_names::CHANGE_FATE_TOTAL as CHANGE_FATE_METRIC;
+use cog_core::metric_names::CHANGE_FATE_TOTAL as CHANGE_FATE_METRIC;
 
 /// A way a change has ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

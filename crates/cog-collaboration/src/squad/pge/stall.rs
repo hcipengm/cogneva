@@ -30,7 +30,7 @@ pub fn degenerate_loop_feedback(detail: String) -> String {
     crate::squad::classify::declare_for(format!("{DEGENERATE_LOOP_PREFIX}: {detail}"))
 }
 
-pub use cog_core::contract::change_ledger::ProgressSignals;
+use cog_core::contract::change_ledger::ProgressSignals;
 
 /// The evaluator's judgement of one attempt, reduced to the progress signals
 /// that the evaluator itself produced.

@@ -1,11 +1,3 @@
-/// Resolve the `<{prefix}:<word>}` slots a query template writes.
-///
-/// See [`cog_core::fill_slots`] for why a query may not spell a closed set's
-/// word itself. Re-exported rather than reimplemented: the alert store fills
-/// the same kind of slot from its own enum, and two copies of this rule would
-/// be the very thing it exists to prevent.
-pub(crate) use cog_core::fill_slots;
-
 pub mod agent_message_store;
 pub mod audit_recorder;
 pub mod backup_run_store;
@@ -51,21 +43,13 @@ pub mod terminal_revisions;
 pub mod tool_call_events;
 pub mod user_store;
 
-pub use agent_message_store::{
-    AgentMessage, AgentMessageStore, NewAgentMessage, PostgresAgentMessageStore, SendOutcome,
-    ROWS_KEPT_PER_PEER,
-};
+pub use agent_message_store::PostgresAgentMessageStore;
 pub use audit_recorder::PostgresAuditRecorder;
 pub use backup_run_store::PostgresBackupRunStore;
 pub use change_ledger_store::PostgresChangeLedgerStore;
-pub use chat_turn_store::{
-    ChatAttachment, ChatAttachmentInfo, ChatToolCall, ChatToolCallStatus, ChatTurn, ChatTurnRecord,
-    ChatTurnRole, ChatTurnStore, PostgresChatTurnStore, ROWS_KEPT_PER_SESSION,
-};
+pub use chat_turn_store::PostgresChatTurnStore;
 pub use database_health::PgDatabaseHealth;
-pub use dataset_catalog::{
-    sha256_of, DatasetCatalog, DatasetEntry, NewDataset, PostgresDatasetCatalog,
-};
+pub use dataset_catalog::{DatasetCatalog, NewDataset, PostgresDatasetCatalog};
 pub use decision_stats_store::PostgresDecisionStatsStore;
 pub use hook_archive::{HookArchiveRow, PostgresHookArchive};
 pub use metrics_backend::{gauge_latest_sql, PostgresMetricsBackend};
@@ -73,7 +57,7 @@ pub use notification_store::PostgresNotificationStore;
 pub use observability_gateway::{PostgresObservabilityGateway, LOG_LINES_PER_TASK};
 pub use outbox_relay::{relay_outbox, RelayReading};
 pub use principle_ledger_store::PostgresPrincipleLedgerStore;
-pub use project_audit_log::{AuditEntry, AuditRow, PgProjectAuditLog, ProjectAuditLog};
+pub use project_audit_log::PgProjectAuditLog;
 pub use raw_log_index_store::PostgresRawLogIndexStore;
 pub use resource_event_store::PostgresResourceEventStore;
 pub use runtime_principle_store::PostgresRuntimePrincipleStore;

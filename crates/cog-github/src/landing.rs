@@ -22,7 +22,7 @@ use tracing::warn;
 
 use cog_core::{GeneratedChange, LandedSource, SFError, SFResult};
 
-pub use cog_core::LandingCategory;
+use cog_core::LandingCategory;
 
 use crate::ci_attribution::{attribute, Attribution};
 use crate::config::{BotIdentityConfig, GitHubIntegrationConfig, GiteeIntegrationConfig};
@@ -50,7 +50,7 @@ const CHANGE_ID_TRAILER: &str = "Change-Id";
 /// `path` refusal is terminal, so the caller takes the change out of the queue
 /// on the first one, while every other category is retried and shows up here
 /// once per attempt.
-pub use cog_core::metric_names::LANDING_FAILURES_TOTAL as LANDING_FAILURES_METRIC;
+use cog_core::metric_names::LANDING_FAILURES_TOTAL as LANDING_FAILURES_METRIC;
 
 /// Red CI verdicts on a landed revision that were traced to the commit it was
 /// replayed onto rather than to the change, one increment per landing.
@@ -61,7 +61,7 @@ pub use cog_core::metric_names::LANDING_FAILURES_TOTAL as LANDING_FAILURES_METRI
 /// What it separates is the branch being red *because of this change* from the
 /// branch having been red *before* it — the difference between a change that
 /// owes the fix and one that inherited the fault.
-pub use cog_core::metric_names::LANDING_CI_FAILURE_INHERITED_TOTAL as LANDING_CI_FAILURE_INHERITED_METRIC;
+use cog_core::metric_names::LANDING_CI_FAILURE_INHERITED_TOTAL as LANDING_CI_FAILURE_INHERITED_METRIC;
 
 /// Pushes to a mirror that were refused, one increment per refusal, labeled
 /// with the mirror.
@@ -71,7 +71,7 @@ pub use cog_core::metric_names::LANDING_CI_FAILURE_INHERITED_TOTAL as LANDING_CI
 /// landing succeeds either way, and the difference lives only here. What it
 /// counts is a state nobody would otherwise see — the same repository on
 /// another host, behind by every commit since the refusal.
-pub use cog_core::metric_names::MIRROR_PUSH_FAILURES_TOTAL as MIRROR_PUSH_FAILURES_METRIC;
+use cog_core::metric_names::MIRROR_PUSH_FAILURES_TOTAL as MIRROR_PUSH_FAILURES_METRIC;
 
 /// A landing failure carrying its category up to whoever records it.
 ///
@@ -799,7 +799,7 @@ impl MainChannel {
         let labels =
             HashMap::from([(crate::LABEL_REASON.to_string(), reason.as_str().to_string())]);
         if let Err(e) = metrics
-            .record_counter(crate::redrive_budget::REDRIVE_REFUSALS_METRIC, 1.0, labels)
+            .record_counter(cog_core::metric_names::REDRIVE_REFUSALS_TOTAL, 1.0, labels)
             .await
         {
             warn!(
@@ -822,7 +822,7 @@ impl MainChannel {
         };
         if let Err(e) = metrics
             .record_counter(
-                crate::redrive_budget::REDRIVE_DISPATCH_FAILURES_METRIC,
+                cog_core::metric_names::REDRIVE_DISPATCH_FAILURES_TOTAL,
                 1.0,
                 HashMap::new(),
             )
@@ -845,7 +845,7 @@ impl MainChannel {
         let labels = HashMap::from([("side".to_string(), side.as_str().to_string())]);
         if let Err(e) = metrics
             .record_counter(
-                crate::redrive_budget::REDRIVE_BUDGET_LOSSES_METRIC,
+                cog_core::metric_names::REDRIVE_BUDGET_LOSSES_TOTAL,
                 1.0,
                 labels,
             )
@@ -3750,7 +3750,7 @@ mod tests {
     /// 编排器拒收的重驱次数，没有序列时读作零——计数器不出现与零是同一个答案。
     async fn dispatch_failures(metrics: &cog_test_support::MemoryMetricsBackend) -> f64 {
         metrics
-            .query_counter_totals(crate::redrive_budget::REDRIVE_DISPATCH_FAILURES_METRIC.as_str())
+            .query_counter_totals(cog_core::metric_names::REDRIVE_DISPATCH_FAILURES_TOTAL.as_str())
             .await
             .unwrap()
             .iter()
@@ -3771,7 +3771,7 @@ mod tests {
     async fn census_rows(metrics: &cog_test_support::MemoryMetricsBackend) -> usize {
         metrics
             .query_gauge_range(
-                crate::change_funnel::CHANGE_FUNNEL_METRIC.as_str(),
+                cog_core::metric_names::CHANGE_FUNNEL.as_str(),
                 chrono::Utc::now() - chrono::Duration::minutes(5),
                 chrono::Utc::now() + chrono::Duration::minutes(5),
             )
@@ -3786,7 +3786,7 @@ mod tests {
     async fn fate_rows(metrics: &cog_test_support::MemoryMetricsBackend) -> usize {
         metrics
             .query_counter_range(
-                crate::change_funnel::CHANGE_FATE_METRIC.as_str(),
+                cog_core::metric_names::CHANGE_FATE_TOTAL.as_str(),
                 chrono::Utc::now() - chrono::Duration::minutes(5),
                 chrono::Utc::now() + chrono::Duration::minutes(5),
             )
@@ -3807,7 +3807,7 @@ mod tests {
 
         chan.publish_funnel().await;
 
-        let fate_metric = crate::change_funnel::CHANGE_FATE_METRIC.as_str();
+        let fate_metric = cog_core::metric_names::CHANGE_FATE_TOTAL.as_str();
         let totals = metrics.query_counter_totals(fate_metric).await.unwrap();
         assert_eq!(
             totals.len(),
@@ -3927,7 +3927,7 @@ mod tests {
         );
 
         let latest = metrics
-            .query_gauge_latest(crate::change_funnel::CHANGE_FUNNEL_METRIC.as_str())
+            .query_gauge_latest(cog_core::metric_names::CHANGE_FUNNEL.as_str())
             .await
             .unwrap();
         assert_eq!(latest.len(), domain.len());

@@ -20,7 +20,7 @@ impl RedisStateBackend {
             .map_err(|e| SFError::Redis(e.to_string()))?;
         let connection = crate::redis::RedisConnection::from_url_with_budget(
             redis_url,
-            crate::redis::RedisConnectBudget::from_env(),
+            cog_core::config::RedisConnectBudget::from_env(),
         );
         Ok(Self { connection })
     }

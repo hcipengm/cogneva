@@ -28,7 +28,7 @@ use crate::node_access_discovery::{
     HEALTH_PORT,
 };
 
-pub use cog_core::host::K3S_KUBELET_DROPIN_DIR;
+use cog_core::host::K3S_KUBELET_DROPIN_DIR;
 
 /// Host directory holding the node-access kubeconfig and CA copy. It lives
 /// under the declared configuration root so moving the root moves this too.

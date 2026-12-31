@@ -48,7 +48,7 @@ pub fn create_table_sql() -> String {
     for ntype in NotificationType::ALL {
         slots.push(("ntype", ntype.as_str()));
     }
-    super::fill_slots(CREATE_TABLE_SQL_TEMPLATE, &slots)
+    cog_core::fill_slots(CREATE_TABLE_SQL_TEMPLATE, &slots)
 }
 
 /// Indexes for the two queries this store runs: one user's list, newest first,

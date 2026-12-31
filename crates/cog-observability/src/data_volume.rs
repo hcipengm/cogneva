@@ -24,14 +24,14 @@ use tracing::{info, warn};
 
 /// Gauge carrying the measured footprint, labelled with the claim backing the
 /// directory so it can be joined against the claim's declared size.
-pub use cog_core::claim_footprint::USED_METRIC as DATA_VOLUME_USED_METRIC;
+use cog_core::claim_footprint::USED_METRIC as DATA_VOLUME_USED_METRIC;
 
 /// Name of the rule that consumes the gauge, so the pairing can be asserted.
 pub const DATA_VOLUME_USED_METRIC_RULE: &str = "data_volume_over_declared_size";
 
 /// Fastest cadence the directory may be re-walked at. The walk is metadata-only
 /// and cheap, but it holds no value being fresher than the scrape interval.
-pub use cog_core::claim_footprint::MIN_SCAN_INTERVAL_SECS;
+use cog_core::claim_footprint::MIN_SCAN_INTERVAL_SECS;
 
 /// Prefix of this loop's name in the liveness census.
 ///
@@ -342,9 +342,7 @@ pub async fn run_data_volume_watch(
 /// writes the declaration with these names and a producer that spells one
 /// differently publishes nothing while the manifest that set it still reads as
 /// a pod whose volumes are measured.
-pub use cog_core::claim_footprint::{
-    CLAIM_ENV, DEFAULT_SCAN_INTERVAL_SECS, INTERVAL_ENV, MOUNTS_ENV,
-};
+use cog_core::claim_footprint::{CLAIM_ENV, DEFAULT_SCAN_INTERVAL_SECS, INTERVAL_ENV, MOUNTS_ENV};
 
 /// Turn one process's declaration into the observables it must publish.
 ///

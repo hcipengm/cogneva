@@ -80,14 +80,14 @@ impl RedisKeyValueStore {
     /// still an error -- that one is a fact about the configuration, not about
     /// this second.
     pub fn on_demand(redis_url: &str) -> SFResult<Self> {
-        Self::on_demand_with_budget(redis_url, crate::redis::RedisConnectBudget::from_env())
+        Self::on_demand_with_budget(redis_url, cog_core::config::RedisConnectBudget::from_env())
     }
 
     /// The same, with an explicit budget. For call sites with a reason to
     /// differ, and for tests that need a fixed bound.
     pub fn on_demand_with_budget(
         redis_url: &str,
-        budget: crate::redis::RedisConnectBudget,
+        budget: cog_core::config::RedisConnectBudget,
     ) -> SFResult<Self> {
         // The parse is a configuration check at construction; the channel
         // itself re-resolves its client per attempt so a sentinel failover
@@ -247,11 +247,11 @@ mod tests {
     /// An address that refuses immediately: the shape of "the store is not up".
     const REFUSED: &str = "redis://127.0.0.1:1";
 
-    fn budget() -> crate::redis::RedisConnectBudget {
-        crate::redis::RedisConnectBudget {
+    fn budget() -> cog_core::config::RedisConnectBudget {
+        cog_core::config::RedisConnectBudget {
             budget_ms: 300,
             retries: 1,
-            ..crate::redis::RedisConnectBudget::default()
+            ..cog_core::config::RedisConnectBudget::default()
         }
     }
 

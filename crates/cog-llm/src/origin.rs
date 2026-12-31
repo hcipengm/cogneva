@@ -12,7 +12,7 @@
 //! belongs to a different environment than the process hosting it says so
 //! itself, through [`cog_core::ChatOptions::with_origin`], and that wins.
 
-use crate::ChatOptions;
+use cog_core::ChatOptions;
 use cog_core::LLM_ORIGIN_HEADER;
 use std::collections::HashMap;
 use std::sync::OnceLock;

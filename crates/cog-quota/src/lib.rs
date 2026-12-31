@@ -54,7 +54,6 @@
 pub mod agent_budget;
 pub mod billing;
 pub mod budget_manager;
-pub mod day;
 pub mod error;
 pub mod hierarchy;
 pub mod metrics;
@@ -67,7 +66,6 @@ pub mod task_budget;
 pub use agent_budget::{AgentBudget, BudgetAction, BudgetResult};
 pub use billing::{BillingRecord, BillingRepository, RechargeRecord};
 pub use budget_manager::ContextBudgetManager;
-pub use day::{day_start_unix, seconds_to_next_day};
 pub use error::{QuotaError, QuotaResult};
 pub use hierarchy::{refusal_for, DailyCapRefusal, HierarchyManager};
 pub use metrics::QuotaMetrics;

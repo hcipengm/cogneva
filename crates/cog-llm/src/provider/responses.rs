@@ -26,7 +26,10 @@ use super::openai::{finalize_tool_call, finish_block, sanitize_tool_arguments};
 use super::LLMProvider;
 use crate::model::Model;
 use crate::utils::compat::compat_from_options;
-use crate::{AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, Usage};
+use cog_core::{
+    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, ResponseFormat,
+    ThinkingLevel, Usage, DEFAULT_STREAM_CAPACITY,
+};
 
 /// The `api_style` string that names this protocol face, the family test that
 /// keeps its vendors in the chat-completions face as well, and the endpoint a
@@ -38,9 +41,7 @@ use crate::{AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOpti
 /// face it was *verified* on, not the only face it can serve. All three live in
 /// the contract layer, because the gateway composes the same addresses and
 /// compares the same words.
-pub use cog_core::{
-    is_openai_family, responses_url, OPENAI_API_STYLE, RESPONSES_API_STYLE as API_STYLE,
-};
+use cog_core::{responses_url, RESPONSES_API_STYLE as API_STYLE};
 
 /// Per-item accumulator for a streamed function call. Responses names each
 /// item (`item_id`) rather than indexing a parallel array, and one turn can
@@ -111,7 +112,7 @@ impl OpenAIResponsesProvider {
             client: None,
             model,
             api_key: api_key.into(),
-            stream_capacity: crate::DEFAULT_STREAM_CAPACITY,
+            stream_capacity: DEFAULT_STREAM_CAPACITY,
         }
     }
 
@@ -240,7 +241,7 @@ impl OpenAIResponsesProvider {
                 .collect();
             body["tools"] = json!(defs);
         }
-        if options.response_format == crate::ResponseFormat::Json {
+        if options.response_format == ResponseFormat::Json {
             body["text"] = json!({"format": {"type": "json_object"}});
         }
         if let Some(level) = options.reasoning {
@@ -249,11 +250,11 @@ impl OpenAIResponsesProvider {
             // a model that reasons by default reads an absent field as "you
             // choose", so the caller's level has to be carried across.
             let effort = match level {
-                crate::ThinkingLevel::Off => "none",
-                crate::ThinkingLevel::Minimal => "minimal",
-                crate::ThinkingLevel::Low => "low",
-                crate::ThinkingLevel::Medium => "medium",
-                crate::ThinkingLevel::High | crate::ThinkingLevel::Xhigh => "high",
+                ThinkingLevel::Off => "none",
+                ThinkingLevel::Minimal => "minimal",
+                ThinkingLevel::Low => "low",
+                ThinkingLevel::Medium => "medium",
+                ThinkingLevel::High | ThinkingLevel::Xhigh => "high",
             };
             body["reasoning"] = json!({ "effort": effort });
         }
@@ -922,6 +923,7 @@ impl LLMProvider for OpenAIResponsesProvider {
 mod tests {
     use super::*;
     use crate::model::{ApiType, ModelCost, Provider};
+    use cog_core::is_openai_family;
     use std::collections::HashMap;
 
     /// 三个面各一个词，谁也不许和谁重合，族判定只圈 OpenAI 那一族的两个。
@@ -933,8 +935,8 @@ mod tests {
     #[test]
     fn the_face_words_are_three_distinct_words() {
         let faces = [
-            crate::openai::API_STYLE,
-            crate::anthropic::API_STYLE,
+            cog_core::OPENAI_API_STYLE,
+            cog_core::ANTHROPIC_API_STYLE,
             API_STYLE,
         ];
         let mut seen = std::collections::BTreeSet::new();
@@ -942,11 +944,11 @@ mod tests {
             assert!(!face.is_empty(), "面名不能是空词");
             assert!(seen.insert(face), "两个面共用同一个词 {face:?}");
         }
-        for face in [crate::openai::API_STYLE, API_STYLE] {
+        for face in [cog_core::OPENAI_API_STYLE, API_STYLE] {
             assert!(is_openai_family(face), "{face:?} 属于 OpenAI 族");
         }
         assert!(
-            !is_openai_family(crate::anthropic::API_STYLE),
+            !is_openai_family(cog_core::ANTHROPIC_API_STYLE),
             "Anthropic 面不属于 OpenAI 族，否则同一个词会同时路由到两面"
         );
         assert!(!is_openai_family("no-such-face"));
@@ -1055,7 +1057,7 @@ mod tests {
         let body = provider.build_request_body(
             &messages,
             &ChatOptions {
-                reasoning: Some(crate::ThinkingLevel::Off),
+                reasoning: Some(ThinkingLevel::Off),
                 ..Default::default()
             },
         );

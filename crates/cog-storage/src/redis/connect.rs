@@ -54,7 +54,7 @@ use std::sync::Arc;
 use redis::aio::ConnectionManagerConfig;
 use redis::aio::{ConnectionLike, ConnectionManager};
 
-pub use cog_core::config::RedisConnectBudget;
+use cog_core::config::RedisConnectBudget;
 
 /// Connect with a connection manager that replaces a dead socket, bounded by the
 /// budget from the environment.

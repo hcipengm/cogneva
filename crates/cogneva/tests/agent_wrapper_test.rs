@@ -265,7 +265,7 @@ async fn test_agent_chat_stream_bypasses_loop() {
     let mut stream = agent
         .chat_stream(
             &[cog_core::Message::user("hi")],
-            &cog_llm::ChatOptions::default(),
+            &cog_core::ChatOptions::default(),
         )
         .await
         .expect("chat_stream failed");

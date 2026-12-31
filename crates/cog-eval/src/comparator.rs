@@ -11,7 +11,7 @@ use std::collections::HashMap;
 /// 把结果映射成判定的路径读的是同一份公式，这里转发而不另写一份。公式住在契约
 /// 层而不是本 crate，是因为 `cog-reflection` 也要读它——它要的只是一把尺子，
 /// 不该为此依赖整个 `cog-eval`。
-pub use cog_core::contract::eval::two_proportion_z_test;
+use cog_core::contract::eval::two_proportion_z_test;
 
 /// 单指标对比结果。
 #[derive(Debug, Clone, Serialize, Deserialize)]

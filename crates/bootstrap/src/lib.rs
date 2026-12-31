@@ -8,6 +8,7 @@ pub mod admitter;
 pub mod cli;
 pub mod discovery;
 
+use cog_core::host::NodeQos;
 use serde::{Deserialize, Serialize};
 
 /// 集群供给发行版：元启动新建集群时装什么。`K3s` = 装 K3s（单节点或多节点）；
@@ -283,15 +284,6 @@ impl ManagementPlan {
         })
     }
 }
-
-/// Node QoS derivation and the managed kubelet drop-in live in `cog-core`
-/// because both the installer (before K3s starts) and the per-node access
-/// agent (on an already running node) must publish the same values from the
-/// same readings. Re-exported here so the installer keeps one import surface.
-pub use cog_core::host::{
-    k3s_qos_dropin_yaml, node_qos, write_managed_dropin, ManagedWrite, NodeQos,
-    K3S_KUBELET_DROPIN_DIR, K3S_QOS_DROPIN_FILE, K3S_QOS_DROPIN_MARKER,
-};
 
 /// Render the K3s config file for a node that joins an existing server.
 ///
@@ -837,13 +829,6 @@ pub fn node_capacity_probe() -> String {
     )
 }
 
-/// Total memory in KiB, read out of the text of `/proc/meminfo`.
-///
-/// Re-exported from [`cog_core::host`], which is the one place it is parsed:
-/// the gates that fit themselves to this host and the installer that sized it
-/// must be reading the same field with the same divisor.
-pub use cog_core::host::mem_total_kb;
-
 /// A node's memory account as the cluster reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeMemoryAccount {
@@ -1115,6 +1100,9 @@ fn split_yaml_documents(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cog_core::host::{
+        k3s_qos_dropin_yaml, mem_total_kb, node_qos, K3S_QOS_DROPIN_FILE, K3S_QOS_DROPIN_MARKER,
+    };
 
     fn hw(memory_gb: u64, nodes: u32) -> HardwareProfile {
         HardwareProfile {

@@ -230,7 +230,7 @@ impl PolicyEvolutionDriver {
                 }
                 considered += 1;
                 let successes = outcomes.iter().filter(|&&o| o).count();
-                let (z, significant) = crate::eval_harness::two_proportion_z_test(
+                let (z, significant) = cog_core::contract::eval::two_proportion_z_test(
                     s_base,
                     baseline.len(),
                     successes,
@@ -273,7 +273,7 @@ impl PolicyEvolutionDriver {
             .evolution
             .evolve(&self.config.policy_name, &baseline, &candidate)
             .await?;
-        if verdict != crate::EvalVerdict::Adopt {
+        if verdict != cog_core::contract::promotion::EvalVerdict::Adopt {
             // 门禁归 evolve 所有（管理端点走同一道门），所以判定以它为准。
             // 同一组切片喂进去现在必然得出同一个判定，这一支不是靠"两次调用
             // 之间基线变了"能触发的；它留着是为了 evolve 的判据将来加严时，

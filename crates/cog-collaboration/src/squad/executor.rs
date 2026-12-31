@@ -914,7 +914,7 @@ fn reason_speaks_of_the_mode(reason: Option<&str>) -> bool {
 mod tests {
     use super::*;
     use crate::squad::pge::types::{Criterion, EvaluationResult};
-    use crate::squad::ralph::ralph_loop::{RalphIteration, ResetStrategy};
+    use cog_core::contract::change_ledger::{RalphIteration, ResetStrategy};
 
     fn evaluation_json(verdict: &str, feedback: &str) -> serde_json::Value {
         serde_json::to_value(EvaluationResult {

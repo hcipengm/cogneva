@@ -1,7 +1,7 @@
 use async_trait::async_trait;
-use cog_core::{AssistantMessageEvent, ContentBlock, LlmClient as LLMProvider, Message, SFResult};
-use cog_llm::{
-    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, StopReason, Usage,
+use cog_core::{
+    AssistantMessageEvent, AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions,
+    ContentBlock, LlmClient as LLMProvider, Message, SFResult, StopReason, Usage,
 };
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -109,7 +109,7 @@ impl LLMProvider for MockProvider {
         options: &ChatOptions,
     ) -> SFResult<AssistantMessageEventStream> {
         let (stream, mut producer) =
-            AssistantMessageEventStream::with_capacity(cog_llm::DEFAULT_STREAM_CAPACITY);
+            AssistantMessageEventStream::with_capacity(cog_core::DEFAULT_STREAM_CAPACITY);
         let call_index = self.stream_calls.fetch_add(1, Ordering::Relaxed);
         self.offered_tools
             .lock()

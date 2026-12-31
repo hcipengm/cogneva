@@ -18,7 +18,7 @@
 //
 // 顺带收掉一个潜伏的解析缺陷：A2A 的 credentials 是任意形状的对象，`Value` 收得下
 // 嵌套值，旧的 `HashMap<String,String>` 遇到 `{"token": {"nested": ...}}` 会解析失败。
-pub use cog_core::{AgentAuthentication, AgentCapabilities, AgentCard, AgentSkill};
+use cog_core::AgentCard;
 
 // ==========================================================================
 // A2A Task
@@ -29,8 +29,7 @@ pub use cog_core::{AgentAuthentication, AgentCapabilities, AgentCard, AgentSkill
 //
 // `TaskStatus` 在 core 里叫 `A2aTaskStatus`：core 根上已经有一个给自家任务存储用的
 // `TaskStatus`，两者是两套状态（调度器的 vs A2A 线上的），同名会让人读错。
-pub use cog_core::A2aTaskStatus as TaskStatus;
-pub use cog_core::{A2aTask, A2aVersion, MessagePart, TaskArtifact, TaskMessage};
+use cog_core::{A2aTask, A2aVersion, MessagePart, TaskMessage};
 
 // ==========================================================================
 // A2A Client
@@ -342,6 +341,7 @@ fn next_rpc_id() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cog_core::A2aTaskStatus as TaskStatus;
     use serde_json::json;
     use std::sync::Mutex;
 

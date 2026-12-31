@@ -1,7 +1,7 @@
 use async_trait::async_trait;
-use cog_core::{AssistantMessageEvent, ContentBlock, LlmClient as LLMProvider, Message, SFResult};
-use cog_llm::{
-    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, StopReason, Usage,
+use cog_core::{
+    AssistantMessageEvent, AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions,
+    ContentBlock, LlmClient as LLMProvider, Message, SFResult, StopReason, Usage,
 };
 
 /// Mock provider for testing.
@@ -33,7 +33,7 @@ impl LLMProvider for MockProvider {
         _options: &ChatOptions,
     ) -> SFResult<AssistantMessageEventStream> {
         let (stream, mut producer) =
-            AssistantMessageEventStream::with_capacity(cog_llm::DEFAULT_STREAM_CAPACITY);
+            AssistantMessageEventStream::with_capacity(cog_core::DEFAULT_STREAM_CAPACITY);
         let response_text = self.response.clone();
 
         tokio::spawn(async move {

@@ -52,7 +52,7 @@ use async_trait::async_trait;
 use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
 
-pub use cog_core::contract::observability::{
+use cog_core::contract::observability::{
     HOST_LEDGER_NODE_INFO_METRIC, HOST_LEDGER_SLICES_READABLE_METRIC, HOST_SLICE_ANON_BYTES_METRIC,
     HOST_SLICE_FILE_BYTES_METRIC, POD_CGROUP_CPU_SECONDS_TOTAL_METRIC,
     POD_CGROUP_MEMORY_BYTES_METRIC,

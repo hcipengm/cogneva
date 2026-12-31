@@ -1,4 +1,5 @@
-use cog_agent::context::{estimate_tokens, ContextWindow};
+use cog_agent::context::ContextWindow;
+use cog_core::token_estimate::estimate_tokens;
 use cog_core::Message;
 
 #[tokio::test]

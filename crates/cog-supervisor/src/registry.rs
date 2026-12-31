@@ -43,7 +43,7 @@ pub const HEARTBEAT_HISTORY_MAX: usize = 1000;
 /// talking about the same words. Declared here a second time, the two sets only
 /// stayed in step through a hand-written three-arm translation that had nothing
 /// to go red when a variant was added on one side.
-pub use cog_core::{HeartbeatRecord, HeartbeatStatus};
+use cog_core::HeartbeatRecord;
 
 /// Snapshot of an Agent known to the Supervisor.
 /// The Supervisor keeps its own lightweight registry to track liveness

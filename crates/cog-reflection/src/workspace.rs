@@ -31,11 +31,11 @@ use tracing::{info, warn};
 
 /// 一棵常驻工作树的下一次 `reset --hard` 会重写多少个已跟踪文件——索引没记住的
 /// 都算在内，健康时为 0。
-pub use cog_core::metric_names::WORKTREE_INDEX_MISSING_FILES as WORKTREE_INDEX_MISSING_FILES_METRIC;
+use cog_core::metric_names::WORKTREE_INDEX_MISSING_FILES as WORKTREE_INDEX_MISSING_FILES_METRIC;
 
 /// 这棵工作树的索引文件是否在。0 与「在、但一个条目都没有」会让上一条都等于全树
 /// 大小，这一条把两者分开：前者是文件被删或没挂上，后者是写到一半被截断。
-pub use cog_core::metric_names::WORKTREE_INDEX_PRESENT as WORKTREE_INDEX_PRESENT_METRIC;
+use cog_core::metric_names::WORKTREE_INDEX_PRESENT as WORKTREE_INDEX_PRESENT_METRIC;
 
 /// 这一棵工作树的**这次采样尝试**有没有取到数：取到记 0，任一条 git 读数失败记 1。
 ///
@@ -43,7 +43,7 @@ pub use cog_core::metric_names::WORKTREE_INDEX_PRESENT as WORKTREE_INDEX_PRESENT
 /// 上一笔（健康的）值上；读它的规则按伴生钟年龄判写者还在不在，而伴生钟冻住之后
 /// 规则是**变静**而不是变红——「采样取不到」与「索引没事」于是在面上同形。这一格
 /// 就是那件事自己的读数。
-pub use cog_core::metric_names::WORKTREE_INDEX_SAMPLE_INCOMPLETE as WORKTREE_INDEX_SAMPLE_INCOMPLETE_METRIC;
+use cog_core::metric_names::WORKTREE_INDEX_SAMPLE_INCOMPLETE as WORKTREE_INDEX_SAMPLE_INCOMPLETE_METRIC;
 
 /// 一棵常驻工作树的索引读数多久必须重盖一次章。
 ///
@@ -58,7 +58,7 @@ pub use cog_core::metric_names::WORKTREE_INDEX_SAMPLE_INCOMPLETE as WORKTREE_IND
 ///
 /// 值与普查、耐久池两处同拍：一个"没变但仍在被观测"的节奏全系统一个值——所以这个值
 /// 只有一处声明，在三处之间搬一份数字就是在等它们漂开。
-pub use cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT as INDEX_SAMPLE_HEARTBEAT;
+use cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT as INDEX_SAMPLE_HEARTBEAT;
 
 /// 这棵常驻工作树的索引现在要不要重采一次。
 ///

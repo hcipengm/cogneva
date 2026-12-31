@@ -68,10 +68,10 @@ use cog_core::{SFResult, ShutdownSignal};
 /// second quantity that no rule reads. Samples from two processes are the same
 /// claim's bytes and every reader of this series aggregates by
 /// `(namespace, persistentvolumeclaim)` before dividing.
-pub use cog_core::claim_footprint::USED_METRIC;
+use cog_core::claim_footprint::USED_METRIC;
 
 /// Label naming the claim a sample belongs to.
-pub use cog_core::claim_footprint::CLAIM_LABEL;
+use cog_core::claim_footprint::CLAIM_LABEL;
 
 /// Label naming the namespace the claim lives in.
 ///

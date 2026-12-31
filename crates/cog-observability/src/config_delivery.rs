@@ -30,8 +30,9 @@ use cog_core::config_sections::{self, DocumentDelivery};
 use cog_core::{AlertEvent, AlertInstance, AlertState};
 use tracing::{info, warn};
 
-use crate::alert_store::{AlertRowStore, AlertTransition, NewAlert, PostgresAlertStore};
+use crate::alert_store::{AlertRowStore, NewAlert, PostgresAlertStore};
 use crate::alerts::AlertManager;
+use cog_core::contract::alerts::AlertTransition;
 
 /// Rule name for the delivery self-alert. Kept out of the configured rule set:
 /// a config rule with this name would make the watcher adopt and resolve the
@@ -41,7 +42,7 @@ use crate::alerts::AlertManager;
 /// Declared in the shared contract: the reader that turns firing rows into work
 /// tells a configuration defect from an ordinary fault by this name, and the
 /// two crates do not share anything else.
-pub use cog_core::contract::alerts::CONFIG_DECLARATION_RULE;
+use cog_core::contract::alerts::CONFIG_DECLARATION_RULE;
 
 /// What the check does to the alert row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,7 +275,7 @@ async fn act(
 /// [`CONFIG_DECLARATION_RULE`] it stays out of the configured set: the row says
 /// the configured set in this process is not the one on disk, so a rule inside
 /// that set cannot be the one raising or resolving it.
-pub use cog_core::contract::alerts::CONFIG_RULES_NOT_LOADED_RULE as RULES_NOT_LOADED_RULE;
+use cog_core::contract::alerts::CONFIG_RULES_NOT_LOADED_RULE as RULES_NOT_LOADED_RULE;
 
 /// The phrase the governance face table uses for "the rules this process holds
 /// are the ones the ConfigMap declares".

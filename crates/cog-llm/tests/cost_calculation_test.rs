@@ -1,9 +1,7 @@
 mod common;
 
-use cog_llm::{
-    model::{Model, ModelCost, Provider},
-    Usage,
-};
+use cog_core::Usage;
+use cog_llm::model::{Model, ModelCost, Provider};
 
 #[test]
 fn test_calculate_cost_openai_gpt4o() {

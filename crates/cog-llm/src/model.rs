@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::Usage;
+use cog_core::{Cost, Usage};
 
 /// API 类型。参考 pi-ai 的 KnownApi，但去掉不常用的。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -128,14 +128,14 @@ impl ModelRegistry {
 
 /// Calculate cost from usage and model cost metadata.
 /// Prices are in $/million tokens.
-pub fn calculate_cost(model: &Model, usage: &Usage) -> crate::Cost {
+pub fn calculate_cost(model: &Model, usage: &Usage) -> Cost {
     let input_cost = (model.cost.input / 1_000_000.0) * usage.input as f64;
     let output_cost = (model.cost.output / 1_000_000.0) * usage.output as f64;
     let cache_read_cost = (model.cost.cache_read / 1_000_000.0) * usage.cache_read as f64;
     let cache_write_cost = (model.cost.cache_write / 1_000_000.0) * usage.cache_write as f64;
     let total = input_cost + output_cost + cache_read_cost + cache_write_cost;
 
-    crate::Cost {
+    Cost {
         input: input_cost,
         output: output_cost,
         cache_read: cache_read_cost,

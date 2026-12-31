@@ -11,7 +11,7 @@
 //! 编一个界，会在一件本来没人管的任务上报出「超额」，而那句话没有下界可以引。
 //!
 //! 一条预算只管**当天**：计数器的 TTL 到下一个 UTC 午夜，因此日界就是重置点，
-//! 拒绝时给出的等待也是到那个午夜（[`crate::day::seconds_to_next_day`]）。
+//! 拒绝时给出的等待也是到那个午夜（[`cog_core::day::seconds_to_next_day`]）。
 //!
 //! 键与层级那套同一个存储、同一套形状：
 //!
@@ -30,9 +30,9 @@
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use crate::day::seconds_to_next_day;
 use crate::error::{QuotaError, QuotaResult};
 use crate::store::{read_int, store_error};
+use cog_core::day::seconds_to_next_day;
 use cog_core::{KeyValueStore, QuotaLimits};
 
 /// 一个 `spent` 读数计的是哪一窗。
@@ -404,7 +404,7 @@ impl cog_core::TaskBudgetGate for TaskBudgetManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::day::{day_start_unix, SECONDS_PER_DAY};
+    use cog_core::day::{day_start_unix, SECONDS_PER_DAY};
 
     const NOON: i64 = 1_600_000_000 - (1_600_000_000 % SECONDS_PER_DAY) + 12 * 3600;
 

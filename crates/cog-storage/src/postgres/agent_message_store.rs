@@ -19,8 +19,8 @@ use sqlx::{PgPool, Row};
 
 use cog_core::{SFError, SFResult};
 
-pub use cog_core::contract::conversation::{
-    AgentMessage, AgentMessageStore, NewAgentMessage, SendOutcome, ROWS_KEPT_PER_PEER,
+use cog_core::contract::conversation::{
+    AgentMessage, AgentMessageStore, NewAgentMessage, SendOutcome,
 };
 
 /// PostgreSQL conversation store.

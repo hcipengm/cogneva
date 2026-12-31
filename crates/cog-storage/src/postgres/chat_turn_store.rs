@@ -29,9 +29,9 @@ use sqlx::PgPool;
 
 use cog_core::{SFError, SFResult};
 
-pub use cog_core::contract::conversation::{
-    ChatAttachment, ChatAttachmentInfo, ChatSessionSummary, ChatToolCall, ChatToolCallStatus,
-    ChatTurn, ChatTurnRecord, ChatTurnRole, ChatTurnStore, ROWS_KEPT_PER_SESSION,
+use cog_core::contract::conversation::{
+    ChatAttachment, ChatAttachmentInfo, ChatSessionSummary, ChatToolCall, ChatTurn, ChatTurnRecord,
+    ChatTurnRole, ChatTurnStore, ROWS_KEPT_PER_SESSION,
 };
 
 /// PostgreSQL chat transcript.

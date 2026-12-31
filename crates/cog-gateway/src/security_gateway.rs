@@ -36,6 +36,9 @@ use cog_core::contract::usage_ledger::{
     AnalyticsEvent, AnalyticsSink, LlmOrigin, LlmUsageLedger, LlmUsageRecord,
     MeteringOutcome as UsageOutcome, PaceEvidence, PaceUpstreamEvidence,
 };
+use cog_core::day::day_start_unix;
+use cog_core::host_documents::{switch_enabled, BODY_EGRESS_ENV};
+use cog_core::observability_text::render_raw_metrics;
 use cog_core::{
     AlertTransition, MetricsBackend, PersistentAlertSink, RefusalKind, ScrapableMetrics,
     UsageResult, LLM_ORIGIN_HEADER,
@@ -320,11 +323,7 @@ impl SecurityGatewayConfig {
             webhook_port: env_u16(cog_core::env::ENV_SG_WEBHOOK_PORT, 8082),
             metrics_port: env_u16(cog_core::env::ENV_SG_METRICS_PORT, 9090),
             audited_llm_port: env_u16(cog_core::env::ENV_SG_AUDITED_LLM_PORT, 8083),
-            host_docs_body_egress: crate::document_egress::switch_enabled(
-                std::env::var(crate::document_egress::BODY_EGRESS_ENV)
-                    .ok()
-                    .as_deref(),
-            ),
+            host_docs_body_egress: switch_enabled(std::env::var(BODY_EGRESS_ENV).ok().as_deref()),
             audited_max_body_bytes: env_usize(
                 crate::document_egress::MAX_BODY_BYTES_ENV,
                 crate::document_egress::DEFAULT_MAX_AUDITED_BODY_BYTES,
@@ -1837,7 +1836,7 @@ impl PoolObservability {
 /// 之间就能让这条判据成真。窗口与这个常数的关系由 `cogneva` 的告警规则契约
 /// 测试读这里核对，不靠人记得。值本身在 `cog_core` 声明一处——普查与工作树索引采样
 /// 两条心跳读的是同一个值，各写一份就是等它们漂开。
-pub use cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT as DURABLE_GAUGE_HEARTBEAT;
+use cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT as DURABLE_GAUGE_HEARTBEAT;
 /// 一条耐久 gauge 写的心跳名。
 ///
 /// 它能写多久不由秒数决定：卡住的那一份靠「这条心跳多久没动」在归因面上说得出
@@ -5560,7 +5559,7 @@ async fn refresh_spend_reading(
     let Some(store) = state.pool_obs.usage.clone() else {
         return previous.carry_forward(now_unix);
     };
-    let day_start = crate::spend_reading::day_start_unix(now_unix);
+    let day_start = day_start_unix(now_unix);
     let read =
         // roundtrip: 一次账本求和
         tokio::time::timeout(spend_read_timeout().get(), store.spend_by_actor_since(day_start)).await;
@@ -10456,7 +10455,7 @@ async fn metrics_handler(State(state): State<AppState>) -> axum::response::Respo
     };
     let loops = cog_core::loop_health::registry();
     match cog_core::Observable::collect_metrics(loops.as_ref(), "").await {
-        Ok(readings) => body.push_str(&crate::prometheus_render::render_raw_metrics(&readings)),
+        Ok(readings) => body.push_str(&render_raw_metrics(&readings)),
         Err(e) => tracing::warn!(error = %e, "background loop readings unavailable this scrape"),
     }
     // 池读数的耐久面写砸了多少拍。只有这一拍知道：写失败时进程内那份读数不受
@@ -10464,7 +10463,7 @@ async fn metrics_handler(State(state): State<AppState>) -> axum::response::Respo
     // 没有耐久面（未配库、建表失败）时它缺席——那不是"零次失败"，是没有写者。
     if let Some(durable) = state.pool_obs.durable.as_ref() {
         match cog_core::Observable::collect_metrics(durable.failures(), "").await {
-            Ok(readings) => body.push_str(&crate::prometheus_render::render_raw_metrics(&readings)),
+            Ok(readings) => body.push_str(&render_raw_metrics(&readings)),
             Err(e) => tracing::warn!(error = %e, "durable write failures unavailable this scrape"),
         }
     }
@@ -10473,14 +10472,14 @@ async fn metrics_handler(State(state): State<AppState>) -> axum::response::Respo
     match cog_core::Observable::collect_metrics(crate::project_control::readings().as_ref(), "")
         .await
     {
-        Ok(readings) => body.push_str(&crate::prometheus_render::render_raw_metrics(&readings)),
+        Ok(readings) => body.push_str(&render_raw_metrics(&readings)),
         Err(e) => tracing::warn!(error = %e, "project control readings unavailable this scrape"),
     }
     // 传输时限的两条界会跟着实测自己走：静默判死窗和预期工期都不是钉住的数。
     // 只在这里渲染它们，运维才分得出「界变宽了」和「这条回路停了」——后者的
     // 形状恰好是求值计数不再增长。
     match cog_core::Observable::collect_metrics(state.git_transport.pacing().as_ref(), "").await {
-        Ok(readings) => body.push_str(&crate::prometheus_render::render_raw_metrics(&readings)),
+        Ok(readings) => body.push_str(&render_raw_metrics(&readings)),
         Err(e) => {
             tracing::warn!(error = %e, "git transport pacing readings unavailable this scrape")
         }
@@ -10491,7 +10490,7 @@ async fn metrics_handler(State(state): State<AppState>) -> axum::response::Respo
     // what its own mirror volume holds.
     for footprint in &state.volume_footprint {
         match cog_core::Observable::collect_metrics(footprint.observable.as_ref(), "").await {
-            Ok(readings) => body.push_str(&crate::prometheus_render::render_raw_metrics(&readings)),
+            Ok(readings) => body.push_str(&render_raw_metrics(&readings)),
             Err(e) => tracing::warn!(
                 claim = %footprint.claim,
                 error = %e,
@@ -11567,14 +11566,14 @@ pub async fn run(
         metrics = %metrics_addr,
         audited_llm = %audited_addr,
         body_egress = audited_gate.enabled(),
-        switch = crate::document_egress::BODY_EGRESS_ENV,
+        switch = BODY_EGRESS_ENV,
         allowlist = ?config.domain_allowlist,
         denylist = ?config.domain_denylist,
         "安全网关启动（凭证仅存在本进程内存）"
     );
     if !audited_gate.enabled() {
         tracing::info!(
-            switch = crate::document_egress::BODY_EGRESS_ENV,
+            switch = BODY_EGRESS_ENV,
             "audited channel is in place but closed: document bodies are all stopped at \
              the switch, and the refusals are counted in the blocked_by_switch cell"
         );
@@ -17254,7 +17253,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         let huge = u64::MAX / 2;
         *state.spend_reading.lock().unwrap() = crate::spend_reading::Reading {
             snapshot: Some(crate::spend_reading::SpendSnapshot {
-                day_start_unix: crate::spend_reading::day_start_unix(now),
+                day_start_unix: day_start_unix(now),
                 total_tokens: huge,
                 actor_tokens: [("somebody".to_string(), huge)].into_iter().collect(),
             }),

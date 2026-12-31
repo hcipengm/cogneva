@@ -92,9 +92,8 @@ pub const AUDITED_REQUESTS: MetricName = cog_core::metric_names::AUDITED_LLM_REQ
 /// The gateway stays the only side that can refuse: a judgement has to be
 /// enforced where it is made. The executor reads it merely to avoid sending
 /// requests that are certain to be refused; the asymmetry is deliberate.
-pub use cog_core::host_documents::switch_enabled;
-pub use cog_core::host_documents::AUDIT_CELL_HEADER;
-pub use cog_core::host_documents::BODY_EGRESS_ENV;
+use cog_core::host_documents::AUDIT_CELL_HEADER;
+use cog_core::host_documents::BODY_EGRESS_ENV;
 
 /// Variable name of the auditable request-body bound
 /// (`COGNEVA_SG_AUDITED_MAX_BODY_BYTES`).
@@ -361,9 +360,9 @@ mod tests {
         // and its own test. What this pins is only that the gateway uses that one
         // copy: there is no second implementation here, so renaming it or swapping
         // it has to touch this test first.
-        assert!(switch_enabled(Some("true")));
-        assert!(!switch_enabled(Some("enabled")));
-        assert!(!switch_enabled(None));
+        assert!(cog_core::host_documents::switch_enabled(Some("true")));
+        assert!(!cog_core::host_documents::switch_enabled(Some("enabled")));
+        assert!(!cog_core::host_documents::switch_enabled(None));
     }
 
     #[test]

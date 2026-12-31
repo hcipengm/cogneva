@@ -21,12 +21,10 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
+use cog_core::contract::dataset::{sha256_of, DatasetEntry, DatasetStore, DatasetWrite};
 use cog_core::{ObjectBackend, SFError, SFResult};
 use cog_gateway::{create_router, GatewayState};
-use cog_storage::{
-    sha256_of, DatasetCatalog, DatasetEntry, DatasetStore, DatasetWrite, NewDataset,
-    ObjectDatasetStore,
-};
+use cog_storage::{DatasetCatalog, NewDataset, ObjectDatasetStore};
 
 use crate::router_state;
 

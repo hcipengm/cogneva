@@ -25,7 +25,7 @@
 /// told when to come back. The day is fixed to UTC rather than to a local zone
 /// because the ledger's timestamps are UTC, and a boundary derived from the
 /// host's zone would move the reset hour when the pod moved.
-pub use cog_core::day::day_start_unix;
+use cog_core::day::day_start_unix;
 
 /// Today's spend as the ledger last reported it.
 ///

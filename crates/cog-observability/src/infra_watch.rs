@@ -35,9 +35,10 @@ use tracing::{info, warn};
 
 use cog_core::{AlertEvent, AlertInstance, AlertState};
 
-use crate::alert_store::{AlertRecord, AlertTransition, NewAlert, PostgresAlertStore};
+use crate::alert_store::{AlertRecord, NewAlert, PostgresAlertStore};
 use crate::alerts::AlertManager;
 use crate::config::InfraWatchConfig;
+use cog_core::contract::alerts::AlertTransition;
 
 /// Labels that never identify an alert instance — they describe the scrape,
 /// not the thing being watched. Keeping them in the dedup key would fork a
@@ -66,7 +67,7 @@ const NON_IDENTITY_LABELS: &[&str] = &["__name__", "job", "endpoint", "service",
 /// firing rows into work tells this row apart from an ordinary fault by exactly
 /// this name — and both sides spelling it independently is the one way that
 /// reader can silently start treating an observation gap as a system fault.
-pub use cog_core::contract::alerts::EVAL_FAILURE_RULE;
+use cog_core::contract::alerts::EVAL_FAILURE_RULE;
 
 /// This loop's name in the liveness census.
 pub const INFRA_WATCH_LOOP: &str = "infra_watch";
@@ -1282,7 +1283,7 @@ fn alert_labels(sample: &SeriesSample, message: &str, face: &str) -> HashMap<Str
 /// writer fills one table and the reader there must not have to know which
 /// writer wrote the row. Re-exported from the alerts contract, where it is
 /// spelled once for writers that do not share a crate.
-pub use cog_core::contract::alerts::ALERT_FACE_LABEL;
+use cog_core::contract::alerts::ALERT_FACE_LABEL;
 
 /// Report one sighting to the store and notify on the edge.
 ///

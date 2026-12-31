@@ -13,13 +13,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
 use cog_core::contract::sandbox::{SandboxBackend, SandboxPayload, SandboxRequest, SandboxResult};
 use cog_core::{SFError, SFResult, ToolExecutor};
 use cog_eval::scaffold::CaseEnv;
 use cog_eval::{CageForeignRunner, ExecSeam};
-
-/// 这道题在笼里的工作树：与 Job 路、与队列描述符里的常量是同一个目录。
-pub const CAGE_WORKSPACE: &str = cog_eval::queue_case::WORKSPACE_MOUNT_PATH;
 
 /// 一道题在笼里的环境。
 pub struct CageCaseEnv {
@@ -34,7 +32,7 @@ impl CageCaseEnv {
         Self {
             backend,
             id: id.into(),
-            workspace: CAGE_WORKSPACE.to_string(),
+            workspace: WORKSPACE_MOUNT_PATH.to_string(),
         }
     }
 }

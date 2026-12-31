@@ -11,18 +11,6 @@ pub mod routing;
 pub mod stream;
 pub mod utils;
 
-pub use cog_core::contract::event::{
-    EventStream, EventStreamProducer, ResultFuture, DEFAULT_STREAM_CAPACITY,
-};
-pub use cog_core::contract::resilience::{
-    BackpressureConfig, BackpressureError, DEFAULT_HIGH_WATERMARK, DEFAULT_LOW_WATERMARK,
-};
-
-pub use cog_core::{
-    AssistantMessageEventProducer, AssistantMessageEventStream, CacheRetention, ChatOptions,
-    ChatResponse, CompleteOptions, Cost, LlmClient, LlmModelInfo, ResponseFormat, SFError,
-    SFResult, StopReason, ThinkingLevel, ToolCall, Transport, Usage,
-};
 pub use config::{LLMBackendConfig, LLMRoutingConfig, TuningConfig};
 pub use hot_swap::HotSwappableLlmClient;
 pub use model::{ApiType, Model, ModelCost, Provider};
@@ -44,10 +32,12 @@ pub const LABEL_REASON: &str = "reason";
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use async_trait::async_trait;
-    use cog_core::LlmClient as LLMProvider;
-    use cog_core::{execute_structured, AssistantMessageEvent, ContentBlock, Message};
+    use cog_core::{
+        execute_structured, AssistantMessageEvent, AssistantMessageEventStream, ChatOptions,
+        ChatResponse, CompleteOptions, ContentBlock, LlmClient as LLMProvider, Message, SFError,
+        SFResult, StopReason, Usage,
+    };
 
     /// A mock provider that always returns a hard-coded JSON string.
     struct MockProvider {

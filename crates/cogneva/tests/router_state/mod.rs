@@ -327,7 +327,7 @@ pub fn stateless() -> Arc<GatewayState> {
 /// that only route a request should not have to name a store they never touch,
 /// and a suite that does touch one should be visible in its first line.
 pub fn stateless_with_datasets(
-    datasets: Option<Arc<dyn cog_storage::DatasetStore>>,
+    datasets: Option<Arc<dyn cog_core::contract::dataset::DatasetStore>>,
 ) -> Arc<GatewayState> {
     build(datasets, None, None, None, None, "/tmp".into())
 }
@@ -360,7 +360,7 @@ pub fn with_messaging(
 pub fn with_messaging_and_transcript(
     backend: Arc<dyn cog_core::MessageBackend>,
     registry: Arc<dyn cog_core::AgentRegistry>,
-    transcript: Arc<dyn cog_storage::AgentMessageStore>,
+    transcript: Arc<dyn cog_core::contract::conversation::AgentMessageStore>,
 ) -> Arc<GatewayState> {
     build(
         None,
@@ -525,10 +525,10 @@ pub fn with_action_plan_store(
 }
 
 fn build(
-    datasets: Option<Arc<dyn cog_storage::DatasetStore>>,
+    datasets: Option<Arc<dyn cog_core::contract::dataset::DatasetStore>>,
     message_backend: Option<Arc<dyn cog_core::MessageBackend>>,
     agent_registry: Option<Arc<dyn cog_core::AgentRegistry>>,
-    agent_messages: Option<Arc<dyn cog_storage::AgentMessageStore>>,
+    agent_messages: Option<Arc<dyn cog_core::contract::conversation::AgentMessageStore>>,
     eval_service: Option<Arc<dyn cog_core::EvalService>>,
     data_dir: String,
 ) -> Arc<GatewayState> {

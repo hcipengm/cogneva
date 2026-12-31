@@ -8,7 +8,7 @@ use cog_core::{SFError, SFResult};
 
 // 容量 0 建不出有界通道：这条兜底自己把 panic 藏起来了，所以要在编译期当场红。
 // 判的是常量自己的性质，写成运行期断言只会被 clippy 判成恒真。
-const _: () = assert!(crate::DEFAULT_STREAM_CAPACITY > 0);
+const _: () = assert!(cog_core::DEFAULT_STREAM_CAPACITY > 0);
 
 fn load_section<T: serde::de::DeserializeOwned + Default>(
     pointer: &str,
@@ -62,7 +62,7 @@ pub struct LLMBackendConfig {
 }
 
 fn default_api_style() -> String {
-    crate::openai::API_STYLE.into()
+    cog_core::OPENAI_API_STYLE.into()
 }
 
 impl std::fmt::Debug for LLMBackendConfig {
@@ -150,7 +150,7 @@ impl TuningConfig {
     /// 同一事实的两处声明，改一处不改另一处时，两边都各自绿。文档里不写它。
     pub fn stream_capacity_or_default(&self) -> usize {
         match self.stream_capacity {
-            0 => crate::DEFAULT_STREAM_CAPACITY,
+            0 => cog_core::DEFAULT_STREAM_CAPACITY,
             capacity => capacity,
         }
     }
@@ -174,7 +174,7 @@ mod tests {
         assert_eq!(unset.stream_capacity, 0, "默认仍是 0：0 是「没写」的哨兵");
         assert_eq!(
             unset.stream_capacity_or_default(),
-            crate::DEFAULT_STREAM_CAPACITY
+            cog_core::DEFAULT_STREAM_CAPACITY
         );
         let written = TuningConfig {
             stream_capacity: 64,

@@ -8,11 +8,9 @@ use async_trait::async_trait;
 use cog_agent::AgentRuntime;
 use cog_core::ToolRegistry as _;
 use cog_core::{
-    AgentEvent, AssistantMessageEvent, ContentBlock, LlmCall, LlmClient, Message, RuntimeConfig,
-    SFResult,
-};
-use cog_llm::{
-    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, StopReason, Usage,
+    AgentEvent, AssistantMessageEvent, AssistantMessageEventStream, ChatOptions, ChatResponse,
+    CompleteOptions, ContentBlock, LlmCall, LlmClient, Message, RuntimeConfig, SFResult,
+    StopReason, Usage,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -85,7 +83,7 @@ impl LlmClient for FakeLlm {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.seen.lock().unwrap().push(messages.to_vec());
         let (stream, mut producer) =
-            AssistantMessageEventStream::with_capacity(cog_llm::DEFAULT_STREAM_CAPACITY);
+            AssistantMessageEventStream::with_capacity(cog_core::DEFAULT_STREAM_CAPACITY);
         tokio::spawn(async move {
             let text = "{\"result\":\"done\"}".to_string();
             let content = vec![ContentBlock::text(text.clone())];

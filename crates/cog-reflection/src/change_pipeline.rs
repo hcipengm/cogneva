@@ -1677,7 +1677,7 @@ impl ChangePipeline {
         // 含删除：删掉一份受保护文件与改写它同样要拦。
         if let Some(policy) = &self.promotion_policy {
             let files: Vec<String> = targets.iter().map(|t| t.path.replace('\\', "/")).collect();
-            let diff_lines = crate::promotion_gate::count_diff_lines(&change.content);
+            let diff_lines = cog_core::contract::reflection::count_diff_lines(&change.content);
             if let crate::GateVerdict::Reject { reason, .. } = crate::promotion_gate::classify(
                 &files,
                 diff_lines,

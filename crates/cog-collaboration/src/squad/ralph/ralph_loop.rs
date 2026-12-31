@@ -10,8 +10,11 @@
 use crate::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
 use crate::squad::classify::{classify, declared_in, PACED_CLASS};
 use crate::squad::pge::pipeline::{PgePipeline, PgePipelineResult, PlanScope};
-use crate::squad::pge::stall::{made_progress, progress_signals_from_evaluation, ProgressSignals};
+use crate::squad::pge::stall::{made_progress, progress_signals_from_evaluation};
 use crate::squad::pge::types::{EvaluationResult, PlannerOutput, Verdict};
+use cog_core::contract::change_ledger::{
+    ProgressSignals, RalphIteration, ResetStrategy, RALPH_ITERATION_EVENT,
+};
 use cog_core::{Task, TaskType};
 use std::sync::Arc;
 
@@ -99,8 +102,6 @@ pub enum RalphVerdict {
     },
 }
 
-pub use cog_core::contract::change_ledger::{RalphIteration, ResetStrategy};
-
 /// 失败原因分析结果。
 #[derive(Debug, Clone)]
 pub enum FailureAnalysis {
@@ -157,11 +158,6 @@ const RALPH_HISTORY_FIELD: &str = "ralph_history";
 /// archive. The board holds the tail because that is all a restart consumes;
 /// this channel is append-only and keeps the whole sequence, which is what
 /// post-hoc root-cause analysis of a non-converging run needs.
-/// Re-exported from the contract: the same word is read by the reading that
-/// joins these rounds to the changes they belong to, and two spellings of one
-/// event type disagree silently by finding no rows.
-pub use cog_core::contract::change_ledger::RALPH_ITERATION_EVENT;
-
 /// Read back a task's archived iterations, oldest first. `limit` bounds one
 /// call because the event store has no streaming read, and a re-driven task
 /// keeps appending to the same sequence rather than replacing it — so a caller

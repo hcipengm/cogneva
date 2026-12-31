@@ -16,7 +16,7 @@ use cog_core::{ObjectBackend, SFError, SFResult};
 
 use crate::postgres::dataset_catalog::{DatasetCatalog, NewDataset};
 
-pub use cog_core::contract::dataset::{
+use cog_core::contract::dataset::{
     sha256_of, DatasetCheck, DatasetEntry, DatasetOutcome, DatasetStore, DatasetVerification,
     DatasetWrite,
 };

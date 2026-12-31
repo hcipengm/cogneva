@@ -27,7 +27,8 @@
 //! Every run gets its own schema and drops it at the end, so the statements'
 //! unqualified `alerts` name cannot reach a table another run is using.
 
-use cog_observability::alert_store::{AlertTransition, NewAlert, PostgresAlertStore};
+use cog_core::AlertTransition;
+use cog_observability::alert_store::{NewAlert, PostgresAlertStore};
 
 use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};
 

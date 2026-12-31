@@ -52,7 +52,7 @@ fn fill_vocabulary(template: &str) -> String {
     for blocked in BlockedReason::ALL {
         slots.push(("blocked", blocked.as_str()));
     }
-    super::fill_slots(template, &slots)
+    cog_core::fill_slots(template, &slots)
 }
 
 /// A read over the ledger's own columns, with every state word filled in.

@@ -93,8 +93,8 @@ fn provider(body: &str, chunk: usize) -> (AnthropicProvider, Arc<CannedClient>) 
 }
 
 async fn drain(
-    mut stream: cog_llm::AssistantMessageEventStream,
-) -> (Vec<AssistantMessageEvent>, cog_llm::ChatResponse) {
+    mut stream: cog_core::AssistantMessageEventStream,
+) -> (Vec<AssistantMessageEvent>, cog_core::ChatResponse) {
     let result = stream.result();
     let mut events = Vec::new();
     while let Some(ev) = stream.next().await {

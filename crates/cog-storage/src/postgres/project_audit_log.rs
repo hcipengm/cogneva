@@ -18,7 +18,7 @@
 use async_trait::async_trait;
 use sqlx::PgPool;
 
-pub use cog_core::contract::project_audit::{AuditEntry, AuditRow, ProjectAuditLog, ProjectRecord};
+use cog_core::contract::project_audit::{AuditEntry, AuditRow, ProjectAuditLog, ProjectRecord};
 
 /// `users.id` 是 UUID 列；把 `system` 这类非 UUID 身份绑上去会让整条语句失败，
 /// 而失败的是「查人」那一半，不该连「做过什么」一起丢。

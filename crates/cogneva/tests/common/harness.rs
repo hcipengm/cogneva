@@ -1,6 +1,6 @@
-use cog_agent::hooks::{HookEngine, HookEngineConfig, HookExecution, HookPublisher, HookTrigger};
+use cog_agent::hooks::{HookEngine, HookEngineConfig, HookPublisher};
 use cog_collaboration::{PgeMode, SquadConfig, SquadExecutor, SquadResult};
-use cog_core::HookEngine as HookEngineTrait;
+use cog_core::{HookEngine as HookEngineTrait, HookExecution, HookTrigger};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

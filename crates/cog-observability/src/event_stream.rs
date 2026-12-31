@@ -10,8 +10,6 @@
 //! 这里先落三件事：身份生成器、信封的类型与「续跑点」的纯函数。写路径与投影随后按面
 //! 接上；续跑算法先写成不碰数据库的函数，因为它要能被一条测试穷举 0~7 步的完成前缀。
 
-pub use cog_core::EventIdFactory;
-
 /// 一件事走到哪一步。顺序就是续跑读的顺序。
 pub const STEPS: [&str; 6] = [
     "planned",
@@ -72,10 +70,6 @@ pub fn resume_point(events: &[EventFacts]) -> Option<ResumePoint> {
     }
     None
 }
-
-/// 载荷字段目录住在 `cog-core`：写者（存储层）与读者（解码器）分属两个 crate，
-/// 「这一版载荷有什么」是它们之间的契约。这里只是转出去，调用点不必知道它住哪。
-pub use cog_core::{payload_fields, PayloadField, PAYLOAD_CATALOG};
 
 #[cfg(test)]
 mod tests {
@@ -171,7 +165,7 @@ mod tests {
     /// 续跑点的 `cause` 指向真正最后写的那一条。
     #[test]
     fn a_resume_reads_rolled_back_writes_in_identity_order() {
-        let mut factory = EventIdFactory::seeded(1_000, [0; 10]);
+        let mut factory = cog_core::EventIdFactory::seeded(1_000, [0; 10]);
         // 第一笔规划成功，之后生成连试三次都失败；读数里时钟回拨了两次。
         let read_ms = [1_000u64, 999, 1_000, 998];
         let written: Vec<(u64, EventFacts)> = read_ms

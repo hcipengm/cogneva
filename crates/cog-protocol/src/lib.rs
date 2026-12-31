@@ -31,9 +31,7 @@ pub mod raw {
     include!(concat!(env!("OUT_DIR"), "/sf.raw.v1.rs"));
 }
 
-pub use a2a::{
-    A2aClient, A2aTask, AgentAuthentication, AgentCapabilities, AgentCard, AgentSkill, TaskStatus,
-};
+pub use a2a::A2aClient;
 pub use mcp::{McpClient, McpServer, McpTransport};
 pub use transport::{
     serve, serve_stdio, transport_from_config, SseTransport, StdioTransport, MCP_PROTOCOL_VERSION,

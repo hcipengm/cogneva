@@ -21,7 +21,7 @@ use sqlx::{PgPool, Row};
 
 use cog_core::{SFError, SFResult};
 
-pub use cog_core::contract::dataset::{sha256_of, DatasetEntry};
+use cog_core::contract::dataset::DatasetEntry;
 
 /// What a producer declares when it registers a version.
 ///

@@ -43,11 +43,6 @@ pub mod schema_backend;
 pub mod types;
 pub mod vector_summary_backend;
 pub use backend::MemoryMemoryBackend;
-/// The reranker contract itself lives in `cog-core`, because its consumer
-/// (`cog-wiki`) must not depend on this crate; only the local implementation is
-/// here. Re-exported so a caller that already depends on `cog-memory` does not
-/// have to reach for both crates to name one concept.
-pub use cog_core::{RerankResult, RerankerProvider};
 pub use composite::CompositeMemoryBackend;
 pub use consolidator::{ConsolidationStrategy, MemoryConsolidator};
 pub use embedding_provider::FastEmbedProvider;

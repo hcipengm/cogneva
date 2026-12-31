@@ -46,13 +46,12 @@ use tracing::{debug, info, warn};
 use cog_core::{
     metric_names, MetricsBackend, OwnerLeaseBroker, PrincipleCensus, PrincipleCheckKind,
     PrincipleCheckKindCensus, PrincipleLedgerStore, PrincipleMeasurement, PrincipleOrphan,
-    PrincipleRow, PrincipleState, ShutdownSignal,
+    PrincipleRow, PrincipleState, ShutdownSignal, PLATFORM_REGISTRY_SOURCES,
 };
 
 use crate::change_measure::CheckTree;
 use crate::principle_measure::{
     judge, platform_declaration_pattern_for, Declarations, DeclaredTwice, UnsettledReason, Verdict,
-    PLATFORM_REGISTRY_SOURCES,
 };
 
 /// This loop's name in the process liveness registry, and the value of

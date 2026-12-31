@@ -2415,7 +2415,7 @@ mod bridge_sweep {
             &self,
             _condition: bool,
             _alert: &NewAlert,
-        ) -> anyhow::Result<crate::alert_store::AlertTransition> {
+        ) -> anyhow::Result<cog_core::contract::alerts::AlertTransition> {
             panic!("这条测试不发 supervisor 事件，落库那一支不该被走到")
         }
 

@@ -73,7 +73,7 @@ impl EvalSummary {
 
 /// change 前后对比结论。判词类型的家是契约层（`cog-core`），这里重导出，
 /// 于是 `crate::EvalVerdict` 的全部调用点不必改。
-pub use cog_core::contract::promotion::EvalVerdict;
+use cog_core::contract::promotion::EvalVerdict;
 
 /// 对比报告。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,7 +91,7 @@ pub struct EvalComparison {
 /// 实现只有一处，在 `cog_core::contract::eval`：本 crate 的判定调用点与 eval 门
 /// 读同一份公式。这里转发而不另写一份，避免「同一能力两处半成品」。它住在契约层
 /// 而不是 `cog-eval`，所以本 crate 拿这把尺子不必依赖整个 `cog-eval`。
-pub use cog_core::contract::eval::two_proportion_z_test;
+use cog_core::contract::eval::two_proportion_z_test;
 
 /// 对比 change 前后两组执行结果。
 pub fn compare(before: &[EvalOutcome], after: &[EvalOutcome]) -> EvalComparison {
@@ -290,7 +290,8 @@ mod tests {
 mod set_difference_direction_contract {
     use std::collections::HashSet;
 
-    use super::{compare, EvalOutcome, EvalVerdict};
+    use super::{compare, EvalOutcome};
+    use cog_core::contract::promotion::EvalVerdict;
 
     fn outcome(task_id: &str, success: bool) -> EvalOutcome {
         EvalOutcome {

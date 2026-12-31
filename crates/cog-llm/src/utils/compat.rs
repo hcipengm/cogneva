@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::collections::HashMap;
 
-use crate::{ChatOptions, ThinkingLevel};
+use cog_core::{ChatOptions, ThinkingLevel};
 
 /// Compatibility settings for OpenAI-compatible completions APIs.
 /// Aligns with pi-ai's OpenAICompletionsCompat.

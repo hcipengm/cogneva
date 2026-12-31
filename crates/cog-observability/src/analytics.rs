@@ -14,7 +14,7 @@ use cog_core::{HttpClient, HttpRequest, MetricsBackend};
 /// The event's shape and the sink it is handed to live in the contract layer:
 /// the process that witnesses an event and the one that stores it are
 /// different crates, and neither may name the other.
-pub use cog_core::contract::usage_ledger::{AnalyticsEvent, AnalyticsSink};
+use cog_core::contract::usage_ledger::{AnalyticsEvent, AnalyticsSink};
 
 /// Analytics storage backend trait.
 #[async_trait::async_trait]

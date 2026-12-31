@@ -28,9 +28,11 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
+use cog_core::contract::conversation::{
+    AgentMessage, AgentMessageStore, NewAgentMessage, SendOutcome,
+};
 use cog_core::{AgentRegistration, AgentRegistry, MessageBackend, SFResult};
 use cog_gateway::{create_router, GatewayState};
-use cog_storage::{AgentMessage, AgentMessageStore, NewAgentMessage, SendOutcome};
 
 use crate::router_state;
 

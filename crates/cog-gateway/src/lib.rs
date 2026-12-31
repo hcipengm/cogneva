@@ -10,6 +10,7 @@ use axum::{
 };
 use base64::Engine as _;
 use cog_core::contract::observability::METRICS_PATH;
+use cog_core::observability_text::render_raw_metrics;
 use cog_core::TraceContext;
 
 use serde::Deserialize;
@@ -2194,7 +2195,7 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
         if !body.is_empty() {
             body.push('\n');
         }
-        body.push_str(&prometheus_render::render_raw_metrics(&observable_metrics));
+        body.push_str(&render_raw_metrics(&observable_metrics));
     }
 
     // 项目控制回路的读数。它不经过 `state.observables`：`readings()` 是进程级
@@ -2206,7 +2207,7 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
             if !body.is_empty() {
                 body.push('\n');
             }
-            body.push_str(&prometheus_render::render_raw_metrics(&readings));
+            body.push_str(&render_raw_metrics(&readings));
         }
         Ok(_) => {}
         Err(e) => tracing::warn!(error = %e, "project control readings unavailable this scrape"),
@@ -2219,7 +2220,7 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
         if !body.is_empty() {
             body.push('\n');
         }
-        body.push_str(&prometheus_render::render_raw_metrics(&audit_readings));
+        body.push_str(&render_raw_metrics(&audit_readings));
     }
 
     // 意图入口的三个计数：进来多少句、其中几句没落成、这台进程有没有落点。
@@ -2229,7 +2230,7 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
         if !body.is_empty() {
             body.push('\n');
         }
-        body.push_str(&prometheus_render::render_raw_metrics(&intent_readings));
+        body.push_str(&render_raw_metrics(&intent_readings));
     }
 
     // Self-observation: registry 按静态 TypeId 登记服务，某个 observable 若

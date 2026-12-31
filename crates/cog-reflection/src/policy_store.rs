@@ -15,6 +15,8 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use cog_core::contract::eval::two_proportion_z_test;
+use cog_core::contract::promotion::EvalVerdict;
 use cog_core::{SFError, SFResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -311,7 +313,7 @@ pub struct PolicyCandidate {
 #[derive(Debug, Clone)]
 pub struct PolicyProposal {
     pub name: String,
-    pub verdict: crate::EvalVerdict,
+    pub verdict: EvalVerdict,
     /// 两比例 z 统计量；创世提议（无 active 版本）为 0。
     pub z: f64,
     /// 候选相对基线的成功率差（小数，0.18 = +18%）。
@@ -360,20 +362,20 @@ impl ArtifactEvolution {
 
         let (verdict, z) = if active.is_none() {
             // 创世提议：无基线可比，直接 Adopt（与 evolve 的创世语义一致）。
-            (crate::EvalVerdict::Adopt, 0.0)
+            (EvalVerdict::Adopt, 0.0)
         } else {
-            let (z, significant) = crate::eval_harness::two_proportion_z_test(
+            let (z, significant) = two_proportion_z_test(
                 s_base,
                 baseline_outcomes.len(),
                 s_cand,
                 candidate.outcomes.len(),
             );
             let verdict = if !significant {
-                crate::EvalVerdict::Inconclusive
+                EvalVerdict::Inconclusive
             } else if z > 0.0 {
-                crate::EvalVerdict::Adopt
+                EvalVerdict::Adopt
             } else {
-                crate::EvalVerdict::Reject
+                EvalVerdict::Reject
             };
             (verdict, z)
         };
@@ -384,7 +386,7 @@ impl ArtifactEvolution {
             format!("{:?} z={z:.2} uplift {:+.1}%", verdict, uplift * 100.0)
         };
 
-        if matches!(verdict, crate::EvalVerdict::Adopt) {
+        if matches!(verdict, EvalVerdict::Adopt) {
             self.pending
                 .lock()
                 .map_err(|e| SFError::Internal(format!("pending lock: {e}")))?
@@ -430,7 +432,7 @@ impl ArtifactEvolution {
         name: &str,
         baseline_outcomes: &[bool],
         candidate: &PolicyCandidate,
-    ) -> SFResult<(PolicyArtifact, crate::EvalVerdict)> {
+    ) -> SFResult<(PolicyArtifact, EvalVerdict)> {
         let active = self.store.load_active(name).await?;
 
         if active.is_none() {
@@ -438,27 +440,27 @@ impl ArtifactEvolution {
                 .store
                 .save_new_version(name, candidate.payload.clone(), &candidate.reason)
                 .await?;
-            return Ok((artifact, crate::EvalVerdict::Adopt));
+            return Ok((artifact, EvalVerdict::Adopt));
         }
 
         let s_base = baseline_outcomes.iter().filter(|&&x| x).count();
         let s_cand = candidate.outcomes.iter().filter(|&&x| x).count();
         // z = p_candidate - p_baseline；z > 0 且显著 → 候选显著更优。
-        let (z, significant) = crate::eval_harness::two_proportion_z_test(
+        let (z, significant) = two_proportion_z_test(
             s_base,
             baseline_outcomes.len(),
             s_cand,
             candidate.outcomes.len(),
         );
         let verdict = if !significant {
-            crate::EvalVerdict::Inconclusive
+            EvalVerdict::Inconclusive
         } else if z > 0.0 {
-            crate::EvalVerdict::Adopt
+            EvalVerdict::Adopt
         } else {
-            crate::EvalVerdict::Reject
+            EvalVerdict::Reject
         };
         match verdict {
-            crate::EvalVerdict::Adopt => {
+            EvalVerdict::Adopt => {
                 let uplift = s_cand as f64 / candidate.outcomes.len().max(1) as f64
                     - s_base as f64 / baseline_outcomes.len().max(1) as f64;
                 let artifact = self
@@ -473,7 +475,7 @@ impl ArtifactEvolution {
                         ),
                     )
                     .await?;
-                Ok((artifact, crate::EvalVerdict::Adopt))
+                Ok((artifact, EvalVerdict::Adopt))
             }
             verdict => {
                 let current = active.expect("checked above");
@@ -665,7 +667,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(verdict, crate::EvalVerdict::Adopt);
+        assert_eq!(verdict, EvalVerdict::Adopt);
         assert_eq!(genesis.version, 1);
 
         // 样本不足 → Inconclusive，不升级
@@ -676,7 +678,7 @@ mod tests {
             reason: "marginal".into(),
         };
         let (current, verdict) = evo.evolve("routing.llm", &baseline, &weak).await.unwrap();
-        assert_ne!(verdict, crate::EvalVerdict::Adopt);
+        assert_ne!(verdict, EvalVerdict::Adopt);
         assert_eq!(current.version, 1, "不显著不得保存新版本");
 
         // 显著更优 → Adopt，热替换 v2
@@ -689,7 +691,7 @@ mod tests {
             reason: "clear win".into(),
         };
         let (new, verdict) = evo.evolve("routing.llm", &baseline, &strong).await.unwrap();
-        assert_eq!(verdict, crate::EvalVerdict::Adopt);
+        assert_eq!(verdict, EvalVerdict::Adopt);
         assert_eq!(new.version, 2);
         assert!(new.reason.contains("z="));
 
@@ -735,7 +737,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(proposal.verdict, crate::EvalVerdict::Adopt);
+        assert_eq!(proposal.verdict, EvalVerdict::Adopt);
         assert_eq!(proposal.current_version, None);
         assert!(
             evo.store()
@@ -764,7 +766,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(proposal.verdict, crate::EvalVerdict::Adopt);
+        assert_eq!(proposal.verdict, EvalVerdict::Adopt);
         assert!(proposal.eval_summary.contains("z="));
         assert_eq!(
             evo.store()
@@ -792,7 +794,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(weak.verdict, crate::EvalVerdict::Inconclusive);
+        assert_eq!(weak.verdict, EvalVerdict::Inconclusive);
         let err = evo.approve("routing.llm").await.unwrap_err();
         assert!(err.to_string().contains("no staged policy candidate"));
     }

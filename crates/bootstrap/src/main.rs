@@ -440,7 +440,7 @@ async fn probe_ready_servers() -> usize {
 fn host_mem_total_mb() -> u64 {
     std::fs::read_to_string("/proc/meminfo")
         .ok()
-        .and_then(|s| cogneva_bootstrap::mem_total_kb(&s))
+        .and_then(|s| cog_core::host::mem_total_kb(&s))
         .map(|kb| kb / 1024)
         .unwrap_or(0)
 }
@@ -622,9 +622,12 @@ const K3S_CONFIG_PATH: &str = "/etc/rancher/k3s/config.yaml";
 /// exercised without root and without touching the host's real mirrors.
 const K3S_REGISTRIES_PATH: &str = "/etc/rancher/k3s/registries.yaml";
 
-/// The kubelet drop-in directory constants live in `cog-core` so the installer
-/// and the per-node access agent name the same location.
-use cogneva_bootstrap::K3S_KUBELET_DROPIN_DIR;
+/// The kubelet drop-in constants live in `cog-core` so the installer and the
+/// per-node access agent name the same location.
+use cog_core::host::{
+    k3s_qos_dropin_yaml, node_qos, write_managed_dropin, ManagedWrite, K3S_KUBELET_DROPIN_DIR,
+    K3S_QOS_DROPIN_FILE,
+};
 
 /// Write the node's memory QoS settings as a KubeletConfiguration drop-in.
 ///
@@ -636,17 +639,17 @@ use cogneva_bootstrap::K3S_KUBELET_DROPIN_DIR;
 /// this binary owns, so it lands without touching the operator's config and
 /// is picked up on the next kubelet start.
 fn write_k3s_qos_config(mem_total_mb: u64, cpu_cores: usize) -> Result<()> {
-    let path = Path::new(K3S_KUBELET_DROPIN_DIR).join(cogneva_bootstrap::K3S_QOS_DROPIN_FILE);
-    let qos = cogneva_bootstrap::node_qos(mem_total_mb, cpu_cores as u32);
-    let content = cogneva_bootstrap::k3s_qos_dropin_yaml(&qos);
-    match cogneva_bootstrap::write_managed_dropin(&path, &content)? {
-        cogneva_bootstrap::ManagedWrite::Written => info!(
+    let path = Path::new(K3S_KUBELET_DROPIN_DIR).join(K3S_QOS_DROPIN_FILE);
+    let qos = node_qos(mem_total_mb, cpu_cores as u32);
+    let content = k3s_qos_dropin_yaml(&qos);
+    match write_managed_dropin(&path, &content)? {
+        ManagedWrite::Written => info!(
             "已写入节点内存 QoS 落点（非 Pod 预留 cpu={}m / memory={}MiB，memory.available<{}MiB 触发驱逐）→ {}",
             qos.reserved_cpu_milli, qos.reserved_memory_mb, qos.eviction_memory_mb,
             path.display()
         ),
-        cogneva_bootstrap::ManagedWrite::Unchanged => {}
-        cogneva_bootstrap::ManagedWrite::Foreign => warn!(
+        ManagedWrite::Unchanged => {}
+        ManagedWrite::Foreign => warn!(
             "{} 已存在且不是本程序写的，保留不覆盖",
             path.display()
         ),
@@ -5167,7 +5170,9 @@ mod cn_image_tests {
 
 #[cfg(test)]
 mod node_qos_wiring_tests {
-    use cogneva_bootstrap::{write_managed_dropin, ManagedWrite};
+    use cog_core::host::{
+        k3s_qos_dropin_yaml, node_qos, write_managed_dropin, ManagedWrite, K3S_QOS_DROPIN_FILE,
+    };
     /// K3s reads `/etc/rancher/k3s/config.yaml` once, when the service first
     /// starts, so writing it after the install script is the same as never
     /// writing it: the node would come up with no reservation and no memory
@@ -5215,9 +5220,8 @@ mod node_qos_wiring_tests {
         let base =
             std::env::temp_dir().join(format!("cogneva-qos-dropin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let path = base.join(cogneva_bootstrap::K3S_QOS_DROPIN_FILE);
-        let content =
-            cogneva_bootstrap::k3s_qos_dropin_yaml(&cogneva_bootstrap::node_qos(31775, 20));
+        let path = base.join(K3S_QOS_DROPIN_FILE);
+        let content = k3s_qos_dropin_yaml(&node_qos(31775, 20));
         assert_eq!(
             write_managed_dropin(&path, &content).expect("write"),
             ManagedWrite::Written
@@ -5231,7 +5235,7 @@ mod node_qos_wiring_tests {
         );
 
         // Same derived values after a node resize: our managed file updates.
-        let moved = cogneva_bootstrap::k3s_qos_dropin_yaml(&cogneva_bootstrap::node_qos(64199, 24));
+        let moved = k3s_qos_dropin_yaml(&node_qos(64199, 24));
         assert_eq!(
             write_managed_dropin(&path, &moved).expect("update"),
             ManagedWrite::Written

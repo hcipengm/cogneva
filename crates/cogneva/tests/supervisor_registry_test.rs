@@ -1,10 +1,7 @@
 use chrono::{Duration as ChronoDuration, Utc};
-use cog_core::{AgentState, StateBackend};
+use cog_core::{AgentState, HeartbeatRecord, HeartbeatStatus, StateBackend};
 use cog_storage::MemoryStateBackend;
-use cog_supervisor::registry::{
-    AgentInfo, AgentRegistry, CrewInfo, HeartbeatRecord, HeartbeatStatus,
-    DEFAULT_HEARTBEAT_TTL_SECONDS,
-};
+use cog_supervisor::registry::{AgentInfo, AgentRegistry, CrewInfo, DEFAULT_HEARTBEAT_TTL_SECONDS};
 use std::sync::Arc;
 
 fn fake_agent(id: &str) -> AgentInfo {

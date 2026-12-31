@@ -14,7 +14,10 @@ use crate::{
         apply_openrouter_routing, apply_reasoning_effort, apply_vercel_routing,
         compat_from_options, MaxTokensField,
     },
-    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, Usage,
+};
+use cog_core::{
+    AssistantMessageEventProducer, AssistantMessageEventStream, ChatOptions, ChatResponse,
+    CompleteOptions, ResponseFormat, Usage, DEFAULT_STREAM_CAPACITY,
 };
 
 /// The `api_style` word for the chat-completions face, and the endpoint a base
@@ -27,7 +30,7 @@ use crate::{
 /// recognizes — the entry falls through to whichever branch is the catch-all,
 /// and nothing reports a mismatch. The word and the path rule therefore live in
 /// the contract layer, and both sides read the same copy.
-pub use cog_core::{chat_completions_url, OPENAI_API_STYLE as API_STYLE};
+use cog_core::chat_completions_url;
 
 /// Per-index accumulator for a streaming tool call. OpenAI-compatible SSE
 /// deltas carry an explicit `index` because one turn can contain several
@@ -242,7 +245,7 @@ impl OpenAIProvider {
             client: None,
             model,
             api_key: api_key.into(),
-            stream_capacity: crate::DEFAULT_STREAM_CAPACITY,
+            stream_capacity: DEFAULT_STREAM_CAPACITY,
         }
     }
 
@@ -422,7 +425,7 @@ impl OpenAIProvider {
                 .collect();
             body["tools"] = json!(tool_defs);
         }
-        if options.response_format == crate::ResponseFormat::Json {
+        if options.response_format == ResponseFormat::Json {
             body["response_format"] = json!({"type": "json_object"});
         }
 
@@ -1232,7 +1235,7 @@ impl LLMProvider for OpenAIProvider {
 pub(crate) async fn finish_block(
     block: &ContentBlock,
     idx: usize,
-    producer: &crate::AssistantMessageEventProducer,
+    producer: &AssistantMessageEventProducer,
 ) {
     match block {
         ContentBlock::Text { text, .. } => {

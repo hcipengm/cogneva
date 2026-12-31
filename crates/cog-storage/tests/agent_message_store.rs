@@ -22,7 +22,10 @@ mod common;
 
 use sqlx::PgPool;
 
-use cog_storage::{AgentMessageStore, NewAgentMessage, PostgresAgentMessageStore, SendOutcome};
+use cog_core::contract::conversation::{
+    AgentMessageStore, NewAgentMessage, SendOutcome, ROWS_KEPT_PER_PEER,
+};
+use cog_storage::PostgresAgentMessageStore;
 
 use cog_test_support::database_url;
 
@@ -139,7 +142,7 @@ async fn the_bound_applies_per_receiving_peer() {
         .await
         .expect("record the line under test");
     let noisy = format!("{}-noisy", probe.left);
-    for _ in 0..cog_storage::ROWS_KEPT_PER_PEER + 10 {
+    for _ in 0..ROWS_KEPT_PER_PEER + 10 {
         probe
             .store
             .record(&NewAgentMessage {
@@ -166,7 +169,7 @@ async fn the_bound_applies_per_receiving_peer() {
     // 才是这一趟的产出——它说「该搬了」，说不了「该丢」。
     let quiet_overflow = probe
         .store
-        .overflow_beyond_window(&probe.right, cog_storage::ROWS_KEPT_PER_PEER)
+        .overflow_beyond_window(&probe.right, ROWS_KEPT_PER_PEER)
         .await
         .expect("count the quiet peer's overflow");
     assert_eq!(
@@ -175,7 +178,7 @@ async fn the_bound_applies_per_receiving_peer() {
     );
     let noisy_overflow = probe
         .store
-        .overflow_beyond_window(&noisy, cog_storage::ROWS_KEPT_PER_PEER)
+        .overflow_beyond_window(&noisy, ROWS_KEPT_PER_PEER)
         .await
         .expect("count the noisy peer's overflow");
     assert_eq!(

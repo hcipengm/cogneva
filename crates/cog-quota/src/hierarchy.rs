@@ -106,7 +106,7 @@ impl HierarchyManager {
     /// written at 23:59:30 with a minute of slack would outlive the reset and
     /// charge the new day with yesterday's spend.
     fn seconds_until_midnight() -> u64 {
-        crate::day::seconds_to_next_day(Utc::now().timestamp())
+        cog_core::day::seconds_to_next_day(Utc::now().timestamp())
     }
 
     /// Configure the soft/hard limits for a particular `(scope, target)` pair.
@@ -282,7 +282,7 @@ impl HierarchyManager {
         tokens: u64,
     ) -> QuotaResult<()> {
         let ttl = Self::seconds_until_midnight();
-        let today = crate::day::local_date_naive(Utc::now().timestamp()).to_string();
+        let today = cog_core::day::local_date_naive(Utc::now().timestamp()).to_string();
         let store = self.store.lock().await;
         store
             .set(&Self::key(scope, "used", target_id), &tokens.to_string())
@@ -314,7 +314,7 @@ impl HierarchyManager {
         let days = days.min(self.history_days).max(1);
         let mut out = Vec::with_capacity(days as usize);
         for n in 0..days {
-            let date = crate::day::local_date_naive(Utc::now().timestamp())
+            let date = cog_core::day::local_date_naive(Utc::now().timestamp())
                 - chrono::Duration::days(n as i64);
             let ymd = date.to_string();
             let store = self.store.lock().await;
@@ -370,7 +370,7 @@ pub fn refusal_for(
         cap_tokens: blocked.limits.hard_limit,
         spent_tokens: blocked.used_today,
         estimated_tokens,
-        retry_after_secs: crate::day::seconds_to_next_day(now_unix),
+        retry_after_secs: cog_core::day::seconds_to_next_day(now_unix),
     })
 }
 

@@ -29,23 +29,6 @@ use serde::{Deserialize, Serialize};
 
 use cog_core::{SFError, SFResult};
 
-/// Re-drives that were refused, by reason. A refused re-drive is the system
-/// deciding to stop generating against a failure, which is a decision the
-/// reading surface has to carry: without this, "nothing is being generated"
-/// and "generation was switched off for this cause" look the same from
-/// outside.
-pub use cog_core::metric_names::REDRIVE_REFUSALS_TOTAL as REDRIVE_REFUSALS_METRIC;
-
-/// Re-drives the orchestrator refused to take, after the budget had already
-/// paid for them.
-///
-/// Counted apart from the refusals above because the two facts want different
-/// readers: a refusal is a policy that someone chose and can revisit, while
-/// this is a round that was bought and never ran. Summing them would let a
-/// submission outage read as a deliberate stop in generation, which is the
-/// one answer the operator would not act on.
-pub use cog_core::metric_names::REDRIVE_DISPATCH_FAILURES_TOTAL as REDRIVE_DISPATCH_FAILURES_METRIC;
-
 /// Why a re-drive was refused.
 ///
 /// Closed set: the metric labels it, and a reason nobody named would be
@@ -73,16 +56,6 @@ impl RedriveRefusal {
         }
     }
 }
-
-/// Round charge lost, by which side of the ledger lost it.
-///
-/// The ledger is what makes the budget mean the same thing twice, so losing it
-/// is losing the bound: a read that failed grants the rounds a fresh ledger
-/// would, and a write that failed leaves a round uncharged so the same cause
-/// can buy another one after a restart. Both directions end in a budget that
-/// quietly stopped applying, which is why they are counted, and they are kept
-/// apart because the two repairs are different.
-pub use cog_core::metric_names::REDRIVE_BUDGET_LOSSES_TOTAL as REDRIVE_BUDGET_LOSSES_METRIC;
 
 /// Which half of the ledger lost a charge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

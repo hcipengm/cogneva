@@ -79,27 +79,10 @@ type UsageSeriesRow = (
 /// readings says it went away.
 pub const WINDOW_TABLE: &str = "gateway_llm_window";
 
-/// Inbound header a caller sets to name the environment a call is made from.
-///
-/// The ledger's other dimensions say what was called and who called it; this
-/// one says where the call was made from, which is the only face that answers
-/// "which environment burned these tokens". It rides a header rather than being
-/// read off the caller's identity because the same component runs in more than
-/// one environment: a table mapping names to environments would go stale the
-/// moment a deployment moved, while the caller always knows where it is.
-///
-/// Defined in the contract layer rather than here, because the crates that set
-/// it do not depend on the crate that reads it — spelled out in full at the
-/// definition site.
-pub use cog_core::LLM_ORIGIN_HEADER;
-
 /// The ledger's environment vocabulary, its pacing evidence and its row shapes
 /// live in the contract layer: the process that fills a row and the process
 /// that owns the table are different crates, and neither may name the other.
-pub use cog_core::contract::usage_ledger::{
-    LlmOrigin, LlmUsageRecord, PaceEvidence, PaceUpstreamEvidence, SessionMoney, SessionSpend,
-    StoredWindow, UpstreamWindowReading,
-};
+use cog_core::contract::usage_ledger::{SessionSpend, StoredWindow, UpstreamWindowReading};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorSpend {
@@ -2338,7 +2321,7 @@ impl cog_core::LlmUsageLedger for LlmUsageStore {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use cog_core::LlmOrigin;
 
     /// The declared origins are the whole closed set, and `unknown` is not
     /// one of them: it reads as "this environment cannot be named", which must

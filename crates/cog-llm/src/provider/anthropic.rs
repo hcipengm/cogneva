@@ -7,14 +7,16 @@ use serde_json::json;
 use std::sync::Arc;
 
 use super::LLMProvider;
-use crate::{
-    model::Model, AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, Usage,
+use crate::model::Model;
+use cog_core::{
+    AssistantMessageEventProducer, AssistantMessageEventStream, ChatOptions, ChatResponse,
+    CompleteOptions, ThinkingLevel, Usage, DEFAULT_STREAM_CAPACITY,
 };
 
 /// The `api_style` word for the Anthropic messages face, and the endpoint a base
 /// URL names on it.
 ///
-/// Same routing key as [`crate::openai::API_STYLE`]: compared as a word, never
+/// Same routing key as [`cog_core::OPENAI_API_STYLE`]: compared as a word, never
 /// parsed from the shape of a response. The version segment belongs to the base
 /// URL, because this is the only path the platform appends: every base carries
 /// whatever precedes `/messages` in its vendor's documented endpoint
@@ -22,7 +24,7 @@ use crate::{
 /// and a base that leaves it out composes an address that never existed. Both
 /// the word and that rule live in the contract layer so the gateway, which
 /// composes the same address when it probes an upstream, reads one copy.
-pub use cog_core::{messages_url, ANTHROPIC_API_STYLE as API_STYLE};
+use cog_core::messages_url;
 
 /// 这个协议面上「要不要让上游缓存前缀」的落点。
 ///
@@ -84,7 +86,7 @@ impl AnthropicProvider {
             client: None,
             model,
             api_key: api_key.into(),
-            stream_capacity: crate::DEFAULT_STREAM_CAPACITY,
+            stream_capacity: DEFAULT_STREAM_CAPACITY,
             default_max_tokens: 4096,
         }
     }
@@ -288,10 +290,7 @@ impl AnthropicProvider {
         }
 
         // Thinking / reasoning budget
-        if let Some(level) = options
-            .reasoning
-            .filter(|l| *l != crate::ThinkingLevel::Off)
-        {
+        if let Some(level) = options.reasoning.filter(|l| *l != ThinkingLevel::Off) {
             // `Off` never reaches here: this face asks for thinking by sending
             // a budget, so "off" is the absence of the field. The vendor's
             // default without it is not to think, and a zero budget would be a
@@ -299,11 +298,11 @@ impl AnthropicProvider {
             // some tiers reject.
             let budget = match level {
                 // Filtered out above; kept so the match stays exhaustive.
-                crate::ThinkingLevel::Off => 0,
-                crate::ThinkingLevel::Minimal => 1024,
-                crate::ThinkingLevel::Low => 2048,
-                crate::ThinkingLevel::Medium => 8192,
-                crate::ThinkingLevel::High | crate::ThinkingLevel::Xhigh => 16384,
+                ThinkingLevel::Off => 0,
+                ThinkingLevel::Minimal => 1024,
+                ThinkingLevel::Low => 2048,
+                ThinkingLevel::Medium => 8192,
+                ThinkingLevel::High | ThinkingLevel::Xhigh => 16384,
             };
             body["thinking"] = json!({
                 "type": "enabled",
@@ -923,11 +922,7 @@ impl LLMProvider for AnthropicProvider {
     }
 }
 
-async fn finish_block(
-    block: &ContentBlock,
-    idx: usize,
-    producer: &crate::AssistantMessageEventProducer,
-) {
+async fn finish_block(block: &ContentBlock, idx: usize, producer: &AssistantMessageEventProducer) {
     match block {
         ContentBlock::Text { text, .. } => {
             let _ = producer

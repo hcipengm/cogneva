@@ -12,10 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
-use cog_agent::hooks::{HookAction, HookDef, HookEngine, HookEvent, HookScope, HookTrigger};
+use cog_agent::hooks::HookEngine;
 use cog_collaboration::{PgeMode, SquadConfig, SquadExecutor};
 use cog_core::TaskEvent as DagTaskEvent;
-use cog_core::{Task, TaskStatus, TaskType};
+use cog_core::{
+    HookAction, HookDef, HookEvent, HookScope, HookTrigger, LogLevel, Task, TaskStatus, TaskType,
+};
 use cog_gateway::GatewayState;
 use cog_memory::MemoryMemoryBackend;
 use cog_storage::{MemoryMetricsBackend, MemoryRawLogIndexStore, NoopRawLogger};
@@ -60,7 +62,7 @@ async fn build_test_state() -> Option<AutonomousTestState> {
             squad_id_filter: None,
             tool: None,
             action: HookAction::Log {
-                level: cog_agent::hooks::LogLevel::Info,
+                level: LogLevel::Info,
             },
             rate_limit: None,
             timeout_ms: None,
@@ -73,7 +75,7 @@ async fn build_test_state() -> Option<AutonomousTestState> {
             squad_id_filter: None,
             tool: None,
             action: HookAction::Log {
-                level: cog_agent::hooks::LogLevel::Info,
+                level: LogLevel::Info,
             },
             rate_limit: None,
             timeout_ms: None,
@@ -86,7 +88,7 @@ async fn build_test_state() -> Option<AutonomousTestState> {
             squad_id_filter: None,
             tool: None,
             action: HookAction::Log {
-                level: cog_agent::hooks::LogLevel::Info,
+                level: LogLevel::Info,
             },
             rate_limit: None,
             timeout_ms: None,

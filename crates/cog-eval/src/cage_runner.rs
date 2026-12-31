@@ -15,18 +15,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use cog_core::contract::eval_case_job::default_limits;
 use cog_core::contract::sandbox::{ResourceLimits, SandboxBackend, SandboxPayload, SandboxRequest};
 
 use crate::exec_seam::{ExecLimits, ExecOutcome, ExecRequest, ExecRunner};
-use crate::queue_case::default_limits;
 use crate::scaffold::FinishReason;
 
 /// 题面在笼里落到哪：外部流派自己怎么读它由它定，我们只承诺「这一段文字是这道题」。
 pub const CAGE_PROBLEM_PATH: &str = "/tmp/foreign-problem.txt";
-
-/// 工作树在笼里的挂载点。与 [`crate::queue_case::WORKSPACE_MOUNT_PATH`] 同一个目录：
-/// 笼路与 Job 路对同一道题说的是同一棵树。
-pub const CAGE_WORKSPACE_PATH: &str = crate::queue_case::WORKSPACE_MOUNT_PATH;
 
 /// 读补丁的那条命令：把未跟踪的文件也收进来，再把整棵树的改动打出来。
 ///
@@ -261,7 +257,10 @@ mod tests {
             diff_stdout: "diff --git a/x b/x\n+fixed\n".into(),
             ..Scripted::default()
         });
-        let runner = CageForeignRunner::new(backend.clone(), CAGE_WORKSPACE_PATH);
+        let runner = CageForeignRunner::new(
+            backend.clone(),
+            cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH,
+        );
         let out = runner
             .run(request("fix the bug", "./run.sh"))
             .await
@@ -284,7 +283,10 @@ mod tests {
             diff_stdout: "partial".into(),
             ..Scripted::default()
         });
-        let runner = CageForeignRunner::new(backend, CAGE_WORKSPACE_PATH);
+        let runner = CageForeignRunner::new(
+            backend,
+            cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH,
+        );
         let out = runner
             .run(request("hard problem", "./run.sh"))
             .await
@@ -300,7 +302,10 @@ mod tests {
             diff_code: 128,
             ..Scripted::default()
         });
-        let runner = CageForeignRunner::new(backend, CAGE_WORKSPACE_PATH);
+        let runner = CageForeignRunner::new(
+            backend,
+            cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH,
+        );
         let err = runner
             .run(request("q", "./run.sh"))
             .await

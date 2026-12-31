@@ -370,7 +370,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let marked: Vec<String> = observables.iter().map(|o| o.claim().to_string()).collect();
     if marked.is_empty() {
         tracing::error!(
-            env = data_volume::MOUNTS_ENV,
+            env = cog_core::claim_footprint::MOUNTS_ENV,
             "no volume declared; this process will serve an empty /metrics"
         );
     } else {

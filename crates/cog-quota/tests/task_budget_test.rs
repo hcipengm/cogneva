@@ -160,7 +160,7 @@ impl KeyValueStore for FakeStore {
 /// 一个正午：用例里所有「现在」都从这里推，免得跨日在午夜附近跑出两种结果。
 /// 本进程时钟上的正午：日界落在哪个时区是机器的属性，测试不自己钉一个 UTC 时刻。
 fn noon() -> i64 {
-    cog_quota::day_start_unix(1_600_000_000) + cog_quota::day::SECONDS_PER_DAY / 2
+    cog_core::day::day_start_unix(1_600_000_000) + cog_core::day::SECONDS_PER_DAY / 2
 }
 
 fn manager() -> TaskBudgetManager {
@@ -201,7 +201,7 @@ async fn the_ceiling_refuses_the_call_that_would_cross_it() {
     assert_eq!(d.remaining, Some(0));
     assert_eq!(
         d.wait_secs,
-        Some(cog_quota::day::SECONDS_PER_DAY as u64 / 2),
+        Some(cog_core::day::SECONDS_PER_DAY as u64 / 2),
         "正午被拒，等到下一个午夜还有半天"
     );
 }
@@ -219,7 +219,7 @@ async fn the_counter_carries_a_ttl_that_ends_at_the_next_utc_midnight() {
     // 而「今天花得多」与「这条预算再也不会重置」在读数上同形。
     assert_eq!(
         store.ttl("quota:task:used:task-c").await.unwrap(),
-        cog_quota::day::SECONDS_PER_DAY / 2,
+        cog_core::day::SECONDS_PER_DAY / 2,
         "正午记的账，计数器活到当天结束"
     );
     // 限值键**不**带 TTL：预算是对这件工作整体说的，午夜不该把声明本身也抹掉。

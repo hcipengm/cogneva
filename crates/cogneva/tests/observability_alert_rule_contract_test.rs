@@ -666,15 +666,15 @@ const PRODUCED: &[(&str, &str)] = &[
     ),
     (
         "cogneva_redrive_budget_losses_total",
-        "crates/cog-github/src/redrive_budget.rs",
+        "crates/cog-github/src/landing.rs",
     ),
     (
         "cogneva_redrive_dispatch_failures_total",
-        "crates/cog-github/src/redrive_budget.rs",
+        "crates/cog-github/src/landing.rs",
     ),
     (
         "cogneva_redrive_refusals_total",
-        "crates/cog-github/src/redrive_budget.rs",
+        "crates/cog-github/src/landing.rs",
     ),
     (
         "cogneva_signal_watcher_running",
@@ -3122,7 +3122,7 @@ fn durable_window_complaints(
 /// is stated once, in the code that compares them.
 #[test]
 fn a_rule_windowing_a_durable_gauge_waits_longer_than_the_writers_heartbeat() {
-    let heartbeat = cog_gateway::security_gateway::DURABLE_GAUGE_HEARTBEAT.as_secs();
+    let heartbeat = cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT.as_secs();
     let gated: BTreeSet<String> = cog_gateway::security_gateway::DURABLE_POOL_GAUGES
         .iter()
         .map(|name| name.as_str().to_string())
@@ -3833,7 +3833,7 @@ fn a_windowless_read_is_the_subject_unless_arithmetic_holds_it() {
 /// the direction that fires on a working system.
 #[test]
 fn a_rule_guarding_the_census_waits_longer_than_the_census_heartbeat() {
-    let heartbeat = cog_github::change_funnel::CENSUS_HEARTBEAT.as_secs();
+    let heartbeat = cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT.as_secs();
     assert!(heartbeat > 0, "普查心跳为 0，下面这条判据恒真");
 
     let mut guarded = 0usize;
@@ -3881,7 +3881,7 @@ fn a_rule_guarding_the_census_waits_longer_than_the_census_heartbeat() {
 /// the drift is silent and in the direction that fires on a working system.
 #[test]
 fn a_rule_guarding_the_index_sample_waits_longer_than_its_heartbeat() {
-    let heartbeat = cog_reflection::workspace::INDEX_SAMPLE_HEARTBEAT.as_secs();
+    let heartbeat = cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT.as_secs();
     assert!(heartbeat > 0, "索引采样心跳为 0，下面这条判据恒真");
 
     // 按产出点钉族：三格都由 `WorkspaceManager::sample_index_health_of` 发出、
@@ -4432,11 +4432,11 @@ fn every_label_value_a_rule_has_to_select_is_selected_by_one() {
     let rules = shipped_rules();
     let domains: [(&str, Vec<&str>); 3] = [
         (
-            cog_github::redrive_budget::REDRIVE_REFUSALS_METRIC.as_str(),
+            cog_core::metric_names::REDRIVE_REFUSALS_TOTAL.as_str(),
             RedriveRefusal::ALL.iter().map(|r| r.as_str()).collect(),
         ),
         (
-            cog_github::redrive_budget::REDRIVE_BUDGET_LOSSES_METRIC.as_str(),
+            cog_core::metric_names::REDRIVE_BUDGET_LOSSES_TOTAL.as_str(),
             BudgetSide::ALL.iter().map(|s| s.as_str()).collect(),
         ),
         (
@@ -4521,9 +4521,9 @@ fn a_label_value_is_read_through_either_matcher_spelling() {
 #[test]
 fn the_watchers_own_rule_names_are_not_configured_rule_names() {
     let own = [
-        cog_observability::infra_watch::EVAL_FAILURE_RULE,
-        cog_observability::config_delivery::CONFIG_DECLARATION_RULE,
-        cog_observability::config_delivery::RULES_NOT_LOADED_RULE,
+        cog_core::contract::alerts::EVAL_FAILURE_RULE,
+        cog_core::contract::alerts::CONFIG_DECLARATION_RULE,
+        cog_core::contract::alerts::CONFIG_RULES_NOT_LOADED_RULE,
         cog_reflection::observability_stack::STACK_NOT_CONVERGED_RULE,
         cog_reflection::CANARY_GATE_BLIND_RULE,
     ];

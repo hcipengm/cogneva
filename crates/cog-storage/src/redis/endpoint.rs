@@ -124,7 +124,7 @@ async fn lookup_master(sentinels: &[String], master: &str) -> redis::RedisResult
         // 直接拿多路复用连接在这个工作区里是禁止的（连接死掉不会换）。
         match crate::redis::connect::connect_with(
             &client,
-            crate::redis::connect::RedisConnectBudget::from_env(),
+            cog_core::config::RedisConnectBudget::from_env(),
         )
         .await
         {

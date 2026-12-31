@@ -1110,7 +1110,7 @@ pub fn truncate_to_chars(text: &str, budget_chars: usize, reference: Option<&str
 /// 按它决定裁不裁、抽取器按它决定一段 transcript 发多少，两处既然是拿同一个
 /// 数互相比，就不能各有一份实现。这里保留这个名字，是为了让窗口这一侧的读法
 /// 不变。
-pub use cog_core::estimate_tokens;
+use cog_core::estimate_tokens;
 
 #[cfg(test)]
 /// 有平台归档时，地板的指针与工具结果同一个形状（`artifact://…`），本地不再落文件。

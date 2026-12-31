@@ -7,8 +7,10 @@ use serde_json::json;
 use std::sync::Arc;
 
 use super::LLMProvider;
-use crate::{
-    model::Model, AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, Usage,
+use crate::model::Model;
+use cog_core::{
+    AssistantMessageEventProducer, AssistantMessageEventStream, ChatOptions, ChatResponse,
+    CompleteOptions, Usage, DEFAULT_STREAM_CAPACITY,
 };
 
 pub struct GoogleProvider {
@@ -24,7 +26,7 @@ impl GoogleProvider {
             client: None,
             model,
             api_key: api_key.into(),
-            stream_capacity: crate::DEFAULT_STREAM_CAPACITY,
+            stream_capacity: DEFAULT_STREAM_CAPACITY,
         }
     }
 
@@ -671,11 +673,7 @@ impl LLMProvider for GoogleProvider {
     }
 }
 
-async fn finish_block(
-    block: &ContentBlock,
-    idx: usize,
-    producer: &crate::AssistantMessageEventProducer,
-) {
+async fn finish_block(block: &ContentBlock, idx: usize, producer: &AssistantMessageEventProducer) {
     match block {
         ContentBlock::Text { text, .. } => {
             let _ = producer

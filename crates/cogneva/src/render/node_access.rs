@@ -10,13 +10,14 @@
 
 use super::{labels, Inputs};
 use cog_core::env::NODE_NAME;
+use cog_core::host::K3S_KUBELET_DROPIN_DIR;
 use cog_core::paths::APP_DIR;
 use cog_core::topology::{
     CLUSTER_DOMAIN, K8S_VERSION_LABEL, LOGS_LABEL, WORKLOAD_NAME as MAIN_WORKLOAD,
 };
 use serde_json::{json, Value};
 
-use crate::node_access::{host_dir, K3S_KUBELET_DROPIN_DIR, RANCHER_K3S_DIR, ROOT_HOME_DIR};
+use crate::node_access::{host_dir, RANCHER_K3S_DIR, ROOT_HOME_DIR};
 use crate::node_access_discovery::{HEALTH_LIVE_PATH, HEALTH_PORT, HEALTH_READY_PATH};
 
 /// Workload, ServiceAccount, Role and log-stream name for node access.

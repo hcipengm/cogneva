@@ -87,13 +87,6 @@ pub struct UnknownProjectKind {
     declared: String,
 }
 
-impl UnknownProjectKind {
-    /// The name the project used, verbatim.
-    pub fn declared(&self) -> &str {
-        &self.declared
-    }
-}
-
 impl fmt::Display for UnknownProjectKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -276,7 +269,7 @@ mod tests {
     #[test]
     fn an_unknown_name_is_refused_and_the_message_names_the_whole_set() {
         let err = "cobol".parse::<ProjectKind>().expect_err("not a recipe");
-        assert_eq!(err.declared(), "cobol");
+        assert_eq!(err.declared, "cobol");
         let message = err.to_string();
         for kind in ProjectKind::ALL {
             assert!(

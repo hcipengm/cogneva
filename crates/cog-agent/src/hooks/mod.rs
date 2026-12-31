@@ -18,10 +18,6 @@ pub mod tiered;
 pub mod types;
 pub mod wal_buffer;
 
-pub use cog_core::{
-    HookAction, HookDef, HookEvent, HookExecution, HookOutcome, HookScope, HookTrigger, LogLevel,
-    RateLimitConfig,
-};
 pub use engine::{DefaultHookPublisher, HookEngine, HookEngineConfig, HookPublisher};
 pub use guard::{before_tool_call, GuardAction, GuardRule, HookRun, Runs};
 pub use lifecycle::{

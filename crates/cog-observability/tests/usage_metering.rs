@@ -25,7 +25,8 @@ mod common;
 
 use chrono::Utc;
 use cog_core::contract::usage_ledger::MeteringOutcome;
-use cog_observability::usage_store::{LlmUsageRecord, LlmUsageStore};
+use cog_core::LlmUsageRecord;
+use cog_observability::usage_store::LlmUsageStore;
 use sqlx::PgPool;
 
 use cog_test_support::database_url;

@@ -23,14 +23,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use cog_core::config::BuildGateConfig;
-use cog_core::contract::observability::Observable;
-use cog_core::fs_size;
-use cog_reflection::build_cache_readings::{
+use cog_core::build_cache_readings::{
     BuildCacheReadings, BUILD_TARGET_OVER_CAP_METRIC, BUILD_TARGET_UNMET_METRIC, CACHE_LAYER_DEPTH,
     OUTCOME_LABEL, OUTCOME_RECLAIMED,
 };
-use cog_reflection::build_cache_reclaim::{cost_rank, plan_reclaim, COMPILED_RESULT, TIME_ONLY};
+use cog_core::build_cache_reclaim::{cost_rank, plan_reclaim, COMPILED_RESULT, TIME_ONLY};
+use cog_core::config::BuildGateConfig;
+use cog_core::contract::observability::Observable;
+use cog_core::fs_size;
 use cog_reflection::build_gate::{BuildGate, Exclusion};
 
 /// A two-crate workspace with one path dependency: enough for cargo to hold a

@@ -37,13 +37,12 @@ pub const REFLECTION_NAMESPACE: &str = "reflection";
 pub const SELF_REVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600);
 
 // 整份替换一份文件的规则与网关、主线共用一份实现，见 `cog_core::atomic_write`。
-pub use cog_core::atomic_write;
+use cog_core::atomic_write;
 pub mod auto_promoter;
 pub mod baseline_port;
 pub mod capacity_vector;
 pub mod cell_reuse;
-pub use cog_core::build_cache_readings;
-pub use cog_core::build_cache_reclaim;
+use cog_core::build_cache_readings;
 pub mod build_gate;
 pub mod build_rss_peak;
 pub mod buildah_store;
@@ -132,8 +131,7 @@ pub use config::{
 pub use detector::{DefaultLearningDetector, LearningDetector};
 pub use effectiveness::SkillEffectivenessTracker;
 pub use eval_harness::{
-    compare, evaluate, two_proportion_z_test, BenchReport, EvalComparison, EvalOutcome,
-    EvalSummary, EvalTask, EvalVerdict,
+    compare, evaluate, BenchReport, EvalComparison, EvalOutcome, EvalSummary, EvalTask,
 };
 pub use evolution::EvolutionEngine;
 pub use evolution_admin::EvolutionAdminService;
@@ -164,7 +162,7 @@ pub use policy_store::{
     ArtifactEvolution, PolicyArtifact, PolicyCandidate, PolicyProposal, PolicyStore,
 };
 pub use promoter::{DefaultLearningPromoter, LearningPromoter};
-pub use promotion_gate::{classify, count_diff_lines, GateVerdict};
+pub use promotion_gate::{classify, GateVerdict};
 pub use promotion_switch::PromotionSwitch;
 pub use promotion_trend::PromotionTrendReporter;
 pub use recorder::{InMemoryRecorder, LearningRecorder, MemoryBackendRecorder};

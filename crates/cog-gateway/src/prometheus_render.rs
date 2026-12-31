@@ -237,16 +237,8 @@ fn render_observed_timestamps(name: &str, series: &[(String, i64)]) -> String {
     out
 }
 
-/// Render raw observable metrics (D5/D8 pulls) in Prometheus text format.
-///
-/// The rendering itself lives in [`cog_core::observability_text`]: this process
-/// is not the only one that publishes readings of its own on a `/metrics`
-/// endpoint, and the type a series is spelled with has to be the same in all of
-/// them.
-pub use cog_core::observability_text::render_raw_metrics;
-
 /// Render a label set in a canonical form.
-pub use cog_core::observability_text::format_labels;
+use cog_core::observability_text::format_labels;
 
 #[cfg(test)]
 mod tests {

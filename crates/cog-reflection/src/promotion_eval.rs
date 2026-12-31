@@ -23,7 +23,8 @@ use cog_core::{
 use tracing::{debug, info, warn};
 
 use crate::auto_promoter::PromotionSource;
-use crate::eval_harness::{compare as eval_compare, EvalComparison, EvalOutcome, EvalVerdict};
+use crate::eval_harness::{compare as eval_compare, EvalComparison, EvalOutcome};
+use cog_core::contract::promotion::EvalVerdict;
 
 /// 这道 eval A/B 门在哪个站点跑，闭集。
 ///

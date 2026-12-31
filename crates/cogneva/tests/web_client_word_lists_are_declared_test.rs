@@ -440,7 +440,7 @@ fn the_send_outcomes_the_panel_knows_are_the_ones_the_store_writes() {
         "结局联合类型读出来是 {panel:?}；这么短说明解析变了，不是树变干净了"
     );
 
-    let mut declared: Vec<String> = cog_storage::SendOutcome::ALL
+    let mut declared: Vec<String> = cog_core::contract::conversation::SendOutcome::ALL
         .iter()
         .map(|outcome| outcome.as_str().to_string())
         .collect();

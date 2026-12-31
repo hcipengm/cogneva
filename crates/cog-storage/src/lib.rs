@@ -25,11 +25,6 @@ pub mod backends;
 pub(crate) mod consumer_lag;
 pub mod datasets;
 pub use datasets::ObjectDatasetStore;
-// 这些类型的家已经搬到 `cog_core` 的契约面；这里重导出是给本 crate 内部与既有
-// 调用点的短路径，不再是定义点。
-pub use cog_core::contract::dataset::{
-    DatasetCheck, DatasetEntry, DatasetOutcome, DatasetStore, DatasetVerification, DatasetWrite,
-};
 pub mod append_pressure;
 pub mod append_pressure_watch;
 pub mod etcd;
@@ -88,17 +83,14 @@ pub use postgres::relay_outbox;
 pub use postgres::round_events::RoundEventStore;
 pub use postgres::tool_call_events::ToolCallEventStore;
 pub use postgres::{
-    gauge_latest_sql, sha256_of, venue_tasks_sql, AgentMessage, AgentMessageStore, ChatAttachment,
-    ChatAttachmentInfo, ChatToolCall, ChatToolCallStatus, ChatTurn, ChatTurnRecord, ChatTurnRole,
-    ChatTurnStore, DatasetCatalog, HookArchiveRow, NewAgentMessage, NewDataset,
+    gauge_latest_sql, venue_tasks_sql, DatasetCatalog, HookArchiveRow, NewDataset,
     PostgresAgentMessageStore, PostgresAuditRecorder, PostgresBackupRunStore,
     PostgresChangeLedgerStore, PostgresChatTurnStore, PostgresDatasetCatalog,
     PostgresDecisionStatsStore, PostgresHookArchive, PostgresMetricsBackend,
     PostgresNotificationStore, PostgresObservabilityGateway, PostgresPrincipleLedgerStore,
     PostgresRawLogIndexStore, PostgresResourceEventStore, PostgresRuntimePrincipleStore,
-    PostgresStateBackend, PostgresTasteIntentStore, PostgresUserStore, RelayReading, SendOutcome,
-    DAG_LOCK_WORKSPACE_SQL, EVENTS_PAGE_SQL, LOG_LINES_PER_TASK, ROWS_KEPT_PER_PEER,
-    ROWS_KEPT_PER_SESSION,
+    PostgresStateBackend, PostgresTasteIntentStore, PostgresUserStore, RelayReading,
+    DAG_LOCK_WORKSPACE_SQL, EVENTS_PAGE_SQL, LOG_LINES_PER_TASK,
 };
 
 #[cfg(feature = "redis")]
@@ -136,7 +128,7 @@ pub use db_surface::{DatabaseSurface, DbSurfaceReading};
 pub use local_outbox::{LocalOutbox, OutboxRecord, OutboxSnapshot, OutboxState, OutboxStatus};
 pub use metrics_retirement::{
     MetricsRetirement, RetirementOutcome, RetirementPass, ROSTERED_LABEL_SERIES, ROSTER_FRESH_SECS,
-    ROSTER_LABEL, ROSTER_SERIES, SUPERSEDED_QUIET_SECS, SUPERSEDED_SHAPES,
+    ROSTER_LABEL, SUPERSEDED_QUIET_SECS, SUPERSEDED_SHAPES,
 };
 pub use metrics_sample_cap::{MetricsSampleLog, SampleReading};
 pub use observability_event_cap::{EventLogCap, EventSweepOutcome};
@@ -177,7 +169,7 @@ pub const LABEL_CONSUMER: &str = "consumer";
 /// Re-exported rather than declared here: the same form also names the
 /// day-scoped event ids, and those are built by crates that do not depend on
 /// storage. Two declarations would agree until one of them moved.
-pub use cog_core::DAY_KEY_FORMAT;
+use cog_core::DAY_KEY_FORMAT;
 
 /// The stem a raw log file written on `day` is named with.
 ///

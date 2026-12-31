@@ -162,7 +162,7 @@ fn face_of(labels: &Value) -> Option<String> {
 /// What a `set_alert` call changed. Declared in the contract layer, because
 /// the process that raises a condition and the one that stores the row are
 /// different crates and both have to name the edge.
-pub use cog_core::contract::alerts::AlertTransition;
+use cog_core::contract::alerts::AlertTransition;
 
 /// The mutable payload of one stored row, read back before deciding what a
 /// `set_alert` call has to write.

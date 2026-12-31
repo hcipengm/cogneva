@@ -24,9 +24,11 @@ mod common;
 
 use sqlx::PgPool;
 
-use cog_storage::{
-    ChatTurn, ChatTurnRole, ChatTurnStore, PostgresChatTurnStore, ROWS_KEPT_PER_SESSION,
+use cog_core::contract::conversation::{
+    ChatAttachment, ChatAttachmentInfo, ChatToolCall, ChatToolCallStatus, ChatTurn, ChatTurnRole,
+    ChatTurnStore, ROWS_KEPT_PER_SESSION,
 };
+use cog_storage::PostgresChatTurnStore;
 
 use cog_test_support::database_url;
 
@@ -465,21 +467,21 @@ async fn the_tools_a_turn_ran_and_its_answerer_read_back_with_the_row() {
     let started = chrono::Utc::now();
     let finished = started + chrono::Duration::seconds(3);
     let calls = vec![
-        cog_storage::ChatToolCall {
+        ChatToolCall {
             tool_call_id: "call-write".into(),
             tool_name: "write_file".into(),
             args: "{\"path\":\"src/main.rs\"}".into(),
             result: Some("{\"ok\":true}".into()),
-            status: cog_storage::ChatToolCallStatus::Ok,
+            status: ChatToolCallStatus::Ok,
             started_at: started,
             finished_at: Some(finished),
         },
-        cog_storage::ChatToolCall {
+        ChatToolCall {
             tool_call_id: "call-hung".into(),
             tool_name: "run_command".into(),
             args: "{\"command\":\"sleep 600\"}".into(),
             result: None,
-            status: cog_storage::ChatToolCallStatus::Running,
+            status: ChatToolCallStatus::Running,
             started_at: started,
             finished_at: None,
         },
@@ -572,7 +574,7 @@ async fn a_turn_without_a_session_is_refused_rather_than_filed_under_nothing() {
 #[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
 async fn an_attachment_rides_with_its_row_and_keeps_its_bytes() {
     let probe = probe().await;
-    let shot = cog_storage::ChatAttachment {
+    let shot = ChatAttachment {
         name: Some("shot.png".into()),
         mime_type: "image/png".into(),
         data: "QUJD".into(),
@@ -615,7 +617,7 @@ async fn an_attachment_rides_with_its_row_and_keeps_its_bytes() {
         .expect("read the transcript");
     assert_eq!(
         transcript[0].attachments,
-        vec![cog_storage::ChatAttachmentInfo {
+        vec![ChatAttachmentInfo {
             name: Some("shot.png".into()),
             mime_type: "image/png".into(),
         }],

@@ -51,7 +51,7 @@ fn fill_outcomes(template: &str) -> String {
     for outcome in BackupOutcome::ALL {
         slots.push(("outcome", outcome.as_str()));
     }
-    super::fill_slots(template, &slots)
+    cog_core::fill_slots(template, &slots)
 }
 
 /// Open a run. The conflict clause writes nothing, so the statement's own row

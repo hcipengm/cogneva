@@ -286,7 +286,7 @@ pub fn build_single_provider(
     request_timeout_secs: Option<u64>,
 ) -> Arc<dyn cog_core::LlmClient> {
     let mut model = match backend.api_style.as_str() {
-        crate::anthropic::API_STYLE => default_model_for(crate::Provider::Anthropic),
+        cog_core::ANTHROPIC_API_STYLE => default_model_for(crate::Provider::Anthropic),
         "google" => default_model_for(crate::Provider::Google),
         "ollama" => default_model_for(crate::Provider::Ollama),
         _ => default_model_for(crate::Provider::OpenAI),
@@ -295,7 +295,7 @@ pub fn build_single_provider(
     // Responses shape is the vendor's current one for the same endpoint, so a
     // backend that says so gets the provider that speaks it; anything else in
     // the family keeps the chat-completions provider.
-    if backend.api_style == crate::responses::API_STYLE {
+    if backend.api_style == cog_core::RESPONSES_API_STYLE {
         model.api = crate::ApiType::OpenAIResponses;
     }
     model.id = backend.model.clone();
@@ -305,7 +305,7 @@ pub fn build_single_provider(
     }
 
     let provider: Arc<dyn cog_core::LlmClient> = match backend.api_style.as_str() {
-        crate::anthropic::API_STYLE => {
+        cog_core::ANTHROPIC_API_STYLE => {
             let mut p = crate::anthropic::AnthropicProvider::new(model, &backend.api_key)
                 .with_stream_capacity(stream_capacity)
                 .with_default_max_tokens(anthropic_default_max_tokens);
@@ -331,7 +331,7 @@ pub fn build_single_provider(
             }
             Arc::new(p)
         }
-        crate::responses::API_STYLE => {
+        cog_core::RESPONSES_API_STYLE => {
             let mut p = crate::responses::OpenAIResponsesProvider::new(model, &backend.api_key)
                 .with_stream_capacity(stream_capacity);
             if let Some(ref c) = http_client {

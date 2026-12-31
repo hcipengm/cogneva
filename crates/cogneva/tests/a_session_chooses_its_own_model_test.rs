@@ -25,13 +25,11 @@ use crate::common::kv::MemoryStore;
 
 use cog_agent::AgentRuntime;
 use cog_core::{
-    AgentEvent, AssistantMessageEvent, ContentBlock, KeyValueStore, LlmClient, Message,
-    RuntimeConfig, SFResult,
+    AgentEvent, AssistantMessageEvent, AssistantMessageEventStream, ChatOptions, ChatResponse,
+    CompleteOptions, ContentBlock, KeyValueStore, LlmClient, Message, RuntimeConfig, SFResult,
+    StopReason, Usage,
 };
 use cog_gateway::chat::ConversationTurn;
-use cog_llm::{
-    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, StopReason, Usage,
-};
 use cogneva::conversation::{Ledgers, PlatformConversation};
 
 /// 装配层那一段对话：只接上「说过话的人」这一格（选择存在那里），其余照实缺席。
@@ -131,7 +129,7 @@ impl LlmClient for RecordingLlm {
     ) -> SFResult<AssistantMessageEventStream> {
         self.seen.lock().unwrap().push(options.model.clone());
         let (stream, mut producer) =
-            AssistantMessageEventStream::with_capacity(cog_llm::DEFAULT_STREAM_CAPACITY);
+            AssistantMessageEventStream::with_capacity(cog_core::DEFAULT_STREAM_CAPACITY);
         tokio::spawn(async move {
             let mut response = ChatResponse {
                 content: Vec::new(),

@@ -40,7 +40,7 @@ fn blank_machine() -> bool {
 fn mem_total_mb() -> u64 {
     std::fs::read_to_string("/proc/meminfo")
         .ok()
-        .and_then(|text| cogneva_bootstrap::mem_total_kb(&text))
+        .and_then(|text| cog_core::host::mem_total_kb(&text))
         .map(|kb| kb / 1024)
         .unwrap_or(0)
 }

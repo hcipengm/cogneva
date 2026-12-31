@@ -20,7 +20,7 @@ impl RedisBackend {
         })?;
         let conn = crate::redis::RedisConnection::from_url_with_budget(
             redis_url,
-            crate::redis::RedisConnectBudget::from_env(),
+            cog_core::config::RedisConnectBudget::from_env(),
         );
         Ok(Self { conn })
     }

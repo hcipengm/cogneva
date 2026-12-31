@@ -1,4 +1,5 @@
-use crate::{ChatOptions, Model, ThinkingLevel};
+use crate::model::Model;
+use cog_core::{ChatOptions, CompleteOptions, ThinkingLevel};
 
 /// `CompleteOptions` → `ChatOptions`：四个字段在这里映射一次。
 ///
@@ -7,7 +8,7 @@ use crate::{ChatOptions, Model, ThinkingLevel};
 /// `CompleteOptions` 加一个字段不会有任何一处编译失败——它们都带
 /// `..Default::default()`，新字段在**每一个** provider 上静默变成默认值，
 /// 调用方却以为自己传进去了。加到这里，六处一起动。
-pub fn chat_options_from(options: &crate::CompleteOptions) -> ChatOptions {
+pub fn chat_options_from(options: &CompleteOptions) -> ChatOptions {
     ChatOptions {
         model: options.model.clone(),
         temperature: options.temperature,

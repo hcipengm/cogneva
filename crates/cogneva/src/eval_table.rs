@@ -35,6 +35,7 @@ const HASH_CHUNK_BYTES: usize = 64 * 1024;
 // keep: 删掉后一条评测卡在别人的观测面上，抓不到也不按缺读数走；由「抓不到按缺读数处理」兜住
 // wall: 等=观测面吐出这几格读数 / 等不到=这几格按「缺读数」处理，**不填 0**——一次评测里读不到与量到为 0 是两件事 / 续跑=能，下一次评测重新抓
 const METRICS_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+use cog_core::contract::usage_ledger::LlmOrigin;
 use cog_core::{
     AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, HttpClient, LlmClient,
     Message, SFResult, LLM_ACTOR_HEADER, LLM_ORIGIN_HEADER,
@@ -45,7 +46,6 @@ use cog_eval::adapters::{
 };
 use cog_eval::scaffolds::{table_scaffolds, ForeignFlow, PlatformRunner};
 use cog_eval::{Benchmark, CaseSubset, Checkpoint, Rig, RunConfig, Table, ToolFactory};
-use cog_observability::usage_store::LlmOrigin;
 use sha2::Digest;
 
 use crate::eval_platform::{

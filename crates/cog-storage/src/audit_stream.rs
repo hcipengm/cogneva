@@ -114,7 +114,8 @@ impl FileAuditStream {
         })
     }
 
-    pub(crate) async fn verify(&self) -> SFResult<ChainVerification> {
+    #[cfg(test)]
+    async fn verify(&self) -> SFResult<ChainVerification> {
         Ok(verify_chain(&self.read_all().await?))
     }
 }

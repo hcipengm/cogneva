@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use super::task_text;
 use crate::dataset::EvalCase;
 use crate::scaffold::{AgentOutput, AgentScaffold, Budget, SolveContext};
+use cog_core::contract::eval_case_job::{Isolation, WorkspaceRef};
 
 /// 平台端口：投一题、等它跑完、把结果取回来。
 ///
@@ -47,9 +48,9 @@ pub struct PlatformRequest {
     ///
     /// 填了它，平台侧就必须在这棵树的那一版上干这道题——表里那一行的补丁才落在
     /// 这道题的 checkout 上，而不是别人的。
-    pub workspace: Option<crate::queue_case::WorkspaceRef>,
+    pub workspace: Option<WorkspaceRef>,
     /// A39：隔离等级。可信题进执行器的笼，不可信题由平台建 Job；两者共用同一条队列。
-    pub isolation: crate::queue_case::Isolation,
+    pub isolation: Isolation,
 }
 
 /// 平台交回来的一份结果。
@@ -87,7 +88,7 @@ impl AgentScaffold for Nql {
                 budget: ctx.budget,
                 // 这条外壳不知道题的工作树从哪检出：平台按自己的账检出（今天的行）。
                 workspace: None,
-                isolation: crate::queue_case::Isolation::Trusted,
+                isolation: Isolation::Trusted,
             })
             .await?;
         // 平台侧的读数（task id）进 trace：一份没有出处的结果在表里是不可追溯的。

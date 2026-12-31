@@ -504,6 +504,7 @@ fn digest(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cog_core::contract::eval_case_job::{Isolation, WorkspaceRef};
     use cog_eval::scaffold::Budget;
 
     #[test]
@@ -543,7 +544,7 @@ mod tests {
                 seed: 0,
                 budget: Budget::default(),
                 workspace: None,
-                isolation: cog_eval::queue_case::Isolation::Trusted,
+                isolation: Isolation::Trusted,
             })
             .await
             .expect_err("a missing platform must not answer");
@@ -660,7 +661,7 @@ mod tests {
             seed,
             budget: Budget::default(),
             workspace: None,
-            isolation: cog_eval::queue_case::Isolation::Trusted,
+            isolation: Isolation::Trusted,
         }
     }
 
@@ -763,7 +764,7 @@ mod tests {
     #[tokio::test]
     async fn a_case_that_carries_a_tree_sends_its_revision_and_paths() {
         let mut req = request("edit the tree", 7);
-        req.workspace = Some(cog_eval::queue_case::WorkspaceRef {
+        req.workspace = Some(WorkspaceRef {
             rev: "rev-1".into(),
             paths: vec!["src/".into(), "tests/".into()],
         });

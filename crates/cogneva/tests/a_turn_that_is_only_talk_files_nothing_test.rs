@@ -18,12 +18,10 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use cog_core::{
-    AgentEvent, AssistantMessageEvent, ContentBlock, IntentRow, LlmClient, Message, SFResult,
+    AgentEvent, AssistantMessageEvent, AssistantMessageEventStream, ChatOptions, ChatResponse,
+    CompleteOptions, ContentBlock, IntentRow, LlmClient, Message, SFResult, StopReason, Usage,
 };
 use cog_gateway::chat::{ConversationRequest, ConversationTurn};
-use cog_llm::{
-    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, StopReason, Usage,
-};
 use cogneva::conversation::{Ledgers, PlatformConversation};
 
 use cog_core::OrchestratorControl;
@@ -81,7 +79,7 @@ impl LlmClient for TalkingLlm {
     ) -> SFResult<AssistantMessageEventStream> {
         self.calls.lock().unwrap().push(messages.to_vec());
         let (stream, mut producer) =
-            AssistantMessageEventStream::with_capacity(cog_llm::DEFAULT_STREAM_CAPACITY);
+            AssistantMessageEventStream::with_capacity(cog_core::DEFAULT_STREAM_CAPACITY);
         tokio::spawn(async move {
             let mut response = ChatResponse {
                 content: Vec::new(),

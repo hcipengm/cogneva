@@ -29,12 +29,12 @@ use cog_core::{
 };
 use tracing::{debug, info, warn};
 
-use crate::eval_harness::EvalVerdict;
 use crate::gitops_puller::parse_tag_message;
 use crate::promotion_eval::{
     compare_result, report_eval_gate_outcome, seed_eval_gate_site, CompareOutcome, EvalGateOutcome,
     EvalGateSite,
 };
+use cog_core::contract::promotion::EvalVerdict;
 
 /// 一条历代晋级变更（从 `promote/<change_id>` annotated tag 解析）。
 #[derive(Debug, Clone, PartialEq, Eq)]

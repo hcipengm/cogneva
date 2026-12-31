@@ -2429,9 +2429,8 @@ mod tests {
     /// be read as declaring a gate in the account that is keyed by slug.
     #[tokio::test]
     async fn the_registry_read_selects_a_header_and_not_prose_about_the_convention() {
-        use crate::principle_measure::{
-            platform_declaration_pattern, Declarations, PLATFORM_REGISTRY_FILES,
-        };
+        use crate::principle_measure::{platform_declaration_pattern, Declarations};
+        use cog_core::contract::principle_ledger::PLATFORM_REGISTRY_FILES;
 
         let dir = repo(&[
             ("crates/x/tests/a.rs", "//! principle: feedback_x\n"),

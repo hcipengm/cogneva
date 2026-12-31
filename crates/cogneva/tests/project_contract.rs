@@ -519,11 +519,14 @@ async fn project_contract_workspace_isolation() {
 /// write leave a row, and does the row say what changed? A write path that
 /// forgets to record passes every other test in this file — the response is
 /// identical — which is why this one exists.
-struct RowRecorder(std::sync::Mutex<Vec<cog_storage::postgres::AuditEntry>>);
+struct RowRecorder(std::sync::Mutex<Vec<cog_core::contract::project_audit::AuditEntry>>);
 
 #[async_trait::async_trait]
-impl cog_storage::postgres::ProjectAuditLog for RowRecorder {
-    async fn record(&self, entry: cog_storage::postgres::AuditEntry) -> cog_core::SFResult<()> {
+impl cog_core::contract::project_audit::ProjectAuditLog for RowRecorder {
+    async fn record(
+        &self,
+        entry: cog_core::contract::project_audit::AuditEntry,
+    ) -> cog_core::SFResult<()> {
         self.0.lock().unwrap().push(entry);
         Ok(())
     }
@@ -532,7 +535,7 @@ impl cog_storage::postgres::ProjectAuditLog for RowRecorder {
         &self,
         _project_id: &str,
         _limit: i64,
-    ) -> cog_core::SFResult<Vec<cog_storage::postgres::AuditRow>> {
+    ) -> cog_core::SFResult<Vec<cog_core::contract::project_audit::AuditRow>> {
         Ok(vec![])
     }
 
@@ -606,7 +609,7 @@ async fn project_contract_every_write_leaves_a_row_the_timeline_can_return() {
     );
 
     let rows = recorder.0.lock().unwrap();
-    let mine: Vec<&cog_storage::postgres::AuditEntry> =
+    let mine: Vec<&cog_core::contract::project_audit::AuditEntry> =
         rows.iter().filter(|e| e.project_id == project).collect();
     let actions: Vec<&str> = mine.iter().map(|e| e.action.as_str()).collect();
     assert!(

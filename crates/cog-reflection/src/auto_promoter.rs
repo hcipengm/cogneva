@@ -37,9 +37,10 @@ use cog_core::{PromotionGateKind, PromotionLedger, PromotionRecord, PromotionSta
 use tracing::{info, warn};
 
 use crate::promotion_eval::PromotionEvaluator;
-use crate::promotion_gate::{classify, count_diff_lines, GateVerdict};
+use crate::promotion_gate::{classify, GateVerdict};
 use crate::types::{EvolutionResult, EvolutionStatus};
 use crate::ReflectionEngine;
+use cog_core::contract::reflection::count_diff_lines;
 
 /// 幂等守卫与「等人工审批」查询看的窗口：两者必须看同一段历史，否则会出现
 /// 「判定说这条已有记录、审批台却说没有那一行」。台账是追加表，一周一行时

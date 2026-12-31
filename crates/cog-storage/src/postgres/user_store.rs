@@ -65,7 +65,7 @@ pub fn ddl() -> String {
     for tier in UserType::ALL {
         slots.push(("user_type", tier.as_str()));
     }
-    super::fill_slots(DDL_TEMPLATE, &slots)
+    cog_core::fill_slots(DDL_TEMPLATE, &slots)
 }
 
 pub struct PostgresUserStore {

@@ -7,8 +7,10 @@ use serde_json::json;
 use std::sync::Arc;
 
 use super::LLMProvider;
-use crate::{
-    model::Model, AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, Usage,
+use crate::model::Model;
+use cog_core::{
+    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, Usage,
+    DEFAULT_STREAM_CAPACITY,
 };
 
 pub struct OllamaProvider {
@@ -23,7 +25,7 @@ impl OllamaProvider {
         Self {
             client: None,
             model,
-            stream_capacity: crate::DEFAULT_STREAM_CAPACITY,
+            stream_capacity: DEFAULT_STREAM_CAPACITY,
             request_timeout_secs: None,
         }
     }

@@ -643,7 +643,10 @@ impl EvolutionAdmin for EvolutionAdminService {
             )
             .await?;
 
-        let status = if matches!(proposal.verdict, crate::EvalVerdict::Adopt) {
+        let status = if matches!(
+            proposal.verdict,
+            cog_core::contract::promotion::EvalVerdict::Adopt
+        ) {
             crate::types::EvolutionStatus::AwaitingReview
         } else {
             crate::types::EvolutionStatus::Rejected
@@ -674,8 +677,11 @@ impl EvolutionAdmin for EvolutionAdminService {
 
         // 被评估门否决（Reject/Inconclusive）记为失败进化事件——防退化叙事
         // 在 D5 指标上可见；Adopt 记成功。
-        self.record_event(!matches!(proposal.verdict, crate::EvalVerdict::Adopt))
-            .await;
+        self.record_event(!matches!(
+            proposal.verdict,
+            cog_core::contract::promotion::EvalVerdict::Adopt
+        ))
+        .await;
         self.audit(
             &artifact_id,
             "policy.evaluate",

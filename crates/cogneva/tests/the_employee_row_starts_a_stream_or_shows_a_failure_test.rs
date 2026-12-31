@@ -18,11 +18,11 @@ use async_trait::async_trait;
 
 use crate::common::{fsio, root};
 
-use cog_core::{AgentEvent, AssistantMessageEvent, ContentBlock, LlmClient, Message, SFResult};
-use cog_gateway::chat::ConversationTurn;
-use cog_llm::{
-    AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, StopReason, Usage,
+use cog_core::{
+    AgentEvent, AssistantMessageEvent, AssistantMessageEventStream, ChatOptions, ChatResponse,
+    CompleteOptions, ContentBlock, LlmClient, Message, SFResult, StopReason, Usage,
 };
+use cog_gateway::chat::ConversationTurn;
 use cogneva::conversation::{session_for_employee, Ledgers, PlatformConversation};
 
 /// 点下去之后等第一帧的界。判的是「有界」，不是某一条产品的时限：真正的时限由
@@ -45,7 +45,7 @@ impl LlmClient for TalkingLlm {
         _options: &ChatOptions,
     ) -> SFResult<AssistantMessageEventStream> {
         let (stream, mut producer) =
-            AssistantMessageEventStream::with_capacity(cog_llm::DEFAULT_STREAM_CAPACITY);
+            AssistantMessageEventStream::with_capacity(cog_core::DEFAULT_STREAM_CAPACITY);
         tokio::spawn(async move {
             let mut response = ChatResponse {
                 content: Vec::new(),

@@ -941,7 +941,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             .map_err(|e| cog_core::SFError::Config(format!("Redis client open failed: {}", e)))?;
         let redis_conn = crate::redis::RedisConnection::from_url_with_budget(
             &redis_url,
-            crate::redis::RedisConnectBudget::from_env(),
+            cog_core::config::RedisConnectBudget::from_env(),
         );
         // Prove the endpoint is reachable at startup; later calls keep using
         // the reconnectable connection so a sentinel failover can redirect them.
@@ -1051,7 +1051,8 @@ impl cog_core::SystemPlugin for StoragePlugin {
             if let Err(e) = audit.init_schema().await {
                 warn!("ProjectAuditLog init_schema failed, index missing: {e}");
             }
-            let audit: Arc<dyn crate::postgres::ProjectAuditLog> = Arc::new(audit);
+            let audit: Arc<dyn cog_core::contract::project_audit::ProjectAuditLog> =
+                Arc::new(audit);
             ctx.publish_service(audit);
             info!("ProjectAuditLog published");
         }

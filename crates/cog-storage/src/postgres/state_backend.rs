@@ -250,7 +250,7 @@ pub fn ddl() -> String {
     for status in cog_core::TaskStatus::ALL {
         slots.push(("task_status", status.as_str()));
     }
-    crate::postgres::fill_slots(DDL_TEMPLATE, &slots)
+    cog_core::fill_slots(DDL_TEMPLATE, &slots)
 }
 
 pub struct PostgresStateBackend {

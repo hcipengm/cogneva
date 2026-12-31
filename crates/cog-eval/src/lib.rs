@@ -25,7 +25,6 @@ pub mod judge;
 pub mod long_run;
 pub mod metric;
 pub mod plugin;
-pub mod queue_case;
 pub mod report;
 pub mod rig;
 pub mod runner;
@@ -53,7 +52,7 @@ pub use bench::{
     Toolkit, Verdict,
 };
 pub use cage_runner::CageForeignRunner;
-pub use comparator::{two_proportion_z_test, AbComparator, ComparisonReport, StatisticalTest};
+pub use comparator::{AbComparator, ComparisonReport, StatisticalTest};
 pub use cross_system::{
     CrossSystemBenchmark, CrossSystemReport, ExternalSystem, MethodologyConfig, SystemScore,
 };
@@ -69,9 +68,6 @@ pub use long_run::{
     StabilityReport,
 };
 pub use metric::{EvalMetric, EvalResult, MetricValue, StepRecord};
-pub use queue_case::{
-    untrusted_job, CaseError, Isolation, JobSpec, QueuedCase, Route, WorkspaceRef,
-};
 pub use report::{DimensionSummary, EvalReport, MetricAggregate, PerCaseResult, ReportFormat};
 pub use rig::{Cell, CellStat, Checkpoint, Rig, RunConfig, SeedScore, Table, DATA_ROOT_ENV};
 pub use runner::{in_flight_cases, EvalRunner, InFlightCase, RunnerConfig};
