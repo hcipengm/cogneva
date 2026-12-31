@@ -545,16 +545,14 @@ if [ "$DO_DEPLOY" = 1 ]; then
   # 核对的是本次交付清单里的常驻容器（workloads），不是命名空间里所有跑着
   # 本镜像的 Pod：同命名空间还跑着多站站点 registry、遗留 restore Pod 等，
   # 它们不在这一趟交付树的权限面内，读成「没更新」会让一次换版永远无法收敛。
-  # 按工作负载自己的 selector 匹配 Pod，因此不会漏掉 DaemonSet / 边车；同版本
-  # 号重跑时 tag 字符串没变，set image 不触发滚动，所以读的是容器实际 digest。
-  #
-  # 排掉两种 Pod：正在删除的（滚动收尾阶段旧 Pod 仍 Ready，读它会得到一份
-  # 已经过期的旧镜像读数），以及 Job 起的（CronJob 每次起 Pod 按浮动签拉，
-  # 它跑旧镜像不代表工作负载没换，把它算进来会触发一次没有理由的全量重启）。
+  # 按 Pod 的真实归属（ownerReferences → Deployment/DaemonSet/StatefulSet）
+  # 匹配本次交付的工作负载，不按 selector 猜：多站写仓与站点 cache 的 selector
+  # 重叠，labels 命中会把站点 cache 的 Pod 误算到写仓头上。归属关系同时天然
+  # 排掉 Job Pod 和孤儿 Pod。正在删除的 Pod 仍可能 Ready 且读数是过期的，跳过。
   # stdout 只留过期工作负载清单（空 = 全部已更新），逐行读数走 stderr。
   running_image_digests() {
     local wanted="$1"
-    kubectl -n "$NS" get pods,deployments,daemonsets,statefulsets -o json 2>/dev/null | python3 -c '
+    kubectl -n "$NS" get pods,replicasets -o json 2>/dev/null | python3 -c '
 import json,sys
 wanted = {}
 for line in sys.argv[1].splitlines():
@@ -562,28 +560,32 @@ for line in sys.argv[1].splitlines():
     if len(parts) >= 3:
         wanted.setdefault((parts[0], parts[1]), set()).add(parts[2])
 items = json.load(sys.stdin).get("items", [])
-selectors = {}
+replicaset_owner = {}
 for obj in items:
-    kind = obj.get("kind")
-    if kind not in ("Deployment", "DaemonSet", "StatefulSet"):
+    if obj.get("kind") != "ReplicaSet":
         continue
-    key = (kind, obj["metadata"]["name"])
-    if key in wanted:
-        selectors[key] = ((obj.get("spec") or {}).get("selector") or {}).get("matchLabels") or {}
+    rs = obj["metadata"]["name"]
+    for ref in obj["metadata"].get("ownerReferences") or []:
+        if ref.get("kind") == "Deployment":
+            replicaset_owner[rs] = ("Deployment", ref.get("name"))
 for pod in items:
     if pod.get("kind") != "Pod":
         continue
     md = pod["metadata"]
     if md.get("deletionTimestamp"):
         continue
-    if any(ref.get("kind") == "Job" for ref in md.get("ownerReferences") or []):
+    key = None
+    for ref in md.get("ownerReferences") or []:
+        kind = ref.get("kind")
+        if kind in ("Deployment", "DaemonSet", "StatefulSet"):
+            key = (kind, ref.get("name"))
+            break
+        if kind == "ReplicaSet":
+            key = replicaset_owner.get(ref.get("name"))
+            if key:
+                break
+    if key not in wanted:
         continue
-    labels = md.get("labels") or {}
-    matched = [key for key, sel in selectors.items()
-               if sel and all(labels.get(field) == value for field, value in sel.items())]
-    if not matched:
-        continue
-    key = max(matched, key=lambda k: len(selectors[k]))
     for cs in (pod.get("status") or {}).get("containerStatuses") or []:
         if cs.get("name") in wanted[key] and cs.get("ready"):
             print("%s\t%s\t%s\t%s\t%s" % (key[0], key[1], md["name"], cs.get("name"), cs.get("imageID", "")))

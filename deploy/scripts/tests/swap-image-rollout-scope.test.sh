@@ -33,8 +33,15 @@ require_line() {
 
 require_line 'workloads="$(platform_image_workloads "$manifest_dir")"' \
   "滚动集取本次实际渲染的 profile（多节点不会漏掉 k3s-multi 工作负载）"
-require_line 'kubectl -n "$NS" get pods,deployments,daemonsets,statefulsets -o json' \
-  "校验按工作负载 selector 匹配 Pod，而不是扫命名空间里所有 Pod"
+require_line 'kubectl -n "$NS" get pods,replicasets -o json' \
+  "校验按 Pod 的真实归属（ownerReferences）匹配工作负载"
+require_line 'replicaset_owner.get' \
+  "ReplicaSet 归属先解到 Deployment，再由 Pod ownerReferences 认领"
+if grep -qF 'matchLabels' "$script"; then
+  bad "校验仍按 matchLabels 猜 Pod 归属（多站 cache 与写仓 selector 重叠会串台）"
+else
+  ok "校验不再按 matchLabels 猜 Pod 归属"
+fi
 require_line 'stale="$(stale_containers "$workloads")" || {' \
   "digest 核对失败时中止，不把读不到当成旧镜像"
 require_line '"$wanted"' \
