@@ -752,8 +752,6 @@ mod supervisor_supervisor_test;
 mod supervisor_task_rebalancer_test;
 #[path = "supervisor_udp_heartbeat_test.rs"]
 mod supervisor_udp_heartbeat_test;
-#[path = "task_claim_concurrency_wiring_test.rs"]
-mod task_claim_concurrency_wiring_test;
 #[path = "task_completion_events_and_timeout_semantics_test.rs"]
 mod task_completion_events_and_timeout_semantics_test;
 #[path = "the_ceiling_follows_the_work_not_the_label_test.rs"]

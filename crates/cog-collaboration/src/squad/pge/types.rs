@@ -87,6 +87,13 @@ pub struct PlannerOutput {
     /// 那两格只作为兼容输入读，不再作为判据。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<cog_core::contract::task_cells::TaskCells>,
+    /// Per-item explicit touches the planner declares when the task itself does
+    /// not already carry them. The keys are item ids; the values are paths or
+    /// observable selectors. This is declaration data, not a second copy of
+    /// task state: the batch writer persists it into the task fact before the
+    /// batch is pinned.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub item_touches: std::collections::BTreeMap<String, Vec<String>>,
     /// 这一类活是什么、这一类里怎样算做完——planner 交出来的**定义**，不是步骤表。
     ///
     /// 步骤表由执行的人自己排；定义才是判据审要对着读的那段话：它既约束「这一条
@@ -201,6 +208,7 @@ mod task_cells_tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
         };
         let derived = plan.judged_items();
         assert_eq!(derived.len(), 1);
@@ -885,6 +893,7 @@ mod tests {
             acceptance_criteria: vec!["answer states the exact version".into()],
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
         };
         let value = serde_json::to_value(&output).unwrap();
         let back: PlannerOutput = serde_json::from_value(value).unwrap();
@@ -903,6 +912,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
         };
         assert!(!output.is_terminal_env_failure());
         assert!(output.terminal_env_failure_reason().is_none());
@@ -921,6 +931,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
         };
         assert!(output.is_terminal_env_failure());
         let reason = output.terminal_env_failure_reason().unwrap();
@@ -960,6 +971,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
         };
 
         // 环境自己会清掉的三档：占位关系不变（下游照样不能当交付物），但声明

@@ -1448,6 +1448,17 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
             Err(e) => return Err(e),
         };
         let owns_self_discovery = ctx.config().self_evolution.executor_enabled;
+        let alert_source = ctx.consume_service::<dyn cog_core::ActiveAlertSource>();
+        let bodies = ctx.consume_service::<dyn cog_core::BodyStore>();
+        let verifier: Arc<dyn cog_core::contract::verification::TaskVerificationRegistry> =
+            Arc::new(
+                crate::task_verification::ReflectionTaskVerificationRegistry::new(
+                    alert_source,
+                    bodies.clone(),
+                ),
+            );
+        ctx.publish_service(verifier);
+        info!("ReflectionPlugin external task verifiers published");
         let orchestrator = ctx.consume_service::<dyn cog_core::OrchestratorControl>();
         // 被拒变更的回流也要一个编排器句柄，而跨插件消费只能在 start 拿到。
         // 不承担提交职责的进程留空槽是设计内的一态；承担了却拿不到编排器，说明
@@ -1939,6 +1950,10 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                     // 轮询节拍、启动/滚动/静置的申报界与两处冷却落进同一个读数面：
                     // 一行一条序列，标签就是登记表的键。
                     .with_pacing(self.pacing.clone());
+                let deployer = match bodies.clone() {
+                    Some(bodies) => deployer.with_body_store(bodies),
+                    None => deployer,
+                };
                 let deployer = match ctx.consume_service::<dyn cog_core::EventStore>() {
                     Some(events) => deployer.with_events(events),
                     None => deployer,

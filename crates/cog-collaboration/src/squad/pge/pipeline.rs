@@ -1579,6 +1579,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
             definition: None,
         };
         let generation = GeneratorOutput {
@@ -1625,6 +1626,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
             definition: None,
         };
         let generation = GeneratorOutput {
@@ -1717,6 +1719,7 @@ mod tests {
                 gap: "missing".into(),
                 state: cog_core::contract::task_cells::LedgerState::Open,
             }],
+            item_touches: Default::default(),
             definition: None,
         };
         let generation = GeneratorOutput {
@@ -1785,6 +1788,7 @@ mod tests {
                 gap: "missing".into(),
                 state: cog_core::contract::task_cells::LedgerState::Open,
             }],
+            item_touches: Default::default(),
             definition: None,
         };
         let generation = GeneratorOutput {
@@ -1830,6 +1834,7 @@ mod tests {
                 gap: "the answer".into(),
                 state: cog_core::contract::task_cells::LedgerState::Open,
             }],
+            item_touches: Default::default(),
             definition: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
@@ -1876,6 +1881,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
             definition: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
@@ -1974,6 +1980,7 @@ mod tests {
                 gap: "missing".into(),
                 state: cog_core::contract::task_cells::LedgerState::Open,
             }],
+            item_touches: Default::default(),
             definition: None,
         };
         let generation = GeneratorOutput {

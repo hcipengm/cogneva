@@ -83,6 +83,9 @@ fn built_in_plan_contract() -> serde_json::Value {
             "now": "string: what the tree shows at this moment, read from the tree, in the same language as terminal",
             "gap": "string: terminal minus now, written as exactly what is missing; empty only when terminal already holds"
         }],
+        "item_touches": {
+            "<item id>": ["string: explicit repository-relative paths or observable selectors this item must change when its task does not already declare touches; omit when unknown"]
+        },
         "acceptance_criteria": ["string: one verifiable criterion per entry; each must be checkable as true/false against the final output"],
         "intents": [{
             "event_id": "string: the arrival event id from the conversation intents input; answer every intent once",
@@ -529,6 +532,7 @@ impl PlannerActor {
                     acceptance_criteria: Vec::new(),
                     targets: Vec::new(),
                     items: Vec::new(),
+                    item_touches: Default::default(),
                 }
             }
         };
@@ -646,6 +650,10 @@ mod tests {
         assert!(item["terminal"].as_str().unwrap().contains("world"));
         assert!(item["now"].as_str().unwrap().contains("tree"));
         assert!(item["gap"].as_str().unwrap().contains("missing"));
+        assert!(
+            contract["item_touches"].is_object(),
+            "planner contract must ask for explicit per-item touches so a planned task can enter a batch"
+        );
         // 定义是「这一类是什么、怎样算做完」，与步骤表分开：判据审读的是它。
         let definition = contract["definition"]
             .as_str()

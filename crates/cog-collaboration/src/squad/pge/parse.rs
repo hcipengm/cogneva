@@ -17,6 +17,7 @@ pub fn parse_planner_output(value: &serde_json::Value, goal: &str) -> PlannerOut
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
+            item_touches: Default::default(),
         };
     }
     let output = serde_json::from_value(value.clone()).unwrap_or_else(|_| PlannerOutput {
@@ -27,6 +28,7 @@ pub fn parse_planner_output(value: &serde_json::Value, goal: &str) -> PlannerOut
         acceptance_criteria: Vec::new(),
         targets: Vec::new(),
         items: Vec::new(),
+        item_touches: Default::default(),
     });
     output
 }

@@ -32,6 +32,141 @@ fn batch_design_docs(tasks: &[Task]) -> Vec<cog_core::DesignDocRef> {
     docs
 }
 
+/// A task enters the planning pass when it is a PGE task that has not yet
+/// closed its three cells or has no explicit touch declaration. Completed and
+/// cancelled rows are facts, not work; tasks already pinned by another round
+/// are owned elsewhere and are left alone.
+fn needs_planning(task: &Task) -> bool {
+    use cog_core::contract::task_cells::{gap_before_touches, EMPTY_GAP};
+
+    if task.orchestration() != cog_core::TaskOrchestration::Pge
+        || matches!(
+            task.status,
+            cog_core::TaskStatus::Completed | cog_core::TaskStatus::Cancelled
+        )
+    {
+        return false;
+    }
+    let gap_empty = EMPTY_GAP.contains(&gap_before_touches(&task.gap).trim());
+    let terminal_present = !task.terminal.trim().is_empty();
+    let now_present = !task.now.trim().is_empty();
+    // Terminal and now written with an empty gap means the row has reached its
+    // terminal. Planning it again would reopen finished work.
+    if terminal_present && now_present && gap_empty {
+        return false;
+    }
+    let cells_ready = terminal_present && now_present && !gap_empty;
+    let (touches, unknown) = crate::actors::ledger::task_explicit_touches(task);
+    let touches_ready = !unknown && !touches.is_empty();
+    !(cells_ready && touches_ready)
+}
+
+fn planning_candidates_context(workspace: &str, tasks: &[Task]) -> serde_json::Value {
+    let items: Vec<serde_json::Value> = tasks
+        .iter()
+        .map(|task| {
+            serde_json::json!({
+                "id": task.id,
+                "terminal": task.terminal,
+                "now": task.now,
+                "gap": task.gap,
+                "state": task.ledger_state().as_str(),
+            })
+        })
+        .collect();
+    let task_rows: Vec<serde_json::Value> = tasks
+        .iter()
+        .map(|task| {
+            serde_json::json!({
+                "id": task.id,
+                "task_type": task.task_type,
+                "input": task.input,
+                "design_docs": task.design_docs,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "round": null,
+        "workspace": workspace,
+        "items": items,
+        "tasks": task_rows,
+    })
+}
+
+fn normalize_touches(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = values
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && !value.starts_with("unknown"))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn planned_touches_for_item(
+    output: &PlannerOutput,
+    task: &Task,
+    candidate_count: usize,
+) -> Vec<String> {
+    let mut touches = output
+        .item_touches
+        .get(&task.id)
+        .cloned()
+        .unwrap_or_default();
+    if touches.is_empty() {
+        if let Some(sub_task) = output
+            .sub_tasks
+            .iter()
+            .find(|sub_task| sub_task.id == task.id)
+        {
+            let mut declared_task = task.clone();
+            declared_task.input = sub_task.input.clone();
+            let (declared, unknown) =
+                crate::actors::ledger::task_touch_declarations(&declared_task);
+            if !unknown {
+                touches.extend(declared);
+            }
+        }
+    }
+    if touches.is_empty() && candidate_count == 1 {
+        touches.extend(output.targets.iter().cloned());
+    }
+    normalize_touches(touches)
+}
+
+fn merge_planned_touches(task: &mut Task, planned: &[String]) {
+    if planned.is_empty() {
+        return;
+    }
+    let (existing, unknown) = crate::actors::ledger::task_touch_declarations(task);
+    if !unknown && !existing.is_empty() {
+        return;
+    }
+    let Some(object) = task.input.as_object_mut() else {
+        return;
+    };
+    let mut merged = normalize_touches(existing);
+    merged.extend(planned.iter().cloned());
+    object.insert(
+        "touches".to_string(),
+        serde_json::Value::Array(merged.into_iter().map(serde_json::Value::String).collect()),
+    );
+}
+
+fn plan_from_pinned(pinned: &crate::actors::ledger::PinnedBatch) -> PlannerOutput {
+    PlannerOutput {
+        summary: "pinned task facts".into(),
+        plan: serde_json::json!({}),
+        sub_tasks: Vec::new(),
+        acceptance_criteria: Vec::new(),
+        targets: Vec::new(),
+        items: pinned.items.clone(),
+        item_touches: Default::default(),
+        definition: None,
+    }
+}
+
 /// 分解被同一句判词连续拒了两次时的终止原因。
 ///
 /// 与「停滞」分开命名，因为它们的知识不同：停滞说的是这一窗都没买到进展，
@@ -783,6 +918,104 @@ impl RalphLoop {
         .await
     }
 
+    /// Plan the pending PGE tasks once, before any batch is pinned.
+    ///
+    /// A task without three closed cells cannot be selected by the batch
+    /// selector, so running the planner after `open_round_for_workspace` would
+    /// leave every open task permanently outside the loop. The planner writes
+    /// its answer back to the task facts first; the batch selector then reads
+    /// those facts and decides which tasks are actually eligible. No touch is
+    /// invented here: when the planner supplies none, the task stays outside
+    /// the batch until an explicit surface exists.
+    async fn plan_before_batch(
+        &self,
+        goal: &str,
+        context: &serde_json::Value,
+        planner: &PlannerActor,
+    ) -> Result<Option<PlannerOutput>, String> {
+        let (Some(backend), Some(events)) =
+            (self.state_backend.as_ref(), self.round_events.as_ref())
+        else {
+            // The batch opener reports the missing dependency before any model
+            // call; leave that error to it instead of changing its shape here.
+            return Ok(None);
+        };
+        let tasks = backend
+            .dag_get_all_tasks(&self.workspace_id)
+            .await
+            .map_err(|error| format!("could not read task facts before planning: {error}"))?;
+        let open_rounds = events
+            .open_rounds()
+            .await
+            .map_err(|error| format!("could not read open rounds before planning: {error}"))?;
+        let occupied: std::collections::HashSet<String> = open_rounds
+            .iter()
+            .flat_map(|round| round.batch.iter().cloned())
+            .collect();
+        let candidates: Vec<Task> = tasks
+            .into_iter()
+            .filter(|task| needs_planning(task) && !occupied.contains(&task.id))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+
+        let mut seed = context.clone();
+        seed["goal"] = serde_json::json!(goal);
+        seed["fixed_batch"] = planning_candidates_context(&self.workspace_id, &candidates);
+        let plan_task = Task::new(
+            self.iteration_task_id("plan", 0),
+            TaskType::Custom("ralph_plan_goal".into()),
+            seed,
+        );
+        let output = planner
+            .plan_judged_downstream(&plan_task, 0, None, None, None, None)
+            .await;
+        if let Some(reason) = output.terminal_env_failure_reason() {
+            return Err(reason);
+        }
+
+        let candidate_count = candidates.len();
+        let mut changed = 0usize;
+        for candidate in candidates {
+            let Some(item) = output.items.iter().find(|item| item.id == candidate.id) else {
+                tracing::warn!(
+                    task_id = %candidate.id,
+                    "the planner returned no cells for a pending task; it stays outside the batch"
+                );
+                continue;
+            };
+            let mut task = candidate.clone();
+            if task.terminal.trim().is_empty() && !item.terminal.trim().is_empty() {
+                task.terminal = item.terminal.clone();
+            }
+            if task.now.trim().is_empty() && !item.now.trim().is_empty() {
+                task.now = item.now.clone();
+            }
+            if task.gap.trim().is_empty() && !item.gap.trim().is_empty() {
+                task.gap = item.gap.clone();
+            }
+            let planned_touches = planned_touches_for_item(&output, &task, candidate_count);
+            merge_planned_touches(&mut task, &planned_touches);
+            if task != candidate {
+                backend
+                    .dag_set_task(&self.workspace_id, &task.id, &task)
+                    .await
+                    .map_err(|error| {
+                        format!("could not persist planned facts for {}: {error}", task.id)
+                    })?;
+                changed += 1;
+            }
+        }
+        if changed == 0 {
+            tracing::warn!(
+                candidates = candidate_count,
+                "the planner returned no new task facts for the pending PGE work"
+            );
+        }
+        Ok(Some(output))
+    }
+
     async fn run_pipeline_scoped(
         &mut self,
         goal: &str,
@@ -804,8 +1037,21 @@ impl RalphLoop {
             };
         }
 
-        // 定批只读任务事实，并在任何模型调用之前原子开轮。拿不到固定批次就
-        // 不进入 planner / generator / evaluator：没有“先跑再看做了哪几条”。
+        // 三格与触点先由 planner 写进任务事实，再由定批只读任务事实选出
+        // 固定批次。没有三格或没有明确触点的任务进不了批；planner 的答案
+        // 落库后，定批器才看得到它。
+        let planned_before_batch = match scope {
+            PlanScope::Declared(plan) => Some(plan.clone()),
+            PlanScope::Planned(planner) => {
+                match self.plan_before_batch(goal, &context, planner).await {
+                    Ok(plan) => plan,
+                    Err(reason) => return self.unrecoverable_verdict(reason),
+                }
+            }
+        };
+
+        // 定批只读任务事实，并在开轮之前钉死清单。拿不到固定批次就不进入
+        // generator / evaluator：没有“先跑再看做了哪几条”。
         let pinned = match crate::actors::ledger::open_round_for_workspace(
             &self.workspace_id,
             None,
@@ -845,9 +1091,10 @@ impl RalphLoop {
             }
         };
 
+        let plan_owned = planned_before_batch.unwrap_or_else(|| plan_from_pinned(&pinned));
         let verdict = self
             .run_pipeline_in_round(
-                goal, context, pipeline, scope, &pinned, generator, evaluator,
+                goal, context, pipeline, &pinned, plan_owned, generator, evaluator,
             )
             .await;
         self.close_round(&pinned.round).await;
@@ -860,8 +1107,8 @@ impl RalphLoop {
         goal: &str,
         mut context: serde_json::Value,
         pipeline: &PgePipeline,
-        scope: PlanScope<'_>,
         pinned: &crate::actors::ledger::PinnedBatch,
+        mut plan_owned: PlannerOutput,
         generator: &GeneratorActor,
         evaluator: &EvaluatorActor,
     ) -> RalphVerdict {
@@ -908,49 +1155,8 @@ impl RalphLoop {
         let request = context.clone();
         let planned_design_docs = batch_design_docs(&pinned.tasks);
 
-        // **计划只做一次**：循环里的两拍是「生成」与「判定」。每轮重跑 planner
-        // 会让终态每轮被重写，判词追着一个移动的目标——那样永远收敛不了，而且
-        // 每重写一次就重买一次 planner 的 token。要改终态，只能发一条
-        // `terminal_revised` 带理由，判据被换过这件事读得见。
-        // 审终态是 evaluator 的角色：它与写终态的 planner、与判完成的自己都不是同一次
-        // 调用，所以那两问由这个角色发起；程序在定批之后、开生成之前调它一次。
-        let planner_output: Option<PlannerOutput> = match scope {
-            PlanScope::Planned(planner) => {
-                let plan_task = Task::new(
-                    self.iteration_task_id("plan", 0),
-                    TaskType::Custom("ralph_plan_goal".into()),
-                    {
-                        let mut seed = request.clone();
-                        seed["goal"] = serde_json::json!(goal);
-                        seed["fixed_batch"] = pinned.prompt_context();
-                        seed
-                    },
-                );
-                Some(
-                    planner
-                        .plan_judged_downstream(&plan_task, 0, None, None, None, None)
-                        .await,
-                )
-            }
-            PlanScope::Declared(_) => None,
-        };
-        // 计划这一侧自己没答出来（预算花光、上游不可达）：它没有对「要做什么」作出
-        // 任何判断，所以后面那些「计划没写三格」的判词都不成立——缺的不是属主那份
-        // 输入，是这次调用本身。
-        if let Some(plan) = &planner_output {
-            if let Some(reason) = plan.terminal_env_failure_reason() {
-                tracing::warn!(
-                    "Ralph pipeline: the planner's own call failed; stopping before generation"
-                );
-                return self.unrecoverable_verdict(reason);
-            }
-        }
-        let mut plan_owned = match scope {
-            PlanScope::Declared(plan) => plan.clone(),
-            PlanScope::Planned(_) => {
-                planner_output.expect("a planned scope always ran the planner before reaching here")
-            }
-        };
+        // 计划只做一次，且在定批之前；循环里的两拍只有「生成」与「判定」。
+        // 固定批次是唯一范围，计划不能把这一批缩成子集。
         plan_owned.items = pinned.items.clone();
 
         // 连续多少轮没买到进展；买到一次进展时它被记成一条样本然后清零。
@@ -2249,6 +2455,9 @@ mod tests {
     async fn the_pinned_batch_is_the_same_batch_for_planner_generator_and_evaluator() {
         let backend = Arc::new(BoardMockBackend::new());
         let mut first = runnable_task("t1");
+        first.terminal.clear();
+        first.now.clear();
+        first.gap.clear();
         first.design_docs = vec![
             cog_core::DesignDocRef {
                 doc_path: "docs/b.md".into(),
@@ -2263,9 +2472,9 @@ mod tests {
         ];
         backend.put_task(first);
         let mut second = runnable_task("t2");
-        second.terminal = "the second terminal holds".into();
-        second.now = "the second now".into();
-        second.gap = "the second gap".into();
+        second.terminal.clear();
+        second.now.clear();
+        second.gap.clear();
         second.design_docs = vec![
             cog_core::DesignDocRef {
                 doc_path: "docs/a.md".into(),
@@ -2365,8 +2574,9 @@ mod tests {
         assert_eq!(
             batch_ids(planner_input),
             vec!["t1", "t2"],
-            "planner must receive the pinned order"
+            "planner must receive the pending task order before the batch is pinned"
         );
+        assert_eq!(planner_agent.seen().len(), 1, "planner runs once");
         let generator_input = &generator_agent.seen()[0];
         assert_eq!(
             batch_ids(generator_input),
@@ -2405,6 +2615,80 @@ mod tests {
         assert_eq!(opened.len(), 1);
         assert_eq!(opened[0].batch, vec!["t1", "t2"]);
         assert_eq!(rounds.closed(), vec![opened[0].round.clone()]);
+    }
+
+    #[tokio::test]
+    async fn an_open_task_is_planned_and_given_explicit_touches_before_the_batch() {
+        let backend = Arc::new(BoardMockBackend::new());
+        let task = Task::new(
+            "open-1",
+            TaskType::Custom("open_work".into()),
+            serde_json::json!({"goal": "fix the open problem"}),
+        );
+        backend.put_task(task);
+        let rounds = Arc::new(RecordingRoundEvents::new());
+        let planner_agent = Arc::new(ScriptedPlanner::new(vec![serde_json::json!({
+            "summary": "plan",
+            "definition": "the open problem is fixed and the tree shows it",
+            "plan": {"approach": "change the source"},
+            "sub_tasks": [],
+            "items": [{
+                "id": "open-1",
+                "terminal": "the open problem is fixed",
+                "now": "the open problem is present",
+                "gap": "the fix is missing"
+            }],
+            "item_touches": {"open-1": ["crates/x/src/lib.rs"]}
+        })]));
+        let generator_agent = Arc::new(pass_generator());
+        let evaluator_agent = Arc::new(MockAgent::new(serde_json::json!({
+            "verdict": "pass",
+            "score": 100,
+            "feedback": "fixed",
+            "criteria": [],
+            "verdicts": [{"id": "open-1", "ok": true, "reason": "fixed"}]
+        })));
+        let pipeline = PgePipeline::new(PgePipelineConfig {
+            local_repair_max: 0,
+            stall_threshold: 2,
+        });
+        let mut ralph = RalphLoop::new().with_round_events(rounds.clone());
+        ralph.state_backend = Some(backend.clone());
+        let verdict = ralph
+            .run_pipeline(
+                "fix the open problem",
+                serde_json::json!({}),
+                &pipeline,
+                &PlannerActor::new(planner_agent.clone()),
+                &GeneratorActor::new(generator_agent.clone()),
+                &EvaluatorActor::new(evaluator_agent.clone()),
+            )
+            .await;
+        assert!(matches!(
+            verdict,
+            RalphVerdict::Passed { iterations: 1, .. }
+        ));
+
+        let stored = backend
+            .tasks
+            .lock()
+            .unwrap()
+            .get("open-1")
+            .cloned()
+            .expect("the task fact is still there");
+        assert_eq!(stored.terminal, "the open problem is fixed");
+        assert_eq!(
+            stored.input["touches"],
+            serde_json::json!(["crates/x/src/lib.rs"]),
+            "the planner's explicit touches must be persisted into the task fact"
+        );
+        assert_eq!(rounds.opened()[0].batch, vec!["open-1"]);
+        let generator_input = &generator_agent.seen()[0];
+        assert_eq!(
+            generator_input["context"]["fixed_batch"]["items"][0]["gap"],
+            serde_json::json!("the fix is missing"),
+            "the generator must see the persisted gap, not an empty cell"
+        );
     }
 
     #[tokio::test]
@@ -2458,7 +2742,10 @@ mod tests {
             .find(|round| round.actor != "other")
             .expect("the execution opened its own round");
         assert_eq!(rounds.closed(), vec![own.round]);
-        assert!(!planner_agent.seen().is_empty());
+        assert!(
+            planner_agent.seen().is_empty(),
+            "fully specified task facts need no planner call"
+        );
     }
 
     /// 按轮次换答案的规划器：每轮取一条，同时记下这一轮收到的输入。
@@ -2760,8 +3047,8 @@ mod tests {
             .is_none());
     }
 
-    /// 批次在模型调用前从任务事实钉住，planner 只做一次，循环里每一轮都拿
-    /// 同一批固定 cells 进生成与完成判。
+    /// 开放任务先由 planner 写三格与触点，再由任务事实定批；planner 只做一次，
+    /// 循环里每一轮都拿同一批固定 cells 进生成与完成判。
     #[test]
     fn the_plan_is_made_once_before_the_loop() {
         let source = include_str!("ralph_loop.rs");
@@ -2777,24 +3064,44 @@ mod tests {
             .expect("固定批次的执行段不见了");
         assert!(
             opened_at < in_round_at,
-            "必须先读任务事实定批并开轮，再进入任何模型调用"
+            "必须先读任务事实定批并开轮，再进入生成与判定"
+        );
+        let planned_at = scoped
+            .find("plan_before_batch(")
+            .expect("planner 的那一次调用不见了");
+        assert!(
+            planned_at < opened_at,
+            "planner 必须在定批之前写回三格，否则没有三格的任务永远进不了批"
+        );
+
+        let before_batch = source
+            .split("async fn plan_before_batch")
+            .nth(1)
+            .expect("plan_before_batch is in this file")
+            .split("async fn run_pipeline_scoped")
+            .next()
+            .expect("plan_before_batch has a bounded body");
+        assert_eq!(
+            before_batch.matches("plan_judged_downstream").count(),
+            1,
+            "planner 只在这一处调用一次"
         );
 
         let in_round = source
             .split("async fn run_pipeline_in_round")
             .nth(1)
-            .expect("run_pipeline_in_round is in this file");
-        let planned_at = in_round
-            .find("plan_judged_downstream")
-            .expect("planner 的那一次调用不见了");
+            .expect("run_pipeline_in_round is in this file")
+            .split("async fn record_completion_review")
+            .next()
+            .expect("run_pipeline_in_round has a bounded body");
         let loop_at = in_round
             .find("for iteration in 1.. {")
             .expect("无上界的循环不见了");
         assert!(
-            planned_at < loop_at,
-            "planner 又回到循环里了：终态会每轮被重写一次"
+            !in_round.contains("plan_judged_downstream"),
+            "定批后的执行段不能再调 planner：终态不能每轮被重写"
         );
-        let before_loop = &in_round[planned_at..loop_at];
+        let before_loop = &in_round[..loop_at];
         assert!(
             before_loop.contains("plan_owned.items = pinned.items.clone()"),
             "planner 不能靠改写 plan.items 把批次缩成子集"
@@ -2812,10 +3119,7 @@ mod tests {
             loop_body.contains("execute_declared_batch("),
             "每轮生成与完成判都必须走固定批次入口"
         );
-        assert!(
-            !loop_body.contains("plan_judged_downstream"),
-            "循环里不能再重跑 planner"
-        );
+        assert!(!loop_body.contains("plan_judged_downstream"));
     }
 
     /// 失败分析的提示词只带归档同一条界内的尾部，不带整段历史。
@@ -4044,6 +4348,41 @@ mod tests {
         task
     }
 
+    #[test]
+    fn planning_skips_tasks_that_are_reached_or_already_complete() {
+        assert!(!needs_planning(&runnable_task("ready")));
+
+        let mut reached = runnable_task("reached");
+        reached.gap.clear();
+        assert!(
+            !needs_planning(&reached),
+            "a row whose gap is empty has reached its terminal and must not be reopened"
+        );
+
+        let mut suffix_touch = runnable_task("suffix-touch");
+        suffix_touch.input = serde_json::json!({"goal": "x"});
+        suffix_touch.gap = "the gap ｜ touches: crates/x/src/lib.rs".into();
+        assert!(
+            !needs_planning(&suffix_touch),
+            "a touch declared in the gap suffix is an explicit touch"
+        );
+
+        let mut no_touch = runnable_task("no-touch");
+        no_touch.input = serde_json::json!({"goal": "x"});
+        assert!(needs_planning(&no_touch));
+
+        let mut unknown = runnable_task("unknown");
+        unknown.input = serde_json::json!({"goal": "x", "touches": "unknown"});
+        assert!(needs_planning(&unknown));
+
+        let brand_new = cog_core::Task::new(
+            "open",
+            cog_core::TaskType::Custom("open_work".into()),
+            serde_json::json!({"goal": "x"}),
+        );
+        assert!(needs_planning(&brand_new));
+    }
+
     fn runnable_backend() -> Arc<BoardMockBackend> {
         let backend = Arc::new(BoardMockBackend::new());
         backend.put_task(runnable_task("t1"));
@@ -4062,6 +4401,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
+                item_touches: Default::default(),
                 definition: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput::none(),
@@ -4118,6 +4458,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
+                item_touches: Default::default(),
                 definition: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput::none(),
@@ -4160,6 +4501,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
+                item_touches: Default::default(),
                 definition: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
@@ -4216,6 +4558,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
+                item_touches: Default::default(),
                 definition: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
@@ -4316,6 +4659,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
+                item_touches: Default::default(),
                 definition: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
@@ -4376,6 +4720,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
+                item_touches: Default::default(),
                 definition: None,
             },
             final_generation: crate::squad::pge::types::GeneratorOutput {
@@ -4844,7 +5189,12 @@ mod tests {
     /// "generator produced no artifacts"，而日志里一次生成器调用都没有。
     #[tokio::test]
     async fn a_planner_that_spent_its_budget_is_not_reported_as_a_generator_defect() {
-        let backend = runnable_backend();
+        let backend = Arc::new(BoardMockBackend::new());
+        let mut task = runnable_task("t1");
+        task.terminal.clear();
+        task.now.clear();
+        task.gap.clear();
+        backend.put_task(task);
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
             stall_threshold: 0,

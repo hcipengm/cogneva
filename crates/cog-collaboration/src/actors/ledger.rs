@@ -126,13 +126,9 @@ impl LedgerView {
             let Some(mut item) = task.cells() else {
                 continue;
             };
-            let (gap, suffix) = gap_and_touches(&item.gap);
+            let (gap, _) = gap_and_touches(&item.gap);
             item.gap = gap;
-            let (input_touches, input_unknown) = task_touch_declarations(task);
-            let mut declared = touches_of_suffix(&suffix).unwrap_or_default();
-            declared.extend(input_touches);
-            declared.sort();
-            declared.dedup();
+            let (declared, touches_unknown) = task_explicit_touches(task);
             if !declared.is_empty() {
                 view.touches.insert(task.id.clone(), declared);
             }
@@ -154,7 +150,7 @@ impl LedgerView {
                 }
                 LedgerState::Open => {}
             }
-            if marks_unknown_touches(&suffix) || input_unknown {
+            if touches_unknown {
                 view.held
                     .insert(task.id.clone(), "touches: unknown — 这一轮不排".to_string());
                 continue;
@@ -283,7 +279,7 @@ fn split_gap_suffix(cell: &str) -> (String, String) {
 
 /// The explicit touch declarations a task carries outside the legacy gap
 /// suffix: `touches`, `scope`, or the selectors of its observable surfaces.
-fn task_touch_declarations(task: &cog_core::Task) -> (Vec<String>, bool) {
+pub(crate) fn task_touch_declarations(task: &cog_core::Task) -> (Vec<String>, bool) {
     let mut out = Vec::new();
     let mut unknown = false;
     let mut add = |value: &serde_json::Value| match value {
@@ -330,6 +326,21 @@ fn task_touch_declarations(task: &cog_core::Task) -> (Vec<String>, bool) {
         }
     }
     (out, unknown)
+}
+
+/// The explicit touches a task carries anywhere: the gap suffix, the input
+/// declarations, or its observable surfaces. The batch selector and the
+/// pre-batch planner both read this one function so a row cannot be eligible
+/// to one side and unplanned to the other.
+pub(crate) fn task_explicit_touches(task: &cog_core::Task) -> (Vec<String>, bool) {
+    let (_, suffix) = gap_and_touches(&task.gap);
+    let suffix_unknown = marks_unknown_touches(&suffix);
+    let mut touches = touches_of_suffix(&suffix).unwrap_or_default();
+    let (input_touches, input_unknown) = task_touch_declarations(task);
+    touches.extend(input_touches);
+    touches.sort();
+    touches.dedup();
+    (touches, suffix_unknown || input_unknown)
 }
 
 /// 差距格里的触点尾巴：`｜ touches: a.rs, b.rs` 或旧写法 `| touches: …`。

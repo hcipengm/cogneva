@@ -333,12 +333,11 @@ fn short_hash(text: &str) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Where every alert's work id starts: [`alert_task_id`]'s one spelling of the
-/// shape, so the sweep that retires cleared work reads the same name the
-/// filing wrote.
+/// Where the retired one-alert work ids start, so the sweep that retires
+/// legacy rows still recognises them after the fixed batch owns the channel.
 const ALERT_TASK_PREFIX: &str = "self-signal-alert-";
 
-/// Whether `task_id` is a row [`alert_task_id`] minted.
+/// Whether `task_id` is a retired one-alert row.
 ///
 /// The prefix alone is not enough. Other channels that raise alerts file
 /// under names of their own that share it (`self-signal-alert-pool-<round>`),
@@ -390,7 +389,7 @@ fn is_alert_batch_work(task_id: &str) -> bool {
 /// 任务固定下来的 dedup_key 集合。新批次只读 `alert_dedup_keys`；旧的一告警
 /// 一任务行仍可从 `input.signal.dedup_key` 读出最后一个键，用于清空后的退休，
 /// 不再用它创建新任务。
-fn alert_task_keys(task: &Task) -> Vec<String> {
+pub(crate) fn alert_task_keys(task: &Task) -> Vec<String> {
     if let Some(items) = task
         .input
         .get("alert_dedup_keys")
@@ -423,7 +422,7 @@ fn cleared_alert_work_batches<'a>(
 ) -> Vec<&'a Task> {
     tasks
         .iter()
-        .filter(|task| task.status == TaskStatus::Pending)
+        .filter(|task| matches!(task.status, TaskStatus::Pending | TaskStatus::Scheduled))
         .filter(|task| is_alert_batch_work(&task.id) || is_alert_work(&task.id))
         // A submitted change or a waiting verification already owns durable
         // work. The batch clearing must not erase the evidence of that work;
@@ -1084,7 +1083,7 @@ enum IntentOutcome {
     /// taken and no cooldown spent, so the next tick still notices if it fails.
     Tracked,
     /// The earlier attempt had already finished, so its row was cleared and the
-    /// work filed as a new task.
+    /// work was returned to pending on the same task id.
     Resubmitted,
     /// Nothing was registered (orchestrator unavailable); retry next tick.
     Failed(String),
@@ -1215,18 +1214,30 @@ async fn submit_task_attempt(
             IntentOutcome::Tracked
         }
         IntentAction::Submit | IntentAction::Resubmit => {
-            // The finished row goes first, and the delete is checked rather
-            // than assumed: if it fails, submitting under the same id raises on
-            // the duplicate every tick after this one, so the attempt is
-            // reported as failed and retried with the row still there.
             if resubmitting {
-                if let Err(e) = orch.delete_task(&task_id).await {
-                    return IntentOutcome::Failed(format!("delete {task_id}: {e}"));
+                // The row being replaced is terminal, so the fresh attempt must
+                // not carry its outcome forward: it is new work, not a replay
+                // of the failed run's state.
+                task.status = TaskStatus::Pending;
+                task.result = None;
+                task.error = None;
+                task.error_cause = None;
+                task.failure_payer = None;
+                task.agent_id = None;
+                task.started_at = None;
+                task.updated_at = Utc::now();
+                // The event ledger is append-only: deleting a row is a no-op
+                // there, so a re-drive must move the existing row back to
+                // pending instead of deleting and re-adding it.
+                if let Err(e) = orch.replace_task(task).await {
+                    return IntentOutcome::Failed(format!("replace {task_id}: {e}"));
                 }
+                triage_existing_intent(writer, intent_id, &task_id, "signal re-driven").await;
                 info!(
                     task_id = %task_id,
-                    "cleared a finished or unrunnable task for a signal that is still firing"
+                    "returned a finished or unrunnable task to pending for a signal that is still firing"
                 );
+                return IntentOutcome::Resubmitted;
             }
             let filing = vec![task];
             match cog_core::submit_triaged_tasks(
@@ -3891,5 +3902,384 @@ mod tests {
         );
         alert.status = TaskStatus::Running;
         assert!(!chat_triage_in_hand(&[alert]));
+    }
+
+    fn firing_alert(key: &str) -> cog_core::PersistedAlert {
+        cog_core::PersistedAlert {
+            rule: "test_rule".into(),
+            dedup_key: key.into(),
+            severity: "warning".into(),
+            state: "firing".into(),
+            message: format!("alert {key}"),
+            labels: serde_json::json!({}),
+            fired_at: Utc::now(),
+            last_seen_at: None,
+            acknowledged_at: None,
+            acknowledged_by: None,
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct BatchBodies {
+        next: Arc<std::sync::atomic::AtomicU32>,
+        rows: Arc<std::sync::Mutex<HashMap<u32, Vec<u8>>>>,
+    }
+
+    struct BatchBodyWriter {
+        oid: u32,
+        rows: Arc<std::sync::Mutex<HashMap<u32, Vec<u8>>>>,
+        buf: std::sync::Mutex<Vec<u8>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::BodyWriter for BatchBodyWriter {
+        async fn write(&self, chunk: &[u8]) -> cog_core::SFResult<()> {
+            self.buf.lock().unwrap().extend_from_slice(chunk);
+            Ok(())
+        }
+
+        fn oid(&self) -> u32 {
+            self.oid
+        }
+
+        async fn seal(&self) -> cog_core::SFResult<(String, u64)> {
+            let bytes = self.buf.lock().unwrap().clone();
+            let len = bytes.len() as u64;
+            self.rows.lock().unwrap().insert(self.oid, bytes.clone());
+            Ok((format!("{:x}", Sha256::digest(&bytes)), len))
+        }
+
+        async fn discard(&self) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::BodyStore for BatchBodies {
+        async fn open(&self) -> cog_core::SFResult<Box<dyn cog_core::BodyWriter>> {
+            let oid = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Ok(Box::new(BatchBodyWriter {
+                oid,
+                rows: self.rows.clone(),
+                buf: std::sync::Mutex::new(Vec::new()),
+            }))
+        }
+
+        async fn read(&self, oid: u32) -> cog_core::SFResult<Vec<u8>> {
+            self.rows
+                .lock()
+                .unwrap()
+                .get(&oid)
+                .cloned()
+                .ok_or_else(|| cog_core::SFError::Validation(format!("no memory body {oid}")))
+        }
+    }
+
+    struct BatchAlerts {
+        answer: Option<Vec<cog_core::PersistedAlert>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::ActiveAlertSource for BatchAlerts {
+        async fn list_active_alerts(&self, _limit: i64) -> Option<Vec<cog_core::PersistedAlert>> {
+            self.answer.clone()
+        }
+
+        async fn acknowledge_alert(
+            &self,
+            _dedup_key: &str,
+            _by: &str,
+        ) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+            Ok(None)
+        }
+    }
+
+    async fn alert_batch_row(id: &str, keys: &[&str], status: TaskStatus) -> Task {
+        let alerts: Vec<cog_core::PersistedAlert> =
+            keys.iter().map(|key| firing_alert(key)).collect();
+        let bodies: Arc<dyn cog_core::BodyStore> = Arc::new(BatchBodies::default());
+        let mut task = build_alert_batch_task(id.to_string(), &alerts, alerts.len(), &bodies)
+            .await
+            .expect("the alert batch snapshot must be sealable");
+        task.status = status;
+        task
+    }
+
+    fn alert_batch_config() -> SignalWatcherConfig {
+        SignalWatcherConfig::default()
+    }
+
+    #[test]
+    fn the_alert_batch_id_does_not_move_when_the_firing_order_moves() {
+        let first = alert_batch_keys(&[firing_alert("b"), firing_alert("a")]);
+        let second = alert_batch_keys(&[firing_alert("a"), firing_alert("b")]);
+
+        assert_eq!(first, second);
+        assert_eq!(alert_batch_task_id(&first), alert_batch_task_id(&second));
+        assert!(is_alert_batch_work(&alert_batch_task_id(&first)));
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_alert_batch_never_absorbs_new_alerts() {
+        let existing = alert_batch_row(
+            "self-signal-alert-batch-0123456789abcdef",
+            &["a"],
+            TaskStatus::Pending,
+        )
+        .await;
+        let orch: Arc<dyn OrchestratorControl> =
+            Arc::new(FilingOrchestrator::holding(vec![existing.clone()]));
+        let source: Arc<dyn cog_core::ActiveAlertSource> = Arc::new(BatchAlerts {
+            answer: Some(vec![firing_alert("a"), firing_alert("b")]),
+        });
+        let bodies: Arc<dyn cog_core::BodyStore> = Arc::new(BatchBodies::default());
+        let mut state = SignalGuardState::default();
+        let mut dirty = false;
+        let readings = SignalWatcherReadings::new();
+        let tasks = orch.get_all_tasks().await;
+
+        take_alerts_in(
+            &orch,
+            &alert_batch_config(),
+            &source,
+            Some(&bodies),
+            None,
+            &tasks,
+            &mut state,
+            &mut dirty,
+            Utc::now(),
+            &readings,
+            true,
+        )
+        .await;
+
+        let filed = orch.get_all_tasks().await;
+        assert_eq!(filed.len(), 1, "the second alert waits for the next batch");
+        assert_eq!(alert_task_keys(&filed[0]), vec!["a".to_string()]);
+        assert_eq!(filed[0].status, TaskStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn a_failed_alert_batch_is_retried_without_absorbing_new_alerts() {
+        let fixed_id = alert_batch_task_id(&alert_batch_keys(&[firing_alert("a")]));
+        let existing = alert_batch_row(&fixed_id, &["a"], TaskStatus::Failed).await;
+        let orch: Arc<dyn OrchestratorControl> =
+            Arc::new(FilingOrchestrator::holding(vec![existing]));
+        let source: Arc<dyn cog_core::ActiveAlertSource> = Arc::new(BatchAlerts {
+            answer: Some(vec![firing_alert("a"), firing_alert("b")]),
+        });
+        let bodies: Arc<dyn cog_core::BodyStore> = Arc::new(BatchBodies::default());
+        let mut state = SignalGuardState::default();
+        let mut dirty = false;
+        let readings = SignalWatcherReadings::new();
+        let tasks = orch.get_all_tasks().await;
+
+        take_alerts_in(
+            &orch,
+            &alert_batch_config(),
+            &source,
+            Some(&bodies),
+            None,
+            &tasks,
+            &mut state,
+            &mut dirty,
+            Utc::now(),
+            &readings,
+            true,
+        )
+        .await;
+
+        let filed = orch.get_all_tasks().await;
+        assert_eq!(
+            filed.len(),
+            1,
+            "the failed batch keeps its own fixed key set"
+        );
+        assert_eq!(filed[0].id, fixed_id);
+        assert_eq!(alert_task_keys(&filed[0]), vec!["a".to_string()]);
+        assert_eq!(filed[0].status, TaskStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn cleared_alert_work_retires_with_a_reason_even_without_a_body_store() {
+        let cleared = alert_batch_row(
+            "self-signal-alert-batch-0123456789abcdef",
+            &["a"],
+            TaskStatus::Pending,
+        )
+        .await;
+        let orch: Arc<dyn OrchestratorControl> =
+            Arc::new(FilingOrchestrator::holding(vec![cleared]));
+        let source: Arc<dyn cog_core::ActiveAlertSource> = Arc::new(BatchAlerts {
+            answer: Some(vec![firing_alert("b")]),
+        });
+        let mut state = SignalGuardState::default();
+        let mut dirty = false;
+        let readings = SignalWatcherReadings::new();
+        let tasks = orch.get_all_tasks().await;
+
+        take_alerts_in(
+            &orch,
+            &alert_batch_config(),
+            &source,
+            None,
+            None,
+            &tasks,
+            &mut state,
+            &mut dirty,
+            Utc::now(),
+            &readings,
+            true,
+        )
+        .await;
+
+        let filed = orch.get_all_tasks().await;
+        assert_eq!(filed[0].status, TaskStatus::Cancelled);
+        assert_eq!(filed[0].error.as_deref(), Some(CLEARED_ALERT_REASON));
+        assert_eq!(filed.len(), 1, "no batch is filed without a body store");
+    }
+
+    #[tokio::test]
+    async fn cleared_alert_work_protects_durable_submissions_and_reviews() {
+        let mut live_batch = alert_batch_row(
+            "self-signal-alert-batch-0000000000000001",
+            &["a"],
+            TaskStatus::Pending,
+        )
+        .await;
+        let mut submitted = alert_batch_row(
+            "self-signal-alert-batch-0000000000000002",
+            &["a"],
+            TaskStatus::Pending,
+        )
+        .await;
+        submitted.result = Some(serde_json::json!({ "change_ids": ["change-1"] }));
+        let mut reviewed = alert_batch_row(
+            "self-signal-alert-batch-0000000000000003",
+            &["a"],
+            TaskStatus::Pending,
+        )
+        .await;
+        reviewed.result = Some(serde_json::json!({
+            "completion_review": { "state": "waiting", "change_ids": [] }
+        }));
+        let mut nested = alert_batch_row(
+            "self-signal-alert-batch-0000000000000004",
+            &["a"],
+            TaskStatus::Pending,
+        )
+        .await;
+        nested.result = Some(serde_json::json!({
+            "completion_review": { "state": "waiting", "change_ids": ["change-2"] }
+        }));
+        let running = alert_batch_row(
+            "self-signal-alert-batch-0000000000000005",
+            &["a"],
+            TaskStatus::Running,
+        )
+        .await;
+        let still_firing = alert_batch_row(
+            "self-signal-alert-batch-0000000000000006",
+            &["still"],
+            TaskStatus::Pending,
+        )
+        .await;
+        let legacy = Task::new(
+            "self-signal-alert-0000000000000007",
+            TaskType::Custom(SIGNAL_TASK_TYPE.into()),
+            serde_json::json!({ cog_core::INPUT_SIGNAL: { "dedup_key": "a" } }),
+        );
+        let mut scheduled = alert_batch_row(
+            "self-signal-alert-batch-0000000000000008",
+            &["a"],
+            TaskStatus::Scheduled,
+        )
+        .await;
+        scheduled.status = TaskStatus::Scheduled;
+        live_batch.status = TaskStatus::Pending;
+
+        let firing = HashSet::from(["still".to_string()]);
+        let tasks = vec![
+            live_batch.clone(),
+            submitted,
+            reviewed,
+            nested,
+            running,
+            still_firing,
+            legacy,
+            scheduled.clone(),
+        ];
+        let cleared = cleared_alert_work_batches(&tasks, &firing);
+        let ids: Vec<&str> = cleared.iter().map(|task| task.id.as_str()).collect();
+
+        assert_eq!(
+            ids,
+            vec![
+                live_batch.id.as_str(),
+                "self-signal-alert-0000000000000007",
+                scheduled.id.as_str()
+            ],
+            "only untouched pending/scheduled rows whose alerts cleared are retired"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_alert_batch_and_the_verifier_close_the_loop() {
+        use crate::task_verification::ReflectionTaskVerificationRegistry;
+        use cog_core::contract::verification::{TaskVerificationRegistry, TaskVerificationState};
+
+        let alerts = vec![firing_alert("b"), firing_alert("a")];
+        let bodies = Arc::new(BatchBodies::default());
+        let task_id = alert_batch_task_id(&alert_batch_keys(&alerts));
+        let batch_bodies: Arc<dyn cog_core::BodyStore> = bodies.clone();
+        let task = build_alert_batch_task(task_id, &alerts, alerts.len(), &batch_bodies)
+            .await
+            .unwrap();
+        assert_eq!(
+            task.orchestration(),
+            cog_core::TaskOrchestration::DirectEmployee
+        );
+        assert_eq!(
+            alert_task_keys(&task),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        let body_ref = task
+            .input
+            .get(cog_core::INPUT_EVIDENCE)
+            .and_then(|value| value.get(0))
+            .and_then(|item| item.get("body"))
+            .and_then(|body| serde_json::from_value::<cog_core::BodyRef>(body.clone()).ok())
+            .expect("the batch carries a body pointer");
+        assert_eq!(
+            cog_core::BodyStore::read(bodies.as_ref(), body_ref.oid)
+                .await
+                .unwrap(),
+            serde_json::to_vec(&alerts).unwrap(),
+            "the firing snapshot is lossless"
+        );
+
+        let verifier_bodies: Arc<dyn cog_core::BodyStore> = bodies.clone();
+        let registry = ReflectionTaskVerificationRegistry::new(
+            Some(Arc::new(BatchAlerts {
+                answer: Some(vec![firing_alert("a"), firing_alert("b")]),
+            }) as Arc<dyn cog_core::ActiveAlertSource>),
+            Some(verifier_bodies.clone()),
+        );
+        assert_eq!(
+            registry.verify(&task).await.unwrap().state,
+            TaskVerificationState::Waiting
+        );
+
+        let cleared = ReflectionTaskVerificationRegistry::new(
+            Some(Arc::new(BatchAlerts {
+                answer: Some(vec![]),
+            }) as Arc<dyn cog_core::ActiveAlertSource>),
+            Some(verifier_bodies),
+        );
+        assert_eq!(
+            cleared.verify(&task).await.unwrap().state,
+            TaskVerificationState::Passed,
+            "the fixed batch closes only after every key leaves the firing set"
+        );
     }
 }

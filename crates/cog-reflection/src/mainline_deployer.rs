@@ -1782,7 +1782,7 @@ impl CiHoldOwner {
 /// 让读的人以为没有失败的检查。
 ///
 /// `evidence` 是那几条失败检查**自己写下的**失败点（见
-/// [`MainlineDeployer::platform_ci_failure_evidence`]），带的是上游的语言：cargo 的
+/// the shared CI evidence reader），带的是上游的语言：cargo 的
 /// 失败测试名、lint 的违规行。有它就把它照抄进去，因为「哪条测试红了」是从检查名里
 /// 读不出来的那一半，而它正是接手的人要做的第一件事。空着时这段不提，也不能凭空补
 /// 一句「原因未知」——没问到时，这一层对原因确实是零信息，说成"已知的未知"会让下面
@@ -1824,33 +1824,6 @@ pub(crate) fn ci_hold_goal_text(
         );
         said
     };
-    // 上游那一格跑的命令，逐格写成字面。只写「在本地复现一下」是不够的：2026-11-07
-    // 实测一轮修法在本地跑的是 `cargo clippy -p cog-orchestrator --all-targets`，少了
-    // `-- -D warnings`——同一个引擎、同一次判决，本地那一次绿了，上游照样红，于是这一轮
-    // 花掉的是上游的一次排队而不是本地的一次等待。
-    let mut local = String::new();
-    for check in failed_checks {
-        if let Some(command) = local_reproduction_command(check) {
-            local.push_str(&format!("- {check} 在本地跑 `{command}`\n"));
-        }
-    }
-    let local = if local.is_empty() {
-        String::new()
-    } else {
-        let live = if failed_checks
-            .iter()
-            .any(|c| check_job_name(c) == "Live services")
-        {
-            "Live services 退出 2 说的是「这台机器没配测试库或 Redis」，那是环境缺东西，\
-             不是这条改动的判据。"
-        } else {
-            ""
-        };
-        format!(
-            "\n\n上游这几格在本地跑的是同一条命令（与工作流里那一格的 `run:` 逐字相同，\
-             参数少一个本地绿了也不算数）：\n{local}{live}"
-        )
-    };
     // 单独成段：它说的是「前面几轮」，与上面那段「这一版为什么红」不是同一件事，
     // 接在同一行里读起来会像是这一次的失败原因之一。
     let tried = ci_hold_attempts_note(attempted, stopped)
@@ -1869,36 +1842,15 @@ pub(crate) fn ci_hold_goal_text(
     );
     format!(
         "Make upstream CI green again for mainline {}\n\n\
-         主线提交 {} 在上游 CI 上被判为失败，部署器已扣住这一版不发版。失败的检查：{}。{}{}{}{}\
+         主线提交 {} 在上游 CI 上被判为失败，部署器已扣住这一版不发版。失败的检查：{}。{}{}{}\
          判据是新的 main 提交在同一组检查上全绿，且这一版被它取代；只有那时部署器才会放开滚动。",
         rev12(rev),
         rev,
         checks,
         next,
-        local,
         reachable,
         tried,
     )
-}
-
-/// 上游某一格的检查名去掉平台前缀：`github:Clippy` → `Clippy`。
-fn check_job_name(check: &str) -> &str {
-    check.rsplit(':').next().unwrap_or(check)
-}
-
-/// 上游那一格判红时，本地的同一条命令。
-///
-/// 这些字串与 `.github/workflows/ci.yml` 里那一格的 `run:` 逐字相同，判据钉在
-/// [`the_local_reproduction_commands_are_the_ones_ci_runs`] 里：抄错一个参数，本地
-/// 跑的就不是上游判的那条命令，「本地绿了」退化成一次猜测。
-fn local_reproduction_command(check: &str) -> Option<&'static str> {
-    match check_job_name(check) {
-        "Clippy" => Some("cargo clippy --keep-going --workspace --all-targets -- -D warnings"),
-        "Test" => Some("cargo test --workspace --no-fail-fast"),
-        "fmt" => Some("cargo fmt --all -- --check"),
-        "Live services" => Some("bash deploy/scripts/check-live-services.sh"),
-        _ => None,
-    }
 }
 
 /// 同一版上已经办完的一轮修法，从那一行自己身上读回来。
@@ -2021,40 +1973,81 @@ fn failure_repeats(seen: &[Option<String>], now: Option<&str>) -> bool {
 /// 打一段清理（`Post job cleanup`、`[command]/usr/bin/git` 之类），按行数取会把它当成
 /// 失败点。日志每一行前面带着一个 ISO 时间戳，先剥掉——它说的是何时，不是何处。
 pub(crate) fn ci_log_tail(text: &str) -> Option<String> {
-    let lines: Vec<&str> = text
+    let lines: Vec<String> = text
         .lines()
-        .map(strip_log_stamp)
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
+        .map(|line| strip_log_stamp(line).trim_end().to_string())
         .collect();
     let end = lines
         .iter()
-        .rposition(|line| line.starts_with("##[error]"))?;
-    let start = end.saturating_sub(MainlineDeployer::CI_LOG_TAIL_LINES - 1);
-    // 从尾部往回装，装不下就停：留下来的必须是**最后**说的那几句，而不是最先说的。
-    let cap = MainlineDeployer::CI_EVIDENCE_MAX_CHARS;
-    let mut kept: Vec<String> = Vec::new();
-    let mut budget = cap;
-    for line in lines[start..=end].iter().rev() {
-        let line = line.strip_prefix("##[error]").unwrap_or(line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        let width = line.chars().count();
-        if kept.is_empty() && width > budget {
-            // 一行就超了：留它的尾巴——那一行最后说的才是这一行要说的。
-            let skip = width - budget;
-            kept.push(line.chars().skip(skip).collect());
-            break;
-        }
-        if width + 3 > budget {
-            break;
-        }
-        budget -= width + 3;
-        kept.push(line.to_string());
-    }
-    kept.reverse();
+        .rposition(|line| line.trim_start().starts_with("##[error]"))?;
+    let start = lines[..end]
+        .iter()
+        .rposition(|line| line.trim().is_empty())
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let kept: Vec<&str> = lines[start..=end]
+        .iter()
+        .map(|line| line.strip_prefix("##[error]").unwrap_or(line).trim())
+        .filter(|line| !line.is_empty())
+        .collect();
     (!kept.is_empty()).then(|| kept.join(" / "))
+}
+
+/// Collapse repeated check-run names to the run this build relies on.
+///
+/// The newest run is used unless a newer concluded run exists, and a cancelled
+/// rerun never erases the last real verdict. This is the one selection rule
+/// shared by the deployer and the direct-employee CI verifier.
+pub(crate) fn select_latest_ci_runs(
+    runs: &[serde_json::Value],
+) -> (bool, Vec<(String, &serde_json::Value)>) {
+    let mut newest: BTreeMap<String, ((String, i64), &serde_json::Value)> = BTreeMap::new();
+    let mut newest_concluded: BTreeMap<String, ((String, i64), &serde_json::Value)> =
+        BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for (index, run) in runs.iter().enumerate() {
+        let named = run
+            .get("name")
+            .and_then(|name| name.as_str())
+            .filter(|name| !name.is_empty());
+        let key = match named {
+            Some(name) => name.to_string(),
+            None => format!("<unnamed#{index}>"),
+        };
+        let fresh = MainlineDeployer::check_run_freshness(run);
+        let concluded = run
+            .get("conclusion")
+            .and_then(|conclusion| conclusion.as_str())
+            .filter(|conclusion| *conclusion != "cancelled");
+        if newest.get(&key).is_none_or(|(seen, _)| fresh > *seen) {
+            if !newest.contains_key(&key) {
+                order.push(key.clone());
+            }
+            newest.insert(key.clone(), (fresh.clone(), run));
+        }
+        if concluded.is_some()
+            && newest_concluded
+                .get(&key)
+                .is_none_or(|(seen, _)| fresh > *seen)
+        {
+            newest_concluded.insert(key, (fresh, run));
+        }
+    }
+    let pending = runs
+        .iter()
+        .any(|run| run.get("conclusion").and_then(|c| c.as_str()).is_none());
+    let selected = order
+        .into_iter()
+        .filter_map(|key| {
+            let (_, fallback) = newest.get(&key)?;
+            let run = newest_concluded
+                .get(&key)
+                .map(|(_, run)| *run)
+                .unwrap_or(*fallback);
+            Some((key, run))
+        })
+        .collect();
+    (pending, selected)
 }
 
 /// 日志正文里点名了哪几条测试红了。
@@ -2088,21 +2081,9 @@ pub(crate) fn ci_failed_test_names(text: &str) -> Vec<String> {
             continue;
         }
         out.push(name.to_string());
-        if out.len() == CI_FAILED_TEST_NAMES_MAX {
-            break;
-        }
     }
     out
 }
-
-/// 一份日志最多点几个名字。
-///
-/// 交下去的是「该去跑哪几条」，不是失败全表：一百条红的时候，前几个名字足以
-/// 让人找到那一族测试，而把一百个名字塞进上下文只会挤掉真正的原因。
-// cap: fixed — 前几个名字够找到那一族测试，失败全表进上下文只会挤掉真正的原因
-// keep: 删掉这个界：前几个名字够找到那一族测试，失败全表进上下文只会挤掉真正的原因
-// not-a-bound: 前几个名字够找到那一族测试，失败全表进上下文只会挤掉真正的原因
-const CI_FAILED_TEST_NAMES_MAX: usize = 8;
 
 /// 去掉终端着色序列。
 ///
@@ -2133,7 +2114,7 @@ fn strip_ansi(line: &str) -> String {
 /// 失败级注解里最常见的两句话都不是证据：`Process completed with exit code 1.`（runner
 /// 说的）与空串。它们只回答「失败了没有」，而问题问的是「错在哪」——把这两句当成证据
 /// 交下去，接手的人拿到的仍是零信息，只是多了一行看起来像答案的字。
-fn annotation_says_nothing(message: &str) -> bool {
+pub(crate) fn annotation_says_nothing(message: &str) -> bool {
     let text = message.trim().to_ascii_lowercase();
     if text.is_empty() {
         return true;
@@ -3241,13 +3222,8 @@ pub struct MainlineDeployer {
     /// handle the hold still happens and still logs -- its existence does not
     /// depend on anyone being able to take the work.
     orchestrator: Option<std::sync::Arc<dyn cog_core::OrchestratorControl>>,
-    /// 这一张 CI 待办单已经问过的「失败检查自己说了什么」。
-    ///
-    /// 键与单子 id 是同一个（版本 + 日期）：那张单子只用一次这段话，而扣住期间每一轮
-    /// 都会走到组装它这一步。不记下来，就是每分钟向上游问一遍同一份、且永远不变的回答。
-    /// 记在这里而不是落盘的 `MainlineState` 里，因为它是从别处可重算的派生量——重启后
-    /// 多问一次没有代价，而把上游的正文写进状态文件会让那份状态开始承担另一层的职责。
-    ci_evidence_memo: std::sync::Mutex<Option<(String, Vec<CheckEvidence>)>>,
+    /// Lossless evidence sink for the raw CI facts the repair task consumes.
+    body_store: Option<std::sync::Arc<dyn cog_core::BodyStore>>,
     /// 「一轮都没走完过」这件事在抓取面上只补一次的那个闸。
     ///
     /// 这条读数只在走完一轮的分支里写，于是从没走完过的库在抓取面上是一条**缺席**
@@ -3303,7 +3279,7 @@ pub struct MainlineDeployer {
 /// 结论时说出的正是**哪一种没能读到**。状态码与传输错误只在这里还在手上，往上一层
 /// 就只剩一个 `None`。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum PlatformReadFailure {
+pub(crate) enum PlatformReadFailure {
     /// `api_base` 拼不出 host:port[/prefix]：我们的配置，不是平台不通。
     BadApiBase,
     /// 连接、写、读失败或超时。
@@ -3436,6 +3412,46 @@ impl From<PlatformReadFailure> for CiNoVerdictReason {
     }
 }
 
+/// The folded verdict and the exact check-run snapshot it was folded from.
+///
+/// Evidence readers consume `selected` instead of asking for check-runs again:
+/// two reads of the same upstream can observe different runs, so the verdict
+/// and its proof must come from one observation.
+#[derive(Clone)]
+pub(crate) struct CiVerdictSnapshot {
+    pub verdict: Option<bool>,
+    pub reason: Option<CiNoVerdictReason>,
+    pub failed_checks: Vec<String>,
+    pub excluded_checks: Vec<(String, String)>,
+    pub cancelled_checks: Vec<CancelledCheck>,
+    pub infrastructure_checks: Vec<String>,
+    pub pending: bool,
+    pub selected: Vec<(String, serde_json::Value)>,
+}
+
+/// One CI observation: the verdict, the selected runs, and the raw responses
+/// (so callers can seal them into `BodyStore` without a second HTTP read).
+pub(crate) struct CiVerdictReading {
+    pub snapshot: CiVerdictSnapshot,
+    pub check_runs_raw: Option<Vec<u8>>,
+    pub status_raw: Option<Vec<u8>>,
+    pub annotation_raw: Vec<(String, Vec<u8>)>,
+}
+
+/// The folded cross-platform CI verdict plus the readings that produced it.
+///
+/// The repair path consumes the same readings instead of asking every
+/// upstream again: the verdict, the failed check names and their raw evidence
+/// all come from one observation.
+pub(crate) struct CiVerdictWithReadings {
+    pub verdict: Option<bool>,
+    pub failed: Vec<String>,
+    pub reasons: Vec<(&'static str, CiNoVerdictReason)>,
+    pub excluded: Vec<String>,
+    pub cancelled: Vec<CancelledCheck>,
+    pub readings: Vec<(String, String, CiVerdictReading)>,
+}
+
 /// git 的 tree-ish 形式：`<rev>:<path>`，路径**不带前导斜杠**。
 ///
 /// 带斜杠的那一版（`<rev>:/<path>`）不是「路径多了一个字符」这么轻：git 会把整串
@@ -3529,7 +3545,7 @@ impl MainlineDeployer {
             metrics: None,
             workload_resources: None,
             orchestrator: None,
-            ci_evidence_memo: std::sync::Mutex::new(None),
+            body_store: None,
             buildah_reading_seeded: std::sync::atomic::AtomicBool::new(false),
             registry_reading_seeded: std::sync::atomic::AtomicBool::new(false),
             loop_beat: std::sync::OnceLock::new(),
@@ -3549,6 +3565,12 @@ impl MainlineDeployer {
     /// 注入事件写口：停线单的到达事实先落，再派活。
     pub fn with_events(mut self, events: std::sync::Arc<dyn cog_core::EventStore>) -> Self {
         self.events = Some(events);
+        self
+    }
+
+    /// Persist raw CI responses and logs through the lossless body store.
+    pub fn with_body_store(mut self, bodies: std::sync::Arc<dyn cog_core::BodyStore>) -> Self {
+        self.body_store = Some(bodies);
         self
     }
 
@@ -5320,7 +5342,7 @@ impl MainlineDeployer {
     /// `MainlineDeployer` 实例（那一侧不持有部署器配置、不记指标）。判据只有
     /// 一份——把折叠规则复制到相邻模块，就是两个版本，改一处忘一处的那天没人
     /// 看得出来。
-    async fn platform_get_json(
+    pub(crate) async fn platform_get_json(
         api_base: &str,
         path: &str,
     ) -> Result<serde_json::Value, PlatformReadFailure> {
@@ -5328,19 +5350,7 @@ impl MainlineDeployer {
         serde_json::from_slice(&body).map_err(|_| PlatformReadFailure::UnusableBody)
     }
 
-    /// 同一个 GET，正文当文本读。
-    ///
-    /// 作业日志那条读回的正文是日志本身（不是 JSON），所以不能走
-    /// [`Self::platform_get_json`] 的反序列化；但请求头仍然要 `application/json`——
-    /// 实测（2026-11-01，经安全网关对作业日志那条路）：`Accept: text/plain` 得到
-    /// **415**，`application/json` 得到 200 与一份 `text/plain` 正文。要什么由这一端
-    /// 声明的响应类型说了算，而正文是什么由那条路由说了算。
-    async fn platform_get_text(api_base: &str, path: &str) -> Result<String, PlatformReadFailure> {
-        let body = Self::platform_get_raw(api_base, path, cog_core::CONTENT_TYPE_JSON).await?;
-        String::from_utf8(body).map_err(|_| PlatformReadFailure::UnusableBody)
-    }
-
-    async fn platform_get_raw(
+    pub(crate) async fn platform_get_raw(
         api_base: &str,
         path: &str,
         accept: &str,
@@ -5411,28 +5421,16 @@ impl MainlineDeployer {
         Vec<CancelledCheck>,
         Vec<String>,
     ) {
-        let mut attempt = 0usize;
-        loop {
-            let answer = Self::platform_ci_verdict_once(api_base, repo, rev).await;
-            let refused = answer.0.is_none() && answer.1 == Some(CiNoVerdictReason::ConnectFailed);
-            if !refused {
-                return answer;
-            }
-            let Some(&delay_ms) = Self::CI_ASK_RETRY_DELAYS_MS.get(attempt) else {
-                return answer;
-            };
-            attempt += 1;
-            warn!(
-                api_base,
-                repo,
-                rev,
-                attempt,
-                delay_ms,
-                "the CI question was refused at the connection; asking again — a pod's first \
-                 request can reach the gateway before its ingress policy has this pod's address"
-            );
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        }
+        let reading = Self::read_ci_verdict(api_base, repo, rev).await;
+        let snapshot = reading.snapshot;
+        (
+            snapshot.verdict,
+            snapshot.reason,
+            snapshot.failed_checks,
+            snapshot.excluded_checks,
+            snapshot.cancelled_checks,
+            snapshot.infrastructure_checks,
+        )
     }
 
     /// 连接被拒之后隔多久再问（毫秒），用完仍被拒就把「没问到」如实报上去。
@@ -5469,7 +5467,7 @@ impl MainlineDeployer {
     /// 排在新的一次前面），所以按顺序取"最后一条"会把结论钉在旧 run 上。时间戳是
     /// ISO8601 UTC 定长串，字典序即时间序；缺时间戳时退到 `id`——平台的 id 单调递增，
     /// 后建的 run 一定更大。
-    fn check_run_freshness(run: &serde_json::Value) -> (String, i64) {
+    pub(crate) fn check_run_freshness(run: &serde_json::Value) -> (String, i64) {
         let when = run
             .get("completed_at")
             .or_else(|| run.get("started_at"))
@@ -5480,18 +5478,36 @@ impl MainlineDeployer {
         (when, id)
     }
 
-    async fn platform_ci_verdict_once(
-        api_base: &str,
-        repo: &str,
-        rev: &str,
-    ) -> (
-        Option<bool>,
-        Option<CiNoVerdictReason>,
-        Vec<String>,
-        Vec<(String, String)>,
-        Vec<CancelledCheck>,
-        Vec<String>,
-    ) {
+    pub(crate) async fn read_ci_verdict(api_base: &str, repo: &str, rev: &str) -> CiVerdictReading {
+        let mut attempt = 0usize;
+        loop {
+            let reading = Self::read_ci_verdict_once(api_base, repo, rev).await;
+            let refused = reading.snapshot.verdict.is_none()
+                && reading.snapshot.reason == Some(CiNoVerdictReason::ConnectFailed);
+            if !refused {
+                return reading;
+            }
+            let Some(&delay_ms) = Self::CI_ASK_RETRY_DELAYS_MS.get(attempt) else {
+                return reading;
+            };
+            attempt += 1;
+            warn!(
+                api_base,
+                repo,
+                rev,
+                attempt,
+                delay_ms,
+                "the CI question was refused at the connection; asking again — a pod's first \
+                 request can reach the gateway before its ingress policy has this pod's address"
+            );
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+    }
+
+    /// One CI reading for both the verdict and the evidence consumers. The raw
+    /// responses travel back with the folded verdict so nobody re-asks the
+    /// upstream for the same check-runs/status snapshot.
+    async fn read_ci_verdict_once(api_base: &str, repo: &str, rev: &str) -> CiVerdictReading {
         let mut conclusions: Vec<String> = Vec::new();
         // 判不通过的那几条检查的名字（判这棵树的那些）。日志只说「有一项」时，
         // 定位要绕到仓库外去问；名字在这一次读里就有，不带出去等于把已经拿到的东西丢掉。
@@ -5515,12 +5531,29 @@ impl MainlineDeployer {
         let mut infrastructure_checks: Vec<String> = Vec::new();
         let mut saw_signal = false;
         let mut pending = false;
+        let mut selected_snapshot: Vec<(String, serde_json::Value)> = Vec::new();
+        let mut check_runs_raw: Option<Vec<u8>> = None;
+        let mut status_raw: Option<Vec<u8>> = None;
+        let mut annotation_raw: Vec<(String, Vec<u8>)> = Vec::new();
         // 原因由这一段的形状决定（读到内容 / 读失败），没有"默认值"这种中间态：
         // 两条分支各给一个，读的人不会看到一个谁都没写的值。
         let mut reason;
-        match Self::platform_get_json(api_base, &format!("/repos/{repo}/commits/{rev}/check-runs"))
-            .await
+        let check_runs = match Self::platform_get_raw(
+            api_base,
+            &format!("/repos/{repo}/commits/{rev}/check-runs"),
+            cog_core::CONTENT_TYPE_JSON,
+        )
+        .await
         {
+            Ok(raw) => {
+                let parsed = serde_json::from_slice::<serde_json::Value>(&raw)
+                    .map_err(|_| PlatformReadFailure::UnusableBody);
+                check_runs_raw = Some(raw);
+                parsed
+            }
+            Err(failure) => Err(failure),
+        };
+        match check_runs {
             Ok(v) => {
                 if let Some(runs) = v.get("check_runs").and_then(|r| r.as_array()) {
                     saw_signal = !runs.is_empty();
@@ -5537,55 +5570,14 @@ impl MainlineDeployer {
                     // 没有名字的 run 不参与合并：名字是"这两条是同一个检查的两次运行"
                     // 的唯一凭据，证明不了就逐条独立判——折成一条会让后一条绿盖掉前
                     // 一条红，而那种红正是这一层要拦的东西。
-                    let mut newest: BTreeMap<String, ((String, i64), &serde_json::Value)> =
-                        BTreeMap::new();
-                    let mut newest_concluded: BTreeMap<
-                        String,
-                        ((String, i64), &serde_json::Value),
-                    > = BTreeMap::new();
-                    let mut order: Vec<String> = Vec::new();
-                    for (index, run) in runs.iter().enumerate() {
-                        let named = run
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .filter(|n| !n.is_empty());
-                        let key = match named {
-                            Some(n) => n.to_string(),
-                            None => format!("<unnamed#{index}>"),
-                        };
-                        let fresh = Self::check_run_freshness(run);
-                        let concluded = run
-                            .get("conclusion")
-                            .and_then(|c| c.as_str())
-                            .filter(|c| *c != "cancelled");
-                        if newest.get(&key).is_none_or(|(f, _)| fresh > *f) {
-                            if !newest.contains_key(&key) {
-                                order.push(key.clone());
-                            }
-                            newest.insert(key.clone(), (fresh.clone(), run));
-                        }
-                        if concluded.is_some()
-                            && newest_concluded.get(&key).is_none_or(|(f, _)| fresh > *f)
-                        {
-                            newest_concluded.insert(key, (fresh, run));
-                        }
-                    }
+                    let (runs_pending, selected) = select_latest_ci_runs(runs);
                     // 还在跑的检查仍然是「没有证据」：哪怕它之前那次给出了结论，这一次
                     // 重问的结果还没出来，此刻宣布通过就是拿半个结果下结论。
-                    if runs
-                        .iter()
-                        .any(|run| run.get("conclusion").and_then(|c| c.as_str()).is_none())
-                    {
+                    if runs_pending {
                         pending = true;
                     }
-                    for key in &order {
-                        let Some((_, fallback)) = newest.get(key) else {
-                            continue;
-                        };
-                        let run = newest_concluded
-                            .get(key)
-                            .map(|(_, r)| *r)
-                            .unwrap_or(*fallback);
+                    for (key, run) in selected {
+                        selected_snapshot.push((key.clone(), run.clone()));
                         // 一个名字一次结论都没有过：它在跑或者它被取消过，两者都在上面
                         // 各自记下了，这里不往判词里添东西。
                         let Some(c) = run.get("conclusion").and_then(|c| c.as_str()) else {
@@ -5614,11 +5606,32 @@ impl MainlineDeployer {
                             }
                             // 机器自己没撑住 ≠ 这棵树红了。这一步只对判红的检查发生，
                             // 且一次读——通过的检查问不出影响判词的东西。
-                            if Self::check_run_reports_infrastructure(api_base, repo, run).await {
+                            let annotations = match run.get("id").and_then(|id| id.as_i64()) {
+                                Some(id) => Self::platform_get_raw(
+                                    api_base,
+                                    &format!("/repos/{repo}/check-runs/{id}/annotations"),
+                                    cog_core::CONTENT_TYPE_JSON,
+                                )
+                                .await
+                                .ok(),
+                                None => None,
+                            };
+                            if annotations
+                                .as_deref()
+                                .and_then(|raw| {
+                                    serde_json::from_slice::<serde_json::Value>(raw).ok()
+                                })
+                                .is_some_and(|value| {
+                                    Self::annotations_report_infrastructure(&value)
+                                })
+                            {
                                 if let Some(real) = named {
                                     infrastructure_checks.push(real.to_string());
                                 }
                                 continue;
+                            }
+                            if let Some(raw) = annotations {
+                                annotation_raw.push((key.clone(), raw));
                             }
                         }
                         conclusions.push(c.to_string());
@@ -5655,92 +5668,134 @@ impl MainlineDeployer {
             // ——那不是通过，是把「没人判」读成「判了没问题」。翻成没有判词，并让原因
             // 自己带名字，读数上才看得见是哪一种。
             if verdict && !infrastructure_checks.is_empty() {
-                return (
-                    None,
-                    Some(CiNoVerdictReason::InfrastructureFailed),
+                return CiVerdictReading {
+                    snapshot: CiVerdictSnapshot {
+                        verdict: None,
+                        reason: Some(CiNoVerdictReason::InfrastructureFailed),
+                        failed_checks,
+                        excluded_checks,
+                        cancelled_checks,
+                        infrastructure_checks,
+                        pending,
+                        selected: selected_snapshot,
+                    },
+                    check_runs_raw,
+                    status_raw,
+                    annotation_raw,
+                };
+            }
+            return CiVerdictReading {
+                snapshot: CiVerdictSnapshot {
+                    verdict: Some(verdict),
+                    reason: None,
                     failed_checks,
                     excluded_checks,
                     cancelled_checks,
                     infrastructure_checks,
-                );
+                    pending,
+                    selected: selected_snapshot,
+                },
+                check_runs_raw,
+                status_raw,
+                annotation_raw,
+            };
+        }
+        // 只用提交状态上报 CI 的仓库（没有 check runs），与落地通道同一条兜底。
+        if let Ok(raw) = Self::platform_get_raw(
+            api_base,
+            &format!("/repos/{repo}/commits/{rev}/status"),
+            cog_core::CONTENT_TYPE_JSON,
+        )
+        .await
+        {
+            status_raw = Some(raw.clone());
+            if let Ok(status) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                // 这条脸是不是真的有话要说。`state` 是**状态集的汇总**，集为空时它是
+                // 空集的默认值而不是任何人的回答：GitHub 对从未上报过 legacy status 的
+                // 提交（本仓每一版都是——2026-11-07 实测 `{"state":"pending","statuses":[],
+                // "total_count":0}`）恒答 `pending`。只看 `state` 就会把一个「这条脸什么
+                // 都没写」读成「读不懂的回答」，落进 `status_unreadable` 那一格，让
+                // `mainline_ci_verdict_unreadable` 规则每小时亮一次，而它报的是正常状态。
+                let statuses_empty = match status
+                    .get("total_count")
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    Some(n) => n == 0,
+                    None => status
+                        .get("statuses")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|a| a.is_empty()),
+                };
+                match status.get("state").and_then(|s| s.as_str()) {
+                    Some("success") => {
+                        return CiVerdictReading {
+                            snapshot: CiVerdictSnapshot {
+                                verdict: Some(true),
+                                reason: None,
+                                failed_checks,
+                                excluded_checks,
+                                cancelled_checks,
+                                infrastructure_checks,
+                                pending,
+                                selected: selected_snapshot,
+                            },
+                            check_runs_raw,
+                            status_raw,
+                            annotation_raw,
+                        };
+                    }
+                    Some("failure") | Some("error") => {
+                        return CiVerdictReading {
+                            snapshot: CiVerdictSnapshot {
+                                verdict: Some(false),
+                                reason: None,
+                                failed_checks,
+                                excluded_checks,
+                                cancelled_checks,
+                                infrastructure_checks,
+                                pending,
+                                selected: selected_snapshot,
+                            },
+                            check_runs_raw,
+                            status_raw,
+                            annotation_raw,
+                        };
+                    }
+                    // 状态集为空：这条脸没有说任何话，`state` 那个值不属于它。原样保留
+                    // check-runs 那边的结论（通常是 `no_runs`——一个没有东西可判的平台，
+                    // 是正常状态而非故障）。
+                    _ if statuses_empty => {}
+                    // 有状态、汇总说还在跑：这是等下一轮，不是读不懂。
+                    Some("pending") => {
+                        if reason == CiNoVerdictReason::NoRuns {
+                            reason = CiNoVerdictReason::Pending;
+                        }
+                    }
+                    // 接口答了、状态字段却不可判。只有 check-runs 那边本来就什么也没说时才
+                    // 换成这一格：两边都没给出可判的东西，这一格比 `no_runs` 更贴近实情。
+                    // 反过来说，check-runs 说的是"还在跑"时不让它覆盖——那是两种话里更准的那个。
+                    _ if reason == CiNoVerdictReason::NoRuns => {
+                        reason = CiNoVerdictReason::StatusUnreadable;
+                    }
+                    _ => {}
+                }
             }
-            return (
-                Some(verdict),
-                None,
+        }
+        CiVerdictReading {
+            snapshot: CiVerdictSnapshot {
+                verdict: None,
+                reason: Some(reason),
                 failed_checks,
                 excluded_checks,
                 cancelled_checks,
                 infrastructure_checks,
-            );
+                pending,
+                selected: selected_snapshot,
+            },
+            check_runs_raw,
+            status_raw,
+            annotation_raw,
         }
-        // 只用提交状态上报 CI 的仓库（没有 check runs），与落地通道同一条兜底。
-        if let Ok(status) =
-            Self::platform_get_json(api_base, &format!("/repos/{repo}/commits/{rev}/status")).await
-        {
-            // 这条脸是不是真的有话要说。`state` 是**状态集的汇总**，集为空时它是
-            // 空集的默认值而不是任何人的回答：GitHub 对从未上报过 legacy status 的
-            // 提交（本仓每一版都是——2026-11-07 实测 `{"state":"pending","statuses":[],
-            // "total_count":0}`）恒答 `pending`。只看 `state` 就会把一个「这条脸什么
-            // 都没写」读成「读不懂的回答」，落进 `status_unreadable` 那一格，让
-            // `mainline_ci_verdict_unreadable` 规则每小时亮一次，而它报的是正常状态。
-            let statuses_empty = match status
-                .get("total_count")
-                .and_then(serde_json::Value::as_u64)
-            {
-                Some(n) => n == 0,
-                None => status
-                    .get("statuses")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|a| a.is_empty()),
-            };
-            match status.get("state").and_then(|s| s.as_str()) {
-                Some("success") => {
-                    return (
-                        Some(true),
-                        None,
-                        failed_checks,
-                        excluded_checks,
-                        cancelled_checks,
-                        infrastructure_checks,
-                    );
-                }
-                Some("failure") | Some("error") => {
-                    return (
-                        Some(false),
-                        None,
-                        failed_checks,
-                        excluded_checks,
-                        cancelled_checks,
-                        infrastructure_checks,
-                    );
-                }
-                // 状态集为空：这条脸没有说任何话，`state` 那个值不属于它。原样保留
-                // check-runs 那边的结论（通常是 `no_runs`——一个没有东西可判的平台，
-                // 是正常状态而非故障）。
-                _ if statuses_empty => {}
-                // 有状态、汇总说还在跑：这是等下一轮，不是读不懂。
-                Some("pending") => {
-                    if reason == CiNoVerdictReason::NoRuns {
-                        reason = CiNoVerdictReason::Pending;
-                    }
-                }
-                // 接口答了、状态字段却不可判。只有 check-runs 那边本来就什么也没说时才
-                // 换成这一格：两边都没给出可判的东西，这一格比 `no_runs` 更贴近实情。
-                // 反过来说，check-runs 说的是"还在跑"时不让它覆盖——那是两种话里更准的那个。
-                _ if reason == CiNoVerdictReason::NoRuns => {
-                    reason = CiNoVerdictReason::StatusUnreadable;
-                }
-                _ => {}
-            }
-        }
-        (
-            None,
-            Some(reason),
-            failed_checks,
-            excluded_checks,
-            cancelled_checks,
-            infrastructure_checks,
-        )
     }
 
     /// 这条报失败的检查属于哪个**不判这棵树**的工作流：属于就给它的 `path`，
@@ -5793,22 +5848,7 @@ impl MainlineDeployer {
     /// 所以：**至少一条**点名了机器，且**没有一条**在说这棵树的坏。
     ///
     /// 读不到注解就返回 `false`——读不到不是证据，照常判红。
-    async fn check_run_reports_infrastructure(
-        api_base: &str,
-        repo: &str,
-        run: &serde_json::Value,
-    ) -> bool {
-        let Some(id) = run.get("id").and_then(|id| id.as_i64()) else {
-            return false;
-        };
-        let Ok(annotations) = Self::platform_get_json(
-            api_base,
-            &format!("/repos/{repo}/check-runs/{id}/annotations"),
-        )
-        .await
-        else {
-            return false;
-        };
+    fn annotations_report_infrastructure(annotations: &serde_json::Value) -> bool {
         let Some(items) = annotations.get("annotations").and_then(|a| a.as_array()) else {
             return false;
         };
@@ -5835,188 +5875,54 @@ impl MainlineDeployer {
         machine
     }
 
-    /// 一条失败的检查最多把几句话带进目标里。
-    // cap: fixed — 注解是上游按行给的，一个失败的测试一行；三条足以点名是哪一处红，
-    // keep: 删掉后一次红要把所有注解都塞进证据，题面被测试输出淹没；由「三条足以点名哪一处红」兜住
-    // 再多就把目标写成一堵读不完的墙，而读不完的那部分等于没写。
-    const CI_EVIDENCE_MAX_MESSAGES: usize = 3;
-
-    /// 单句话最多带多少个字符。
-    // cap: fixed — 注解正文可能带着整段 diff 或栈，这里只留够认出是哪一条的量；全文仍在
-    // keep: 删掉后一段 diff 或栈整段进证据，下一轮真正要看的东西被挤掉；由「只留够认出是哪一条的量，全文仍在」兜住
-    // 上游页面上，任务图不是它的归宿。
-    const CI_EVIDENCE_MAX_CHARS: usize = 400;
-
-    /// 没有失败级注解时，从作业日志末尾往回取几行。
-    // cap: fixed — 一行是判词、一行是那一步自己打的错、再多几行是它当时在做什么；
-    // keep: 删掉后日志尾巴要么没有、要么整段，判词读不出它在做什么；由「判词一行＋错误一行＋当时在做什么」兜住
-    // 往上多取只会把目标写成一段日志，而读不完的那部分等于没写。
-    const CI_LOG_TAIL_LINES: usize = 6;
-
-    /// 这一版上那几条判红的检查**自己写下的**失败点。
-    ///
-    /// 判词到检查名为止（`github:Test`），而「哪条测试红了」并不在名字里。2026-11-01
-    /// 实测：主线被扣住时日志只有 `github:Test,github:Code Coverage`，要知道红的是
-    /// `rust_capacity_constants_registry_test::every_capacity_number_in_rust_says_where_it_comes_from`
-    /// 得有人拿 run id 去问 `/check-runs/{id}/annotations`。那一步是机械的，就该在这里
-    /// 做完再交出去：交给规划器的话里带着失败点，比让每一个接手的人各自去仓库外翻一遍
-    /// 可复现得多。
-    ///
-    /// 只问判红的那几条，且每个平台只读一次 check-runs：注解是失败时上游**自己**写下的
-    /// 东西，用它的语言（cargo 的失败测试名、lint 的违规行），这里只搬运不改写。取不到
-    /// 就空着——证据缺失不能变成「失败原因是已知的」。
-    async fn platform_ci_failure_evidence(
-        api_base: &str,
-        repo: &str,
-        rev: &str,
-        names: &[String],
-    ) -> Vec<CheckEvidence> {
-        let mut out: Vec<CheckEvidence> = Vec::new();
-        if names.is_empty() {
-            return out;
-        }
-        let Ok(v) =
-            Self::platform_get_json(api_base, &format!("/repos/{repo}/commits/{rev}/check-runs"))
-                .await
-        else {
-            return out;
-        };
-        let Some(runs) = v.get("check_runs").and_then(|r| r.as_array()) else {
-            return out;
-        };
-        for name in names {
-            // 同一个名字可以重跑过：取最近一次给出结论的那条 run，与判词那一层的采信
-            // 口径一致（`cancelled` 不算结论，它也不会留下注解）。
-            let Some(id) = runs
-                .iter()
-                .filter(|run| run.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))
-                .filter(|run| {
-                    run.get("conclusion")
-                        .and_then(|c| c.as_str())
-                        .is_some_and(|c| c != "cancelled")
-                })
-                .max_by_key(|run| Self::check_run_freshness(run))
-                .and_then(|run| run.get("id"))
-                .and_then(|id| id.as_i64())
-            else {
-                continue;
-            };
-            // 注解读不到不等于这条检查没有证据：读不到恰是该退到日志的那种情形，
-            // 所以这里退化成一叠空注解，往下照走——而不是 `continue` 把这条检查丢掉。
-            let annotations = Self::platform_get_json(
-                api_base,
-                &format!("/repos/{repo}/check-runs/{id}/annotations"),
-            )
-            .await
-            .unwrap_or(serde_json::Value::Null);
-            let mut taken = 0usize;
-            let mut informative = 0usize;
-            for item in annotations
-                .get("annotations")
-                .and_then(|a| a.as_array())
-                .into_iter()
-                .flatten()
-            {
-                if taken >= Self::CI_EVIDENCE_MAX_MESSAGES {
-                    break;
-                }
-                // 只要失败级的：notice 是「顺带看一眼」，warning 是「大概有事」，把它们
-                // 抬成失败点会让这一列读起来比真相严重。
-                if item.get("annotation_level").and_then(|l| l.as_str()) != Some("failure") {
-                    continue;
-                }
-                let Some(message) = item
-                    .get("message")
-                    .and_then(|m| m.as_str())
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                else {
-                    continue;
-                };
-                let message: String = message.chars().take(Self::CI_EVIDENCE_MAX_CHARS).collect();
-                if out
-                    .iter()
-                    .any(|seen| &seen.check == name && seen.said == message)
-                {
-                    continue;
-                }
-                if !annotation_says_nothing(&message) {
-                    informative += 1;
-                }
-                out.push(CheckEvidence {
-                    check: name.clone(),
-                    said: message,
-                });
-                taken += 1;
-            }
-            // 失败级注解说不清原因时退到作业日志末尾。注解可能就只有 runner 那一句
-            // `Process completed with exit code 1.`——它不是这条检查说的话，是 runner
-            // 在说「那一步没成功」。只在「一句有内容的话都没有」时才去读日志：已经有
-            // 上游自己的话就别再读一遍日志，那是把同一件事说两遍。
-            if informative == 0 {
-                let log = cog_core::logged_ok!(
-                    Self::platform_get_text(
-                        api_base,
-                        &format!("/repos/{repo}/actions/jobs/{id}/logs"),
-                    )
-                    .await
-                );
-                // 名字排在末尾那句之前：末尾说的是「最后一行怎么收的」，名字说的是
-                // 「该去跑哪几条」。读到这句的人下一步就是动手，先看见名字才找得到
-                // 位置；只看见「2 failed」则只能把整族测试再跑一遍。
-                if let Some(names) = log
-                    .as_deref()
-                    .map(ci_failed_test_names)
-                    .filter(|names| !names.is_empty())
-                {
-                    out.push(CheckEvidence {
-                        check: name.clone(),
-                        said: format!("红了的测试：{}", names.join("、")),
-                    });
-                }
-                if let Some(said) = log.as_deref().and_then(ci_log_tail) {
-                    out.push(CheckEvidence {
-                        check: name.clone(),
-                        said: format!("日志末尾：{said}"),
-                    });
-                }
-            }
-        }
-        out
-    }
-
-    /// 交给规划器那段话里的失败点，按单子和**它指的那一版**备忘。
-    ///
-    /// 同一张单子问同一版只用一次这段话，而扣住期间每一轮都会走到组装它这一步：
-    /// 不记下来就是每分钟去问一次上游同一份已经定了的注解。键用单子 id 而不是版本号，
-    /// 因为跨天是另一张单子，它该带着当时的话重新写一遍。
-    ///
-    /// 键里还带着版本：一条扣住现在会跟着树往前走（见 [`CiHold::opened_rev`]），单子 id
-    /// 不变而它指的那一版变了。只按单子 id 记，新那一版拿到的是上一版的注解——那是
-    /// 别的树的话，而题面会把它当成这一版的失败点照抄给动手的人。
-    ///
-    /// **名字一条都没有的那一轮不进备忘**：那种一轮说的是「结论来自提交状态接口，上游
-    /// 没有给出名字」，而后来某一轮说出了名字是同一件事的另一半（状态那一支之后会把
-    /// 名字补进 `ci_hold.failed_checks`）。把它记成「这一版没有证据」，后面有名字的那
-    /// 一轮就永远问不到注解了——空在这一层有两重意思，只有一种可以记。
-    async fn ci_failure_evidence(
+    /// Structured facts the direct-employee verifier needs. The raw evidence
+    /// itself stays in `BodyStore`; these are identities, not copies.
+    fn github_ci_verification_facts(
         &self,
-        event_id: &str,
         rev: &str,
         failed_checks: &[String],
-    ) -> Vec<CheckEvidence> {
-        if failed_checks.is_empty() {
-            return Vec::new();
-        }
-        let memo_key = format!("{event_id}@{}", rev12(rev));
-        if let Ok(memo) = self.ci_evidence_memo.lock() {
-            if let Some((key, evidence)) = memo.as_ref() {
-                if *key == memo_key {
-                    return evidence.clone();
-                }
-            }
-        }
+    ) -> Option<serde_json::Value> {
+        let github_failed: Vec<String> = failed_checks
+            .iter()
+            .filter(|check| check.starts_with("github:"))
+            .cloned()
+            .collect();
+        let upstream = self.cfg.upstreams.iter().find(|upstream| {
+            upstream.platform.has_ci_checks()
+                && upstream
+                    .api_base
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|base| !base.is_empty())
+        })?;
+        let api_base = upstream.api_base.as_deref()?.trim().trim_end_matches('/');
+        let repo = upstream.repo.trim().trim_end_matches(".git");
+        Some(serde_json::json!({
+            "platform": upstream.platform.slug(),
+            "repo": repo,
+            "api_base": api_base,
+            "bare_repo": self.cfg.bare_repo,
+            "branch": self.cfg.branch,
+            "red_rev": rev,
+            "failed_checks": github_failed,
+        }))
+    }
+
+    /// Read the failing checks' own annotations and full job logs for the
+    /// repair task. No in-memory memo is kept: every fact is re-read from the
+    /// upstream and the raw bytes go to `BodyStore`, so there is no second
+    /// source that can drift.
+    async fn ci_failure_evidence_with_readings(
+        &self,
+        rev: &str,
+        failed_checks: &[String],
+        readings: Option<&[(String, String, CiVerdictReading)]>,
+    ) -> (
+        Vec<CheckEvidence>,
+        Vec<cog_core::contract::verification::TaskVerificationEvidence>,
+    ) {
         let mut out = Vec::new();
+        let mut bodies = Vec::new();
         for up in &self.cfg.upstreams {
             if !up.platform.has_ci_checks() {
                 // 这个平台不跑 CI（Gitee 只是源码镜像）：不向它问判词，也不把
@@ -6038,17 +5944,48 @@ impl MainlineDeployer {
                 .iter()
                 .filter_map(|tag| tag.strip_prefix(prefix.as_str()).map(str::to_string))
                 .collect();
-            for seen in Self::platform_ci_failure_evidence(base, repo, rev, &names).await {
-                out.push(CheckEvidence {
-                    check: format!("{platform}:{}", seen.check),
-                    said: seen.said,
-                });
+            let fresh;
+            let reading = match readings.and_then(|list| {
+                list.iter()
+                    .find(|(seen_platform, seen_repo, _)| {
+                        seen_platform == platform && seen_repo == repo
+                    })
+                    .map(|(_, _, reading)| reading)
+            }) {
+                Some(reading) => reading,
+                None => {
+                    fresh = Self::read_ci_verdict(base, repo, rev).await;
+                    &fresh
+                }
+            };
+            match crate::task_verification::observe_ci_from_reading(
+                base,
+                repo,
+                rev,
+                &names,
+                reading,
+                self.body_store.as_deref(),
+            )
+            .await
+            {
+                Ok(collected) => {
+                    out.extend(collected.summaries.into_iter().map(|(check, said)| {
+                        CheckEvidence {
+                            check: format!("{platform}:{check}"),
+                            said,
+                        }
+                    }));
+                    bodies.extend(collected.evidence);
+                }
+                Err(error) => warn!(
+                    rev = %rev12(rev),
+                    platform = %platform,
+                    error = %error,
+                    "could not collect lossless CI evidence; the hold continues without that reading"
+                ),
             }
         }
-        if let Ok(mut memo) = self.ci_evidence_memo.lock() {
-            *memo = Some((memo_key, out.clone()));
-        }
-        out
+        (out, bodies)
     }
 
     /// 要滚的这个 rev 在上游各平台的 CI 结论。`Some(false)` = 至少一个平台
@@ -6091,11 +6028,27 @@ impl MainlineDeployer {
         Vec<String>,
         Vec<CancelledCheck>,
     ) {
+        let folded = self.ci_verdict_with_reasons_and_readings(rev, ask).await;
+        (
+            folded.verdict,
+            folded.failed,
+            folded.reasons,
+            folded.excluded,
+            folded.cancelled,
+        )
+    }
+
+    async fn ci_verdict_with_reasons_and_readings(
+        &self,
+        rev: &str,
+        ask: CiAsk,
+    ) -> CiVerdictWithReadings {
         let mut verdicts = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         let mut excluded: Vec<String> = Vec::new();
         let mut cancelled: Vec<CancelledCheck> = Vec::new();
         let mut reasons: Vec<(&'static str, CiNoVerdictReason)> = Vec::new();
+        let mut readings: Vec<(String, String, CiVerdictReading)> = Vec::new();
         for up in &self.cfg.upstreams {
             if !up.platform.has_ci_checks() {
                 // 这个平台不跑 CI（Gitee 只是源码镜像）：不向它问判词，也不把
@@ -6115,8 +6068,15 @@ impl MainlineDeployer {
                 continue;
             };
             let repo = up.repo.trim().trim_end_matches(".git");
-            let (verdict, reason, names, skipped, cancelled_names, machine) =
-                Self::platform_ci_verdict(base, repo, rev).await;
+            let reading = Self::read_ci_verdict(base, repo, rev).await;
+            let snapshot = &reading.snapshot;
+            let verdict = snapshot.verdict;
+            let reason = snapshot.reason;
+            let names = snapshot.failed_checks.clone();
+            let skipped = snapshot.excluded_checks.clone();
+            let cancelled_names = snapshot.cancelled_checks.clone();
+            let machine = snapshot.infrastructure_checks.clone();
+            readings.push((platform.to_string(), repo.to_string(), reading));
             if !machine.is_empty() {
                 // 这一版有检查判红，而红的是跑它的机器。写成一条独立的话：它们不进判词，
                 // 所以「为什么有红检查却放行」在读数面上只剩这一行。混着真红时这句话
@@ -6171,10 +6131,18 @@ impl MainlineDeployer {
         // 靠另一端照常前进」在读数面上完全不存在——2026-10-30 实测：Gitee 的 401 在
         // 计数面上是一行都没有的，只有 Job 日志里那一句。
         self.record_ci_verdict_reason_reading(&reasons, ask).await;
-        (verdict, failed, reasons, excluded, cancelled)
+        CiVerdictWithReadings {
+            verdict,
+            failed,
+            reasons,
+            excluded,
+            cancelled,
+            readings,
+        }
     }
 
     /// 与 [`Self::ci_verdict_with_reasons`] 同一份判据，原因折成 `平台:原因` 串。
+    #[cfg(test)]
     async fn ci_verdict_with_failures(
         &self,
         rev: &str,
@@ -6306,8 +6274,17 @@ impl MainlineDeployer {
         rev: &str,
         ask: CiAsk,
     ) -> SFResult<bool> {
-        let (verdict, failed_checks, reasons, excluded_checks, cancelled_checks) =
-            self.ci_verdict_with_failures(rev, ask).await;
+        let folded = self.ci_verdict_with_reasons_and_readings(rev, ask).await;
+        let verdict = folded.verdict;
+        let failed_checks = folded.failed;
+        let excluded_checks = folded.excluded;
+        let cancelled_checks = folded.cancelled;
+        let readings = folded.readings;
+        let reasons: Vec<String> = folded
+            .reasons
+            .iter()
+            .map(|(platform, reason)| format!("{platform}:{}", reason.label()))
+            .collect();
         // 「取消」在一层之下与「不通过」同形（都是 `Some(false)`），但它的意思是
         // **这一问没有结论**。扣满一个窗口仍没有结论，就按没有证据放行，并把原因写成
         // 具名的一格；窗口之内照旧扣着，给它一次跑完的机会。
@@ -6487,7 +6464,14 @@ impl MainlineDeployer {
             .map(|held| held.rows.clone())
             .unwrap_or_default();
         let (owner, rows) = self
-            .dispatch_ci_remediation(rev, &finding_rev, &failed_checks, finding_unix, &prior_rows)
+            .dispatch_ci_remediation_with_readings(
+                rev,
+                &finding_rev,
+                &failed_checks,
+                finding_unix,
+                &prior_rows,
+                Some(&readings),
+            )
             .await;
         // 开了哪几行也落盘：扣住结束的那一刻，只有这里还知道它们叫什么（见
         // [`CiHold::rows`]）。同一行每轮都会重开一次，所以只收没记过的。
@@ -6532,6 +6516,7 @@ impl MainlineDeployer {
     /// failed or there is no orchestrator to ask at all. The caller publishes
     /// that as a reading, because a hold nobody can work on and a hold waiting
     /// on work in flight read the same everywhere else.
+    #[cfg(test)]
     async fn dispatch_ci_remediation(
         &self,
         rev: &str,
@@ -6539,6 +6524,26 @@ impl MainlineDeployer {
         failed_checks: &[String],
         since_unix: i64,
         prior_rows: &[String],
+    ) -> (CiHoldOwner, Vec<String>) {
+        self.dispatch_ci_remediation_with_readings(
+            rev,
+            finding_rev,
+            failed_checks,
+            since_unix,
+            prior_rows,
+            None,
+        )
+        .await
+    }
+
+    async fn dispatch_ci_remediation_with_readings(
+        &self,
+        rev: &str,
+        finding_rev: &str,
+        failed_checks: &[String],
+        since_unix: i64,
+        prior_rows: &[String],
+        readings: Option<&[(String, String, CiVerdictReading)]>,
     ) -> (CiHoldOwner, Vec<String>) {
         let Some(orchestrator) = self.orchestrator.as_ref() else {
             // 这一支此前一句话都不说：告警的判词写着「两种没人管分得开，靠的是当轮
@@ -6551,12 +6556,9 @@ impl MainlineDeployer {
             );
             return (CiHoldOwner::NoOrchestrator, Vec::new());
         };
-        let id = ci_hold_event_id(
-            finding_rev,
-            &Utc::now().format(cog_core::DAY_KEY_FORMAT).to_string(),
-            since_unix,
-        );
-        let evidence = self.ci_failure_evidence(&id, rev, failed_checks).await;
+        let (evidence, body_evidence) = self
+            .ci_failure_evidence_with_readings(rev, failed_checks, readings)
+            .await;
         // 列不出前几轮时说清楚是列不出，不拿一份空名单冒充「第一次动手」：这一轮
         // 照样要开单（扣住本身还成立），但题面里那句「前面几轮」只能缺席，日志里
         // 得留下它为什么缺席（CC19）。
@@ -6608,7 +6610,7 @@ impl MainlineDeployer {
             (rev, finding_rev),
             failed_checks,
             &goal,
-            &evidence,
+            body_evidence,
             since_unix,
         )
         .await
@@ -6737,7 +6739,7 @@ impl MainlineDeployer {
         revisions: (&str, &str),
         failed_checks: &[String],
         goal: &str,
-        evidence: &[CheckEvidence],
+        body_evidence: Vec<cog_core::contract::verification::TaskVerificationEvidence>,
         since_unix: i64,
     ) -> (CiHoldOwner, Vec<String>) {
         let (rev, finding_rev) = revisions;
@@ -6746,40 +6748,66 @@ impl MainlineDeployer {
         self.retire_ci_holds_for_other_revs(orchestrator, rev).await;
         let day = Utc::now().format(cog_core::DAY_KEY_FORMAT).to_string();
         let id = Self::live_ci_hold_fix_id(orchestrator, finding_rev, &day, since_unix).await;
-        // 证据照原样放进来：接手的人先要读的就是那几条检查自己写下的失败点，而它们
-        // 只在内存里活到这一段结束。
-        let seen: Vec<serde_json::Value> = evidence
+        let verification_facts = self.github_ci_verification_facts(rev, failed_checks);
+        let raw_evidence: Vec<serde_json::Value> = body_evidence
             .iter()
-            .map(|e| serde_json::json!({ "check": e.check, "said": e.said }))
+            .map(|item| {
+                serde_json::json!({
+                    "source": item.source,
+                    "body": item.body,
+                    "subject": item.subject,
+                })
+            })
             .collect();
+        let direct_ready = !raw_evidence.is_empty() && verification_facts.is_some();
+        let check_list = if failed_checks.is_empty() {
+            "由提交状态判红（上游未给出具体检查名）".to_string()
+        } else {
+            failed_checks.join("、")
+        };
+        let terminal = format!(
+            "原失败检查组（{check_list}）在新版 main 上全部通过，且新版 main 提交取代了被判红的 {}——部署器放开滚动即算完成",
+            rev12(rev)
+        );
+        let now_text = format!(
+            "主线 {} 在上游 CI 上失败：{check_list}；已读取并封存 {} 份原始证据（check-runs、status、注解、作业日志）",
+            rev12(rev),
+            body_evidence.len()
+        );
+        let gap = format!(
+            "需要修改仓库代码修复根因，使新版 main 在 {check_list} 上全绿并取代 {}；当前差距尚未闭合",
+            rev12(rev)
+        );
+        let mut input = serde_json::json!({
+            "goal": goal,
+            (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
+            (cog_core::INPUT_TASK_KIND): CI_HOLD_FIX_KIND,
+            "rev": rev,
+            "failed_checks": failed_checks,
+            (cog_core::INPUT_REQUIRES_CHANGE): true,
+            // 这一行是停线单：判红的主线让整个部署器扣住，每一版新构建都
+            // 滚不上去，所以它在变绿之前比任何普通变更都该先跑。写进输入
+            // 而不是只写进优先级：就绪队列是先进先出的日志，一条已经排在
+            // 前面的消息不会因为后来者的优先级更高而让路。
+            (cog_core::INPUT_READY_LANE): cog_core::READY_LANE_STOP_THE_LINE,
+        });
+        if direct_ready {
+            input[cog_core::INPUT_EVIDENCE] = serde_json::Value::Array(raw_evidence);
+            input[cog_core::INPUT_VERIFICATION] = serde_json::json!({
+                "mode": "external",
+                "source": "github:ci",
+                "facts": verification_facts,
+            });
+        }
         let mut task = cog_core::Task::new(
             id.clone(),
             cog_core::TaskType::Custom(CI_HOLD_FIX_KIND.to_string()),
-            serde_json::json!({
-                "goal": goal,
-                (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
-                (cog_core::INPUT_TASK_KIND): CI_HOLD_FIX_KIND,
-                "rev": rev,
-                "failed_checks": failed_checks,
-                "evidence": seen,
-                // 这一行是停线单：判红的主线让整个部署器扣住，每一版新构建都
-                // 滚不上去，所以它在变绿之前比任何普通变更都该先跑。写进输入
-                // 而不是只写进优先级：就绪队列是先进先出的日志，一条已经排在
-                // 前面的消息不会因为后来者的优先级更高而让路。
-                (cog_core::INPUT_READY_LANE): cog_core::READY_LANE_STOP_THE_LINE,
-            }),
-        );
+            input,
+        )
+        .with_cells(terminal, now_text, gap);
         // 面与验收都挂在行上，不只在目标文字里：验收是「这一行关掉长什么样」被读的
         // 那一处，面是它该归谁。
         task.face_id = Some(CI_HOLD_FACE.to_string());
-        // 两段，前一段在本地，后一段在上游。只写后一段等于没有可自证的部分：
-        // 上游 CI 十几分钟才给一次判词，而提交前能验的只有本地那几条测试。少了
-        // 前一段，这条验收在动手的人手里永远读成「等结果」，而等来的往往又是一次红。
-        task.add_how_it_ends(format!(
-            "证据里点名的那几条测试在本仓库里跑绿（提交前自己跑过，不是等上游告诉你），\
-             且新版 main 提交在上游 CI 的同一组检查上全绿、它取代了被判红的 {}——部署器放开滚动即算关闭。",
-            rev12(rev)
-        ));
         let mut arrival: Option<String> = None;
         if let Some(events) = self.events.as_ref() {
             let event_id = events.next_event_id();
@@ -16590,14 +16618,14 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
         assert_eq!(ci_log_tail(""), None);
     }
 
-    /// 一条极长的错只留最后说得出口的那点量：从尾部往前砍，保住最后一句话。
+    /// 不截断过长的失败日志：原文已经无损进 BodyStore，题面也不改写它。
     #[test]
-    fn an_over_long_tail_keeps_the_last_words() {
+    fn an_over_long_tail_is_not_truncated() {
         let head = format!("2026-11-01T00:58:16Z {}\n", "x".repeat(500));
         let log = format!("{head}2026-11-01T00:58:16Z ##[error]最后一句\n");
         let said = ci_log_tail(&log).expect("tail");
         assert!(said.ends_with("最后一句"), "{said}");
-        assert!(said.chars().count() <= MainlineDeployer::CI_EVIDENCE_MAX_CHARS);
+        assert!(said.contains(&"x".repeat(500)), "the full line is kept");
     }
 
     /// 红的是哪几条测试，要从日志里读出来，不能只交一个计数。
@@ -16632,11 +16660,11 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
         );
         assert!(ci_failed_test_names("").is_empty());
 
-        // 一百条红的时候交下去的是「先去跑哪一族」，不是失败全表。
+        // 失败测试名不设硬上限：原始日志已进 BodyStore，这份摘要也保持无损。
         let many: String = (0..40)
             .map(|i| format!("test some_crate::case_{i} ... FAILED\n"))
             .collect();
-        assert_eq!(ci_failed_test_names(&many).len(), CI_FAILED_TEST_NAMES_MAX);
+        assert_eq!(ci_failed_test_names(&many).len(), 40);
     }
 
     #[test]
@@ -16698,37 +16726,6 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
         assert!(second.contains("第 1 轮"), "{second}");
         assert_ne!(first, second);
         assert_eq!(ci_hold_attempts_note(&[], 0), None);
-    }
-
-    /// 题面里那几条「本地同一条命令」必须就是工作流里那一格跑的命令。
-    ///
-    /// 这条判据存在的理由是一次实测：2026-11-07 的一轮修法在本地跑的是
-    /// `cargo clippy -p cog-orchestrator --all-targets`，少了 `-- -D warnings`。
-    /// 同一个引擎、同一份代码，本地绿了，上游照样红——少一个参数，本地那一次
-    /// 就不是上游在判的那件事。
-    #[test]
-    fn the_local_reproduction_commands_are_the_ones_ci_runs() {
-        // 根从那一份算法取，不在这里另算一遍：`CARGO_MANIFEST_DIR` 往上走一步的
-        // 写法只许长在 `tests/common/root.rs` 里（`the_repo_root_is_computed_in_one_place_test`
-        // 盯着这件事）。这一句本来就是我第一版写错的地方。
-        let root = crate::checkout::repo_root();
-        let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yml"))
-            .expect("the workflow whose commands the goal text quotes");
-        for check in [
-            "github:Clippy",
-            "github:Test",
-            "github:fmt",
-            "github:Live services",
-        ] {
-            let command = local_reproduction_command(check).expect("a mapped job");
-            assert!(
-                workflow.contains(command),
-                "{check} 的本地命令已经与工作流对不上：{command}"
-            );
-        }
-        // 没映射的检查不能凭空编一条命令：题面里多一条错的命令，比没有更坏。
-        assert_eq!(local_reproduction_command("github:Deploy Parity"), None);
-        assert_eq!(check_job_name("github:Code Coverage"), "Code Coverage");
     }
 
     /// 被停掉的轮次既不进「交了什么」那张账，也不能让下一轮以为没人动过手。
@@ -20515,11 +20512,6 @@ exec {real} "$@"
             // 判词那一次先问一句「这条红是不是跑它的机器自己没撑住」：这条检查名下的
             // 注解说的是 cargo 的失败测试，所以它照常判红。
             http_200(
-                r#"{"annotations":[{"annotation_level":"failure","message":"cargo test --workspace: 1 failing test -- rust_capacity_constants_registry_test::every_capacity_number_in_rust_says_where_it_comes_from"}]}"#,
-            ),
-            // 证据那一次重读同一份 check-runs：它要从中找出这条 run 的 id。
-            http_200(runs),
-            http_200(
                 r#"{"annotations":[
                     {"annotation_level":"notice","message":"顺手提示：这个工作流跑在自托管 runner 上"},
                     {"annotation_level":"failure","message":"cargo test --workspace: 1 failing test -- rust_capacity_constants_registry_test::every_capacity_number_in_rust_says_where_it_comes_from"}
@@ -20673,11 +20665,6 @@ exec {real} "$@"
             http_200(
                 r#"{"annotations":[{"annotation_level":"failure","message":"No space left on device"}]}"#,
             ),
-            // 扣住之后取失败点：重读 check-runs，再问那一条真红的注解。
-            http_200(runs),
-            http_200(
-                r#"{"annotations":[{"annotation_level":"failure","message":"cargo test --workspace: 1 failing test -- registry::a_number_says_where_it_comes_from"}]}"#,
-            ),
         ])
         .await;
         let mut cfg = upstream_config(root, Path::new("/nonexistent"));
@@ -20720,8 +20707,7 @@ exec {real} "$@"
     async fn a_check_whose_annotation_says_nothing_hands_on_the_end_of_its_log() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let runs =
-            r#"{"check_runs":[{"name":"Entry Scripts Lint","conclusion":"failure","id":4242}]}"#;
+        let runs = r#"{"check_runs":[{"name":"Entry Scripts Lint","conclusion":"failure","id":4242,"details_url":"https://github.com/o/r/actions/runs/111/job/222"}]}"#;
         let log = "2026-11-01T00:58:16.1656654Z == deploy/scripts/tests/web-stream-driven-refresh.test.sh\n\
                    2026-11-01T00:58:16.1656654Z 缺少 web/node_modules/.bin/tsc——先在 web/ 里装依赖（npm ci）\n\
                    2026-11-01T00:58:16.1656654Z FAIL: 真树上红了\n\
@@ -20729,15 +20715,9 @@ exec {real} "$@"
                    2026-11-01T00:58:17.0000000Z Post job cleanup.\n";
         let (endpoint, handle) = fake_registry(vec![
             http_200(runs),
+            http_200(r#"{"path":".github/workflows/ci.yml"}"#),
             // 「这台机器自己没撑住吗」那一问：注解只有 runner 那句套话，没有一句点名
             // 机器——读不到证据就是照常判红。
-            http_200(
-                r#"{"annotations":[
-                    {"annotation_level":"failure","message":"Process completed with exit code 1."},
-                    {"annotation_level":"notice","message":"Node.js 20 is deprecated"}
-                ]}"#,
-            ),
-            http_200(runs),
             http_200(
                 r#"{"annotations":[
                     {"annotation_level":"failure","message":"Process completed with exit code 1."},
@@ -20760,13 +20740,13 @@ exec {real} "$@"
             .await
             .unwrap());
 
-        // 脚本四问都答过才收得到这组请求；少问一次会在这里超时，而不是断言先绿。
+        // 脚本三问都答过才收得到这组请求；少问一次会在这里超时，而不是断言先绿。
         let reqs = tokio::time::timeout(Duration::from_secs(5), handle)
             .await
             .expect("every scripted answer is asked for")
             .unwrap();
         assert!(
-            reqs.iter().any(|r| r.contains("/actions/jobs/4242/logs")),
+            reqs.iter().any(|r| r.contains("/actions/jobs/222/logs")),
             "the log of the check that failed is read: {reqs:?}"
         );
 
@@ -20791,10 +20771,9 @@ exec {real} "$@"
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let (endpoint, handle) = fake_registry(vec![
-            // 第一轮：判词一次读 + 取失败点的那次重读。
+            // 第一轮：判词一次读。
             http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-            // 第二轮只有判词那一次：同一张单子的失败点已经记下，不再问第二遍。
+            // 第二轮只有判词那一次。
             http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
         ])
         .await;
@@ -20839,12 +20818,8 @@ exec {real} "$@"
         let (endpoint, handle) = fake_registry(vec![
             // 第一轮：有结论、没有名字。判词到这里就结束了，不会去问注解。
             http_200(r#"{"check_runs":[{"conclusion":"failure"}]}"#),
-            // 第二轮：判词 + 取失败点的那次重读。中间那一问答的是「这条红是不是跑它
-            // 的机器自己没撑住」——注解说的是真失败的测试，所以它照常判红。
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure","id":77}]}"#),
-            http_200(
-                r#"{"annotations":[{"annotation_level":"failure","message":"one test failed: volume_capacity::a_stamp_that_never_lands_still_lets_the_bound_elapse"}]}"#,
-            ),
+            // 第二轮：判词那一问先判「这条红是不是跑它的机器自己没撑住」——注解
+            // 说的是真失败的测试，所以它照常判红，并直接带着这份注解开单。
             http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure","id":77}]}"#),
             http_200(
                 r#"{"annotations":[{"annotation_level":"failure","message":"one test failed: volume_capacity::a_stamp_that_never_lands_still_lets_the_bound_elapse"}]}"#,
@@ -20895,10 +20870,9 @@ exec {real} "$@"
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let (endpoint, handle) = fake_registry(vec![
-            // 第一轮：判词一次读 + 取失败点的那次重读。
+            // 第一轮：判词一次读。
             http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-            // 第二轮：仍然红，但失败点已经记在这张单子上，只问判词。
+            // 第二轮：仍然红。
             http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
             // 第三轮：放行。
             http_200(r#"{"check_runs":[{"name":"Test","conclusion":"success"}]}"#),
@@ -21027,10 +21001,9 @@ exec {real} "$@"
         use cog_core::metric_names::MAINLINE_CI_HOLD_UNOWNED;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let (endpoint, handle) = fake_registry(vec![
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-        ])
+        let (endpoint, handle) = fake_registry(vec![http_200(
+            r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#,
+        )])
         .await;
         let mut cfg = upstream_config(root, Path::new("/nonexistent"));
         cfg.upstreams.truncate(1);
@@ -21271,12 +21244,9 @@ exec {real} "$@"
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let (endpoint, handle) = fake_registry(vec![
-            // 第一版：判词一次读，取失败点再读一次。
+            // 第一版：判词一次读。
             http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-            // 第二版：同样红。失败点按单子备忘，问的是同一张单子就不会再读一次；
-            // 多备一格，是为让漏掉那一层备忘的实现也走完、把断言落在 id 上。
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
+            // 第二版：同样红。
             http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
         ])
         .await;
@@ -21567,10 +21537,9 @@ exec {real} "$@"
         use cog_core::metric_names::MAINLINE_CI_HOLD_UNOWNED;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let (endpoint, handle) = fake_registry(vec![
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#),
-        ])
+        let (endpoint, handle) = fake_registry(vec![http_200(
+            r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#,
+        )])
         .await;
         let mut cfg = upstream_config(root, Path::new("/nonexistent"));
         cfg.upstreams.truncate(1);

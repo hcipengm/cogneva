@@ -212,6 +212,70 @@ impl StateBackend for MemoryStateBackend {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn record_edit_completion(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        now: &str,
+        gap: &str,
+        ok: bool,
+        verdict: &serde_json::Value,
+        _actor: &str,
+    ) -> SFResult<()> {
+        check_completion_gap(ok, gap)
+            .map_err(|reason| SFError::Validation(format!("completion of {task_id}: {reason}")))?;
+        let mut store = self
+            .store
+            .write()
+            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
+        let task = store
+            .dag_tasks
+            .get_mut(workspace_id)
+            .and_then(|tasks| tasks.get_mut(task_id))
+            .ok_or_else(|| SFError::TaskFailed {
+                task_id: task_id.into(),
+                reason: "Task not found".into(),
+            })?;
+        check_verdict_terminal_hash(&task.terminal, verdict)
+            .map_err(|reason| SFError::Validation(format!("completion of {task_id}: {reason}")))?;
+        task.now = now.to_string();
+        task.gap = if ok { String::new() } else { gap.to_string() };
+        task.result = Some(match task.result.take() {
+            Some(serde_json::Value::Object(mut map)) => {
+                map.insert("completion_review".into(), verdict.clone());
+                serde_json::Value::Object(map)
+            }
+            Some(existing) => serde_json::json!({
+                "result": existing,
+                "completion_review": verdict,
+            }),
+            None => serde_json::json!({ "completion_review": verdict }),
+        });
+        task.updated_at = Utc::now();
+        if ok {
+            task.status = cog_core::TaskStatus::Completed;
+        }
+        Ok(())
+    }
+
+    async fn latest_completion_review(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+    ) -> SFResult<Option<serde_json::Value>> {
+        let store = self
+            .store
+            .read()
+            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
+        Ok(store
+            .dag_tasks
+            .get(workspace_id)
+            .and_then(|tasks| tasks.get(task_id))
+            .and_then(|task| task.completion_review())
+            .cloned())
+    }
+
     async fn dag_transition_task(
         &self,
         workspace_id: &str,
@@ -487,6 +551,33 @@ impl StateBackend for MemoryStateBackend {
         store.dag_tasks.remove(workspace_id);
         Ok(())
     }
+}
+
+fn check_completion_gap(ok: bool, gap: &str) -> Result<(), String> {
+    let empty = cog_core::contract::task_cells::EMPTY_GAP.contains(&gap.trim());
+    if ok && !empty {
+        return Err(format!("completion passed with a non-empty gap: {gap:?}"));
+    }
+    if !ok && empty {
+        return Err("completion failed without saying what is missing".to_string());
+    }
+    Ok(())
+}
+
+fn check_verdict_terminal_hash(terminal: &str, verdict: &serde_json::Value) -> Result<(), String> {
+    let Some(stated) = verdict
+        .get("terminal_sha256")
+        .and_then(|value| value.as_str())
+    else {
+        return Ok(());
+    };
+    let actual = cog_core::contract::observable_surface::terminal_sha256(terminal);
+    if stated != actual {
+        return Err(format!(
+            "completion verdict was judged against terminal {stated}, current terminal hashes to {actual}"
+        ));
+    }
+    Ok(())
 }
 
 /// BFS over derived dependents (blocked_by 反向)收集全部下游任务 id。

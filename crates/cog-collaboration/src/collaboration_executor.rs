@@ -689,9 +689,6 @@ impl CollaborationExecutor {
         {
             Ok(verification) => verification,
             Err(error) if error.is_environment_failure() => {
-                if !executed_new_work {
-                    return Err(error);
-                }
                 pending_environment_error = Some(error);
                 TaskVerificationVerdict {
                     state: TaskVerificationState::Waiting,
@@ -2338,6 +2335,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
+                item_touches: Default::default(),
             },
             final_generation: GeneratorOutput {
                 content: serde_json::Value::String(diff.to_string()),
@@ -2623,11 +2621,13 @@ mod named_paths_tests {
 mod employee_dispatch_tests {
     use super::*;
     use cog_core::contract::work_item::WorkItemHandoff as _;
+    use cog_core::TaskExecutor as _;
 
     /// 只答 `prompt` 的员工：`prompt_for_task` 的默认实现会转到这里，
     /// 所以「活有没有到这个人手上」与「他读到的是什么」都能在这里读到。
     pub(super) struct RecordingEmployee {
         answer: String,
+        change: Option<String>,
         seen: std::sync::Mutex<Vec<serde_json::Value>>,
         /// 每次接活前被要求清空对话的次数，按发生顺序与前缀记。
         resets: std::sync::Mutex<usize>,
@@ -2637,9 +2637,15 @@ mod employee_dispatch_tests {
         pub(super) fn new(answer: &str) -> Self {
             Self {
                 answer: answer.to_string(),
+                change: None,
                 seen: std::sync::Mutex::new(Vec::new()),
                 resets: std::sync::Mutex::new(0),
             }
+        }
+
+        pub(super) fn with_change(mut self, change: &str) -> Self {
+            self.change = Some(change.to_string());
+            self
         }
 
         fn seen(&self) -> Vec<serde_json::Value> {
@@ -2682,6 +2688,14 @@ mod employee_dispatch_tests {
             let mut resets = self.resets.lock().unwrap_or_else(|e| e.into_inner());
             *resets += 1;
             Ok(())
+        }
+
+        async fn workspace_change(
+            &self,
+            _task_id: &str,
+            _exclude: &[String],
+        ) -> cog_core::SFResult<Option<String>> {
+            Ok(self.change.clone())
         }
 
         async fn state(&self) -> cog_core::SFResult<cog_core::AgentState> {
@@ -3164,5 +3178,350 @@ mod employee_dispatch_tests {
             .collect();
         assert_eq!(slugs, vec!["domain_a", "must_read"]);
         assert_eq!(merged[0]["statement"], "rule a");
+    }
+
+    #[derive(Clone, Default)]
+    struct DirectBodies {
+        next: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        rows: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, Vec<u8>>>>,
+    }
+
+    struct DirectBodyWriter {
+        oid: u32,
+        rows: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, Vec<u8>>>>,
+        buf: std::sync::Mutex<Vec<u8>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::BodyWriter for DirectBodyWriter {
+        async fn write(&self, chunk: &[u8]) -> cog_core::SFResult<()> {
+            self.buf.lock().unwrap().extend_from_slice(chunk);
+            Ok(())
+        }
+
+        fn oid(&self) -> u32 {
+            self.oid
+        }
+
+        async fn seal(&self) -> cog_core::SFResult<(String, u64)> {
+            use sha2::{Digest, Sha256};
+            let bytes = self.buf.lock().unwrap().clone();
+            let len = bytes.len() as u64;
+            let sha = format!("{:x}", Sha256::digest(&bytes));
+            self.rows.lock().unwrap().insert(self.oid, bytes);
+            Ok((sha, len))
+        }
+
+        async fn discard(&self) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::BodyStore for DirectBodies {
+        async fn open(&self) -> cog_core::SFResult<Box<dyn cog_core::BodyWriter>> {
+            let oid = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Ok(Box::new(DirectBodyWriter {
+                oid,
+                rows: self.rows.clone(),
+                buf: std::sync::Mutex::new(Vec::new()),
+            }))
+        }
+
+        async fn read(&self, oid: u32) -> cog_core::SFResult<Vec<u8>> {
+            self.rows
+                .lock()
+                .unwrap()
+                .get(&oid)
+                .cloned()
+                .ok_or_else(|| cog_core::SFError::Validation(format!("no memory body {oid}")))
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum VerifierReply {
+        Passed,
+        Waiting,
+        Unavailable,
+    }
+
+    struct StubVerifier {
+        reply: VerifierReply,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::contract::verification::TaskVerificationRegistry for StubVerifier {
+        async fn verify(
+            &self,
+            _task: &cog_core::Task,
+        ) -> cog_core::SFResult<cog_core::contract::verification::TaskVerificationVerdict> {
+            use cog_core::contract::verification::TaskVerificationVerdict;
+            use std::sync::atomic::Ordering;
+
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            match self.reply {
+                VerifierReply::Passed => Ok(TaskVerificationVerdict::passed("green")),
+                VerifierReply::Waiting => Ok(TaskVerificationVerdict::waiting("still red")),
+                VerifierReply::Unavailable => Err(cog_core::SFError::Environment {
+                    cause: cog_core::contract::outcome::FailureCause::ExternalFactUnavailable,
+                    reason: "the CI source could not be read".into(),
+                }),
+            }
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct RecordingSink {
+        submitted: std::sync::Mutex<Vec<cog_core::GeneratedChange>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::ChangeSink for RecordingSink {
+        async fn submit_change(
+            &self,
+            change: cog_core::GeneratedChange,
+        ) -> cog_core::SFResult<String> {
+            let mut submitted = self.submitted.lock().unwrap();
+            submitted.push(change);
+            Ok(format!("change-{}", submitted.len()))
+        }
+    }
+
+    async fn direct_employee_task(
+        id: &str,
+        bodies: &DirectBodies,
+        requires_change: bool,
+    ) -> cog_core::Task {
+        let raw = serde_json::to_vec(&serde_json::json!({
+            "log": "error: could not compile"
+        }))
+        .unwrap();
+        let body = cog_core::store_body(bodies, &raw).await.unwrap();
+        let mut task = cog_core::Task::new(
+            id,
+            cog_core::TaskType::Custom("ci_red".into()),
+            serde_json::json!({
+                "goal": "make CI green",
+                (cog_core::INPUT_EVIDENCE): [{
+                    "source": "github:ci",
+                    "body": body,
+                }],
+                (cog_core::INPUT_VERIFICATION): {
+                    "mode": "external",
+                    "source": "github:ci",
+                },
+                (cog_core::INPUT_REQUIRES_CHANGE): requires_change,
+            }),
+        );
+        task = task.with_cells("CI is green", "CI is red", "fix the failing check");
+        task.workspace_id = Some("ws-test".into());
+        task
+    }
+
+    #[tokio::test]
+    async fn a_waiting_direct_employee_only_rechecks_its_external_acceptance() {
+        use cog_core::StateBackend as _;
+
+        let bodies = std::sync::Arc::new(DirectBodies::default());
+        let task = direct_employee_task("direct-wait", bodies.as_ref(), false).await;
+        let mut stored = task.clone();
+        stored.result = Some(serde_json::json!({
+            "completion_review": {
+                "state": "waiting",
+                "agent_id": "emp-1",
+                "change_ids": ["change-42"],
+                "change_fingerprint": "abc",
+            }
+        }));
+        let state = std::sync::Arc::new(cog_test_support::MemoryStateBackend::new());
+        state
+            .dag_set_task("ws-test", &task.id, &stored)
+            .await
+            .unwrap();
+
+        let employee = std::sync::Arc::new(RecordingEmployee::new("must not run"));
+        let manager =
+            std::sync::Arc::new(RosterManager::new(vec![("emp-1".into(), employee.clone())]));
+        let verifier = std::sync::Arc::new(StubVerifier {
+            reply: VerifierReply::Waiting,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let executor = CollaborationExecutor::new()
+            .with_agent_manager(manager)
+            .with_state_backend(state.clone())
+            .with_body_store(bodies.clone() as std::sync::Arc<dyn cog_core::BodyStore>)
+            .with_task_verification(verifier.clone());
+
+        let result = executor
+            .execute(&task)
+            .await
+            .expect("waiting is a valid direct-employee outcome");
+
+        assert!(
+            employee.seen().is_empty(),
+            "rechecking acceptance must not rerun the employee"
+        );
+        assert_eq!(employee.resets(), 0, "no reset without new work");
+        assert_eq!(verifier.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            result.output["change_ids"],
+            serde_json::json!(["change-42"])
+        );
+        let stored = state
+            .dag_get_task("ws-test", &task.id)
+            .await
+            .unwrap()
+            .expect("the task stays in the graph");
+        assert_eq!(stored.gap, task.gap, "waiting keeps the work owned");
+        let review = stored.completion_review().expect("completion review");
+        assert_eq!(review["state"], "waiting");
+        assert_eq!(review["change_ids"], serde_json::json!(["change-42"]));
+    }
+
+    #[tokio::test]
+    async fn a_verification_outage_keeps_the_direct_task_owned() {
+        use cog_core::StateBackend as _;
+
+        let bodies = std::sync::Arc::new(DirectBodies::default());
+        let task = direct_employee_task("direct-outage", bodies.as_ref(), false).await;
+        let state = std::sync::Arc::new(cog_test_support::MemoryStateBackend::new());
+        state
+            .dag_set_task("ws-test", &task.id, &task)
+            .await
+            .unwrap();
+
+        let employee = std::sync::Arc::new(RecordingEmployee::new("tried"));
+        let manager =
+            std::sync::Arc::new(RosterManager::new(vec![("emp-1".into(), employee.clone())]));
+        let verifier = std::sync::Arc::new(StubVerifier {
+            reply: VerifierReply::Unavailable,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let executor = CollaborationExecutor::new()
+            .with_agent_manager(manager)
+            .with_state_backend(state.clone())
+            .with_body_store(bodies.clone() as std::sync::Arc<dyn cog_core::BodyStore>)
+            .with_task_verification(verifier.clone());
+
+        let error = executor
+            .execute(&task)
+            .await
+            .expect_err("a source outage is not an acceptance verdict");
+        assert!(error.is_environment_failure(), "{error}");
+        assert_eq!(employee.seen().len(), 1);
+        let seen = employee.seen();
+        assert_eq!(
+            seen[0]["evidence"][0]["content"]["log"], "error: could not compile",
+            "the employee reads the decoded evidence, not only the body pointer"
+        );
+        let stored = state
+            .dag_get_task("ws-test", &task.id)
+            .await
+            .unwrap()
+            .expect("the task stays in the graph");
+        assert_eq!(stored.gap, task.gap, "an outage must not close the task");
+        assert_eq!(
+            stored.completion_review().unwrap()["state"],
+            "waiting",
+            "the single writer leaves the work owned"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_change_requiring_direct_task_without_a_diff_fails() {
+        use cog_core::StateBackend as _;
+
+        let bodies = std::sync::Arc::new(DirectBodies::default());
+        let task = direct_employee_task("direct-no-diff", bodies.as_ref(), true).await;
+        let state = std::sync::Arc::new(cog_test_support::MemoryStateBackend::new());
+        state
+            .dag_set_task("ws-test", &task.id, &task)
+            .await
+            .unwrap();
+
+        let employee = std::sync::Arc::new(RecordingEmployee::new("nothing changed"));
+        let manager =
+            std::sync::Arc::new(RosterManager::new(vec![("emp-1".into(), employee.clone())]));
+        let verifier = std::sync::Arc::new(StubVerifier {
+            reply: VerifierReply::Passed,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let sink = std::sync::Arc::new(RecordingSink::default());
+        let executor = CollaborationExecutor::new()
+            .with_agent_manager(manager)
+            .with_state_backend(state)
+            .with_body_store(bodies as std::sync::Arc<dyn cog_core::BodyStore>)
+            .with_task_verification(verifier.clone())
+            .with_change_sink(sink.clone() as std::sync::Arc<dyn cog_core::ChangeSink>);
+
+        let error = executor
+            .execute(&task)
+            .await
+            .expect_err("requires_change cannot pass on an untouched checkout");
+        assert!(error.to_string().contains("requires a change"), "{error}");
+        assert_eq!(
+            verifier.calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "acceptance must not be read before a required change exists"
+        );
+        assert!(sink.submitted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_direct_employee_diff_is_submitted_and_closes_on_passed_acceptance() {
+        use cog_core::StateBackend as _;
+
+        let diff = "diff --git a/src/lib.rs b/src/lib.rs\n\
+                    --- a/src/lib.rs\n\
+                    +++ b/src/lib.rs\n\
+                    @@ -1 +1 @@\n\
+                    -old\n\
+                    +new\n";
+        let bodies = std::sync::Arc::new(DirectBodies::default());
+        let task = direct_employee_task("direct-change", bodies.as_ref(), true).await;
+        let state = std::sync::Arc::new(cog_test_support::MemoryStateBackend::new());
+        state
+            .dag_set_task("ws-test", &task.id, &task)
+            .await
+            .unwrap();
+
+        let employee = std::sync::Arc::new(RecordingEmployee::new("fixed").with_change(diff));
+        let manager =
+            std::sync::Arc::new(RosterManager::new(vec![("emp-1".into(), employee.clone())]));
+        let verifier = std::sync::Arc::new(StubVerifier {
+            reply: VerifierReply::Passed,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let sink = std::sync::Arc::new(RecordingSink::default());
+        let executor = CollaborationExecutor::new()
+            .with_agent_manager(manager)
+            .with_state_backend(state.clone())
+            .with_body_store(bodies as std::sync::Arc<dyn cog_core::BodyStore>)
+            .with_task_verification(verifier.clone())
+            .with_change_sink(sink.clone() as std::sync::Arc<dyn cog_core::ChangeSink>);
+
+        let result = executor.execute(&task).await.expect("the change passes");
+
+        assert_eq!(result.output["change_ids"], serde_json::json!(["change-1"]));
+        let submitted = sink.submitted.lock().unwrap().clone();
+        assert_eq!(submitted.len(), 1);
+        assert_eq!(submitted[0].pge_mode, "direct_employee");
+        assert_eq!(submitted[0].affected_files, vec!["src/lib.rs"]);
+        assert_eq!(submitted[0].producer.as_deref(), Some("emp-1"));
+
+        let stored = state
+            .dag_get_task("ws-test", &task.id)
+            .await
+            .unwrap()
+            .expect("the task stays in the graph");
+        assert!(
+            stored.gap.is_empty(),
+            "passed acceptance clears the gap through the single writer"
+        );
+        let review = stored.completion_review().expect("completion review");
+        assert_eq!(review["state"], "passed");
+        assert!(review["change_fingerprint"].as_str().is_some());
+        assert_eq!(verifier.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

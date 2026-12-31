@@ -104,6 +104,7 @@ pub mod signal_watcher;
 pub mod site_image_supply;
 pub mod squad;
 pub mod store_readouts;
+pub mod task_verification;
 pub mod types;
 pub mod verification_budget;
 pub mod version;
