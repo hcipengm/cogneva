@@ -2313,11 +2313,6 @@ impl Learning {
         }
     }
 
-    pub fn bump_recurrence(&mut self) {
-        self.recurrence_count += 1;
-        self.last_seen = Utc::now();
-    }
-
     pub fn age(&self) -> chrono::Duration {
         Utc::now() - self.first_seen
     }

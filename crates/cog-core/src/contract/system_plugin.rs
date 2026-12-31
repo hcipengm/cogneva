@@ -249,13 +249,6 @@ impl PluginContext {
         self.lookup::<T>(pin).ok_or_else(|| self.unpublished(pin))
     }
 
-    /// Consume **all** shared services of a given type published by other plugins.
-    pub fn consume_all<T: Any + Send + Sync>(&self) -> Vec<Arc<T>> {
-        let pin = Pin::of::<T>();
-        self.record_demand(pin, false);
-        self.lookup_all::<T>(pin)
-    }
-
     // ── Service<T> helpers (trait objects without per-crate Holders) ────────
 
     /// Publish a trait object (or any `Arc<T>`) via the universal [`Service`]
@@ -1309,12 +1302,6 @@ mod dag_scheduler {
             }
 
             Ok(ExecutionPlan { layers, linear })
-        }
-
-        /// Convenience: return only the linear topological order.
-        #[allow(dead_code)]
-        pub fn topological_order(&self) -> Result<Vec<T>, String> {
-            self.compute_plan().map(|p| p.linear)
         }
     }
 

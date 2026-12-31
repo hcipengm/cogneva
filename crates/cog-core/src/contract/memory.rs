@@ -829,16 +829,6 @@ impl SummarySearchResult {
             highlights: Vec::new(),
         }
     }
-
-    pub fn with_match_type(mut self, match_type: MatchType) -> Self {
-        self.match_type = match_type;
-        self
-    }
-
-    pub fn with_highlights(mut self, highlights: Vec<String>) -> Self {
-        self.highlights = highlights;
-        self
-    }
 }
 
 /// Report produced by a memory-decay pass.

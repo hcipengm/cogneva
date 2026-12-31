@@ -107,14 +107,6 @@ impl ContentBlock {
         matches!(self, ContentBlock::Media { .. })
     }
 
-    /// True for image media blocks specifically.
-    pub fn is_image(&self) -> bool {
-        matches!(
-            self,
-            ContentBlock::Media { mime_type, .. } if mime_type.starts_with("image/")
-        )
-    }
-
     /// Returns the text content if this is a Text block.
     pub fn as_text(&self) -> Option<&str> {
         match self {
@@ -140,14 +132,6 @@ impl ContentBlock {
                 arguments,
                 ..
             } => Some((id, name, arguments)),
-            _ => None,
-        }
-    }
-
-    /// Returns the base64 data and MIME type if this is a Media block.
-    pub fn as_media(&self) -> Option<(&str, &str)> {
-        match self {
-            ContentBlock::Media { data, mime_type } => Some((data, mime_type)),
             _ => None,
         }
     }

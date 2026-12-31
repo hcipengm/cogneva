@@ -55,11 +55,6 @@ impl TaskResultMetadata {
         self.feedback = Some(feedback.into());
         self
     }
-
-    pub fn with_extensions(mut self, extensions: Value) -> Self {
-        self.extensions = Some(extensions);
-        self
-    }
 }
 
 // ─── Discovery probe verdict ───────────────────────────────────────────────

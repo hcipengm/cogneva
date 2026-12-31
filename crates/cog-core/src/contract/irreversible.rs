@@ -105,23 +105,6 @@ pub enum RealityCheck {
     TableAbsent,
 }
 
-impl ActionKind {
-    /// 这一类动作之后该由哪一条现实读数确认。`None` 表示它没有「到没到」可读：
-    /// 发出去的内容只能被对方读回来，本侧没有一条读数能替它作证。
-    pub fn confirmed_by(self) -> Option<RealityCheck> {
-        match self {
-            Self::Read => None,
-            Self::Write | Self::Create | Self::Rename => Some(RealityCheck::PathPresent),
-            Self::Delete => Some(RealityCheck::PathAbsent),
-            Self::Deploy => Some(RealityCheck::ServiceAnswers),
-            Self::DropTable => Some(RealityCheck::TableAbsent),
-            Self::ForcePush => Some(RealityCheck::CommitPresent),
-            Self::RotateKey | Self::RevokeKey => Some(RealityCheck::ServiceAnswers),
-            Self::SendExternal => None,
-        }
-    }
-}
-
 impl RealityCheck {
     /// 只读文件系统的那两类读数可以就地取；其余三类（提交、表、服务应答）要各自的
     /// 客户端，本层不替它们取数——`None` 是「这一侧判不了」，不是「到了」。
@@ -200,20 +183,5 @@ mod tests {
         assert_eq!(RealityCheck::ServiceAnswers.read_path(&file), None);
         assert_eq!(RealityCheck::TableAbsent.read_path(&file), None);
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// 「到没到」只认现实读数；发出去的内容本侧没有读数能作证。
-    #[test]
-    fn every_action_names_the_reading_that_confirms_it_or_says_it_has_none() {
-        assert_eq!(
-            ActionKind::Delete.confirmed_by(),
-            Some(RealityCheck::PathAbsent)
-        );
-        assert_eq!(
-            ActionKind::ForcePush.confirmed_by(),
-            Some(RealityCheck::CommitPresent)
-        );
-        assert_eq!(ActionKind::SendExternal.confirmed_by(), None);
-        assert_eq!(ActionKind::Read.confirmed_by(), None);
     }
 }

@@ -15,7 +15,7 @@
 //!  legal state rather than a half-configured one. A row is identity and kind
 //!  only: it cannot carry a tool list, a persona or a turn ceiling.
 
-use crate::{contract::storage::VectorBackend, SFError, SFResult, Skill, SkillConfig};
+use crate::{SFError, SFResult, Skill, SkillConfig};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -162,12 +162,6 @@ impl SkillRegistry {
         Ok(Self::from_skills(skills))
     }
 
-    /// Load skills from a raw JSON string.
-    pub fn load_from_json(json: &str) -> SFResult<Self> {
-        let skills: Vec<Skill> = serde_json::from_str(json)?;
-        Ok(Self::from_skills(skills))
-    }
-
     pub fn get(&self, skill_id: &str) -> Option<&Skill> {
         self.skills.get(skill_id)
     }
@@ -305,27 +299,6 @@ impl SkillRegistry {
         Ok(())
     }
 
-    /// Search for skills by embedding similarity using a vector backend.
-    /// The `collection` parameter names the vector collection that holds skill embeddings.
-    pub async fn search_by_embedding(
-        &self,
-        backend: &dyn VectorBackend,
-        collection: &str,
-        query_embedding: &[f32],
-        top_k: usize,
-    ) -> SFResult<Vec<(Skill, f32)>> {
-        let results = backend.search(collection, query_embedding, top_k).await?;
-        let mut scored = Vec::with_capacity(results.len());
-        for r in results {
-            if let Some(skill_id) = r.metadata.get("skill_id").and_then(|v| v.as_str()) {
-                if let Some(skill) = self.skills.get(skill_id) {
-                    scored.push((skill.clone(), r.score));
-                }
-            }
-        }
-        Ok(scored)
-    }
-
     /// Keyword-based fallback search when embeddings are unavailable.
     pub fn search_by_keyword(&self, query: &str) -> Vec<&Skill> {
         let lower = query.to_lowercase();
@@ -349,17 +322,6 @@ impl SkillRegistry {
     /// Get the priority for a skill. Returns 0 if not explicitly set.
     pub fn get_priority(&self, skill_id: &str) -> i32 {
         self.skill_priorities.get(skill_id).copied().unwrap_or(0)
-    }
-
-    /// Return all skills sorted by priority (highest first).
-    pub fn get_prioritized_skills(&self) -> Vec<(&Skill, i32)> {
-        let mut scored: Vec<(&Skill, i32)> = self
-            .skills
-            .values()
-            .map(|s| (s, self.get_priority(&s.id)))
-            .collect();
-        scored.sort_by_key(|a| std::cmp::Reverse(a.1));
-        scored
     }
 }
 
@@ -453,18 +415,6 @@ mod tests {
         let registry = SkillRegistry::new();
         assert!(registry.get_all().is_empty());
         assert!(registry.skill_for_role("generator").is_none());
-    }
-
-    #[test]
-    fn test_skill_registry_load_from_json() {
-        let json = r#"[
-            {"id":"skill-a","name":"Skill A","description":"does A","tools":["t1"],"complexity_score":2},
-            {"id":"skill-b","name":"Skill B","description":"does B","tools":["t2"]}
-        ]"#;
-        let registry = SkillRegistry::load_from_json(json).unwrap();
-        assert_eq!(registry.get_all().len(), 2);
-        assert!(registry.get("skill-a").is_some());
-        assert!(registry.get("skill-b").is_some());
     }
 
     #[test]
@@ -625,12 +575,5 @@ mod tests {
         assert_eq!(registry.get_priority("s-low"), -5);
         assert_eq!(registry.get_priority("s-default"), 0);
         assert_eq!(registry.get_priority("missing"), 0);
-
-        let prioritized = registry.get_prioritized_skills();
-        assert_eq!(prioritized.len(), 3);
-        assert_eq!(prioritized[0].0.id, "s-high");
-        assert_eq!(prioritized[0].1, 10);
-        assert_eq!(prioritized[2].0.id, "s-low");
-        assert_eq!(prioritized[2].1, -5);
     }
 }

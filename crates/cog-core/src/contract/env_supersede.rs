@@ -35,11 +35,6 @@ pub struct SupersededEnvValue {
 }
 
 impl SupersededEnvValue {
-    /// 该残留字段在对象里的 JSON 指针（`kubectl patch --type=json` 用）。
-    pub fn patch_path(&self) -> String {
-        self.patch_path_under(POD_TEMPLATE)
-    }
-
     /// 同上，但 pod 模板不在默认位置时（CronJob 的模板在 `jobTemplate` 之下）
     /// 由调用方给前缀。
     pub fn patch_path_under(&self, prefix: &str) -> String {
@@ -412,7 +407,7 @@ mod tests {
         assert_eq!(found[0].name, "B");
         assert_eq!(found[0].env, 1);
         assert_eq!(
-            found[0].patch_path(),
+            found[0].patch_path_under(POD_TEMPLATE),
             "/spec/template/spec/containers/0/env/1/value"
         );
     }
@@ -455,7 +450,7 @@ mod tests {
         let found = superseded_env_values_at(&d, &l, POD_TEMPLATE);
         assert_eq!(found.len(), 1);
         assert_eq!(
-            found[0].patch_path(),
+            found[0].patch_path_under(POD_TEMPLATE),
             "/spec/template/spec/initContainers/0/env/0/value"
         );
     }

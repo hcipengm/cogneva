@@ -1451,14 +1451,6 @@ pub enum CacheCapSetting {
 }
 
 impl CacheCapSetting {
-    /// The bytes the deployment named, or `None` when it named none.
-    pub fn fixed_bytes(self) -> Option<u64> {
-        match self {
-            Self::Fixed(bytes) => Some(bytes),
-            Self::Unbounded | Self::Auto => None,
-        }
-    }
-
     /// Whether the cap is a reading of the cache rather than a number.
     pub fn is_auto(self) -> bool {
         matches!(self, Self::Auto)

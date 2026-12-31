@@ -240,23 +240,6 @@ impl Message {
             _ => None,
         }
     }
-
-    /// Append a text delta to the last content block if it's Text,
-    /// otherwise push a new Text block.
-    pub fn append_text_delta(&mut self, delta: &str) {
-        match self {
-            Message::Assistant { content, .. } | Message::ToolResult { content, .. } => {
-                if let Some(last) = content.last_mut() {
-                    if last.is_text() {
-                        last.append_text(delta);
-                        return;
-                    }
-                }
-                content.push(ContentBlock::text(delta));
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Accept either the new block array or a legacy plain string for a user

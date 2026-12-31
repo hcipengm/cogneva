@@ -60,11 +60,6 @@ impl LedgerState {
             LedgerState::Open
         }
     }
-
-    /// 反过来读：这个状态词是不是「成立」。
-    pub fn is_reached(self) -> bool {
-        self == LedgerState::Reached
-    }
 }
 
 /// 差距里「这一条属于谁」的尾巴（`｜ touches: a.rs, b.rs`）不属于差距本身。
@@ -333,8 +328,6 @@ mod tests {
             LedgerState::Open
         );
         assert_eq!(LedgerState::from_outcome(false, ""), LedgerState::Open);
-        assert!(LedgerState::Reached.is_reached());
-        assert!(!LedgerState::Open.is_reached());
         assert!(EMPTY_GAP.contains(&"–"));
     }
 }

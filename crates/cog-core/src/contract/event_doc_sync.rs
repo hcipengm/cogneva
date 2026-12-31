@@ -63,12 +63,6 @@ pub struct DocSyncFact {
     pub agent_id: Option<String>,
 }
 
-impl DocSyncFact {
-    pub fn is_known_action(&self) -> bool {
-        DOC_SYNC_ACTIONS.contains(&self.action.as_str())
-    }
-}
-
 /// Derived state of one task's design-document reference against the
 /// document-sync projection. It is computed when read and never persisted as a
 /// mutable copy beside the reference.

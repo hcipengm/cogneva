@@ -278,11 +278,6 @@ impl AlertRuleBuilder {
         self
     }
 
-    pub fn match_label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.rule.label_matchers.insert(key.into(), value.into());
-        self
-    }
-
     pub fn summary(mut self, s: impl Into<String>) -> Self {
         self.rule.summary = s.into();
         self

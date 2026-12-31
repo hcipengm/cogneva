@@ -165,47 +165,12 @@ impl<T, R> EventStreamProducer<T, R> {
         }
     }
 
-    /// Try to push an event without awaiting.
-    /// Returns `Err(BackpressureError::HighWatermark(_))` if the high watermark is reached.
-    /// Returns `Err(BackpressureError::Send(TrySendError::Full(_)))` if the channel is full.
-    pub fn try_push(&self, event: T) -> Result<(), BackpressureError<T>> {
-        // high_watermark == 0 means backpressure is disabled.
-        if self.config.high_watermark > 0 {
-            let prev = self.buffer_count.fetch_add(1, Ordering::SeqCst);
-            let new_count = prev + 1;
-            if new_count >= self.config.high_watermark {
-                self.paused.store(true, Ordering::SeqCst);
-                self.buffer_count.fetch_sub(1, Ordering::SeqCst);
-                return Err(BackpressureError::HighWatermark(event));
-            }
-        }
-        match self.tx.try_send(event) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                if self.config.high_watermark > 0 {
-                    self.buffer_count.fetch_sub(1, Ordering::SeqCst);
-                }
-                match e {
-                    mpsc::error::TrySendError::Full(v) => Err(BackpressureError::HighWatermark(v)),
-                    mpsc::error::TrySendError::Closed(v) => {
-                        Err(BackpressureError::Send(mpsc::error::SendError(v)))
-                    }
-                }
-            }
-        }
-    }
-
     /// Signal that the stream is complete.
     /// Idempotent: subsequent calls are no-ops.
     pub fn end(&mut self, result: R) {
         if let Some(tx) = self.result_tx.take() {
             let _ = tx.send(result);
         }
-    }
-
-    /// Check whether `end()` has already been called.
-    pub fn is_ended(&self) -> bool {
-        self.result_tx.is_none()
     }
 
     /// Pause the producer.
@@ -305,22 +270,6 @@ mod tests {
         producer.pause();
         assert!(producer.is_paused());
         producer.resume();
-        assert!(!producer.is_paused());
-    }
-
-    #[tokio::test]
-    async fn test_try_push_backpressure() {
-        let config = BackpressureConfig::new(3, 1);
-        let (mut stream, producer) = EventStream::<i32, ()>::with_config(10, config);
-
-        producer.try_push(1).unwrap();
-        producer.try_push(2).unwrap();
-
-        let err = producer.try_push(3).unwrap_err();
-        assert!(matches!(err, BackpressureError::HighWatermark(3)));
-        assert!(producer.is_paused());
-
-        assert_eq!(stream.next().await, Some(1));
         assert!(!producer.is_paused());
     }
 }

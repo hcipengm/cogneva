@@ -68,21 +68,6 @@ impl LlmCallBodies {
             response_seen_bytes,
         }
     }
-
-    /// 从两份已经编码好的文本拼出这一份正文记录。
-    pub fn from_texts(request: Option<String>, response: Option<String>) -> Self {
-        let request_bytes = request.as_ref().map(|s| s.len() as u64);
-        let response_bytes = response.as_ref().map(|s| s.len() as u64);
-        Self {
-            request_sha256: request.as_deref().map(|s| sha256_hex(s.as_bytes())),
-            request_bytes,
-            response_sha256: response.as_deref().map(|s| sha256_hex(s.as_bytes())),
-            response_bytes,
-            response_seen_bytes: response_bytes,
-            request,
-            response,
-        }
-    }
 }
 
 /// 一次上游调用，作为一条事实。
@@ -212,18 +197,6 @@ pub struct LlmCall {
     pub response_body: Option<String>,
     /// 写入口取自己的钟填进来的时刻。
     pub at: DateTime<Utc>,
-}
-
-impl LlmCall {
-    /// 把正文记录里的封口读数抄到调用事件上；正文本身不进事件。
-    pub fn with_bodies(mut self, bodies: &LlmCallBodies) -> Self {
-        self.request_sha256 = bodies.request_sha256.clone();
-        self.request_bytes = bodies.request_bytes;
-        self.response_sha256 = bodies.response_sha256.clone();
-        self.response_bytes = bodies.response_bytes;
-        self.response_seen_bytes = bodies.response_seen_bytes;
-        self
-    }
 }
 
 /// 用量行与调用事件里同一格的两种键名。

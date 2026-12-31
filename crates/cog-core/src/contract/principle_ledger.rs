@@ -156,16 +156,6 @@ impl PrincipleCheckKind {
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.as_str() == value)
     }
-
-    /// Whether a resident loop is the thing that measures this tier.
-    ///
-    /// The tree and live tiers are read after the fact against a revision, which
-    /// is what the loop does; `shape` is decided before the act by the session,
-    /// and `judgement` is nobody's but a person's. Kept as a method rather than at
-    /// each call site so the routing cannot disagree with itself.
-    pub fn measured_by_resident_loop(self) -> bool {
-        matches!(self, PrincipleCheckKind::Tree | PrincipleCheckKind::Live)
-    }
 }
 
 impl std::fmt::Display for PrincipleCheckKind {

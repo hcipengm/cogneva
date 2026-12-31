@@ -119,10 +119,6 @@ impl SurfaceAdapterRegistry {
         self.adapters.get(name.trim()).cloned()
     }
 
-    pub fn adapter_names(&self) -> Vec<String> {
-        self.adapters.keys().cloned().collect()
-    }
-
     /// 声明本身立不立得住、适配器有没有登记；空表示全部可观察。
     pub fn unmeasured_reason(&self, surfaces: &[ObservableSurface]) -> Option<String> {
         surfaces.iter().find_map(|surface| {

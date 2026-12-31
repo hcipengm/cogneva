@@ -334,23 +334,6 @@ pub fn shell_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
-/// Pure preview of the wrapper's jobs choice (for validation and shared test
-/// vectors). Runtime authority is the rendered shell wrapper.
-pub fn jobs_for(mem_budget_bytes: Option<u64>, cpu_jobs: u64, per_job_bytes: u64, cap: u64) -> u32 {
-    let cpu = cpu_jobs.max(1);
-    let mut jobs = 1u64;
-    if let Some(budget) = mem_budget_bytes.filter(|b| *b > 0) {
-        if let Some(per_job) = std::num::NonZeroU64::new(per_job_bytes) {
-            jobs = budget.checked_div(per_job.get()).unwrap_or(0);
-        }
-    }
-    jobs = jobs.max(1).min(cpu);
-    if cap > 0 {
-        jobs = jobs.min(cap);
-    }
-    jobs.max(1) as u32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,27 +346,6 @@ mod tests {
         assert_eq!(ATTEMPT_FILE, "attempt-jobs");
         assert_eq!(CAP_FILE, "jobs-cap");
         assert_eq!(UNFIT_FILE, "unfit");
-    }
-
-    #[test]
-    fn jobs_test_vectors_match_the_shared_rule() {
-        assert_eq!(
-            jobs_for(None, 8, 0, 0),
-            1,
-            "first build calibrates at 1 job"
-        );
-        assert_eq!(jobs_for(Some(4 << 30), 8, 1 << 30, 0), 4);
-        assert_eq!(jobs_for(Some(4 << 30), 2, 1 << 30, 0), 2, "cpu caps jobs");
-        assert_eq!(
-            jobs_for(Some(4 << 30), 8, 1 << 30, 2),
-            2,
-            "learned cap wins"
-        );
-        assert_eq!(
-            jobs_for(Some(1 << 30), 8, 2 << 30, 0),
-            1,
-            "below one job stays 1"
-        );
     }
 
     #[test]

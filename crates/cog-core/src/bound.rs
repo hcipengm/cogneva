@@ -30,12 +30,6 @@ pub enum BoundSource {
     },
 }
 
-impl BoundSource {
-    pub fn is_derived(&self) -> bool {
-        matches!(self, BoundSource::Derived { .. })
-    }
-}
-
 /// 一个数，连同它凭什么取这个值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bound<T> {
@@ -82,11 +76,11 @@ mod tests {
     #[test]
     fn a_bound_carries_where_its_number_came_from() {
         let derived = Bound::derived(16usize, "p95 认领耗时", "the_batch_follows_the_reading");
-        assert!(derived.source().is_derived());
+        assert!(matches!(derived.source(), BoundSource::Derived { .. }));
         assert_eq!(derived.get(), 16);
 
         let fixed = Bound::fixed(50u32, "A2A 规范：page_size 不写按 50");
-        assert!(!fixed.source().is_derived());
+        assert!(matches!(fixed.source(), BoundSource::Fixed { .. }));
         assert_eq!(fixed.get(), 50);
     }
 
