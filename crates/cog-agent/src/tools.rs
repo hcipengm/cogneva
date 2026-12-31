@@ -2091,7 +2091,11 @@ mod tests {
         // 塞进一条 tool_result 会撞上下文上限，按行读是唯一的读法。
         // 14675 → 14677 是 task filing 的工具面把提交身份定名为 `event_id`
         // （属性名与说明各长一字节）：一个身份只有 `event_id` 这个拼法。
-        const BUDGET: usize = 14_677;
+        // 14677 → 15048 是 read_evidence_body：直接数字员工的题面只带封存的
+        // BodyRef 指针（整份证据不再塞进首轮 prompt），模型必须有一个按
+        // oid/sha256/bytes 校验并无损分页读正文的工具；没有它，直接员工读不到
+        // 证据正文。签名只保留一个 BodyRef 对象与 offset/limit 两格。
+        const BUDGET: usize = 15_048;
         assert!(
             measured <= BUDGET,
             "the model now pays {measured} bytes per turn for tool signatures; the budget \
@@ -6128,17 +6132,13 @@ pub mod builtins {
     ) -> Tool {
         Tool {
             name: "read_evidence_body".into(),
-            description: "Read a sealed evidence body by its BodyRef pointer, verifying \
-                          bytes and sha256. Text is returned as UTF-8 and binary as base64; \
-                          `encoding` says which. Use offset/limit (bytes) to page large bodies; \
-                          replies carry total_bytes, has_more and next_offset."
+            description: "Read a sealed evidence body by its BodyRef; page with offset/limit."
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "body": {
                         "type": "object",
-                        "description": "The complete BodyRef object from an evidence item",
                         "properties": {
                             "oid": { "type": "integer" },
                             "sha256": { "type": "string" },
@@ -6146,106 +6146,53 @@ pub mod builtins {
                         },
                         "required": ["oid", "sha256", "bytes"]
                     },
-                    "oid": {
-                        "type": "integer",
-                        "description": "Body oid when not passing the complete BodyRef object"
-                    },
-                    "sha256": {
-                        "type": "string",
-                        "description": "Expected sealed sha256; pass with bytes to verify a flat reference"
-                    },
-                    "bytes": {
-                        "type": "integer",
-                        "description": "Expected sealed byte length; pass with sha256 to verify a flat reference"
-                    },
                     "offset": {
                         "type": "integer",
-                        "minimum": 0,
-                        "description": "Byte offset to start at; defaults to 0"
+                        "minimum": 0
                     },
                     "limit": {
                         "type": "integer",
-                        "minimum": 1,
-                        "description": "Maximum bytes in this page; defaults to one page of the shared context budget"
+                        "minimum": 1
                     }
                 },
-                "anyOf": [
-                    { "required": ["body"] },
-                    { "required": ["oid", "sha256", "bytes"] }
-                ]
+                "required": ["body"]
             }),
             implementation: ToolImplementation::Native(Arc::new(move |args| {
                 let bodies = bodies.clone();
                 let page_budget = page_budget.clone();
                 Box::pin(async move {
-                    let has_flat = ["oid", "sha256", "bytes"]
-                        .iter()
-                        .any(|key| args.get(*key).is_some());
-                    let (oid, expected_sha256, expected_bytes) = if let Some(body) =
-                        args.get("body")
+                    let body = args.get("body").ok_or_else(|| {
+                        SFError::Validation("body is required (the evidence item's BodyRef)".into())
+                    })?;
+                    if !body.is_object() {
+                        return Err(SFError::Validation(
+                            "body must be the complete BodyRef object".into(),
+                        ));
+                    }
+                    let body_object = body.as_object().expect("checked above");
+                    let exact_fields = ["oid", "sha256", "bytes"];
+                    if body_object.len() != exact_fields.len()
+                        || !exact_fields
+                            .iter()
+                            .all(|key| body_object.contains_key(*key))
                     {
-                        if has_flat {
-                            return Err(SFError::Validation(
-                                "pass either one complete body pointer or oid+sha256+bytes, not both"
-                                    .into(),
-                            ));
-                        }
-                        if !body.is_object() {
-                            return Err(SFError::Validation(
-                                "body must be the complete BodyRef object".into(),
-                            ));
-                        }
-                        let body_object = body.as_object().expect("checked above");
-                        let exact_fields = ["oid", "sha256", "bytes"];
-                        if body_object.len() != exact_fields.len()
-                            || !exact_fields
-                                .iter()
-                                .all(|key| body_object.contains_key(*key))
-                        {
-                            return Err(SFError::Validation(
-                                "body must contain exactly oid, sha256 and bytes".into(),
-                            ));
-                        }
-                        let reference: cog_core::BodyRef = serde_json::from_value(body.clone())
-                            .map_err(|error| {
-                                SFError::Validation(format!(
-                                    "evidence body pointer is malformed: {error}"
-                                ))
-                            })?;
-                        if !reference.is_well_formed() || reference.bytes == 0 {
-                            return Err(SFError::Validation(
-                                "evidence body pointer is not sealed correctly".into(),
-                            ));
-                        }
-                        (reference.oid, reference.sha256, reference.bytes)
-                    } else {
-                        let oid = args
-                            .get("oid")
-                            .and_then(|value| value.as_u64())
-                            .ok_or_else(|| SFError::Validation("oid is required".into()))?;
-                        let oid = u32::try_from(oid)
-                            .map_err(|_| SFError::Validation("oid is out of range".into()))?;
-                        let sha256 = args
-                            .get("sha256")
-                            .and_then(|value| value.as_str())
-                            .ok_or_else(|| {
-                                SFError::Validation("sha256 is required with oid and bytes".into())
-                            })?
-                            .to_string();
-                        let bytes = args
-                            .get("bytes")
-                            .and_then(|value| value.as_u64())
-                            .ok_or_else(|| {
-                                SFError::Validation("bytes is required with oid and sha256".into())
-                            })?;
-                        let reference = cog_core::BodyRef { oid, sha256, bytes };
-                        if !reference.is_well_formed() || reference.bytes == 0 {
-                            return Err(SFError::Validation(
-                                "the flat evidence pointer is not sealed correctly".into(),
-                            ));
-                        }
-                        (reference.oid, reference.sha256, reference.bytes)
-                    };
+                        return Err(SFError::Validation(
+                            "body must contain exactly oid, sha256 and bytes".into(),
+                        ));
+                    }
+                    let reference: cog_core::BodyRef = serde_json::from_value(body.clone())
+                        .map_err(|error| {
+                            SFError::Validation(format!(
+                                "evidence body pointer is malformed: {error}"
+                            ))
+                        })?;
+                    if !reference.is_well_formed() || reference.bytes == 0 {
+                        return Err(SFError::Validation(
+                            "evidence body pointer is not sealed correctly".into(),
+                        ));
+                    }
+                    let (oid, expected_sha256, expected_bytes) =
+                        (reference.oid, reference.sha256, reference.bytes);
 
                     let bodies = bodies.ok_or_else(|| {
                         SFError::Agent("body storage is not configured for evidence reads".into())
@@ -7732,14 +7679,10 @@ pub mod builtins {
             let sha = pointer["sha256"].as_str().unwrap().to_string();
 
             let invalid = [
-                (serde_json::json!({ "oid": 7 }), "sha256 is required"),
+                (serde_json::json!({}), "body is required"),
                 (
-                    serde_json::json!({ "oid": 7, "sha256": sha }),
-                    "bytes is required",
-                ),
-                (
-                    serde_json::json!({ "sha256": sha, "bytes": 5 }),
-                    "oid is required",
+                    serde_json::json!({ "body": "not-an-object" }),
+                    "complete BodyRef object",
                 ),
                 (
                     serde_json::json!({ "body": { "oid": 7, "sha256": sha } }),
@@ -7756,10 +7699,6 @@ pub mod builtins {
                         "body": { "oid": 7, "sha256": "not-a-sha", "bytes": 5 }
                     }),
                     "not sealed correctly",
-                ),
-                (
-                    serde_json::json!({ "oid": 7, "sha256": sha, "bytes": 5, "body": pointer }),
-                    "not both",
                 ),
                 (
                     serde_json::json!({
@@ -7789,20 +7728,13 @@ pub mod builtins {
                 );
             }
 
-            let flat = registry
-                .execute(
-                    "read_evidence_body",
-                    serde_json::json!({
-                        "oid": 7,
-                        "sha256": sha,
-                        "bytes": 5
-                    }),
-                )
+            let read = registry
+                .execute("read_evidence_body", serde_json::json!({ "body": pointer }))
                 .await
-                .expect("the complete flat pointer reads");
-            assert_eq!(flat["content"], "hello");
-            assert_eq!(flat["encoding"], "utf8");
-            assert_eq!(flat["has_more"], false);
+                .expect("the complete sealed pointer reads");
+            assert_eq!(read["content"], "hello");
+            assert_eq!(read["encoding"], "utf8");
+            assert_eq!(read["has_more"], false);
         }
 
         #[tokio::test]

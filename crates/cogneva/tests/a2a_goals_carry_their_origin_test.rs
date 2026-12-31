@@ -29,9 +29,20 @@ fn both_a2a_entries_record_an_arrival_and_file_a_real_task() {
     );
     assert_eq!(
         production.matches("Option<Extension<Claims>>").count(),
-        4,
-        "两个处理器与它们各自转交的那一层都要取认证主体（`Option<Extension<Claims>>`）"
+        2,
+        "两个入口处理器都取认证中间件验过的主体（`Option<Extension<Claims>>`）"
     );
+    for transfer in ["message_stream_for", "rpc_message_send"] {
+        let marker = format!("async fn {transfer}(");
+        let at = production
+            .find(&marker)
+            .unwrap_or_else(|| panic!("找不到 A2A 转交层 {transfer}"));
+        let signature = production[at..].split('{').next().unwrap_or_default();
+        assert!(
+            signature.contains("caller: Option<&Claims>"),
+            "{transfer} 必须接收入口处理器验过的认证主体，不得自己重读请求头"
+        );
+    }
     assert!(
         production.contains("crate::intent::record(state.intent_events.as_ref(), intent, None)"),
         "record_a2a_arrival 必须经统一写入口 intent::record 落意图行"

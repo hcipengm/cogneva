@@ -4,9 +4,9 @@
 -- the definition payload, so asking the view for dependents re-expanded every
 -- historical definition event: 200k rows took ~16 seconds even when no task
 -- depended on the root, and cancellation held its transaction open for that
--- whole scan. Index the payload expression the reverse read actually asks for;
--- the latest-definition lookup per candidate still uses the existing
--- (task_id, rev DESC) index.
+-- whole scan. Promote the array to a generated column (the query surface is a
+-- column, not a payload cast) and index that column; the latest-definition
+-- lookup per candidate still uses the existing (task_id, rev DESC) index.
 --
 -- The containment lookup is over historical definitions only to find
 -- candidates. The caller then reads each candidate's latest definition and
@@ -15,9 +15,14 @@
 
 BEGIN;
 
+ALTER TABLE cogneva_event
+    ADD COLUMN IF NOT EXISTS task_blocked_by JSONB
+    GENERATED ALWAYS AS (attributes::jsonb -> 'task' -> 'blocked_by') STORED;
+
 CREATE INDEX IF NOT EXISTS idx_cogneva_event_task_blocked_by
-    ON cogneva_event USING gin ((attributes::jsonb -> 'task' -> 'blocked_by'))
+    ON cogneva_event USING gin (task_blocked_by)
     WHERE kind IN ('task_defined', 'task.defined')
-      AND task_id IS NOT NULL;
+      AND task_id IS NOT NULL
+      AND jsonb_typeof(task_blocked_by) = 'array';
 
 COMMIT;
