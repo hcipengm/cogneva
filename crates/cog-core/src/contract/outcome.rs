@@ -63,6 +63,11 @@ pub const LLM_POOL_PAUSED_PREFIX: &str = "llm_pool_paused";
 /// the work: the next dispatch can proceed once that round closes.
 pub const ROUND_BUSY_PREFIX: &str = "round_busy";
 
+/// Prefix carried when a required external fact could not be read: a CI fact,
+/// an alert snapshot, or another verifier input the environment did not make
+/// available. This is not a verdict on the work and is never terminal.
+pub const EXTERNAL_FACT_UNAVAILABLE_PREFIX: &str = "external_fact_unavailable";
+
 /// Why a failure happened, typed end to end.
 ///
 /// [`UpstreamFailure`] covers one of the ways the environment denies a round —
@@ -92,6 +97,9 @@ pub enum FailureCause {
     /// Another execution still owns the single open round: this run did not
     /// begin and must wait for that round to close.
     RoundBusy,
+    /// An acceptance fact could not be read from its external source. The run
+    /// did not decide the work; the next dispatch retries the read.
+    ExternalFactUnavailable,
 }
 
 impl FailureCause {
@@ -101,7 +109,10 @@ impl FailureCause {
     pub fn is_terminal(self) -> bool {
         match self {
             Self::Upstream(cause) => cause.is_terminal(),
-            Self::PoolPaused | Self::ProcessStopping | Self::RoundBusy => false,
+            Self::PoolPaused
+            | Self::ProcessStopping
+            | Self::RoundBusy
+            | Self::ExternalFactUnavailable => false,
         }
     }
 
@@ -111,7 +122,10 @@ impl FailureCause {
     pub fn is_environment_failure(self) -> bool {
         match self {
             Self::Upstream(cause) => cause.is_environment_failure(),
-            Self::PoolPaused | Self::ProcessStopping | Self::RoundBusy => true,
+            Self::PoolPaused
+            | Self::ProcessStopping
+            | Self::RoundBusy
+            | Self::ExternalFactUnavailable => true,
         }
     }
 
@@ -124,6 +138,7 @@ impl FailureCause {
             Self::PoolPaused => "pool_paused",
             Self::ProcessStopping => "process_stopping",
             Self::RoundBusy => "round_busy",
+            Self::ExternalFactUnavailable => "external_fact_unavailable",
         }
     }
 
@@ -131,15 +146,20 @@ impl FailureCause {
         if let Some(cause) = UpstreamFailure::from_name(name) {
             return Some(Self::Upstream(cause));
         }
-        [Self::PoolPaused, Self::ProcessStopping, Self::RoundBusy]
-            .into_iter()
-            .find(|cause| cause.name() == name)
+        [
+            Self::PoolPaused,
+            Self::ProcessStopping,
+            Self::RoundBusy,
+            Self::ExternalFactUnavailable,
+        ]
+        .into_iter()
+        .find(|cause| cause.name() == name)
     }
 
     /// Every cause, in the order their names render. The two lists — this one
     /// and [`Self::name`] — are two views of one closed set; the test below
     /// pairs them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Upstream(UpstreamFailure::RateLimited),
         Self::Upstream(UpstreamFailure::QuotaExhausted),
         Self::Upstream(UpstreamFailure::Auth),
@@ -149,6 +169,7 @@ impl FailureCause {
         Self::PoolPaused,
         Self::ProcessStopping,
         Self::RoundBusy,
+        Self::ExternalFactUnavailable,
     ];
 
     /// The prefix this cause renders its reason under.
@@ -163,6 +184,7 @@ impl FailureCause {
             Self::PoolPaused => LLM_POOL_PAUSED_PREFIX,
             Self::ProcessStopping => PROCESS_SHUTTING_DOWN_PREFIX,
             Self::RoundBusy => ROUND_BUSY_PREFIX,
+            Self::ExternalFactUnavailable => EXTERNAL_FACT_UNAVAILABLE_PREFIX,
         }
     }
 
@@ -720,6 +742,11 @@ mod tests {
             ROUND_BUSY_PREFIX,
             "另一执行占着唯一开放轮在文本面被认作这一句"
         );
+        assert_eq!(
+            FailureCause::ExternalFactUnavailable.prefix(),
+            EXTERNAL_FACT_UNAVAILABLE_PREFIX,
+            "外部验收事实暂不可读在文本面被认作这一句"
+        );
     }
 
     /// 池停供、进程停下与繁忙轮次不是终态：环境自己会结束，重跑一次就能接着做。
@@ -729,6 +756,7 @@ mod tests {
             FailureCause::PoolPaused,
             FailureCause::ProcessStopping,
             FailureCause::RoundBusy,
+            FailureCause::ExternalFactUnavailable,
         ] {
             assert!(!cause.is_terminal(), "{cause} 会自己结束");
             assert!(cause.is_environment_failure(), "{cause} 不是这份活的错");

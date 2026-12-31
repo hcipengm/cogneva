@@ -417,7 +417,7 @@ impl PluginContext {
 /// which is exactly what "optional" was meant to say.
 pub struct LateService<T: ?Sized> {
     ctx: PluginContext,
-    resolved: std::sync::OnceLock<Option<Arc<T>>>,
+    resolved: std::sync::OnceLock<Arc<T>>,
 }
 
 impl<T: ?Sized + Send + Sync + 'static> LateService<T> {
@@ -430,11 +430,16 @@ impl<T: ?Sized + Send + Sync + 'static> LateService<T> {
     }
 
     /// The service, or `None` when nothing published one by the time this was
-    /// first asked.
+    /// asked. A missing publication is not remembered: the service may be
+    /// published later, and a process that asked once must not be permanently
+    /// blind to it.
     pub fn get(&self) -> Option<Arc<T>> {
-        self.resolved
-            .get_or_init(|| self.ctx.consume_service::<T>())
-            .clone()
+        if let Some(service) = self.resolved.get() {
+            return Some(service.clone());
+        }
+        let service = self.ctx.consume_service::<T>()?;
+        let _ = self.resolved.set(service.clone());
+        self.resolved.get().cloned().or(Some(service))
     }
 }
 
@@ -1489,6 +1494,18 @@ mod pin_tests {
         ctx.publish_service::<dyn Alpha>(Arc::new(AlphaImpl));
         assert!(ctx.consume_service::<dyn Alpha>().is_some());
         assert!(ctx.require_service::<dyn Alpha>().is_ok());
+    }
+
+    #[test]
+    fn a_late_service_does_not_remember_an_earlier_absence() {
+        let ctx = ctx();
+        let late = LateService::<dyn Alpha>::new(ctx.clone());
+        assert!(late.get().is_none());
+        ctx.publish_service::<dyn Alpha>(Arc::new(AlphaImpl));
+        assert!(
+            late.get().is_some(),
+            "a service published after the first read must still be found"
+        );
     }
 
     #[test]

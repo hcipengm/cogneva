@@ -58,6 +58,18 @@ pub struct BodyRef {
     pub bytes: u64,
 }
 
+impl BodyRef {
+    /// Whether the pointer itself carries a complete seal.
+    ///
+    /// This is deliberately only a shape check: whether the bytes still match
+    /// is proved by reading them back through [`BodyStore::read`]. A task gate
+    /// can use this to reject malformed pointers without pretending it has
+    /// already read the body.
+    pub fn is_well_formed(&self) -> bool {
+        self.sha256.len() == 64 && self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+}
+
 /// 把整段字节写进正文载体并封口：写失败丢弃半段，成功给出 oid 与封口读数。
 pub async fn store_body(store: &dyn BodyStore, bytes: &[u8]) -> SFResult<BodyRef> {
     let writer = store.open().await?;

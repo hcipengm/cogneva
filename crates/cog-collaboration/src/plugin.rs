@@ -3,6 +3,75 @@
 use std::sync::Arc;
 use tracing::{info, warn};
 
+#[derive(Clone)]
+struct LateTaskVerification(
+    cog_core::LateService<dyn cog_core::contract::verification::TaskVerificationRegistry>,
+);
+
+impl LateTaskVerification {
+    fn new(ctx: cog_core::PluginContext) -> Self {
+        Self(cog_core::LateService::new(ctx))
+    }
+}
+
+#[async_trait::async_trait]
+impl cog_core::contract::verification::TaskVerificationRegistry for LateTaskVerification {
+    async fn verify(
+        &self,
+        task: &cog_core::Task,
+    ) -> cog_core::SFResult<cog_core::contract::verification::TaskVerificationVerdict> {
+        self.0
+            .get()
+            .ok_or_else(|| {
+                cog_core::SFError::Config(
+                    "external task verification was requested but no verifier registry was published"
+                        .into(),
+                )
+            })?
+            .verify(task)
+            .await
+    }
+}
+
+#[derive(Clone)]
+struct LateSandbox(cog_core::LateService<dyn cog_core::SandboxBackend>);
+
+impl LateSandbox {
+    fn new(ctx: cog_core::PluginContext) -> Self {
+        Self(cog_core::LateService::new(ctx))
+    }
+}
+
+#[async_trait::async_trait]
+impl cog_core::SandboxBackend for LateSandbox {
+    async fn execute(
+        &self,
+        req: &cog_core::SandboxRequest,
+    ) -> cog_core::SFResult<cog_core::SandboxResult> {
+        self.0
+            .get()
+            .ok_or_else(|| {
+                cog_core::SFError::Config(
+                    "task verification command requires a published sandbox backend".into(),
+                )
+            })?
+            .execute(req)
+            .await
+    }
+
+    async fn precompile(&self, bytes: &[u8]) -> cog_core::SFResult<String> {
+        self.0
+            .get()
+            .ok_or_else(|| {
+                cog_core::SFError::Config(
+                    "task verification command requires a published sandbox backend".into(),
+                )
+            })?
+            .precompile(bytes)
+            .await
+    }
+}
+
 /// Collaboration plugin that publishes [`crate::CollaborationExecutor`] as a
 /// [`cog_core::TaskExecutor`] via pin-style.
 pub struct CollaborationPlugin;
@@ -172,6 +241,9 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             // init 都已结束；没有 supervisor 的部署取不到闸，行为与从前一样。
             collab =
                 collab.with_pause_gate(Arc::new(crate::pause_gate::LateGate::new(ctx.clone())));
+            collab = collab
+                .with_task_verification(Arc::new(LateTaskVerification::new(ctx.clone())))
+                .with_sandbox_backend(Arc::new(LateSandbox::new(ctx.clone())));
 
             let collab = Arc::new(collab);
             ctx.publish_service::<dyn cog_core::TaskExecutor>(collab.clone());

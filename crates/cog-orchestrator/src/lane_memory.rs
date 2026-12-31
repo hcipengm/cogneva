@@ -47,6 +47,11 @@ pub const MEMORY_CURRENT_FILE: &str = "memory.current";
 // keep: 删掉后采样密到重复读同一个数，读数没更细；由「一条任务二十来个样本」兜住
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
+/// The bootstrap permit count before the first memory window has measured a
+/// task's price. This is not a cap: it is the minimum nonzero starting point
+/// from which the control law can observe a real task and grow.
+pub const BOOTSTRAP_BOUND: usize = 1;
+
 /// 内核告诉进程「你在哪一格」的那份文件。
 pub const PROC_SELF_CGROUP: &str = "/proc/self/cgroup";
 

@@ -32,9 +32,10 @@ pub struct OrchestratorPlugin {
     outward_census: Option<Arc<crate::outward::OutwardCensus>>,
     /// 停机信号：与内核排空共用同一份预算，后跑的那一段只花剩下的。
     shutdown_signal: std::sync::Mutex<Option<cog_core::ShutdownSignal>>,
-    /// Semaphore and total permits of the direct execution loop, so shutdown
-    /// can wait for every in-flight task to reach its turn boundary.
-    direct_slots: std::sync::Mutex<Option<(Arc<tokio::sync::Semaphore>, usize)>>,
+    /// Tasks this process is executing, so shutdown waits for every one to
+    /// reach its turn boundary instead of trying to acquire a moving bound.
+    direct_running: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    direct_progress: Arc<tokio::sync::Notify>,
 }
 
 impl OrchestratorPlugin {
@@ -47,9 +48,141 @@ impl OrchestratorPlugin {
             action_planner: None,
             outward_census: None,
             shutdown_signal: std::sync::Mutex::new(None),
-            direct_slots: std::sync::Mutex::new(None),
+            direct_running: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            direct_progress: Arc::new(tokio::sync::Notify::new()),
         }
     }
+}
+
+async fn execute_and_settle_task(
+    orchestrator: Arc<crate::DagExecutor>,
+    executors: Arc<crate::TaskExecutorRouter>,
+    task_id: String,
+    task: cog_core::Task,
+) {
+    match executors.execute(&task).await {
+        Ok(result) => match orchestrator.get_task_checked(&task_id).await {
+            Ok(Some(fresh)) => {
+                if fresh.status != cog_core::TaskStatus::Running {
+                    return;
+                }
+                let must_review = fresh.completion_review().is_some()
+                    || fresh.cells().is_some()
+                    || fresh.orchestration() == cog_core::TaskOrchestration::Pge;
+                if must_review {
+                    let reason = fresh
+                        .completion_review()
+                        .and_then(|review| review.get("reason"))
+                        .and_then(|reason| reason.as_str())
+                        .filter(|reason| !reason.trim().is_empty())
+                        .unwrap_or("the run ended without establishing the terminal")
+                        .to_string();
+                    if let Err(error) = orchestrator.requeue_task(&task_id, &reason).await {
+                        warn!(task_id = %task_id, error = %error, "direct runner could not requeue task");
+                    }
+                } else if let Err(error) = orchestrator.complete_task(&task_id, result.output).await
+                {
+                    warn!(task_id = %task_id, error = %error, "direct runner could not complete task");
+                }
+            }
+            Ok(None) => warn!(
+                task_id = %task_id,
+                "the task disappeared before its result could be settled"
+            ),
+            Err(error) => warn!(
+                task_id = %task_id,
+                error = %error,
+                "the task could not be re-read after execution; leaving its row for the next pass"
+            ),
+        },
+        Err(error) => {
+            if error.is_environment_failure() {
+                let reason = error.to_string();
+                if let Err(error) = orchestrator.requeue_task(&task_id, &reason).await {
+                    warn!(task_id = %task_id, error = %error, "direct runner could not requeue task after an environment refusal");
+                }
+            } else {
+                let cause = error.upstream_failure();
+                let payer = error.environment_cause();
+                let text = error.to_string();
+                if let Err(error) = orchestrator.fail_task(&task_id, text, cause, payer).await {
+                    warn!(task_id = %task_id, error = %error, "direct runner could not apply task failure");
+                }
+            }
+        }
+    }
+}
+
+async fn launch_task(
+    orchestrator: Arc<crate::DagExecutor>,
+    executors: Arc<crate::TaskExecutorRouter>,
+    running: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    progress: Arc<tokio::sync::Notify>,
+    task: cog_core::Task,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) {
+    let task_id = task.id.clone();
+    running
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(task_id.clone());
+    let finish = |running: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+                  progress: &Arc<tokio::sync::Notify>| {
+        running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&task_id);
+        progress.notify_waiters();
+    };
+    if task.status != cog_core::TaskStatus::Running {
+        if let Err(error) = orchestrator.start_task(&task_id).await {
+            warn!(task_id = %task_id, error = %error, "direct runner could not start task");
+            finish(&running, &progress);
+            return;
+        }
+    }
+    let run_task = match orchestrator.get_task_checked(&task_id).await {
+        Ok(Some(task)) if task.status == cog_core::TaskStatus::Running => task,
+        Ok(Some(task)) => {
+            warn!(task_id = %task_id, status = ?task.status, "task left running before execution");
+            finish(&running, &progress);
+            return;
+        }
+        Ok(None) => {
+            warn!(task_id = %task_id, "task disappeared between start and execution");
+            if task.status != cog_core::TaskStatus::Running {
+                let _ = orchestrator
+                    .requeue_task(&task_id, "the task disappeared before execution")
+                    .await;
+            }
+            finish(&running, &progress);
+            return;
+        }
+        Err(error) => {
+            warn!(task_id = %task_id, error = %error, "direct runner could not re-read the started task");
+            if task.status != cog_core::TaskStatus::Running {
+                let _ = orchestrator
+                    .requeue_task(
+                        &task_id,
+                        &format!("could not re-read started task: {error}"),
+                    )
+                    .await;
+            }
+            finish(&running, &progress);
+            return;
+        }
+    };
+    let running_done = running.clone();
+    let progress_done = progress.clone();
+    tokio::spawn(async move {
+        execute_and_settle_task(orchestrator, executors, task_id.clone(), run_task).await;
+        running_done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&task_id);
+        progress_done.notify_waiters();
+        drop(permit);
+    });
 }
 
 impl Default for OrchestratorPlugin {
@@ -236,12 +369,15 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             orch.seed_event_bus_kinds().await;
         }
         if let Some(ref exec_loop) = self.exec_loop {
-            let slots = Arc::new(tokio::sync::Semaphore::new(
-                crate::task_executor_router::claim_concurrency(),
-            ));
-            let total = crate::task_executor_router::claim_concurrency();
-            *self.direct_slots.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((slots.clone(), total));
+            let initial_bound = crate::lane_memory::BOOTSTRAP_BOUND;
+            let slots = Arc::new(tokio::sync::Semaphore::new(initial_bound));
+            let observable = crate::observable::claim_slots_observable();
+            observable.register(
+                "tasks",
+                slots.clone(),
+                initial_bound,
+                crate::observable::SOURCE_DERIVED,
+            );
             let orchestrator = self
                 .shared_orchestrator
                 .clone()
@@ -257,11 +393,22 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
                 .unwrap_or_default();
+            crate::lane_memory::spawn_lane_memory_bound(
+                "tasks".to_string(),
+                slots.clone(),
+                initial_bound,
+                loop_shutdown.clone(),
+                std::path::PathBuf::from(crate::lane_memory::CGROUP_ROOT),
+            );
             let slots_in_loop = slots.clone();
+            let running_in_loop = self.direct_running.clone();
+            let progress_in_loop = self.direct_progress.clone();
             {
                 let orchestrator = orchestrator.clone();
                 let exec_loop = exec_loop.clone();
                 let slots_in_loop = slots_in_loop.clone();
+                let running_in_loop = running_in_loop.clone();
+                let progress_in_loop = progress_in_loop.clone();
                 let shutdown = loop_shutdown.clone();
                 drop(cog_core::loop_health::spawn(
                     DIRECT_RUNNER_LOOP,
@@ -273,13 +420,12 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                         let orchestrator = orchestrator.clone();
                         let exec_loop = exec_loop.clone();
                         let slots_in_loop = slots_in_loop.clone();
+                        let running = running_in_loop.clone();
+                        let progress = progress_in_loop.clone();
                         let shutdown = shutdown.clone();
                         async move {
                             let mut ticker =
                                 tokio::time::interval(std::time::Duration::from_secs(poll_secs));
-                            let running = Arc::new(std::sync::Mutex::new(
-                                std::collections::HashSet::<String>::new(),
-                            ));
                             loop {
                                 beat.beat();
                                 tokio::select! {
@@ -317,7 +463,29 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                     .cloned()
                                     .collect();
                                 candidates.sort_by_key(|t| -t.priority);
+                                let mut pge_workspaces = std::collections::HashSet::new();
                                 for task in candidates {
+                                    let orchestration = task.orchestration();
+                                    if orchestration == cog_core::TaskOrchestration::Pge {
+                                        if task.cells().is_some_and(|cells| cells.gap_is_empty()) {
+                                            continue;
+                                        }
+                                        // One PGE trigger opens the workspace's fixed batch.
+                                        // Other PGE tasks are batch members, not extra triggers.
+                                        let workspace = task
+                                            .workspace_id
+                                            .clone()
+                                            .or_else(|| {
+                                                std::env::var(cog_core::env::WORKSPACE_ID)
+                                                    .ok()
+                                                    .map(|value| value.trim().to_string())
+                                                    .filter(|value| !value.is_empty())
+                                            })
+                                            .unwrap_or_else(|| "default".to_string());
+                                        if !pge_workspaces.insert(workspace) {
+                                            continue;
+                                        }
+                                    }
                                     let id = task.id.clone();
                                     if running
                                         .lock()
@@ -330,49 +498,15 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                     else {
                                         break;
                                     };
-                                    if task.status != cog_core::TaskStatus::Running {
-                                        if let Err(e) = orchestrator.start_task(&id).await {
-                                            warn!(task_id = %id, error = %e, "direct runner could not start task");
-                                            continue;
-                                        }
-                                    }
-                                    let run_task = orchestrator.get_task(&id).await.unwrap_or(task);
-                                    running
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .insert(id.clone());
-                                    let orch = orchestrator.clone();
-                                    let execs = exec_loop.clone();
-                                    let run_id = id.clone();
-                                    let running_done = running.clone();
-                                    tokio::spawn(async move {
-                                        let result = execs.execute(&run_task).await;
-                                        match result {
-                                            Ok(r) => {
-                                                if let Err(e) =
-                                                    orch.complete_task(&run_id, r.output).await
-                                                {
-                                                    warn!(task_id = %run_id, error = %e, "direct runner could not complete task");
-                                                }
-                                            }
-                                            Err(e) => {
-                                                let cause = e.upstream_failure();
-                                                let payer = e.environment_cause();
-                                                let text = e.to_string();
-                                                if let Err(e) = orch
-                                                    .fail_task(&run_id, text, cause, payer)
-                                                    .await
-                                                {
-                                                    warn!(task_id = %run_id, error = %e, "direct runner could not apply task failure");
-                                                }
-                                            }
-                                        }
-                                        running_done
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .remove(&run_id);
-                                        drop(permit);
-                                    });
+                                    launch_task(
+                                        orchestrator.clone(),
+                                        exec_loop.clone(),
+                                        running.clone(),
+                                        progress.clone(),
+                                        task,
+                                        permit,
+                                    )
+                                    .await;
                                 }
                             }
                         }
@@ -640,13 +774,17 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         if let Some(ref exec_loop) = self.exec_loop {
             exec_loop.wait_for_in_flight().await;
         }
-        let slots = self
-            .direct_slots
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some((slots, total)) = slots {
-            let _ = slots.acquire_many(total as u32).await;
+        loop {
+            let notified = self.direct_progress.notified();
+            let empty = self
+                .direct_running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty();
+            if empty {
+                break;
+            }
+            notified.await;
         }
         info!("every in-flight task finished before shutdown");
         info!("OrchestratorPlugin shutdown");

@@ -4390,22 +4390,30 @@ impl ChangePipeline {
         //
         // 读不到批次就不判：那是「这台机器答不了」，不是「这一笔不在批里」。
         if let Some(rounds) = self.rounds.as_ref() {
-            match rounds.current().await {
-                Ok(Some(open)) if !open.batch.is_empty() => {
-                    if !open
-                        .batch
+            match rounds.open_rounds().await {
+                Ok(open) => {
+                    let batches: Vec<_> = open
                         .iter()
-                        .any(|prefix| change_id.starts_with(prefix))
+                        .filter(|round| !round.batch.is_empty())
+                        .collect();
+                    if !batches.is_empty()
+                        && !batches.iter().any(|round| {
+                            round
+                                .batch
+                                .iter()
+                                .any(|prefix| change_id.starts_with(prefix))
+                        })
                     {
                         return Err(SFError::Config(format!(
-                            "这一笔（{change_id}）不在当前那一轮（{}）钉住的 {} 条里：\
+                            "这一笔（{change_id}）不在任何开放轮（{}）钉住的批次里：\
                              批次外的变更不在这条流水线上取构建槽",
-                            open.round,
-                            open.batch.len()
+                            open.iter()
+                                .map(|round| round.round.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
                         )));
                     }
                 }
-                Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(error = %e, "读不到当前那一轮，这一笔按「没有批次」放行");
                 }

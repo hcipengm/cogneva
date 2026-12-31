@@ -622,7 +622,10 @@ impl TaskStatus {
             }
             TaskStatus::Running => matches!(
                 to,
-                TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+                TaskStatus::Pending
+                    | TaskStatus::Completed
+                    | TaskStatus::Failed
+                    | TaskStatus::Cancelled
             ),
             TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled => false,
         }
@@ -1014,6 +1017,40 @@ impl Task {
         crate::contract::observable_surface::surfaces_from_input(&self.input)
     }
 
+    /// 最近一次编辑改完验证的判词，若任务行上已经留下这一格。
+    pub fn completion_review(&self) -> Option<&serde_json::Value> {
+        self.result
+            .as_ref()
+            .and_then(|result| result.get("completion_review"))
+    }
+
+    /// 已经交给 ChangeSink 的改动 id。
+    ///
+    /// 新路径把提交事实与验证判词一起放在 `completion_review` 里；旧路径
+    /// 还把 `change_ids` 放在结果顶层。读方走这一处，两个形状不再各自解释。
+    pub fn change_ids(&self) -> Vec<String> {
+        let Some(result) = self.result.as_ref() else {
+            return Vec::new();
+        };
+        let from = |value: Option<&serde_json::Value>| -> Vec<String> {
+            value
+                .and_then(|value| value.get("change_ids"))
+                .and_then(|ids| ids.as_array())
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| id.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let top = from(Some(result));
+        if top.is_empty() {
+            from(result.get("completion_review"))
+        } else {
+            top
+        }
+    }
+
     /// 「说清怎样算做完」了没有：终态就是那一句，空读作「没说过」。
     pub fn states_how_it_ends(&self) -> bool {
         !self.terminal.trim().is_empty()
@@ -1045,16 +1082,10 @@ impl Task {
         };
         !items.is_empty()
             && items.iter().all(|item| {
-                item.get("body").is_some_and(|body| {
-                    body.get("oid").and_then(|v| v.as_u64()).is_some()
-                        && body
-                            .get("sha256")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|hash| {
-                                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-                            })
-                        && body.get("bytes").and_then(|v| v.as_u64()).is_some()
-                })
+                item.get("body")
+                    .cloned()
+                    .and_then(|body| serde_json::from_value::<crate::BodyRef>(body).ok())
+                    .is_some_and(|body| body.is_well_formed())
             })
     }
 

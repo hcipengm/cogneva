@@ -220,6 +220,10 @@ impl OrchestratorControl for OrchestratorControlImpl {
             .await
     }
 
+    async fn requeue_task(&self, task_id: &str, reason: &str) -> SFResult<()> {
+        self.dag_executor.requeue_task(task_id, reason).await
+    }
+
     async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
         self.dag_executor.cancel_task(task_id).await
     }

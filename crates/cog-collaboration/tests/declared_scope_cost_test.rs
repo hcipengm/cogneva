@@ -350,7 +350,7 @@ struct StubLlm;
 
 #[derive(Default)]
 struct TestRoundEvents {
-    current: Mutex<Option<cog_core::RoundOpened>>,
+    open: Mutex<Vec<cog_core::RoundOpened>>,
 }
 
 #[async_trait]
@@ -360,29 +360,21 @@ impl cog_core::RoundEvents for TestRoundEvents {
     }
 
     async fn open(&self, round: &cog_core::RoundOpened) -> cog_core::SFResult<()> {
-        let mut current = self.current.lock().unwrap();
-        if let Some(open) = current.as_ref() {
-            if open.round != round.round {
-                return Err(cog_core::SFError::Environment {
-                    cause: cog_core::contract::outcome::FailureCause::RoundBusy,
-                    reason: format!("round {} is still open", open.round),
-                });
-            }
+        let mut open = self.open.lock().unwrap();
+        if open.iter().any(|item| item.round == round.round) {
             return Ok(());
         }
-        *current = Some(round.clone());
+        open.push(round.clone());
         Ok(())
     }
 
-    async fn current(&self) -> cog_core::SFResult<Option<cog_core::RoundOpened>> {
-        Ok(self.current.lock().unwrap().clone())
+    async fn open_rounds(&self) -> cog_core::SFResult<Vec<cog_core::RoundOpened>> {
+        Ok(self.open.lock().unwrap().clone())
     }
 
     async fn close(&self, round: &str, _actor: &str) -> cog_core::SFResult<()> {
-        let mut current = self.current.lock().unwrap();
-        if current.as_ref().is_some_and(|open| open.round == round) {
-            *current = None;
-        }
+        let mut open = self.open.lock().unwrap();
+        open.retain(|item| item.round != round);
         Ok(())
     }
 }

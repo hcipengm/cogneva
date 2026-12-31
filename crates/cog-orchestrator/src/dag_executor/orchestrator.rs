@@ -1437,7 +1437,10 @@ impl DagExecutor {
                     |t| {
                         t.status = TaskStatus::Running;
                         t.started_at = Some(now);
-                        t.result = None;
+                        t.result = t
+                            .result
+                            .take()
+                            .filter(|result| result.get("completion_review").is_some());
                         t.error = None;
                         t.error_cause = None;
                         t.failure_payer = None;
@@ -1469,7 +1472,10 @@ impl DagExecutor {
         cog_core::progress::forget(task_id);
         task.status = TaskStatus::Running;
         task.started_at = Some(now);
-        task.result = None;
+        task.result = task
+            .result
+            .take()
+            .filter(|result| result.get("completion_review").is_some());
         task.error = None;
         task.error_cause = None;
         task.failure_payer = None;
@@ -1744,6 +1750,60 @@ impl DagExecutor {
             self.on_task_terminal(dep_id).await;
         }
         Ok(cancelled)
+    }
+
+    /// Return a running task to `Pending` without losing the facts the next
+    /// dispatch must reuse. Store mode writes the transition through the
+    /// append-only task ledger; memory mode changes the in-memory row.
+    pub async fn requeue_task(&self, task_id: &str, reason: &str) -> SFResult<()> {
+        if self.fg().is_some() {
+            let be = self.fg().expect("store mode");
+            let mut task = self.store_task(task_id).await?;
+            let expected = [TaskStatus::Running, TaskStatus::Scheduled];
+            if !expected.contains(&task.status) {
+                return Err(cog_core::SFError::TaskFailed {
+                    task_id: task_id.into(),
+                    reason: format!("Cannot requeue task in {:?} state", task.status),
+                });
+            }
+            let now = chrono::Utc::now();
+            task.status = TaskStatus::Pending;
+            task.started_at = None;
+            task.error = Some(reason.to_string());
+            task.error_cause = None;
+            task.failure_payer = None;
+            task.updated_at = now;
+            be.dag_transition_task(&self.workspace_id, task_id, &expected, &task)
+                .await?;
+            tracing::info!(task_id, reason, "task returned to pending");
+            return Ok(());
+        }
+
+        self.ensure_task_present(task_id).await?;
+        let mut inner = self.inner.write().await;
+        let task = inner
+            .tasks
+            .get_mut(task_id)
+            .ok_or_else(|| cog_core::SFError::TaskFailed {
+                task_id: task_id.into(),
+                reason: "Task not found".into(),
+            })?;
+        if !matches!(task.status, TaskStatus::Running | TaskStatus::Scheduled) {
+            return Err(cog_core::SFError::TaskFailed {
+                task_id: task_id.into(),
+                reason: format!("Cannot requeue task in {:?} state", task.status),
+            });
+        }
+        task.status = TaskStatus::Pending;
+        task.started_at = None;
+        task.error = Some(reason.to_string());
+        task.error_cause = None;
+        task.failure_payer = None;
+        task.updated_at = chrono::Utc::now();
+        let snapshot = task.clone();
+        drop(inner);
+        self.persist_task_fine_grained(&snapshot).await;
+        Ok(())
     }
 
     pub async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
@@ -2294,6 +2354,10 @@ impl cog_core::DagExecutor for DagExecutor {
         payer: Option<FailureCause>,
     ) -> SFResult<Vec<String>> {
         DagExecutor::fail_task(self, task_id, error, cause, payer).await
+    }
+
+    async fn requeue_task(&self, task_id: &str, reason: &str) -> SFResult<()> {
+        DagExecutor::requeue_task(self, task_id, reason).await
     }
 
     async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {

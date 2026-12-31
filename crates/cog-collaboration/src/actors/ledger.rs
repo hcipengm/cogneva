@@ -415,9 +415,12 @@ pub async fn compiled(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>
         }
     }
     let pinned = match events {
-        Some(events) => match events.current().await {
-            Ok(Some(round)) => (!round.code_rev.trim().is_empty()).then_some(round.code_rev),
-            Ok(None) => None,
+        Some(events) => match events.open_rounds().await {
+            Ok(rounds) => rounds
+                .into_iter()
+                .filter(|round| !round.code_rev.trim().is_empty())
+                .max_by_key(|round| round.at)
+                .map(|round| round.code_rev),
             Err(e) => {
                 eprintln!("ledger: 事件流读不到：{e}");
                 return 3;
@@ -959,17 +962,83 @@ pub(crate) async fn open_round_for_workspace(
         return Err(SFError::Config(missing_backend_message(workspace)));
     };
     let tasks = backend.dag_get_all_tasks(workspace).await?;
-    let view = LedgerView::from_tasks(format!("任务图 {workspace}"), &tasks);
-    let selected = cog_core::contract::task_cells::select_batch(&view.items, asked)
-        .map_err(SFError::Validation)?;
-    if selected.is_empty() {
-        return Ok(None);
-    }
     let Some(events) = events else {
         return Err(SFError::Config(
             "这一轮只写在事件流上：没有事件流连接".into(),
         ));
     };
+    let open_rounds = events.open_rounds().await?;
+    let mut live_rounds = Vec::new();
+    for round in open_rounds {
+        if round_has_no_live_runner(&round, &tasks) {
+            if let Err(e) = events.close(&round.round, actor).await {
+                tracing::warn!(
+                    round = %round.round,
+                    error = %e,
+                    "the open round's runner is gone, but the stale round could not be closed"
+                );
+            }
+        } else {
+            live_rounds.push(round);
+        }
+    }
+
+    // A restarted execution resumes the round it already pinned instead of
+    // opening a second batch for the same work. The event is the only source
+    // of the fixed batch identity.
+    if let Some(own) = live_rounds.iter().find(|round| round.actor == actor) {
+        let own_round = own.round.clone();
+        let mut tasks_in_batch = Vec::new();
+        for task_id in &own.batch {
+            if let Some(task) = tasks.iter().find(|task| &task.id == task_id) {
+                if task.orchestration() == cog_core::TaskOrchestration::Pge
+                    && !matches!(
+                        task.status,
+                        cog_core::TaskStatus::Completed | cog_core::TaskStatus::Cancelled
+                    )
+                {
+                    tasks_in_batch.push(task.clone());
+                }
+            }
+        }
+        let items: Vec<TaskCells> = tasks_in_batch
+            .iter()
+            .filter_map(|task| task.cells())
+            .collect();
+        if !items.is_empty() {
+            return Ok(Some(PinnedBatch {
+                workspace: workspace.to_string(),
+                round: own_round,
+                actor: actor.to_string(),
+                items,
+                tasks: tasks_in_batch,
+            }));
+        }
+        if let Err(e) = events.close(&own_round, actor).await {
+            tracing::warn!(round = %own_round, error = %e, "empty resumed round could not be closed");
+        }
+        live_rounds.retain(|round| round.round != own_round);
+    }
+
+    let occupied: std::collections::HashSet<String> = live_rounds
+        .iter()
+        .flat_map(|round| round.batch.iter().cloned())
+        .collect();
+    // PGE 的批只覆盖开放任务。确定任务由常驻员工直接执行，不能因为也带着
+    // 三格就被吸进同一轮 PGE，更不能被 PGE 代表任务重复收口。
+    let pge_tasks: Vec<Task> = tasks
+        .iter()
+        .filter(|task| {
+            task.orchestration() == cog_core::TaskOrchestration::Pge && !occupied.contains(&task.id)
+        })
+        .cloned()
+        .collect();
+    let view = LedgerView::from_tasks(format!("任务图 {workspace}"), &pge_tasks);
+    let selected = cog_core::contract::task_cells::select_batch(&view.items, asked)
+        .map_err(SFError::Validation)?;
+    if selected.is_empty() {
+        return Ok(None);
+    }
     let items: Vec<TaskCells> = selected.into_iter().cloned().collect();
     let batch: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
     let mut selected_tasks = Vec::with_capacity(items.len());
@@ -989,17 +1058,6 @@ pub(crate) async fn open_round_for_workspace(
         &["rev-parse", "HEAD"],
     );
     let round = event_round_for(&batch, &code_rev, actor);
-    if let Ok(Some(current)) = events.current().await {
-        if current.round != round.round && round_has_no_live_runner(&current, &tasks) {
-            if let Err(e) = events.close(&current.round, actor).await {
-                tracing::warn!(
-                    round = %current.round,
-                    error = %e,
-                    "the open round's runner is gone, but the stale round could not be closed"
-                );
-            }
-        }
-    }
     events.open(&round).await?;
     Ok(Some(PinnedBatch {
         workspace: workspace.to_string(),
@@ -1016,9 +1074,9 @@ pub async fn close(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>) -
         eprintln!("ledger: 这一轮只写在事件流上：没有事件流连接");
         return 2;
     };
-    let current = match events.current().await {
-        Ok(Some(round)) => round,
-        Ok(None) => {
+    let open = match events.open_rounds().await {
+        Ok(rounds) if !rounds.is_empty() => rounds,
+        Ok(_) => {
             eprintln!("ledger: 没有开着的一轮");
             return 1;
         }
@@ -1028,14 +1086,16 @@ pub async fn close(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>) -
         }
     };
     let actor = actor();
-    if let Err(e) = events.close(&current.round, &actor).await {
-        eprintln!("ledger: 这一轮没关成：{e}");
-        return 2;
+    for current in &open {
+        if let Err(e) = events.close(&current.round, &actor).await {
+            eprintln!("ledger: 这一轮没关成（{}）：{e}", current.round);
+            return 2;
+        }
+        println!(
+            "ledger: 这一轮关了（事件流，{}），本批 {} 条",
+            current.round,
+            current.batch.len()
+        );
     }
-    println!(
-        "ledger: 这一轮关了（事件流，{}），本批 {} 条",
-        current.round,
-        current.batch.len()
-    );
     0
 }

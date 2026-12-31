@@ -2408,7 +2408,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_busy_round_pauses_without_stealing_or_closing_it() {
+    async fn parallel_rounds_do_not_steal_or_close_a_foreign_round() {
         let backend = runnable_backend();
         let rounds = Arc::new(RecordingRoundEvents::new());
         cog_core::RoundEvents::open(
@@ -2440,27 +2440,25 @@ mod tests {
                 &EvaluatorActor::new(evaluator_agent.clone()),
             )
             .await;
-        match verdict {
-            RalphVerdict::Paused {
-                cause, iterations, ..
-            } => {
-                assert_eq!(cause, cog_core::contract::outcome::FailureCause::RoundBusy);
-                assert_eq!(iterations, 0);
-            }
-            other => panic!("expected Paused, got {other:?}"),
+        if let RalphVerdict::Paused { cause, .. } = &verdict {
+            assert_ne!(
+                *cause,
+                cog_core::contract::outcome::FailureCause::RoundBusy,
+                "another open round must not serialize this execution"
+            );
         }
-        assert_eq!(
-            cog_core::RoundEvents::current(rounds.as_ref())
-                .await
-                .unwrap()
-                .unwrap()
-                .round,
-            "foreign-round"
-        );
-        assert!(rounds.closed().is_empty());
-        assert!(planner_agent.seen().is_empty());
-        assert!(generator_agent.seen().is_empty());
-        assert!(evaluator_agent.seen().is_empty());
+        let open = cog_core::RoundEvents::open_rounds(rounds.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].round, "foreign-round");
+        let own = rounds
+            .opened()
+            .into_iter()
+            .find(|round| round.actor != "other")
+            .expect("the execution opened its own round");
+        assert_eq!(rounds.closed(), vec![own.round]);
+        assert!(!planner_agent.seen().is_empty());
     }
 
     /// 按轮次换答案的规划器：每轮取一条，同时记下这一轮收到的输入。
@@ -3966,11 +3964,9 @@ mod tests {
         }
     }
 
-    /// Round facts in memory: one open round at a time, the same invariant the
-    /// Postgres store enforces in a transaction.
+    /// Round facts in memory: several task/batch rounds may be open at once.
     #[derive(Default)]
     struct RecordingRoundEvents {
-        current: std::sync::Mutex<Option<cog_core::RoundOpened>>,
         opened: std::sync::Mutex<Vec<cog_core::RoundOpened>>,
         closed: std::sync::Mutex<Vec<String>>,
     }
@@ -3996,42 +3992,40 @@ mod tests {
         }
 
         async fn open(&self, round: &cog_core::RoundOpened) -> cog_core::SFResult<()> {
-            let mut current = self.current.lock().unwrap();
-            if let Some(open) = current.as_ref() {
-                if open.round != round.round {
-                    return Err(cog_core::SFError::Environment {
-                        cause: cog_core::contract::outcome::FailureCause::RoundBusy,
-                        reason: format!(
-                            "round {} is still open; close it before opening {}",
-                            open.round, round.round
-                        ),
-                    });
-                }
+            let mut opened = self.opened.lock().unwrap();
+            if opened.iter().any(|item| item.round == round.round) {
                 return Ok(());
             }
-            *current = Some(round.clone());
-            self.opened.lock().unwrap().push(round.clone());
+            opened.push(round.clone());
             Ok(())
         }
 
-        async fn current(&self) -> cog_core::SFResult<Option<cog_core::RoundOpened>> {
-            Ok(self.current.lock().unwrap().clone())
+        async fn open_rounds(&self) -> cog_core::SFResult<Vec<cog_core::RoundOpened>> {
+            let closed = self.closed.lock().unwrap().clone();
+            Ok(self
+                .opened
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|round| !closed.contains(&round.round))
+                .cloned()
+                .collect())
         }
 
         async fn close(&self, round: &str, _actor: &str) -> cog_core::SFResult<()> {
-            let mut current = self.current.lock().unwrap();
-            match current.as_ref() {
-                Some(open) if open.round != round => Err(cog_core::SFError::Validation(format!(
-                    "cannot close round {round}: round {} is the one still open",
-                    open.round
-                ))),
-                Some(_) => {
-                    *current = None;
-                    self.closed.lock().unwrap().push(round.to_string());
-                    Ok(())
+            if self
+                .opened
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|open| open.round == round)
+            {
+                let mut closed = self.closed.lock().unwrap();
+                if !closed.iter().any(|item| item == round) {
+                    closed.push(round.to_string());
                 }
-                None => Ok(()),
             }
+            Ok(())
         }
     }
 

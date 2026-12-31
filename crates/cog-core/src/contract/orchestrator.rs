@@ -167,6 +167,15 @@ pub trait OrchestratorControl: Send + Sync {
         payer: Option<crate::contract::outcome::FailureCause>,
     ) -> SFResult<Vec<String>>;
 
+    /// Return a running task to the queue without charging the work as failed.
+    ///
+    /// Used when the environment denied the round or an external acceptance
+    /// fact is not ready yet. The task keeps its result and completion review;
+    /// the next dispatch continues from those facts instead of starting over.
+    async fn requeue_task(&self, _task_id: &str, _reason: &str) -> SFResult<()> {
+        Err(SFError::NotImplemented("requeue_task".into()))
+    }
+
     /// Cancel a task and return cascaded cancellations.
     async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>>;
 
@@ -341,6 +350,12 @@ pub trait DagExecutor: Send + Sync {
         cause: Option<UpstreamFailure>,
         payer: Option<crate::contract::outcome::FailureCause>,
     ) -> SFResult<Vec<String>>;
+
+    /// Return a running task to `Pending`; see
+    /// [`OrchestratorControl::requeue_task`].
+    async fn requeue_task(&self, _task_id: &str, _reason: &str) -> SFResult<()> {
+        Err(SFError::NotImplemented("requeue_task".into()))
+    }
 
     /// Cancel a task and cascade-cancel all downstream dependents.
     async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>>;

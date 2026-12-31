@@ -15,8 +15,9 @@
 //! - **批次是 id 清单，不是「pending 的全集」**：全集是读的那一刻算出来的，会随着别人
 //!   往账上写新行而变；钉住的清单不会。「这一轮该做的」必须是一个定值，否则「做完了
 //!   没有」永远问不出来。
-//! - **一轮只有一条开着的**：最后一条没有配对 `round_closed` 的 `round_opened` 就是
-//!   当前那一轮。配对按 `subject_id`（这一轮的身份），不按时间先后猜。
+//! - **不同任务/批次可以并行开放**：每条 `round_opened` 按自己的幂等键配对
+//!   `round_closed`，不是 workspace 全局互斥锁。读者按开放轮集合判断归属，
+//!   不再假设「同时只有一条」。
 //! - **幂等键是这一轮的身份**：同一次开工重放写的是同一条事件，不是第二条轮次。
 
 use async_trait::async_trait;
@@ -66,7 +67,7 @@ impl RoundOpened {
     }
 }
 
-/// 往事件流里记一轮，并回答当前开着的那一轮是哪一轮。
+/// 往事件流里记一轮，并回答当前所有开着的是哪些轮。
 #[async_trait]
 pub trait RoundEvents: Send + Sync {
     fn writer(&self) -> &str;
@@ -74,11 +75,9 @@ pub trait RoundEvents: Send + Sync {
     /// 记一条 `round_opened`。实现必须幂等：同一轮重放不写第二条。
     async fn open(&self, round: &RoundOpened) -> SFResult<()>;
 
-    /// 当前开着的那一轮；没有就是 `None`。
-    ///
-    /// `None` 与「读不到」是两件事：读不到必须报错，不能答 `None`——一个读不出来的流
-    /// 会把自己读成「这一轮没人开工」，而缺口的判据随后就永远为真。
-    async fn current(&self) -> SFResult<Option<RoundOpened>>;
+    /// 所有尚未配对关闭的开放轮。空集合与「读不到」是两件事：读不到必须报错，
+    /// 不能折成空集合——否则每一条缺口的判据都会在没有事实时读成成立。
+    async fn open_rounds(&self) -> SFResult<Vec<RoundOpened>>;
 
     /// 记一条 `round_closed`：**这一批做完了**。
     ///

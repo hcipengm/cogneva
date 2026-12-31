@@ -1080,6 +1080,7 @@ mod tests {
         assert!(TaskStatus::Pending.can_transition_to(TaskStatus::Running));
         assert!(!TaskStatus::Pending.can_transition_to(TaskStatus::Scheduled));
         assert!(TaskStatus::Scheduled.can_transition_to(TaskStatus::Running));
+        assert!(TaskStatus::Running.can_transition_to(TaskStatus::Pending));
         assert!(TaskStatus::Running.can_transition_to(TaskStatus::Completed));
         assert!(TaskStatus::Running.can_transition_to(TaskStatus::Failed));
         let bad = serde_json::json!({"from": "completed", "to": "running"});

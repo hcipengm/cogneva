@@ -65,6 +65,11 @@ pub struct CollaborationExecutor {
     intent_events: Option<Arc<dyn cog_core::EventStore>>,
     /// 正文载体：PGE harvest 的最终 diff 写这里，事件只带指针。
     body_store: Option<Arc<dyn cog_core::BodyStore>>,
+    /// 外部验收事实的入口（告警集合、GitHub CI 等）。由持有事实的 crate
+    /// 实现并发布；协作执行器只消费 core 契约，不依赖任何业务 crate。
+    task_verification: Option<Arc<dyn cog_core::contract::verification::TaskVerificationRegistry>>,
+    /// 命令型验收使用的沙箱后端。
+    sandbox_backend: Option<Arc<dyn cog_core::SandboxBackend>>,
     /// Ralph Loop 预算与停滞窗口（配置面 `ralph` 段；None = 默认）。
     ralph: Option<crate::squad::ralph::RalphLoopConfig>,
     /// 局部修复预算（配置面 `pge` 段；None = [`crate::DEFAULT_LOCAL_REPAIR_MAX`]）。
@@ -184,6 +189,8 @@ impl CollaborationExecutor {
             intent_reader: None,
             intent_events: None,
             body_store: None,
+            task_verification: None,
+            sandbox_backend: None,
             ralph: None,
             local_repair_max: None,
             pause_gate: None,
@@ -290,6 +297,19 @@ impl CollaborationExecutor {
     /// 接上正文载体：PGE 工作树 harvest 的最终 diff 写这里，事件流带着指针。
     pub fn with_body_store(mut self, bodies: Arc<dyn cog_core::BodyStore>) -> Self {
         self.body_store = Some(bodies);
+        self
+    }
+
+    pub fn with_task_verification(
+        mut self,
+        verification: Arc<dyn cog_core::contract::verification::TaskVerificationRegistry>,
+    ) -> Self {
+        self.task_verification = Some(verification);
+        self
+    }
+
+    pub fn with_sandbox_backend(mut self, sandbox: Arc<dyn cog_core::SandboxBackend>) -> Self {
+        self.sandbox_backend = Some(sandbox);
         self
     }
 
@@ -493,101 +513,264 @@ impl CollaborationExecutor {
     /// 判据。员工仍走自己的通用运行循环，读正文载体里的完整证据、改真实 checkout；
     /// 执行器只负责取材、从工作树回收 diff 并交给已有的 `ChangeSink`。
     async fn execute_direct_employee(&self, task: &Task) -> SFResult<TaskResult> {
+        use cog_core::contract::verification::{TaskVerificationState, TaskVerificationVerdict};
+
         let started = std::time::Instant::now();
-        let manager = self.agent_manager.as_ref().ok_or_else(|| {
-            SFError::Agent("direct employee execution requires an agent manager".into())
+        let backend = self.state_backend.as_ref().ok_or_else(|| {
+            SFError::Agent(
+                "direct employee execution requires a state backend for the single completion writer"
+                    .into(),
+            )
         })?;
         let bodies = self.body_store.as_ref().ok_or_else(|| {
             SFError::Agent(
                 "direct employee execution requires a body store to read lossless evidence".into(),
             )
         })?;
-        let (agent_id, agent) = self
-            .standing_employee_for_task(manager.as_ref(), task)
-            .await?;
-        crate::observable::global_observable().record_work_item_taken(&agent_id);
-        let _taking = TakeNote::new(&self.live_takes, &agent_id);
+        let workspace = workspace_for(task);
 
-        let input = Self::direct_employee_input(task, bodies.as_ref()).await?;
-        agent.reset().await?;
-        let answer = match agent.prompt_for_task(&task.id, input).await {
-            Ok(answer) => answer,
-            Err(error) => {
-                self.archive_direct_failure(task, &agent_id, &error.to_string());
-                return Err(error);
+        // A submitted change remains the same work while its external acceptance
+        // is still pending. Re-running the employee here would buy the same diff
+        // twice and submit it again; only the verifier should run until the
+        // acceptance fact changes.
+        let prior = match task.completion_review() {
+            Some(review) => Some(review.clone()),
+            None => {
+                backend
+                    .latest_completion_review(&workspace, &task.id)
+                    .await?
             }
         };
+        let waiting_prior = prior
+            .as_ref()
+            .filter(|review| review.get("state").and_then(|v| v.as_str()) == Some("waiting"))
+            .cloned();
 
-        let diff = match agent.workspace_change(&task.id, &[]).await {
-            Ok(diff) => diff.filter(|value| value.contains("diff --git")),
-            Err(error) => {
-                let reason = format!(
-                    "the direct employee's checkout could not be read after the run: {error}"
-                );
-                self.archive_direct_failure(task, &agent_id, &reason);
-                return Err(SFError::Agent(reason));
-            }
-        };
+        let agent_id: Option<String>;
+        let answer: serde_json::Value;
+        let mut change_ids: Vec<String>;
+        let mut change_fingerprint: Option<String>;
+        let executed_new_work: bool;
 
-        let mut change_ids = Vec::new();
-        if let Some(content) = diff {
-            let affected_files =
-                cog_core::parse_diff_affected_files(&content).map_err(|error| {
-                    let reason = format!("the direct employee left an unreadable diff: {error}");
-                    self.archive_direct_failure(task, &agent_id, &reason);
-                    SFError::Agent(reason)
-                })?;
-            if affected_files.is_empty() {
-                let reason = "the direct employee left a diff naming no files".to_string();
-                self.archive_direct_failure(task, &agent_id, &reason);
-                return Err(SFError::Agent(reason));
-            }
-            if self.change_sinks.is_empty() {
-                let reason =
-                    "the direct employee produced a change but no ChangeSink is configured"
-                        .to_string();
-                self.archive_direct_failure(task, &agent_id, &reason);
-                return Err(SFError::Agent(reason));
-            }
-            let producer = Self::producer_from(task, Some(&agent_id));
-            let change = cog_core::GeneratedChange {
-                unit_of_work: Some(format!("task:{}", task.id)),
-                change_id: Self::change_id_for(&task.id, &content),
-                goal: task
-                    .input
-                    .get("goal")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or(&task.id)
-                    .to_string(),
-                content,
-                affected_files,
-                rationale: Some(answer.to_string()),
-                pge_mode: "direct_employee".into(),
-                self_review_score: None,
-                issue_number: task.input.get("issue_number").and_then(|v| v.as_u64()),
-                intent: task.evolution_intent(),
-                kind: task.evolution_kind().map(str::to_string),
-                producer: producer.map(str::to_string),
+        if let Some(review) = waiting_prior {
+            agent_id = review
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            change_ids = review
+                .get("change_ids")
+                .and_then(|v| v.as_array())
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| id.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            change_fingerprint = review
+                .get("change_fingerprint")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            answer = serde_json::json!(
+                "the change was already submitted; this pass only rechecks external acceptance"
+            );
+            executed_new_work = false;
+        } else {
+            change_ids = Vec::new();
+            change_fingerprint = None;
+            let manager = self.agent_manager.as_ref().ok_or_else(|| {
+                SFError::Agent("direct employee execution requires an agent manager".into())
+            })?;
+            let (selected_agent, agent) = self
+                .standing_employee_for_task(manager.as_ref(), task)
+                .await?;
+            crate::observable::global_observable().record_work_item_taken(&selected_agent);
+            let _taking = TakeNote::new(&self.live_takes, &selected_agent);
+
+            let input = Self::direct_employee_input(task, bodies.as_ref()).await?;
+            agent.reset().await?;
+            answer = match agent.prompt_for_task(&task.id, input).await {
+                Ok(answer) => answer,
+                Err(error) => {
+                    self.archive_direct_failure(task, &selected_agent, &error.to_string());
+                    return Err(error);
+                }
             };
-            for sink in &self.change_sinks {
-                let artifact_id = sink.submit_change(change.clone()).await.map_err(|error| {
+
+            let diff = match agent.workspace_change(&task.id, &[]).await {
+                Ok(diff) => diff.filter(|value| value.contains("diff --git")),
+                Err(error) => {
+                    let reason = format!(
+                        "the direct employee's checkout could not be read after the run: {error}"
+                    );
+                    self.archive_direct_failure(task, &selected_agent, &reason);
+                    return Err(SFError::Agent(reason));
+                }
+            };
+
+            if let Some(content) = diff {
+                let affected_files =
+                    cog_core::parse_diff_affected_files(&content).map_err(|error| {
+                        let reason =
+                            format!("the direct employee left an unreadable diff: {error}");
+                        self.archive_direct_failure(task, &selected_agent, &reason);
+                        SFError::Agent(reason)
+                    })?;
+                if affected_files.is_empty() {
+                    let reason = "the direct employee left a diff naming no files".to_string();
+                    self.archive_direct_failure(task, &selected_agent, &reason);
+                    return Err(SFError::Agent(reason));
+                }
+                if self.change_sinks.is_empty() {
                     let reason =
-                        format!("the direct employee's change could not be submitted: {error}");
-                    self.archive_direct_failure(task, &agent_id, &reason);
-                    SFError::Agent(reason)
-                })?;
-                info!(task_id=%task.id, %artifact_id, "Submitted direct employee change");
-                change_ids.push(artifact_id);
+                        "the direct employee produced a change but no ChangeSink is configured"
+                            .to_string();
+                    self.archive_direct_failure(task, &selected_agent, &reason);
+                    return Err(SFError::Agent(reason));
+                }
+                use sha2::{Digest, Sha256};
+                change_fingerprint = Some(format!("{:x}", Sha256::digest(content.as_bytes())));
+                let producer = Self::producer_from(task, Some(&selected_agent));
+                let change = cog_core::GeneratedChange {
+                    unit_of_work: Some(format!("task:{}", task.id)),
+                    change_id: Self::change_id_for(&task.id, &content),
+                    goal: task
+                        .input
+                        .get("goal")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or(&task.id)
+                        .to_string(),
+                    content,
+                    affected_files,
+                    rationale: Some(answer.to_string()),
+                    pge_mode: "direct_employee".into(),
+                    self_review_score: None,
+                    issue_number: task.input.get("issue_number").and_then(|v| v.as_u64()),
+                    intent: task.evolution_intent(),
+                    kind: task.evolution_kind().map(str::to_string),
+                    producer: producer.map(str::to_string),
+                };
+                for sink in &self.change_sinks {
+                    let artifact_id =
+                        sink.submit_change(change.clone()).await.map_err(|error| {
+                            let reason = format!(
+                                "the direct employee's change could not be submitted: {error}"
+                            );
+                            self.archive_direct_failure(task, &selected_agent, &reason);
+                            SFError::Agent(reason)
+                        })?;
+                    info!(task_id=%task.id, %artifact_id, "Submitted direct employee change");
+                    change_ids.push(artifact_id);
+                }
             }
+
+            if task.requires_change() && change_ids.is_empty() {
+                let reason =
+                    "the task requires a change but the direct employee left the checkout untouched"
+                        .to_string();
+                self.archive_direct_failure(task, &selected_agent, &reason);
+                return Err(SFError::Agent(reason));
+            }
+            agent_id = Some(selected_agent);
+            executed_new_work = true;
         }
 
-        if task.requires_change() && change_ids.is_empty() {
-            let reason =
-                "the task requires a change but the direct employee left the checkout untouched"
-                    .to_string();
-            self.archive_direct_failure(task, &agent_id, &reason);
-            return Err(SFError::Agent(reason));
+        let verification_spec = task
+            .input
+            .get(cog_core::INPUT_VERIFICATION)
+            .cloned()
+            .ok_or_else(|| {
+                SFError::Validation("direct employee task has no verification criterion".into())
+            })?;
+        let actor = agent_id.as_deref().unwrap_or("direct-employee");
+        let mut pending_environment_error = None;
+        let verification = match self
+            .verify_direct_task(task, &verification_spec, bodies.as_ref(), actor)
+            .await
+        {
+            Ok(verification) => verification,
+            Err(error) if error.is_environment_failure() => {
+                if !executed_new_work {
+                    return Err(error);
+                }
+                pending_environment_error = Some(error);
+                TaskVerificationVerdict {
+                    state: TaskVerificationState::Waiting,
+                    reason: pending_environment_error
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                    evidence: Vec::new(),
+                    facts: serde_json::json!({"unavailable": true}),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        let ok = verification.state == TaskVerificationState::Passed;
+        let state_text = match verification.state {
+            TaskVerificationState::Passed => "passed",
+            TaskVerificationState::Waiting => "waiting",
+            TaskVerificationState::Failed => "failed",
+        };
+        let reason = if ok {
+            "the declared acceptance criterion is satisfied".to_string()
+        } else if verification.reason.trim().is_empty() {
+            "the declared acceptance criterion is not satisfied yet".to_string()
+        } else {
+            verification.reason.clone()
+        };
+        let gap = if ok {
+            String::new()
+        } else if verification.state == TaskVerificationState::Waiting {
+            task.gap.clone()
+        } else {
+            reason.clone()
+        };
+        let now = if ok {
+            task.terminal.clone()
+        } else {
+            task.now.clone()
+        };
+        let source = verification_spec
+            .get("source")
+            .and_then(|v| v.as_str())
+            .filter(|source| !source.trim().is_empty())
+            .or_else(|| {
+                verification_spec
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .filter(|mode| *mode == "command")
+                    .map(|_| "command")
+            })
+            .unwrap_or("unknown");
+        let mut verdict_json = serde_json::json!({
+            "kind": "direct_employee",
+            "state": state_text,
+            "verdict": match verification.state {
+                TaskVerificationState::Passed => "pass",
+                TaskVerificationState::Waiting => "waiting",
+                TaskVerificationState::Failed => "fail",
+            },
+            "ok": ok,
+            "reason": reason,
+            "task_id": task.id,
+            "terminal_sha256": cog_core::contract::observable_surface::terminal_sha256(&task.terminal),
+            "change_ids": change_ids,
+            "agent_id": agent_id,
+            "evidence": verification.evidence,
+            "facts": verification.facts,
+            "items": [{
+                "id": source,
+                "ok": ok,
+                "reason": gap,
+            }],
+        });
+        if let Some(fingerprint) = change_fingerprint.as_ref() {
+            verdict_json["change_fingerprint"] = serde_json::json!(fingerprint);
         }
+
+        backend
+            .record_edit_completion(&workspace, &task.id, &now, &gap, ok, &verdict_json, actor)
+            .await?;
 
         let result = TaskResult {
             success: true,
@@ -597,12 +780,103 @@ impl CollaborationExecutor {
                     "answer": answer,
                 },
                 "change_ids": change_ids,
+                "completion_review": verdict_json,
+                "verification_state": state_text,
             }),
             metadata: TaskResultMetadata::new("collaboration_direct_employee")
                 .with_execution_time_ms(started.elapsed().as_millis() as u64),
         };
-        self.archive_execution(task, &result);
+        if executed_new_work {
+            self.archive_execution(task, &result);
+        }
+        if let Some(error) = pending_environment_error {
+            return Err(error);
+        }
         Ok(result)
+    }
+
+    async fn verify_direct_task(
+        &self,
+        task: &Task,
+        spec: &serde_json::Value,
+        bodies: &dyn cog_core::BodyStore,
+        agent_id: &str,
+    ) -> SFResult<cog_core::contract::verification::TaskVerificationVerdict> {
+        use cog_core::contract::verification::{
+            TaskVerificationEvidence, TaskVerificationRegistry, TaskVerificationVerdict,
+        };
+
+        match spec.get("mode").and_then(|v| v.as_str()) {
+            Some("external") => {
+                let registry: &Arc<dyn TaskVerificationRegistry> =
+                    self.task_verification.as_ref().ok_or_else(|| {
+                        SFError::Config(
+                            "external task verification was requested but no verifier registry is published"
+                                .into(),
+                        )
+                    })?;
+                registry.verify(task).await
+            }
+            Some("command") => {
+                let command = spec
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|command| !command.is_empty())
+                    .ok_or_else(|| {
+                        SFError::Validation("command verification has no command".into())
+                    })?;
+                let sandbox = self.sandbox_backend.as_ref().ok_or_else(|| {
+                    SFError::Config(
+                        "command task verification was requested but no sandbox backend is published"
+                            .into(),
+                    )
+                })?;
+                let request = cog_core::SandboxRequest {
+                    task_id: task.id.clone(),
+                    agent_id: agent_id.to_string(),
+                    payload: cog_core::SandboxPayload::Command {
+                        command: command.to_string(),
+                    },
+                    input: serde_json::json!({
+                        "task_id": task.id,
+                        "workspace": workspace_for(task),
+                    }),
+                    limits: cog_core::ResourceLimits::default(),
+                };
+                let result = sandbox.execute(&request).await?;
+                let exit_code = result.exit_code;
+                let raw = serde_json::to_vec(&serde_json::json!({
+                    "stdout": result.stdout,
+                    "stderr": result.stderr,
+                    "exit_code": exit_code,
+                    "workdir": result.workdir,
+                }))
+                .map_err(SFError::Serialization)?;
+                let body = cog_core::store_body(bodies, &raw).await?;
+                let mut verdict = if exit_code == 0 {
+                    TaskVerificationVerdict::passed("verification command exited 0")
+                } else {
+                    TaskVerificationVerdict::failed(format!(
+                        "verification command exited with code {exit_code}"
+                    ))
+                };
+                verdict.evidence.push(TaskVerificationEvidence {
+                    source: "command".into(),
+                    body,
+                    subject: None,
+                });
+                verdict.facts = serde_json::json!({
+                    "exit_code": exit_code,
+                    "command": command,
+                });
+                Ok(verdict)
+            }
+            Some(other) => Err(SFError::Validation(format!(
+                "unknown task verification mode {other:?}"
+            ))),
+            None => Err(SFError::Validation("task verification has no mode".into())),
+        }
     }
 
     async fn standing_employee_for_task(

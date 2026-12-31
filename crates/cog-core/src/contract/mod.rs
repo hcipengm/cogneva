@@ -98,5 +98,6 @@ pub mod tool;
 pub mod tool_call_event;
 pub mod transport;
 pub mod usage_ledger;
+pub mod verification;
 pub mod wiki;
 pub mod work_item;

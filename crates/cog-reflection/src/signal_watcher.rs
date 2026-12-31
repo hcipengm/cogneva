@@ -273,6 +273,10 @@ const CLEARED_ALERT_REASON: &str =
     "the alert this row was filed for is no longer firing and the row \
      never started: the condition it was filed for is gone, so it is retired rather than run";
 
+/// Why a legacy one-alert row is retired once the fixed batch owns the channel.
+const SUPERSEDED_ALERT_REASON: &str =
+    "fixed firing-alert batch replaced this one-alert row; the batch carries the complete lossless snapshot";
+
 /// The face the alert behind this signal declared, if it declared one.
 ///
 /// An alert row says which face moves when it fires — that is the cell the
@@ -421,6 +425,10 @@ fn cleared_alert_work_batches<'a>(
         .iter()
         .filter(|task| task.status == TaskStatus::Pending)
         .filter(|task| is_alert_batch_work(&task.id) || is_alert_work(&task.id))
+        // A submitted change or a waiting verification already owns durable
+        // work. The batch clearing must not erase the evidence of that work;
+        // the verifier closes it against the current firing set.
+        .filter(|task| !alert_task_produced_change(task) && task.completion_review().is_none())
         .filter(|task| {
             let keys = alert_task_keys(task);
             !keys.is_empty() && keys.iter().all(|key| !firing_keys.contains(key))
@@ -429,11 +437,7 @@ fn cleared_alert_work_batches<'a>(
 }
 
 fn alert_task_produced_change(task: &Task) -> bool {
-    task.result
-        .as_ref()
-        .and_then(|result| result.get("change_ids"))
-        .and_then(|ids| ids.as_array())
-        .is_some_and(|ids| !ids.is_empty())
+    !task.change_ids().is_empty()
 }
 
 fn alert_batch_face(alerts: &[cog_core::PersistedAlert]) -> Option<String> {
@@ -1820,6 +1824,15 @@ async fn take_alerts_in(
     let Some(alerts) = source.list_active_alerts(i64::MAX).await else {
         return;
     };
+    let keys = alert_batch_keys(&alerts);
+    let firing_keys: HashSet<String> = keys.iter().cloned().collect();
+    // Clearing is bookkeeping about the queue already on disk: it must still
+    // run when the BodyStore is absent or when nothing new can be filed.
+    retire_cleared_alert_work(orch, tasks, &firing_keys).await;
+    retire_superseded_single_alert_work(orch, tasks).await;
+    if alerts.is_empty() {
+        return;
+    }
     let Some(bodies) = bodies else {
         warn!(
             "signal watcher: firing alerts were read but no BodyStore is published; \
@@ -1827,16 +1840,6 @@ async fn take_alerts_in(
         );
         return;
     };
-    let keys = alert_batch_keys(&alerts);
-    let firing_keys: HashSet<String> = keys.iter().cloned().collect();
-    // Before anything is filed: the queue this round is about to add to is the
-    // one the outage left behind, and the rows whose alerts already cleared are
-    // the part of it that can never help. This runs before the selection so a
-    // round that can file nothing -- a closed pool -- still retires them.
-    retire_cleared_alert_work(orch, tasks, &firing_keys).await;
-    if alerts.is_empty() {
-        return;
-    }
 
     // A batch that has not finished owns the channel. New alerts that arrive
     // while it is pending or running do not mutate it; they wait for the next
@@ -1997,6 +2000,35 @@ async fn retire_cleared_alert_work(
                 task_id = %task.id,
                 error = %e,
                 "alert work whose batch cleared could not be retired; it keeps its place in the queue"
+            ),
+        }
+    }
+}
+
+/// Retire pending one-alert rows now that one fixed batch owns the channel.
+/// They keep their identity and state in the event stream; only the obsolete
+/// per-alert queue entries are cancelled so the same alert cannot be paid for
+/// twice.
+async fn retire_superseded_single_alert_work(orch: &Arc<dyn OrchestratorControl>, tasks: &[Task]) {
+    for task in tasks.iter().filter(|task| {
+        task.status == TaskStatus::Pending
+            && is_alert_work(&task.id)
+            && !alert_task_produced_change(task)
+            && task.completion_review().is_none()
+    }) {
+        match orch
+            .cancel_task_with_reason(&task.id, SUPERSEDED_ALERT_REASON.to_string())
+            .await
+        {
+            Ok(cancelled) => info!(
+                task_id = %task.id,
+                cascaded = cancelled.len(),
+                "retired a legacy one-alert row in favor of the fixed batch"
+            ),
+            Err(error) => warn!(
+                task_id = %task.id,
+                %error,
+                "legacy one-alert row could not be retired"
             ),
         }
     }
