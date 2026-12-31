@@ -302,7 +302,7 @@ fn core_module_paths(root: &Path) -> BTreeSet<String> {
 /// The text has already been lexed: comments, string literals and `#[cfg(test)]`
 /// halves are gone, so a `use` line is code and only code.
 fn use_statements(code: &str) -> Vec<(bool, String)> {
-    let prefix = |line: &str| -> Option<(bool, &str)> {
+    fn prefix(line: &str) -> Option<(bool, &str)> {
         if let Some(rest) = line.strip_prefix("pub use ") {
             return Some((true, rest));
         }
@@ -315,7 +315,7 @@ fn use_statements(code: &str) -> Vec<(bool, String)> {
             }
         }
         None
-    };
+    }
     let mut out = Vec::new();
     let mut acc = String::new();
     let mut public = false;
