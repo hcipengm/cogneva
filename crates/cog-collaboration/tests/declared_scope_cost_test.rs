@@ -98,6 +98,30 @@ struct StubAgent {
 impl Agent for StubAgent {
     async fn prompt(&self, input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
         self.log.record(&self.role);
+        if self.role == "planner" {
+            if let Some(items) = input
+                .pointer("/context/fixed_batch/items")
+                .and_then(|value| value.as_array())
+                .filter(|items| !items.is_empty())
+            {
+                let mut response = self.response.clone();
+                response["items"] = serde_json::Value::Array(
+                    items
+                        .iter()
+                        .filter_map(|item| item.get("id").and_then(|id| id.as_str()))
+                        .map(|id| {
+                            serde_json::json!({
+                                "id": id,
+                                "terminal": "请求点名的文字已经改成要求的样子",
+                                "now": "工作区仍是旧文案",
+                                "gap": "把文字改成请求要求的样子",
+                            })
+                        })
+                        .collect(),
+                );
+                return Ok(response);
+            }
+        }
         // 完成判读按待办逐条判，待办的序号在请求里：替身照着问到的序号逐条答 OK，
         // 而不是背一份写死的序号——声明式范围那条路只有一条待办，序号由平台给，
         // 背死的替身会在那一条上答「什么都没说」。
@@ -437,6 +461,16 @@ fn self_evolution_task(goal: &str) -> Task {
     )
 }
 
+/// The same task before any planner call has filled its three cells. A PGE
+/// task in this state must be planned exactly once before its batch is pinned.
+fn unplanned_self_evolution_task(goal: &str) -> Task {
+    let mut task = self_evolution_task(goal);
+    task.terminal.clear();
+    task.now.clear();
+    task.gap.clear();
+    task
+}
+
 /// A task with no change artifact to validate, which leaves the evaluator as
 /// the LLM judge it is everywhere else.
 fn plain_task(goal: &str) -> Task {
@@ -599,12 +633,12 @@ async fn a_direction_stated_about_the_work_reaches_every_seat_that_judges_it() {
 // Tests
 // ---------------------------------------------------------------------------
 
-/// A prose-only edit whose file the request names runs on the single PGE
-/// graph: it is planned once, not skipped and not planned again on a retry.
+/// A prose-only edit whose file the request names already carries all three
+/// closed cells, so it skips replanning and runs on the single PGE graph.
 /// One producing call follows, judged by the same change-artifact gate every
 /// self-evolution run is judged by.
 #[tokio::test]
-async fn a_declared_prose_scope_runs_the_single_pge_graph_once() {
+async fn an_already_planned_prose_scope_skips_replanning_in_the_single_pge_graph() {
     let (success, log) = run_declared(self_evolution_task(
         "fix the wording in `docs/quickstart.md`",
     ))
@@ -616,8 +650,8 @@ async fn a_declared_prose_scope_runs_the_single_pge_graph_once() {
     );
     assert_eq!(
         log.role("planner"),
-        1,
-        "the single PGE graph plans this scope once: {:?}",
+        0,
+        "already closed cells must not buy another planner call: {:?}",
         log.by_role.lock().unwrap()
     );
     assert_eq!(
@@ -676,17 +710,17 @@ async fn a_round_that_left_its_checkout_untouched_is_asked_again() {
     );
 }
 
-/// A declared scope is still planned and judged even when the evaluator is the
-/// LLM judge it is everywhere else: the single graph does not skip a stage.
+/// A declared scope with closed cells skips the planner but still runs the
+/// generator and the independent evaluator on the single PGE graph.
 #[tokio::test]
-async fn a_declared_scope_still_plans_and_judges_what_it_produced() {
+async fn a_declared_scope_with_cells_skips_replanning_and_still_judges() {
     let (success, log) = run_declared(plain_task("fix the wording in `docs/quickstart.md`")).await;
 
     assert!(success);
     assert_eq!(
         log.role("planner"),
-        1,
-        "the single graph plans once: {:?}",
+        0,
+        "already closed cells must not buy another planner call: {:?}",
         log.by_role.lock().unwrap()
     );
     assert!(
@@ -732,15 +766,45 @@ async fn a_text_only_change_runs_the_same_single_pge_graph_as_a_module_level_one
     );
     assert_eq!(
         prose.role("planner"),
-        1,
-        "the text-only change is planned once by the single graph: {:?}",
+        0,
+        "the text-only change already has cells and is not replanned: {:?}",
         prose.by_role.lock().unwrap()
     );
     assert_eq!(
         module.role("planner"),
-        1,
-        "the module-level change is planned once by the single graph: {:?}",
+        0,
+        "the module-level change already has cells and is not replanned: {:?}",
         module.by_role.lock().unwrap()
+    );
+}
+
+/// Open PGE work without its three cells is planned once before the batch is
+/// pinned; the planner's answer becomes the task facts the execution reads.
+#[tokio::test]
+async fn an_open_scope_is_planned_once_before_the_single_pge_graph_executes() {
+    let (passed, log) = run_declared(unplanned_self_evolution_task(
+        "fix the wording in `docs/quickstart.md`",
+    ))
+    .await;
+
+    assert!(passed, "the planned task must execute to its terminal");
+    assert_eq!(
+        log.role("planner"),
+        1,
+        "open PGE work is planned exactly once: {:?}",
+        log.by_role.lock().unwrap()
+    );
+    assert_eq!(
+        log.role("generator"),
+        1,
+        "the pinned cells drive one producing call: {:?}",
+        log.by_role.lock().unwrap()
+    );
+    assert_eq!(
+        log.role("evaluator"),
+        1,
+        "the planned cells are independently judged: {:?}",
+        log.by_role.lock().unwrap()
     );
 }
 
@@ -754,7 +818,7 @@ async fn a_text_only_change_runs_the_same_single_pge_graph_as_a_module_level_one
 async fn a_self_evolution_plan_is_not_self_reviewed() {
     let (passed, log, _) = run_declared_recording_with_self_review(
         Checkout::Changed(WORKSPACE_DIFF.to_string()),
-        self_evolution_task(
+        unplanned_self_evolution_task(
             "rework the parser across crates/cog-parser/src/lib.rs, \
              crates/cog-parser/src/lexer.rs, crates/cog-parser/src/ast.rs, \
              crates/cog-parser/src/error.rs",
@@ -770,8 +834,8 @@ async fn a_self_evolution_plan_is_not_self_reviewed() {
 
     assert!(passed, "the change still has to land");
     assert!(
-        log.role("planner") > 0,
-        "this goal is planned, so what is skipped is the review and not the plan: {:?}",
+        log.role("planner") == 1,
+        "this open goal is planned once, so what is skipped is the review and not the plan: {:?}",
         log.by_role.lock().unwrap()
     );
     assert_eq!(
@@ -783,7 +847,7 @@ async fn a_self_evolution_plan_is_not_self_reviewed() {
 }
 
 /// 自检开关是消融实验的对照：同一份任务，不开时一个评审调用都不买，
-/// 打开后 planner／generator／evaluator 三处都走同一处 SelfReviewLoop。
+/// 打开后 generator／evaluator 的输出都走同一处 SelfReviewLoop。
 #[tokio::test]
 async fn the_self_review_switch_decides_whether_reviews_are_bought() {
     let (off_passed, off_log) =

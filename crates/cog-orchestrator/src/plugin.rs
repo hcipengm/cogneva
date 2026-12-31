@@ -369,7 +369,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
             orch.seed_event_bus_kinds().await;
         }
         if let Some(ref exec_loop) = self.exec_loop {
-            let initial_bound = crate::lane_memory::BOOTSTRAP_BOUND;
+            let initial_bound = crate::lane_memory::BOOTSTRAP_PERMITS;
             let slots = Arc::new(tokio::sync::Semaphore::new(initial_bound));
             let observable = crate::observable::claim_slots_observable();
             observable.register(

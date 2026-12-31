@@ -47,10 +47,12 @@ pub const MEMORY_CURRENT_FILE: &str = "memory.current";
 // keep: 删掉后采样密到重复读同一个数，读数没更细；由「一条任务二十来个样本」兜住
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
-/// The bootstrap permit count before the first memory window has measured a
-/// task's price. This is not a cap: it is the minimum nonzero starting point
+/// The permit count before the first memory window has measured a task's
+/// price. This is not an upper bound: it is the minimum nonzero starting point
 /// from which the control law can observe a real task and grow.
-pub const BOOTSTRAP_BOUND: usize = 1;
+// cap: fixed — 尚无样本时至少放行一条任务，才能量出单任务内存价格；这是观测起点不是上限
+// keep: 删掉后没有第一条样本可供控制律导出许可，车道会停在零并永远量不到价格；由「首条任务实测价格」兜住
+pub const BOOTSTRAP_PERMITS: usize = 1;
 
 /// 内核告诉进程「你在哪一格」的那份文件。
 pub const PROC_SELF_CGROUP: &str = "/proc/self/cgroup";
