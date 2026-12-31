@@ -368,9 +368,9 @@ SELECT t.workspace_id       AS workspace_id,
 /// Which tasks name `$2` in their latest `blocked_by`, in workspace `$1`.
 ///
 /// `blocked_by` is promoted from the definition payload to the generated
-/// column `task_blocked_by` (migration 193) so the filter is indexed without a
-/// payload cast. Find candidate task ids through that GIN index first, then
-/// read each candidate's latest revision through the existing
+/// TEXT[] column `task_blocked_by` (migration 193) so the filter is indexed
+/// without a payload cast or a JSON column. Find candidate task ids through
+/// that GIN index first, then read each candidate's latest revision through the existing
 /// `(task_id, rev DESC)` index and test the live edge there. Testing the live
 /// revision is also what keeps a dependency removed by re-planning from
 /// surviving as a stale reverse edge.
@@ -380,8 +380,8 @@ WITH candidates AS (
       FROM cogneva_event e
      WHERE e.kind IN ('task_defined', 'task.defined')
        AND e.task_id IS NOT NULL
-       AND jsonb_typeof(e.task_blocked_by) = 'array'
-       AND e.task_blocked_by ? $2
+       AND cardinality(e.task_blocked_by) > 0
+       AND e.task_blocked_by @> ARRAY[$2::text]
 )
 SELECT latest.task_id
   FROM candidates c
