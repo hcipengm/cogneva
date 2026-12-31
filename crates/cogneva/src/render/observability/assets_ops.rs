@@ -81,9 +81,6 @@ done
 
 cd "$REPO_ROOT"
 
-# shellcheck source=lib/registry-image-supply.sh
-. "$REPO_ROOT/deploy/scripts/lib/registry-image-supply.sh"
-
 # 换镜像面：哪些工作负载跑着本项目的二进制，由交付树回答（见
 # deploy/scripts/platform-image-workloads.sh），不在这里列名字。镜像被不止四个
 # Deployment 用着：宿主账本 / 进程普查 / 声明仓是 DaemonSet，注册仓的卷走查是
@@ -107,6 +104,9 @@ if [ "$LIST_WORKLOADS" = 1 ]; then
   platform_image_workloads || exit 2
   exit 0
 fi
+
+# shellcheck source=lib/registry-image-supply.sh
+. "$REPO_ROOT/deploy/scripts/lib/registry-image-supply.sh"
 
 # 环境探测与下载选源只由元启动定义：叠层自愈需要的 apt/cargo 镜像从
 # bootstrap.sh 的同一组函数取，不在脚本里另写镜像地址。
