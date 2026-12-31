@@ -48,6 +48,10 @@ const FOREIGN: &[(&str, &str)] = &[
     ("HOME", "操作系统给的家目录，任何进程读的都是同一份约定"),
     ("HOSTNAME", "容器运行时给的名字，平台只是读者"),
     ("RUST_LOG", "标准日志过滤串，由 tracing 生态定义"),
+    (
+        "RUSTUP_HOME",
+        "rustup 工具链自己的安装根目录，由 rustup 定义，平台只是读者",
+    ),
     ("OUT_DIR", "构建脚本由工具链注入的目录，每个 crate 各读各的"),
 ];
 

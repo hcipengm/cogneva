@@ -51,6 +51,8 @@ IMAGE=localhost/cogneva
 # 同一个量，节点多只会拖长后者。写死的那一版慢机器上只能改脚本。
 REGISTRY_WAIT_SECS="${COGNEVA_SWAP_REGISTRY_WAIT_SECS:-180}"
 ROLLOUT_WAIT_SECS="${COGNEVA_SWAP_ROLLOUT_WAIT_SECS:-300}"
+REGISTRY_TAGS_TIMEOUT_SECS="${COGNEVA_SWAP_REGISTRY_TAGS_TIMEOUT_SECS:-15}"
+REGISTRY_MANIFEST_RETRY_DELAY_SECS="${COGNEVA_SWAP_REGISTRY_MANIFEST_RETRY_DELAY_SECS:-1}"
 NEW_TAG=""
 PREV_TAG=""
 BUILD_WEB=0
@@ -110,7 +112,6 @@ fi
 
 # 环境探测与下载选源只由元启动定义：叠层自愈需要的 apt/cargo 镜像从
 # bootstrap.sh 的同一组函数取，不在脚本里另写镜像地址。
-layer_cn_mirror=0
 layer_apt_host=""
 layer_cargo_sparse=""
 if [ -r "$REPO_ROOT/bootstrap.sh" ]; then
@@ -119,7 +120,6 @@ if [ -r "$REPO_ROOT/bootstrap.sh" ]; then
     COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . "$REPO_ROOT/bootstrap.sh" >/dev/null 2>&1
     detect_restricted_net >&2
     [ "$CN_MIRROR" = "1" ] || exit 0
-    echo "layer_cn_mirror=1"
     apt_base="$(pick_cn_apt_mirror 2>/dev/null || true)"
     case "$apt_base" in
       https://*|http://*) h="${apt_base#*://}"; h="${h%%/*}"; echo "layer_apt_host=$h" ;;
@@ -194,7 +194,7 @@ for t in d.get("status",{}).get("repoTags") or []:
   want="$(resolve_config_digest "$image_id")" || {
     echo "Pod $pod 的运行镜像 ${image_id} 在本机 containerd 查不到，registry 也无法解析其 digest" >&2
     return 1; }
-  tags="$(curl -sf --max-time 15 "http://${host}/v2/${name}/tags/list" | python3 -c '
+  tags="$(curl -sf --max-time "$REGISTRY_TAGS_TIMEOUT_SECS" "http://${host}/v2/${name}/tags/list" | python3 -c '
 import json, re, sys
 tags = json.load(sys.stdin).get("tags") or []
 def rank(tag):
@@ -238,7 +238,7 @@ resolve_config_digest() {
       # localhost 当成 80 端口；统一落到集群内 registry 端点。
       [ "$host" = "localhost" ] && host="localhost:30500"
       for attempt in 1 2 3; do
-        if digest="$(curl -sf --max-time 10 \
+        if digest="$(curl -sf --max-time "$REGISTRY_MANIFEST_TIMEOUT_SECS" \
           -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
           "http://${host}/v2/${name}/manifests/${manifest}" | python3 -c '
 import json,sys
@@ -254,7 +254,7 @@ except Exception:
           printf '%s' "$digest"
           return 0
         fi
-        [ "$attempt" = 3 ] || sleep 1
+        [ "$attempt" = 3 ] || sleep "$REGISTRY_MANIFEST_RETRY_DELAY_SECS"
       done
       return 1
       ;;

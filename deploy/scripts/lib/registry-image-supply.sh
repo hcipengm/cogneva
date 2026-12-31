@@ -6,6 +6,11 @@
 #
 # 调用方保证 kubectl / buildah / curl / python3 在 PATH 上。
 
+# 单次 registry 探测/查询的超时与轮询间隔：运维参数由环境覆盖，默认值只在这里声明。
+REGISTRY_PROBE_TIMEOUT_SECS="${COGNEVA_REGISTRY_PROBE_TIMEOUT_SECS:-3}"
+REGISTRY_PROBE_INTERVAL_SECS="${COGNEVA_REGISTRY_PROBE_INTERVAL_SECS:-2}"
+REGISTRY_MANIFEST_TIMEOUT_SECS="${COGNEVA_REGISTRY_MANIFEST_TIMEOUT_SECS:-15}"
+
 registry_site_endpoints() { # <namespace>；输出 <site>\t<host:port>\t<is-writer>
   local namespace="$1" json
   json="$(kubectl -n "$namespace" get configmap cogneva-registry-sites -o json --ignore-not-found)" || return 1
@@ -28,23 +33,17 @@ registry_wait_endpoint() { # <endpoint> <wait-seconds>
   local endpoint="$1" wait_secs deadline
   wait_secs="$2"
   deadline=$((SECONDS + wait_secs))
-  # cap: fixed — 单次 /v2/ 探测；与下面的总等待期限共同防止不响端点拖住换版
-  # keep: 删掉后一个不响的 socket 能越过总期限挂住换版；由有界等待循环兜住
-  until curl -fsS --max-time 3 "http://${endpoint}/v2/" >/dev/null 2>&1; do
+  until curl -fsS --max-time "$REGISTRY_PROBE_TIMEOUT_SECS" "http://${endpoint}/v2/" >/dev/null 2>&1; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       echo "registry endpoint 未就绪：${endpoint}" >&2
       return 1
     fi
-    # cap: fixed — 就绪轮询间隔；不短于一次端口转发收敛，避免空转打满端点
-    # keep: 删掉后等待循环变成忙等，把 registry 端点打满；由有界等待窗口兜住
-    sleep 2
+    sleep "$REGISTRY_PROBE_INTERVAL_SECS"
   done
 }
 
 registry_tag_digest() { # <endpoint> <tag>
-  # cap: fixed — 单次 manifest 查询；正常毫秒级，卡住时由这次往返收尾
-  # keep: 删掉后一次卡住的 manifest 查询会无限挂住换版；由单次查询超时兜住
-  curl -sf --max-time 15 \
+  curl -sf --max-time "$REGISTRY_MANIFEST_TIMEOUT_SECS" \
     -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
     "http://${1}/v2/cogneva/manifests/${2}" | python3 -c '
 import json, sys
