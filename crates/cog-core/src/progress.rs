@@ -230,14 +230,6 @@ pub const WATCH_TICK: Duration = Duration::from_secs(1);
 /// 那一类错误就悄悄消失，消失的方向正好是把一次抖动读成缺陷。
 pub const WENT_SILENT: &str = "went silent for";
 
-/// `cmdline` 在 `silent` 里没有新产出、而这段静默已经超过实测窗口 `window` 时，
-/// 写给它下游的那句话。
-pub fn went_silent(cmdline: &str, silent: Duration, window: Duration) -> String {
-    format!(
-        "{cmdline} {WENT_SILENT} {silent:?}, longer than the {window:?} this deployment has measured"
-    )
-}
-
 /// 一个被看门狗看着的子进程的结局。
 #[derive(Debug)]
 pub enum ChildOutcome {
@@ -413,48 +405,6 @@ pub fn file_lock_holders(pid: u32) -> Vec<u32> {
             }
         }
         holders
-    }
-}
-
-/// 一个进程此刻停在哪：`/proc` 能读到的状态与它在等的对象，加上由这两样算出的处置。
-///
-/// 静默不杀之后，这份归因就是那条读数：说得出「在 S 状态、睡在 fifo_wait」，
-/// 与「不知道它为什么不动」是两件事——前者能让人去补那把锁或那条输入，后者只能再杀一次。
-pub fn describe_silence(pid: u32) -> SilenceCause {
-    let read = |path: String| std::fs::read_to_string(path).ok();
-    let state = read(format!("/proc/{pid}/status"))
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("State:"))
-                .map(|l| l.trim().to_string())
-        })
-        .unwrap_or_else(|| "State: unreadable".to_string());
-    let wchan = read(format!("/proc/{pid}/wchan"))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unreadable".to_string());
-    let action = classify_silence(&state, &wchan);
-    // 点名持锁者只在「在等锁」这一档做：别的等待没有一把可以点名的锁，
-    // 而读 `/proc/locks` 是一个要遍历自己的 fd 的动作，不该给每一种静默都付。
-    let holders = if action == SilenceAction::WaitOnLock {
-        file_lock_holders(pid)
-    } else {
-        Vec::new()
-    };
-    // futex 那一类点不出持锁者，于是多读一格：这个进程自己有几条线程、几条还在跑。
-    // 读不到（进程已退出、没有 procfs）时留 0——「量不到」不是「一条线程都没有」。
-    let (threads, runnable_threads) = if action == SilenceAction::WaitOnLock && holders.is_empty() {
-        thread_census(pid)
-    } else {
-        (0, 0)
-    };
-    SilenceCause {
-        state,
-        wchan,
-        action,
-        holders,
-        threads,
-        runnable_threads,
     }
 }
 
@@ -880,45 +830,11 @@ where
     Ok(collected)
 }
 
-/// Test hook: record a beat that happened `age` ago.
-///
-/// The stall window is never narrower than the reader can resolve, so a test
-/// that wants silence *now* can no longer fake it with a zero-length window —
-/// it has to place the beat in the past instead. Sleeping for real would make
-/// the suite slow and flaky; this puts the clock where the test needs it.
-#[doc(hidden)]
-pub fn beat_ago_for_tests(task_id: &str, age: Duration) {
-    if task_id.is_empty() {
-        return;
-    }
-    let when = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
-    beacons()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(task_id.to_string(), when);
-}
-
 /// Test hook: plant `count` gaps of a known length, so a test can fix the
 /// window instead of racing real timing. A window asserted from gaps the test
 /// also produced is the only kind of window a test can compare against.
 #[doc(hidden)]
 pub fn seed_gaps_for_tests(_gap: Duration, _count: usize) {}
-
-/// Test hook: plant a beat that happened `age` ago.
-///
-/// A judgement needs silence longer than the measured window, and the window is
-/// never narrower than [`crate::declared_wall::MIN_DISCERNIBLE_SILENCE`] — so a
-/// test that beats now and expects a stall would have to sleep two ticks first.
-/// Backdating the beacon says the same thing without the wait: this attempt last
-/// moved `age` ago.
-#[doc(hidden)]
-pub fn seed_beat_for_tests(task_id: &str, age: Duration) {
-    let when = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
-    beacons()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(task_id.to_string(), when);
-}
 
 /// The one lock the test hooks below hand out.
 ///
@@ -931,26 +847,6 @@ pub fn seed_beat_for_tests(task_id: &str, age: Duration) {
 fn serial() -> &'static tokio::sync::Mutex<()> {
     static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     L.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-/// Test hook: hold the one lock that serialises tests sharing this state.
-///
-/// The beacons and the reservoir are one population per process, so two tests
-/// that seed or clear them are two writers of the same measurement. Run
-/// concurrently, one test's `reset` lands inside another's window and the
-/// assertion then describes a population neither test set up — the failure
-/// shows up as a flaky red that says nothing about the code under test.
-///
-/// Tests that only *beat* need not hold it: a handful of real gaps cannot reach
-/// [`SAMPLE_FLOOR`], so they cannot move a window.
-///
-/// Blocks the thread. A test that is itself async takes it through
-/// [`async_test_lock`] instead; calling this one from inside a runtime panics
-/// by tokio's rule, which is the right failure — it names the wrong door rather
-/// than hanging.
-#[doc(hidden)]
-pub fn test_lock() -> tokio::sync::MutexGuard<'static, ()> {
-    serial().blocking_lock()
 }
 
 /// Test hook: the same lock, for a test that is itself async.

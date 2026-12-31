@@ -130,11 +130,6 @@ pub fn app_dir() -> String {
     std::env::var(APP_DIR_ENV).unwrap_or_else(|_| APP_DIR.to_string())
 }
 
-/// [`app_path`] under the root this process was told to use.
-pub fn process_path(relative: &str) -> std::path::PathBuf {
-    std::path::Path::new(&app_dir()).join(relative)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

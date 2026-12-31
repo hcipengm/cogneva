@@ -238,22 +238,6 @@ pub const USAGE_CELL_MAP: &[(&str, &str)] = &[
     ("task", "task_id"),
 ];
 
-/// 行字段名 → 事件键名。
-pub fn event_key_for_row_field(row_field: &str) -> Option<&'static str> {
-    USAGE_CELL_MAP
-        .iter()
-        .find(|(row, _)| *row == row_field)
-        .map(|(_, key)| *key)
-}
-
-/// 事件键名 → 行字段名。
-pub fn row_field_for_event_key(key: &str) -> Option<&'static str> {
-    USAGE_CELL_MAP
-        .iter()
-        .find(|(_, event)| *event == key)
-        .map(|(row, _)| *row)
-}
-
 /// 这一次请求发出去的提示由哪些段组成：每段一条 sha256，按发送顺序。
 ///
 /// 段是请求体里的每一条 message（系统提示、历史、工具结果各算一段）。哈希让「当时

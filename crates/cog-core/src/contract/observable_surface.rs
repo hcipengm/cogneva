@@ -376,13 +376,6 @@ pub fn selector_matches(selector: &str, candidate: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// 一组声明里有没有哪一面覆盖这个地址。
-pub fn any_selector_matches(surfaces: &[ObservableSurface], candidate: &str) -> bool {
-    surfaces
-        .iter()
-        .any(|surface| selector_matches(&surface.selector, candidate))
-}
-
 #[derive(Debug, Default)]
 struct GitDiffAdapter;
 

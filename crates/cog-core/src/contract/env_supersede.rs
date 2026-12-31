@@ -184,37 +184,12 @@ pub fn workload_identity(doc: &Value) -> Option<WorkloadRef> {
     })
 }
 
-/// `kubectl patch --type=json` 的删除操作序列。
-///
-/// **同一容器内按 env 下标倒序**：正向删会让后面条目的下标整体前移，patch 打偏
-/// 到别人身上。这条规则是判据的一部分，所以和判据放在一起——分散到各交付路径
-/// 手写一遍，迟早有一处写成正序。
-pub fn removal_patch_ops(removals: &[SupersededEnvValue]) -> Vec<Value> {
-    let mut ordered = removals.to_vec();
-    ordered.sort_by(|a, b| {
-        (a.container_field, a.container, std::cmp::Reverse(a.env)).cmp(&(
-            b.container_field,
-            b.container,
-            std::cmp::Reverse(b.env),
-        ))
-    });
-    ordered
-        .iter()
-        .map(|r| serde_json::json!({"op": "remove", "path": r.patch_path()}))
-        .collect()
-}
-
 const CONTAINER_FIELDS: [&str; 2] = ["containers", "initContainers"];
 
 /// 找出 live 对象上"已被清单的 `valueFrom` 取代"的 env `value`。
 ///
 /// 输入是**同一对象**的期望态（清单反序列化后的文档）与现状（`kubectl get -o json`）。
 /// 任一侧读不出 pod 模板就返回空——判不出来就不动，绝不"顺手清一遍"。
-pub fn superseded_env_values(desired: &Value, live: &Value) -> Vec<SupersededEnvValue> {
-    superseded_env_values_at(desired, live, POD_TEMPLATE)
-}
-
-/// 同上，pod 模板不在默认位置时（CronJob）由调用方给前缀。
 pub fn superseded_env_values_at(
     desired: &Value,
     live: &Value,
@@ -432,7 +407,7 @@ mod tests {
             {"name": "A", "value": "1"},
             {"name": "B", "value": "leaked-secret"}
         ]));
-        let found = superseded_env_values(&d, &l);
+        let found = superseded_env_values_at(&d, &l, POD_TEMPLATE);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "B");
         assert_eq!(found[0].env, 1);
@@ -446,7 +421,7 @@ mod tests {
     fn a_clean_object_yields_no_patch() {
         let d = desired(json!([{"name": "B", "valueFrom": {"secretKeyRef": {}}}]));
         let l = live(json!([{"name": "B", "valueFrom": {"secretKeyRef": {}}}]));
-        assert!(superseded_env_values(&d, &l).is_empty());
+        assert!(superseded_env_values_at(&d, &l, POD_TEMPLATE).is_empty());
     }
 
     #[test]
@@ -454,7 +429,7 @@ mod tests {
         // 清单自己给了 value：这不是"残留"，有没有 valueFrom 该由清单作者说清
         let d = desired(json!([{"name": "B", "value": "new"}]));
         let l = live(json!([{"name": "B", "value": "old"}]));
-        assert!(superseded_env_values(&d, &l).is_empty());
+        assert!(superseded_env_values_at(&d, &l, POD_TEMPLATE).is_empty());
     }
 
     #[test]
@@ -466,7 +441,7 @@ mod tests {
             {"name": "A", "value": "1"},
             {"name": "GONE", "value": "x"}
         ]));
-        assert!(superseded_env_values(&d, &l).is_empty());
+        assert!(superseded_env_values_at(&d, &l, POD_TEMPLATE).is_empty());
     }
 
     #[test]
@@ -477,7 +452,7 @@ mod tests {
         let l = json!({"spec": {"template": {"spec": {"initContainers": [
             {"name": "i", "env": [{"name": "B", "value": "leaked"}]}
         ]}}}});
-        let found = superseded_env_values(&d, &l);
+        let found = superseded_env_values_at(&d, &l, POD_TEMPLATE);
         assert_eq!(found.len(), 1);
         assert_eq!(
             found[0].patch_path(),
@@ -489,7 +464,7 @@ mod tests {
     fn a_document_without_a_pod_template_is_not_guessed_at() {
         let d = json!({"kind": "ConfigMap", "data": {"a": "b"}});
         let l = json!({"kind": "ConfigMap", "data": {"a": "b"}});
-        assert!(superseded_env_values(&d, &l).is_empty());
+        assert!(superseded_env_values_at(&d, &l, POD_TEMPLATE).is_empty());
     }
 
     #[test]
@@ -522,34 +497,6 @@ mod tests {
         let r = workload_identity(&plain).unwrap();
         assert_eq!(r.namespace, None);
         assert_eq!(r.kind_arg(), "deployment");
-    }
-
-    #[test]
-    fn removals_are_emitted_highest_index_first() {
-        // 同一容器里删两条时，先删大的下标：反过来的话第一条删掉之后，第二条的
-        // 下标已经指向别处了。
-        let found = vec![
-            SupersededEnvValue {
-                container_field: "containers",
-                container: 0,
-                env: 1,
-                name: "A".into(),
-            },
-            SupersededEnvValue {
-                container_field: "containers",
-                container: 0,
-                env: 3,
-                name: "B".into(),
-            },
-        ];
-        let ops = removal_patch_ops(&found);
-        assert_eq!(
-            ops,
-            vec![
-                json!({"op": "remove", "path": "/spec/template/spec/containers/0/env/3/value"}),
-                json!({"op": "remove", "path": "/spec/template/spec/containers/0/env/1/value"}),
-            ]
-        );
     }
 
     #[test]
@@ -724,7 +671,7 @@ mod tests {
             {"name": "B", "value": "x"},
             {"name": "A", "value": "y"}
         ]));
-        let mut found = superseded_env_values(&d, &l);
+        let mut found = superseded_env_values_at(&d, &l, POD_TEMPLATE);
         found.sort_by_key(|f| f.env);
         assert_eq!(
             found

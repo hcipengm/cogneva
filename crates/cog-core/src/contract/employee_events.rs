@@ -13,8 +13,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::EnvelopeFields;
-
 /// 这条事实说的是谁：员工。
 pub const EMPLOYEE_SUBJECT_KIND: &str = "employee";
 /// 工号发出去。
@@ -63,72 +61,6 @@ pub fn renamed_idempotency(
     )
 }
 
-/// 更名那一条的信封。
-pub fn envelope_of_renamed(
-    agent_id: &str,
-    previous_name: &str,
-    next_name: &str,
-    at: DateTime<Utc>,
-    writer: &str,
-    event_id: &str,
-) -> EnvelopeFields {
-    let fact = EmployeeRenamedFact {
-        at,
-        agent_id: agent_id.to_string(),
-        previous_name: previous_name.to_string(),
-        next_name: next_name.to_string(),
-    };
-    EnvelopeFields {
-        event_id: event_id.to_string(),
-        at: Utc::now(),
-        kind: EMPLOYEE_SUBJECT_KIND.to_string(),
-        step: RENAMED.to_string(),
-        payload_version: 1,
-        agent_id: agent_id.to_string(),
-        task_id: None,
-        causation_id: None,
-        idempotency_key: renamed_idempotency(agent_id, previous_name, next_name, at),
-        session: None,
-        workspace: None,
-        writer: writer.to_string(),
-        // 与 `EventPayload::EmployeeRenamed` 走同一条序列化路：`to_value` 会把键排好，
-        // 两处各写一遍 `to_string` 时字节顺序会分叉，而这条信封只该有一个拼法。
-        attributes: serde_json::to_value(&fact)
-            .expect("EmployeeRenamedFact is serializable")
-            .to_string(),
-    }
-}
-
-/// 离场那一条的身份：人＋那一刻。同一个人离场两次是两条事实（出去又回来，
-/// 再走一次），不拿「人」单独做键。
-pub fn retired_idempotency(agent_id: &str, at: DateTime<Utc>) -> String {
-    format!("{agent_id}:retired:{}", at.timestamp_millis())
-}
-
-/// 离场那一条的信封。
-pub fn envelope_of_retired(
-    agent_id: &str,
-    at: DateTime<Utc>,
-    writer: &str,
-    event_id: &str,
-) -> EnvelopeFields {
-    EnvelopeFields {
-        event_id: event_id.to_string(),
-        at: Utc::now(),
-        kind: RETIRED.to_string(),
-        step: "retired".into(),
-        payload_version: 1,
-        agent_id: agent_id.to_string(),
-        task_id: None,
-        causation_id: None,
-        idempotency_key: retired_idempotency(agent_id, at),
-        session: None,
-        workspace: None,
-        writer: writer.to_string(),
-        attributes: serde_json::json!({ "at": at.to_rfc3339() }).to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,33 +72,6 @@ mod tests {
         assert!(crate::is_known_kind(RETIRED));
         assert!(!crate::is_known_kind(NUMBER_ALLOCATED));
         assert!(crate::LEGACY_KINDS.contains(&NUMBER_ALLOCATED));
-    }
-
-    /// 同一人再离场一次（不同时刻）是另一条事实。
-    #[test]
-    fn a_second_retirement_is_another_fact() {
-        let a = DateTime::from_timestamp(100, 0).unwrap();
-        let b = DateTime::from_timestamp(200, 0).unwrap();
-        assert_ne!(
-            retired_idempotency("employee:7", a),
-            retired_idempotency("employee:7", b)
-        );
-    }
-
-    /// 更名是员工族里的一步，信封过得了检查，旧名与新名都写在载荷里。
-    #[test]
-    fn a_rename_is_an_employee_fact_that_keeps_both_names() {
-        let at = DateTime::from_timestamp(100, 0).unwrap();
-        let fields = envelope_of_renamed("employee:7", "pod-a", "pod-b", at, "probe", "e-1");
-        assert!(crate::contract::event_envelope::check(&fields).is_ok());
-        assert_eq!(fields.kind, EMPLOYEE_SUBJECT_KIND);
-        assert_eq!(fields.step, RENAMED);
-        assert_eq!(fields.agent_id, "employee:7");
-        let attributes: serde_json::Value =
-            serde_json::from_str(&fields.attributes).expect("attributes are JSON");
-        assert_eq!(attributes["previous_name"], "pod-a");
-        assert_eq!(attributes["next_name"], "pod-b");
-        assert!(attributes.get("agent_id").is_none(), "人不进载荷");
     }
 
     /// 同名换名、空名字都不是一次更名。

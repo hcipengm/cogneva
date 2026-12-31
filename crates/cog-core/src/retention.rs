@@ -56,24 +56,7 @@ pub const LLM_USAGE_KEEP_DAYS_MIN: i64 = 1;
 /// 返回值永远是一个生效的天数：读不出来、低于下限、读到 0 都落回默认。读口因此
 /// 不必处理「没有保留期」这一支，「没有保留期」在账本上本来也不是一个状态。
 pub fn llm_usage_keep_days() -> i64 {
-    let published = EFFECTIVE_LLM_USAGE_KEEP_DAYS.load(std::sync::atomic::Ordering::Relaxed);
-    if published > 0 {
-        return published;
-    }
     llm_usage_keep_days_seed()
-}
-
-/// 本进程最近一拍清扫算出的保留天数。
-///
-/// 零是「还没有一拍算过」，不是「保留零天」；那时读的是部署声明的 seed。清扫
-/// 循环每拍把实测值写进来，读口（花销账的追溯上限）读到的就是同一句话——两条
-/// 各说各的，正是「账本留三十天、接口只覆盖七天」那种静默漂移的来源。
-static EFFECTIVE_LLM_USAGE_KEEP_DAYS: std::sync::atomic::AtomicI64 =
-    std::sync::atomic::AtomicI64::new(0);
-
-/// 清扫循环把这一拍算出的保留天数写进进程，读口下一次调用就跟着它走。
-pub fn publish_llm_usage_keep_days(days: i64) {
-    EFFECTIVE_LLM_USAGE_KEEP_DAYS.store(days.max(0), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// 部署声明的保留天数：清扫循环的 seed。
@@ -203,30 +186,6 @@ pub fn row_budget_against_volume(
     bytes: Option<u64>,
 ) -> (i64, &'static str) {
     budget_against_measured_items(seed, volume_bytes.map(table_budget_bytes), held, bytes)
-}
-
-/// 一张归档表的保留天数：这一拍实测的表字节与最老一行年龄，加上声明的卷大小。
-///
-/// 表自上次清扫以来留下的字节数除以它覆盖的天数，就是一天的成本；卷的份额除以
-/// 这个成本，就是预算买得到的天数。量不到（没有卷、表还空、体积读不出）时落回
-/// seed。返回天数与「是否来自实测」。
-pub fn keep_days_against_volume(
-    seed_days: i64,
-    volume_bytes: Option<u64>,
-    oldest_age_secs: i64,
-    bytes: Option<u64>,
-) -> (i64, bool) {
-    let Some(volume) = volume_bytes else {
-        return (seed_days, false);
-    };
-    match bytes {
-        Some(bytes) if oldest_age_secs > 0 && bytes > 0 => {
-            let bytes_per_day = bytes as f64 / oldest_age_secs as f64 * 86_400.0;
-            let days = days_that_fit(table_budget_bytes(volume), bytes_per_day);
-            (days.min(i64::MAX as u64) as i64, true)
-        }
-        _ => (seed_days, false),
-    }
 }
 
 /// 保留回路的读数面：每条回路这一拍算出的目标、它量的单位、它的输入是不是实测。
@@ -379,20 +338,6 @@ pub fn rows_that_fit(budget_bytes: u64, bytes_per_row: f64) -> u64 {
     (rows.floor() as u64).max(1)
 }
 
-/// 一个字节预算，按实测的日写入量，买得到多少天。
-///
-/// 与 [`rows_that_fit`] 同一条律、同一侧安全边界：写不出来的日写入量只买到一天。
-pub fn days_that_fit(budget_bytes: u64, bytes_per_day: f64) -> u64 {
-    if !bytes_per_day.is_finite() || bytes_per_day <= 0.0 {
-        return 1;
-    }
-    let days = budget_bytes as f64 / bytes_per_day;
-    if !days.is_finite() {
-        return u64::MAX;
-    }
-    (days.floor() as u64).max(1)
-}
-
 /// 一份按预算轮转的保底寿命，秒。
 ///
 /// 到达方每秒钟带来 `arrivals_per_day / 86_400` 件、每件 `bytes_per_item` 字节，
@@ -448,25 +393,17 @@ mod tests {
     const DEFAULT: i64 = 30;
     const MIN: i64 = 1;
 
-    /// 清扫每拍先问测量侧写进来的声明量，没有才用部署种子——「量到」与「还没
-    /// 量到」在同一拍的读数上必须是两个来源，而不是同一个数的两个写法。
     #[test]
-    fn the_beat_prefers_the_measured_declaration_and_falls_back_to_the_seed() {
-        let seed = 7 * 1024 * 1024 * 1024;
-        assert_eq!(
-            database_volume_for_beat(Some(seed)),
-            Some(seed),
-            "还没量到时，种子就是这一拍的值"
-        );
+    fn the_measured_declaration_is_observed_and_cleared_by_the_sweep() {
         observe_database_volume(10 * 1024 * 1024 * 1024);
         assert_eq!(
-            database_volume_for_beat(Some(seed)),
+            declared_database_volume(),
             Some(10 * 1024 * 1024 * 1024),
-            "测量值写进来后，种子不再盖过它"
+            "测量值写进来后，清扫读到新值"
         );
         observe_database_volume(20 * 1024 * 1024 * 1024);
         assert_eq!(
-            database_volume_for_beat(None),
+            declared_database_volume(),
             Some(20 * 1024 * 1024 * 1024),
             "回路抬了声明，下一拍就该读到新值"
         );
@@ -481,11 +418,6 @@ mod tests {
             declared_database_volume(),
             None,
             "这一拍没量到时，槽要清掉：上一次的值不能冒充这一拍的测量"
-        );
-        assert_eq!(
-            database_volume_for_beat(Some(seed)),
-            Some(seed),
-            "清掉之后清扫退回种子，来源标签会说 seed"
         );
     }
 
@@ -572,22 +504,6 @@ mod tests {
             llm_usage_keep_days_from(Some("-3")),
             LLM_USAGE_KEEP_DAYS_DEFAULT
         );
-    }
-
-    /// 读口跟着清扫循环的最后一拍：发布之前读 seed，发布之后读同一句话，
-    /// 发布零（还没有一拍算过）又回到 seed。
-    #[test]
-    fn the_reader_follows_the_sweeps_last_beat() {
-        publish_llm_usage_keep_days(0);
-        assert_eq!(llm_usage_keep_days(), llm_usage_keep_days_seed());
-        publish_llm_usage_keep_days(12);
-        assert_eq!(llm_usage_keep_days(), 12);
-        assert_eq!(
-            llm_usage_keep_days_seed(),
-            llm_usage_keep_days_from(std::env::var(LLM_USAGE_KEEP_DAYS_ENV).ok().as_deref()),
-            "the loop still reads the deployment's seed, not its own output"
-        );
-        publish_llm_usage_keep_days(0);
     }
 
     /// 零不是「下限恰好是 0 时的合法天数」：一个允许极小保留期的旋钮传
@@ -694,16 +610,6 @@ mod fits {
         }
     }
 
-    /// 天数是日写入量的函数：写得越快，同样的预算买到的天数越少。
-    #[test]
-    fn days_follow_the_measured_daily_write() {
-        let budget = 512 * 1024 * 1024;
-        assert_eq!(days_that_fit(budget, 10.0 * 1024.0 * 1024.0), 51);
-        assert_eq!(days_that_fit(budget, 100.0 * 1024.0 * 1024.0), 5);
-        assert_eq!(days_that_fit(budget, 0.0), 1);
-        assert_eq!(days_that_fit(budget, f64::NAN), 1);
-    }
-
     /// 寿命是到达率与单件体积的函数；到达量不出来时返回零，由调用方落回 seed。
     #[test]
     fn the_turnover_ttl_follows_arrivals_and_item_size() {
@@ -805,38 +711,6 @@ mod fits {
         );
     }
 
-    /// 保留天数是当拍实测的函数：同样的跨度里写了两倍字节，能留的天数就减半；
-    /// 卷减半同样减半；量不到时 seed 顶着。
-    #[test]
-    fn the_kept_days_follow_the_measured_daily_write_and_the_volume() {
-        let volume = 10 * 1024u64.pow(3);
-        // 例如 10 天里写了 512 MiB，即 51.2 MiB/天；5% 的卷 = 512 MiB，买 10 天。
-        assert_eq!(
-            keep_days_against_volume(30, Some(volume), 10 * 86_400, Some(512 * 1024 * 1024)),
-            (10, true)
-        );
-        assert_eq!(
-            keep_days_against_volume(30, Some(volume), 10 * 86_400, Some(1024 * 1024 * 1024)),
-            (5, true)
-        );
-        assert_eq!(
-            keep_days_against_volume(30, Some(volume / 2), 10 * 86_400, Some(512 * 1024 * 1024)),
-            (5, true)
-        );
-        assert_eq!(
-            keep_days_against_volume(30, None, 10 * 86_400, Some(512 * 1024 * 1024)),
-            (30, false)
-        );
-        assert_eq!(
-            keep_days_against_volume(30, Some(volume), 0, Some(512)),
-            (30, false)
-        );
-        assert_eq!(
-            keep_days_against_volume(30, Some(volume), 86_400, None),
-            (30, false)
-        );
-    }
-
     /// 最新的一件永远留下；再往前的按体积装，装不下就停。
     #[test]
     fn items_keep_the_newest_and_stop_when_the_budget_is_full() {
@@ -920,7 +794,7 @@ mod readings {
 /// 本进程声明的数据库卷字节数；没声明就是 `None`。
 ///
 /// 这是**部署面写下的种子**：进程活多久就用多久。它回答不了「回路刚把声明抬上去
-/// 了没有」，所以清扫每拍要先用 [`database_volume_for_beat`] 问测量侧写进来的
+/// 了没有」，所以清扫每拍要先用 [`declared_database_volume`] 问测量侧写进来的
 /// 当下值，只有那里还没量到时才退回这个种子。
 pub fn database_volume_from_env() -> Option<u64> {
     database_storage_bytes(std::env::var(DATABASE_STORAGE_ENV).ok().as_deref())
@@ -943,15 +817,6 @@ pub fn observe_database_volume(bytes: u64) {
     if let Ok(mut guard) = slot.lock() {
         *guard = Some(bytes);
     }
-}
-
-/// 这一拍的声明量：测量侧写进来的当下值优先，没有才用部署给的种子。
-///
-/// 两个来源在读数面必须分得开：种子的来源标签是 `seed`（还没量到），测量的来源
-/// 标签是 `derived`——清扫拿到的 `budget_bytes` 是 `Some` 才会走 derived 那一支，
-/// 所以这条优先级就是「量不到 → 种子、量到 → 实测」的判据本身。
-pub fn database_volume_for_beat(seed: Option<u64>) -> Option<u64> {
-    declared_database_volume().or(seed)
 }
 
 /// 这一拍没量到数据库卷的声明：把槽清掉。

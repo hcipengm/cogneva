@@ -567,23 +567,6 @@ pub async fn collect_metrics_for_dimensions(
     all
 }
 
-/// 从多个 Observable 聚合指定任务的轨迹片段（便捷函数）。
-pub async fn collect_all_traces(
-    observables: &[Arc<dyn Observable>],
-    task_id: &str,
-) -> Vec<TraceFragment> {
-    let mut all = Vec::new();
-    for observable in observables {
-        match observable.collect_trace(task_id).await {
-            Ok(traces) => all.extend(traces),
-            Err(e) => {
-                tracing::warn!(task_id = %task_id, error = %e, "Observable::collect_trace failed")
-            }
-        }
-    }
-    all
-}
-
 // ─── ObservabilityGateway (merged from storage/observability.rs) ───────────
 
 /// Unified observability gateway for the Supervisor layer.

@@ -15,11 +15,11 @@
 //!  legal state rather than a half-configured one. A row is identity and kind
 //!  only: it cannot carry a tool list, a persona or a turn ceiling.
 
-use crate::{contract::storage::VectorBackend, AtomicTask, SFError, SFResult, Skill, SkillConfig};
+use crate::{contract::storage::VectorBackend, SFError, SFResult, Skill, SkillConfig};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 // ==========================================================================
@@ -363,77 +363,6 @@ impl SkillRegistry {
     }
 }
 
-/// Infer dependencies across three layers:
-/// A. skill-inherent (static, from skill.blocked_by / skill.blocks)
-/// B. data-flow (dynamic, from input/output entity overlap)
-/// C. manual-override (highest priority, from explicit overrides)
-pub fn infer_dependencies(
-    tasks: &[AtomicTask],
-    skills: &SkillRegistry,
-    manual_overrides: &[(String, String)],
-) -> Vec<(String, String)> {
-    let mut edges: HashSet<(String, String)> = HashSet::new();
-
-    // Layer C: manual overrides (highest priority).
-    for (from, to) in manual_overrides {
-        edges.insert((from.clone(), to.clone()));
-    }
-
-    // Layer A: skill-inherent dependencies.
-    let task_skill_map: HashMap<String, String> = tasks
-        .iter()
-        .filter_map(|t| t.skill_id.as_ref().map(|sid| (t.id.clone(), sid.clone())))
-        .collect();
-
-    for task in tasks {
-        if let Some(skill_id) = task_skill_map.get(&task.id) {
-            if let Some(skill) = skills.get(skill_id) {
-                // If this skill blocks another skill, add edge to tasks using the blocked skill.
-                for blocked_skill_id in &skill.blocks {
-                    for other in tasks {
-                        if other.id != task.id && other.skill_id.as_ref() == Some(blocked_skill_id)
-                        {
-                            edges.insert((task.id.clone(), other.id.clone()));
-                        }
-                    }
-                }
-                // If this skill is blocked_by another skill, add edge from blocking tasks.
-                for blocker_skill_id in &skill.blocked_by {
-                    for other in tasks {
-                        if other.id != task.id && other.skill_id.as_ref() == Some(blocker_skill_id)
-                        {
-                            edges.insert((other.id.clone(), task.id.clone()));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Layer B: data-flow dependency (NER-based overlap).
-    for a in tasks {
-        for b in tasks {
-            if a.id == b.id {
-                continue;
-            }
-            // If b's input contains any entity produced by a (in a.output_entities).
-            if !a.output_entities.is_empty() {
-                let input_text = serde_json::to_string(&b.input)
-                    .unwrap_or_default()
-                    .to_lowercase();
-                for entity in &a.output_entities {
-                    if input_text.contains(&entity.to_lowercase()) {
-                        edges.insert((a.id.clone(), b.id.clone()));
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    edges.into_iter().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,34 +455,6 @@ mod tests {
         assert!(registry.skill_for_role("generator").is_none());
     }
 
-    fn make_task(
-        id: &str,
-        skill_id: Option<&str>,
-        tokens: u64,
-        seconds: u64,
-        desc: Option<&str>,
-        output_entities: Vec<&str>,
-    ) -> AtomicTask {
-        AtomicTask {
-            id: id.to_string(),
-            name: id.to_string(),
-            skill_id: skill_id.map(String::from),
-            description: desc.map(String::from),
-            estimated_tokens: tokens,
-            skill_gap: false,
-            blocked_by: vec![],
-            blocks: vec![],
-            input: serde_json::Value::Null,
-            terminal: String::new(),
-            now: String::new(),
-            gap: String::new(),
-            output_entities: output_entities.into_iter().map(String::from).collect(),
-            estimated_seconds: seconds,
-            parent_id: None,
-            acceptance: vec![],
-        }
-    }
-
     #[test]
     fn test_skill_registry_load_from_json() {
         let json = r#"[
@@ -576,44 +477,6 @@ mod tests {
         let registry = SkillRegistry::from_skills(skills);
         let results = registry.search_by_keyword("design");
         assert_eq!(results.len(), 2);
-    }
-
-    #[test]
-    fn test_infer_dependencies_skill_inherent() {
-        let skills = vec![
-            make_skill("s-arch", vec![], vec!["s-db"]),
-            make_skill("s-db", vec!["s-arch"], vec![]),
-        ];
-        let registry = SkillRegistry::from_skills(skills);
-        let tasks = vec![
-            make_task("t-arch", Some("s-arch"), 0, 0, None, vec![]),
-            make_task("t-db", Some("s-db"), 0, 0, None, vec![]),
-        ];
-        let edges = infer_dependencies(&tasks, &registry, &[]);
-        assert!(edges.contains(&("t-arch".into(), "t-db".into())));
-    }
-
-    #[test]
-    fn test_infer_dependencies_data_flow() {
-        let skills = vec![make_skill("s1", vec![], vec![])];
-        let registry = SkillRegistry::from_skills(skills);
-        let t1 = make_task("t1", Some("s1"), 0, 0, None, vec!["architecture-diagram"]);
-        let mut t2 = make_task("t2", Some("s1"), 0, 0, None, vec![]);
-        t2.input = serde_json::json!({"doc": "use the architecture-diagram"});
-        let edges = infer_dependencies(&[t1, t2], &registry, &[]);
-        assert!(edges.contains(&("t1".into(), "t2".into())));
-    }
-
-    #[test]
-    fn test_infer_dependencies_manual_override_priority() {
-        let skills = vec![];
-        let registry = SkillRegistry::from_skills(skills);
-        let tasks = vec![
-            make_task("a", None, 0, 0, None, vec![]),
-            make_task("b", None, 0, 0, None, vec![]),
-        ];
-        let edges = infer_dependencies(&tasks, &registry, &[("b".into(), "a".into())]);
-        assert!(edges.contains(&("b".into(), "a".into())));
     }
 
     #[test]
