@@ -85,7 +85,7 @@ RUN if [ ! -x /usr/local/cargo/bin/rustup ]; then \
 # multiplexing=false 强制 HTTP/1.1，规避 HTTP/2 被中间设备干扰（PROTOCOL_ERROR 重置）
 RUN if [ -n "$CARGO_REGISTRY_SPARSE" ] && [ ! -s /usr/local/cargo/config.toml ]; then \
     mkdir -p /usr/local/cargo && \
-    printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\n\n[net]\nretry = 10\n' "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml; \
+    printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\ntimeout = 30\n\n[net]\nretry = 1\n' "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml; \
     fi
 
 # Copy the workspace and its compile-time inputs. The site build mounts the
@@ -283,7 +283,7 @@ ENV RUSTUP_DIST_SERVER=${RUSTUP_DIST_SERVER:-https://static.rust-lang.org} \
 ARG CARGO_REGISTRY_SPARSE
 RUN if [ -n "$CARGO_REGISTRY_SPARSE" ] && [ ! -s /usr/local/cargo/config.toml ]; then \
     mkdir -p /usr/local/cargo && \
-    printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\n\n[net]\nretry = 10\n' "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml; \
+    printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n\n[http]\nmultiplexing = false\ntimeout = 30\n\n[net]\nretry = 1\n' "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml; \
     fi
 
 # Create FHS directory structure

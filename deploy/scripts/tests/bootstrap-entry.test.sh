@@ -38,6 +38,13 @@ esac
 for h in ${BLOCKED:-}; do
     case "$url" in *"$h"*) echo 000; exit 0 ;; esac
 done
+if [ "${FAKE_CURL_FAIL:-0}" = "1" ]; then
+    echo 999
+    exit 28
+fi
+case "$url" in
+    *"${FAST_URL:-}"*) [ -n "${FAST_URL:-}" ] && { echo 999; exit 0; } ;;
+esac
 echo 200
 EOF
 # 假 sudo：模拟已配置免密 sudo（`sudo -n true` 成功）
@@ -121,6 +128,15 @@ check "apt 测速按 URL 的 HTTP 协议走（与镜像内 apt 消费一致）" 
     200 "$(measure_download_bps http://mirrors.example.test/ubuntu/dists/noble/Release)"
 check "HTTPS 探针仍只走 HTTPS" \
     200 "$(measure_download_bps https://mirrors.example.test/ubuntu/dists/noble/Release)"
+check "半截下载（curl 非零退出）不计作可用速度" \
+    0 "$(FAKE_CURL_FAIL=1 measure_download_bps https://mirrors.example.test/crate)"
+
+# crates 稀疏索引必须先过 config.json；不能因为 crate 样本快就选中索引已经卡死的镜像。
+export BLOCKED="mirrors.ustc.edu.cn/crates.io-index/config.json"
+export FAST_URL="mirrors.ustc.edu.cn/crates.io/api/v1/crates"
+check "crates 索引不可达的镜像不因 crate 文件快被选中" \
+    "https://rsproxy.cn/index" "$(pick_cn_crates_mirror 2>/dev/null)"
+unset BLOCKED FAST_URL
 
 # ---------- npm registry 候选 ----------
 # 单个镜像站可能测速最快却在后续大请求上重置连接，所以元启动必须交出完整候选；

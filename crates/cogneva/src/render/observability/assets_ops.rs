@@ -385,7 +385,7 @@ if [ -n "${layer_cargo_sparse:-}" ] && ! buildah run "$CTR" -- test -s /usr/loca
   echo "==> 写入 cargo sparse 镜像配置（${layer_cargo_sparse}）"
   buildah run --user root -e "CARGO_REGISTRY_SPARSE=${layer_cargo_sparse}" "$CTR" -- sh -c '
     mkdir -p /usr/local/cargo &&
-    printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"sparse+%s\"\n\n[http]\nmultiplexing = false\n\n[net]\nretry = 10\n" "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml'
+    printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"sparse+%s\"\n\n[http]\nmultiplexing = false\ntimeout = 30\n\n[net]\nretry = 1\n" "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml'
 fi
 if [ -f web/dist/index.html ]; then
   # web/dist 是 git 忽略的构建产物——拷的是磁盘现状，要新鲜前端先加 --web

@@ -245,8 +245,15 @@ measure_download_bps() {
         http://*) scheme=http ;;
         *) printf '0'; return 0 ;;
     esac
-    raw="$(curl --proto "=$scheme" --proto-redir "=$scheme" --tlsv1.2 -sSL -o /dev/null --connect-timeout "$MIRROR_PROBE_CONNECT_TIMEOUT" --max-time "$MIRROR_PROBE_MAX_TIME" -w '%{speed_download}' "$1" 2>/dev/null || true)"
-    case "$raw" in ''|*[!0-9.]*) raw=0 ;; esac
+    # curl 在 --max-time 到点但已收到一部分字节时仍会打印一个非零 speed_download。
+    # 那不是一条可用链路，而是半截下载；只有 curl 完整成功返回才承认这个读数。
+    if ! raw="$(curl --proto "=$scheme" --proto-redir "=$scheme" --tlsv1.2 -fsSL -o /dev/null --connect-timeout "$MIRROR_PROBE_CONNECT_TIMEOUT" --max-time "$MIRROR_PROBE_MAX_TIME" -w '%{speed_download}' "$1" 2>/dev/null)"; then
+        raw=0
+    fi
+    case "$raw" in
+        ''|*[!0-9.]*) raw=0 ;;
+        *) raw="$(awk -v n="$raw" 'BEGIN { if (n > 0) print n; else print 0 }')" ;;
+    esac
     printf '%s' "$raw"
 }
 
@@ -267,12 +274,24 @@ pick_fastest_sample() {
 }
 
 # crates 稀疏索引镜像：索引与 crate 文件都自托管（TUNA 的 dl 仍指向
-# static.crates.io，国内照样卡）。按真实 crate 文件下载吞吐选最快；全测不到
-# 也默认第一家国内镜像，不回落国外源。
+# static.crates.io，国内照样卡）。Cargo 会先取 <index>/config.json 再取 crate，
+# 两段都完整成功才进入测速；只有 crate 文件通、索引不通的镜像不算可用。
 pick_cn_crates_mirror() {
-    pick_fastest_sample \
-        "https://rsproxy.cn/index/|https://rsproxy.cn/api/v1/crates/itoa/1.0.15/download" \
-        "https://mirrors.ustc.edu.cn/crates.io-index/|https://mirrors.ustc.edu.cn/crates.io/api/v1/crates/itoa/1.0.15/download"
+    best=""; best_bps=0; first=""
+    for spec in \
+        "https://rsproxy.cn/index|https://rsproxy.cn/api/v1/crates/itoa/1.0.15/download" \
+        "https://mirrors.ustc.edu.cn/crates.io-index|https://mirrors.ustc.edu.cn/crates.io/api/v1/crates/itoa/1.0.15/download"; do
+        index="${spec%%|*}"; sample="${spec#*|}"
+        [ -n "$first" ] || first="$index"
+        index_bps="$(measure_download_bps "$index/config.json")"
+        crate_bps="$(measure_download_bps "$sample")"
+        echo "[bootstrap] crates 镜像测速 $index: index=${index_bps}B/s crate=${crate_bps}B/s" >&2
+        [ "$index_bps" != "0" ] && [ "$crate_bps" != "0" ] || continue
+        if awk -v a="$crate_bps" -v b="$best_bps" 'BEGIN { exit !(a > b) }'; then
+            best="$index"; best_bps="$crate_bps"
+        fi
+    done
+    if [ -n "$best" ]; then printf '%s' "$best"; else printf '%s' "$first"; fi
 }
 
 # rustup 镜像：TUNA 与 USTC 布局不同，按 rustup-init 的实际下载吞吐选，
@@ -653,9 +672,10 @@ registry = "$sparse"
 
 [http]
 multiplexing = false
+timeout = 30
 
 [net]
-retry = 10
+retry = 1
 EOF
     echo "[bootstrap] 已写入 cargo 镜像源 $sparse: $cfg"
 }
