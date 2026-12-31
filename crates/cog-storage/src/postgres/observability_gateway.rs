@@ -320,11 +320,7 @@ impl PostgresObservabilityGateway {
 
     /// Apply the observability schema. Safe to call repeatedly.
     pub async fn init_schema(&self) -> SFResult<()> {
-        sqlx::raw_sql(OBSERVABILITY_DDL)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| SFError::Database(format!("observability schema init failed: {}", e)))?;
-        Ok(())
+        crate::schema_ddl::apply(&self.pool, OBSERVABILITY_DDL).await
     }
 
     /// Record a structured log entry for the given task.

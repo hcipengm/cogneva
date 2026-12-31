@@ -531,6 +531,14 @@ enum Check {
         table: String,
         column: String,
     },
+    /// `ALTER TABLE [IF EXISTS] ... DROP COLUMN IF EXISTS <column>`: done when
+    /// the column (or its table) is already absent. An old database reaches
+    /// the drop once; later starts answer from the catalog instead of asking
+    /// for ACCESS EXCLUSIVE on a statement with nothing left to do.
+    ColumnAbsent {
+        table: String,
+        column: String,
+    },
     ColumnIsNotNull {
         table: String,
         column: String,
@@ -635,42 +643,64 @@ fn classify(statement: &str) -> Option<Check> {
             if word(1)? != "table" {
                 return None;
             }
-            let table = name(2)?;
-            if word(3) == Some("add")
-                && word(4) == Some("column")
-                && word(5) == Some("if")
-                && word(6) == Some("not")
-                && word(7) == Some("exists")
+            let after_table = if word(2) == Some("if") && word(3) == Some("exists") {
+                4
+            } else {
+                2
+            };
+            let table = name(after_table)?;
+            let op = after_table + 1;
+            if word(op) == Some("drop")
+                && word(op + 1) == Some("column")
+                && word(op + 2) == Some("if")
+                && word(op + 3) == Some("exists")
+            {
+                return Some(Check::ColumnAbsent {
+                    table,
+                    column: name(op + 4)?,
+                });
+            }
+            if word(op) == Some("add")
+                && word(op + 1) == Some("column")
+                && word(op + 2) == Some("if")
+                && word(op + 3) == Some("not")
+                && word(op + 4) == Some("exists")
             {
                 return Some(Check::ColumnExists {
                     table,
-                    column: name(8)?,
+                    column: name(op + 5)?,
                 });
             }
-            if word(3) == Some("add") && word(4) == Some("constraint") {
+            if word(op) == Some("add") && word(op + 1) == Some("constraint") {
                 return Some(Check::ConstraintExists {
                     table,
-                    constraint: name(5)?,
+                    constraint: name(op + 2)?,
                 });
             }
-            if word(3) == Some("alter") && word(4) == Some("column") {
-                let column = name(5)?;
-                if word(6) == Some("set") && word(7) == Some("not") && word(8) == Some("null") {
+            if word(op) == Some("alter") && word(op + 1) == Some("column") {
+                let column = name(op + 2)?;
+                if word(op + 3) == Some("set")
+                    && word(op + 4) == Some("not")
+                    && word(op + 5) == Some("null")
+                {
                     return Some(Check::ColumnIsNotNull { table, column });
                 }
-                if word(6) == Some("drop") && word(7) == Some("not") && word(8) == Some("null") {
+                if word(op + 3) == Some("drop")
+                    && word(op + 4) == Some("not")
+                    && word(op + 5) == Some("null")
+                {
                     return Some(Check::ColumnIsNullable { table, column });
                 }
-                if word(6) == Some("drop") && word(7) == Some("default") {
+                if word(op + 3) == Some("drop") && word(op + 4) == Some("default") {
                     return Some(Check::ColumnHasNoDefault { table, column });
                 }
-                if word(6) == Some("type") {
+                if word(op + 3) == Some("type") {
                     // Only a bare type word: `varchar(64)` or an array is a
                     // name this cannot hand the catalog, and those stay run.
                     return Some(Check::ColumnHasType {
                         table,
                         column,
-                        ty: name(7)?,
+                        ty: name(op + 4)?,
                     });
                 }
             }
@@ -864,9 +894,13 @@ async fn checks_hold(pool: &PgPool, checks: &[Check]) -> SFResult<bool> {
     let mut must_be_nullable: Vec<(String, String)> = Vec::new();
     let mut must_have_no_default: Vec<(String, String)> = Vec::new();
     let mut must_have_type: Vec<(String, String, String)> = Vec::new();
+    let mut must_be_absent: Vec<(String, String)> = Vec::new();
     for check in checks {
         match check {
             Check::ColumnExists { table, column } => wanted.push((table.clone(), column.clone())),
+            Check::ColumnAbsent { table, column } => {
+                must_be_absent.push((table.clone(), column.clone()))
+            }
             Check::ColumnIsNotNull { table, column } => {
                 wanted.push((table.clone(), column.clone()));
                 must_be_not_null.push((table.clone(), column.clone()));
@@ -945,6 +979,33 @@ async fn checks_hold(pool: &PgPool, checks: &[Check]) -> SFResult<bool> {
             if field(table, column).is_none_or(|(_, has_default)| has_default) {
                 return Ok(false);
             }
+        }
+    }
+
+    if !must_be_absent.is_empty() {
+        let tables: Vec<String> = must_be_absent
+            .iter()
+            .map(|(table, _)| table.clone())
+            .collect();
+        let columns: Vec<String> = must_be_absent
+            .iter()
+            .map(|(_, column)| column.clone())
+            .collect();
+        let present: Vec<(String, String)> = sqlx::query_as(
+            "SELECT c.relname, a.attname
+               FROM unnest($1::text[], $2::text[]) AS want(tbl, col)
+               JOIN pg_class c ON c.relname = want.tbl
+               JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = current_schema()
+               JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = want.col
+              WHERE NOT a.attisdropped",
+        )
+        .bind(&tables)
+        .bind(&columns)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read the catalog's absent columns: {e}")))?;
+        if !present.is_empty() {
+            return Ok(false);
         }
     }
 
@@ -1094,6 +1155,13 @@ mod tests {
             })
         );
         assert_eq!(
+            read("ALTER TABLE IF EXISTS entries DROP COLUMN IF EXISTS retry_count"),
+            Some(Check::ColumnAbsent {
+                table: "entries".into(),
+                column: "retry_count".into()
+            })
+        );
+        assert_eq!(
             read("ALTER TABLE entries ALTER COLUMN seen SET NOT NULL"),
             Some(Check::ColumnIsNotNull {
                 table: "entries".into(),
@@ -1156,7 +1224,6 @@ mod tests {
             "ALTER TABLE public.entries ADD COLUMN IF NOT EXISTS seen TIMESTAMPTZ",
             // Not a shape this knows at all.
             "DROP TABLE IF EXISTS entries",
-            "ALTER TABLE entries DROP COLUMN IF EXISTS seen",
             // A type name the catalog would not answer with verbatim.
             "ALTER TABLE entries ALTER COLUMN seen TYPE varchar(64)",
         ] {

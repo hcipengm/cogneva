@@ -160,6 +160,10 @@ mod tests {
             // start -- for a statement with nothing left to do after the
             // first. The shape is readable now; this entry is what keeps it so.
             ("alert_store::ddl", cog_observability::alert_store::ddl()),
+            (
+                "OBSERVABILITY_DDL",
+                cog_storage::postgres::observability_gateway::OBSERVABILITY_DDL.to_string(),
+            ),
         ] {
             assert!(
                 cog_storage::schema_ddl::guard_reads(&text),
