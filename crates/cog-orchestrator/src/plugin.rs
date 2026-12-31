@@ -462,7 +462,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                     })
                                     .cloned()
                                     .collect();
-                                candidates.sort_by_key(|t| -t.priority);
+                                crate::ready_queue::sort_dispatch_order(&mut candidates);
                                 let mut pge_workspaces = std::collections::HashSet::new();
                                 for task in candidates {
                                     let orchestration = task.orchestration();

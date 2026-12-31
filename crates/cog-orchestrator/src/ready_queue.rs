@@ -64,6 +64,23 @@ pub fn is_stop_the_line(task: &Task) -> bool {
         == Some(cog_core::READY_LANE_STOP_THE_LINE)
 }
 
+/// Order the direct runner's candidates by the same priority the ready lanes
+/// express: stop-the-line work first, then priority, then age and id so the
+/// order is deterministic.
+///
+/// The runner reads tasks from the graph rather than from the NATS ready
+/// streams, so this is where the lane marker has to take effect. Without it a
+/// CI repair marked stop-the-line waits behind unrelated ordinary work.
+pub fn sort_dispatch_order(tasks: &mut [Task]) {
+    tasks.sort_by(|a, b| {
+        is_stop_the_line(b)
+            .cmp(&is_stop_the_line(a))
+            .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
 /// Whether a task is work the dispatcher may start as a run.
 ///
 /// A row must [`states_what_done_means`], must not be waiting for a design-doc
@@ -207,6 +224,48 @@ mod tests {
         assert_eq!(
             ready_stream_for(&other, "ws"),
             process_local_ready_stream("ws")
+        );
+    }
+
+    #[test]
+    fn direct_dispatch_serves_stop_the_line_before_older_ordinary_work() {
+        let mut ordinary = task(
+            "ordinary",
+            TaskType::Custom("platform_issue_fix".into()),
+            serde_json::json!({"goal": "ordinary work"}),
+        );
+        ordinary.created_at = chrono::Utc::now() - chrono::Duration::minutes(10);
+        let mut urgent = task(
+            "urgent",
+            TaskType::Custom("ci_hold_fix".into()),
+            serde_json::json!({
+                "goal": "make CI green",
+                cog_core::INPUT_READY_LANE: cog_core::READY_LANE_STOP_THE_LINE,
+            }),
+        );
+        urgent.created_at = chrono::Utc::now();
+
+        let mut candidates = vec![ordinary.clone(), urgent.clone()];
+        sort_dispatch_order(&mut candidates);
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["urgent", "ordinary"]
+        );
+
+        let mut second = urgent.clone();
+        second.id = "urgent-newer".into();
+        second.created_at = chrono::Utc::now() + chrono::Duration::seconds(1);
+        let mut candidates = vec![second, urgent, ordinary];
+        sort_dispatch_order(&mut candidates);
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["urgent", "urgent-newer", "ordinary"]
         );
     }
 
