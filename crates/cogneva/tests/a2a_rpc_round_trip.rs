@@ -103,13 +103,22 @@ fn path_of(url: &str) -> String {
 
 /// Put a task row into the graph directly: what a triaged task would have landed.
 async fn seed_goal(state: &Arc<cog_gateway::GatewayState>, id: &str, goal: &str) {
+    seed_goal_in_workspace(state, id, goal, None).await;
+}
+
+async fn seed_goal_in_workspace(
+    state: &Arc<cog_gateway::GatewayState>,
+    id: &str,
+    goal: &str,
+    workspace_id: Option<&str>,
+) {
     let mut row = Task::new(
         id.to_string(),
         cog_core::TaskType::Custom("a2a".into()),
         serde_json::json!({"goal": goal}),
     );
     row.terminal = "请求得到最终答复并写回任务结果".into();
-    row.workspace_id = None;
+    row.workspace_id = workspace_id.map(str::to_string);
     state
         .orchestrator
         .submit_goal_auto(goal, vec![row])
@@ -1242,6 +1251,143 @@ async fn a_peer_that_lost_its_ids_can_list_the_tasks_it_created() {
         v03["result"]["tasks"][0]["status"]["state"],
         json!("submitted"),
         "a 0.3 caller reads the 0.3 state spelling: {v03}"
+    );
+}
+
+#[tokio::test]
+async fn a_scoped_a2a_peer_only_sees_and_stops_its_own_workspace_work() {
+    let state = router_state::stateless();
+    let app = create_router(state.clone());
+    let token_a = router_state::admin_bearer_scoped_to(&state, "a2a-tenant-a", &["ws-a"]).await;
+    let token_b = router_state::admin_bearer_scoped_to(&state, "a2a-tenant-b", &["ws-b"]).await;
+    seed_goal_in_workspace(&state, "goal-ws-a", "tenant a work", Some("ws-a")).await;
+    seed_goal_in_workspace(&state, "goal-ws-b", "tenant b work", Some("ws-b")).await;
+    seed_goal(&state, "goal-unowned", "unowned work").await;
+
+    let own = post(
+        &app,
+        &token_a,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tasks/get",
+               "params": {"id": "goal-ws-a"}}),
+    )
+    .await;
+    assert_eq!(own["result"]["id"], json!("goal-ws-a"), "{own}");
+
+    for hidden_id in ["goal-ws-b", "goal-unowned"] {
+        let hidden = post(
+            &app,
+            &token_a,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tasks/get",
+                   "params": {"id": hidden_id}}),
+        )
+        .await;
+        assert_eq!(
+            hidden["error"]["code"], -32001,
+            "another tenant's row must read as absent: {hidden}"
+        );
+        assert_eq!(
+            hidden["error"]["message"],
+            json!(format!("no task '{hidden_id}'")),
+            "hidden and nonexistent rows share one answer: {hidden}"
+        );
+        let resubscribe = post(
+            &app,
+            &token_a,
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tasks/resubscribe",
+                   "params": {"id": hidden_id}}),
+        )
+        .await;
+        assert_eq!(resubscribe["error"]["code"], -32001, "{resubscribe}");
+        let cancel = post(
+            &app,
+            &token_a,
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tasks/cancel",
+                   "params": {"id": hidden_id}}),
+        )
+        .await;
+        assert_eq!(cancel["error"]["code"], -32001, "{cancel}");
+        let row = state.orchestrator.get_task(hidden_id).await.unwrap();
+        assert_ne!(
+            row.status,
+            cog_core::TaskStatus::Cancelled,
+            "a hidden cancel must not reach the other tenant's row"
+        );
+    }
+
+    let listed = post_version(
+        &app,
+        &token_a,
+        "1.0",
+        json!({"jsonrpc": "2.0", "id": 5, "method": "ListTasks",
+               "params": {"pageSize": 1}}),
+    )
+    .await;
+    assert_eq!(
+        listed["result"]["totalSize"],
+        json!(1),
+        "totalSize is counted after visibility filtering, before paging: {listed}"
+    );
+    let rows = listed["result"]["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["id"], json!("goal-ws-a"));
+
+    let sent = post(
+        &app,
+        &token_a,
+        json!({"jsonrpc": "2.0", "id": 6, "method": "message/send",
+        "params": {"message": {
+            "kind": "message", "messageId": "tenant-a-message", "role": "user",
+            "parts": [{"kind": "text", "text": "tenant a goal"}]
+        }}}),
+    )
+    .await;
+    assert_eq!(sent["result"]["id"], json!("tenant-a-message"), "{sent}");
+    let filed = state
+        .orchestrator
+        .get_task("tenant-a-message")
+        .await
+        .expect("the message filed a task");
+    assert_eq!(
+        filed.workspace_id.as_deref(),
+        Some("ws-a"),
+        "a scoped caller's task stays inside its own workspace"
+    );
+    let other = post(
+        &app,
+        &token_b,
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tasks/get",
+               "params": {"id": "tenant-a-message"}}),
+    )
+    .await;
+    assert_eq!(other["error"]["code"], -32001, "{other}");
+
+    let ambiguous =
+        router_state::admin_bearer_scoped_to(&state, "a2a-ambiguous", &["ws-a", "ws-b"]).await;
+    let refused = post(
+        &app,
+        &ambiguous,
+        json!({"jsonrpc": "2.0", "id": 8, "method": "message/send",
+        "params": {"message": {
+            "kind": "message", "messageId": "ambiguous-message", "role": "user",
+            "parts": [{"kind": "text", "text": "which tenant?"}]
+        }}}),
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], -32603, "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("several workspaces"),
+        "{refused}"
+    );
+    assert!(
+        state
+            .orchestrator
+            .get_task("ambiguous-message")
+            .await
+            .is_none(),
+        "an ambiguous caller must not create unowned work"
     );
 }
 

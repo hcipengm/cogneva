@@ -922,10 +922,6 @@ pub const INPUT_EVIDENCE: &str = "evidence";
 /// `{"mode":"external","source":"..."}` 或 `{"mode":"command","command":"..."}`。
 pub const INPUT_VERIFICATION: &str = "verification";
 
-/// 这条任务是否必须交出一个工作树改动。没有改动时由执行器明确失败，而不是让
-/// 任务看起来完成、下游却继续等一个永远不会来的新版本。
-pub const INPUT_REQUIRES_CHANGE: &str = "requires_change";
-
 /// 任务由哪条编排路径执行。
 ///
 /// 这是策略选择，不是场景角色：判据只读任务事实（三格是否闭合、证据是否无损、
@@ -1024,6 +1020,23 @@ impl Task {
             .and_then(|result| result.get("completion_review"))
     }
 
+    /// The verdict state recorded by the single completion writer, when one
+    /// exists. Direct employees persist `waiting` while an external source has
+    /// not produced the acceptance fact yet; that is a fact on the task, not a
+    /// reason to spin the dispatcher.
+    pub fn completion_review_state(&self) -> Option<&str> {
+        self.completion_review()
+            .and_then(|review| review.get("state"))
+            .and_then(serde_json::Value::as_str)
+    }
+
+    /// Whether the work is owned but explicitly waiting for its external
+    /// source fact to change. A waiting row is not crash-recovered by the
+    /// direct runner; the source watcher requeues it only when the fact moves.
+    pub fn awaits_external_fact(&self) -> bool {
+        self.completion_review_state() == Some("waiting")
+    }
+
     /// 已经交给 ChangeSink 的改动 id。
     ///
     /// 新路径把提交事实与验证判词一起放在 `completion_review` 里；旧路径
@@ -1105,14 +1118,6 @@ impl Task {
             Some("command") => non_empty("command"),
             _ => false,
         }
-    }
-
-    /// 任务是否要求执行侧必须交出一个工作树 diff。
-    pub fn requires_change(&self) -> bool {
-        self.input
-            .get(INPUT_REQUIRES_CHANGE)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
     }
 
     /// 缺终态不是「不是任务」：把它记成一句缺什么，行照落。
@@ -1468,6 +1473,30 @@ impl CompletionReviewedFact {
 /// 以及完成结果或失败类型。`task_id` 是信封的 subject，不进载荷；`seq` 同时进
 /// 幂等键与载荷，因为读视图要按任务的序号折叠，而旧事件没有把序号写进载荷时
 /// 只能从幂等键取。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCancellation {
+    /// The principal or subsystem that made the cancellation decision.
+    pub actor: String,
+    /// The mechanism through which the decision arrived.
+    pub source: String,
+    /// Why this task was cancelled; kept verbatim on the row and transition fact.
+    pub reason: String,
+}
+
+impl TaskCancellation {
+    pub fn new(
+        actor: impl Into<String>,
+        source: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            actor: actor.into(),
+            source: source.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskTransitionFact {
     /// 从哪个状态来；第一次转移没有「来处」。

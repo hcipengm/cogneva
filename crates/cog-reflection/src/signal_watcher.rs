@@ -439,6 +439,78 @@ fn alert_task_produced_change(task: &Task) -> bool {
     !task.change_ids().is_empty()
 }
 
+/// Why a waiting fixed alert batch needs a new verification pass, if it does.
+///
+/// The wait fact lives in the event-stream completion review; the source fact
+/// is the current firing set. No clock decides this: the batch wakes only when
+/// the intersection of its fixed keys with the firing set differs from the one
+/// recorded by the last verification. A missing snapshot is not a source
+/// change, so an unavailable verifier cannot spin the dispatcher.
+fn alert_wait_source_changed(task: &Task, firing_keys: &HashSet<String>) -> Option<String> {
+    if task.status != TaskStatus::Running || !task.awaits_external_fact() {
+        return None;
+    }
+    let source = task
+        .input
+        .get(cog_core::INPUT_VERIFICATION)
+        .and_then(|verification| verification.get("source"))
+        .and_then(|source| source.as_str())?;
+    if source != "alerts:firing" {
+        return None;
+    }
+    let required = alert_task_keys(task);
+    if required.is_empty() {
+        return None;
+    }
+    let mut current: Vec<String> = required
+        .iter()
+        .filter(|key| firing_keys.contains(*key))
+        .cloned()
+        .collect();
+    current.sort();
+    current.dedup();
+    let mut recorded = task
+        .completion_review()?
+        .get("facts")?
+        .get("still_firing")?
+        .as_array()?
+        .iter()
+        .filter_map(|value| value.as_str())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    recorded.sort();
+    recorded.dedup();
+    (current != recorded).then(|| {
+        format!(
+            "the firing state of this fixed alert batch changed: still firing {:?} -> {:?}",
+            recorded, current
+        )
+    })
+}
+
+async fn wake_alert_batches_whose_source_changed(
+    orch: &Arc<dyn OrchestratorControl>,
+    tasks: &[Task],
+    firing_keys: &HashSet<String>,
+) {
+    for task in tasks {
+        let Some(reason) = alert_wait_source_changed(task, firing_keys) else {
+            continue;
+        };
+        match orch.requeue_task(&task.id, &reason).await {
+            Ok(()) => info!(
+                task_id = %task.id,
+                "alert batch source fact changed; the direct employee will re-verify its fixed keys"
+            ),
+            Err(error) => warn!(
+                task_id = %task.id,
+                error = %error,
+                "a waiting alert batch could not be woken after its source fact changed"
+            ),
+        }
+    }
+}
+
 fn alert_batch_face(alerts: &[cog_core::PersistedAlert]) -> Option<String> {
     let faces: HashSet<&str> = alerts
         .iter()
@@ -519,7 +591,6 @@ async fn build_alert_batch_task(
             "mode": "external",
             "source": "alerts:firing",
         },
-        (cog_core::INPUT_REQUIRES_CHANGE): true,
         "alert_dedup_keys": keys,
     });
     let mut task = Task::new(task_id, TaskType::Custom(SIGNAL_TASK_TYPE.into()), input);
@@ -1837,6 +1908,7 @@ async fn take_alerts_in(
     };
     let keys = alert_batch_keys(&alerts);
     let firing_keys: HashSet<String> = keys.iter().cloned().collect();
+    wake_alert_batches_whose_source_changed(orch, tasks, &firing_keys).await;
     // Clearing is bookkeeping about the queue already on disk: it must still
     // run when the BodyStore is absent or when nothing new can be filed.
     retire_cleared_alert_work(orch, tasks, &firing_keys).await;
@@ -1999,7 +2071,14 @@ async fn retire_cleared_alert_work(
 ) {
     for task in cleared_alert_work_batches(tasks, firing_keys) {
         match orch
-            .cancel_task_with_reason(&task.id, CLEARED_ALERT_REASON.to_string())
+            .cancel_task(
+                &task.id,
+                cog_core::TaskCancellation::new(
+                    "signal_watcher",
+                    "signal_watcher.alert_batch",
+                    CLEARED_ALERT_REASON,
+                ),
+            )
             .await
         {
             Ok(cancelled) => info!(
@@ -2028,7 +2107,14 @@ async fn retire_superseded_single_alert_work(orch: &Arc<dyn OrchestratorControl>
             && task.completion_review().is_none()
     }) {
         match orch
-            .cancel_task_with_reason(&task.id, SUPERSEDED_ALERT_REASON.to_string())
+            .cancel_task(
+                &task.id,
+                cog_core::TaskCancellation::new(
+                    "signal_watcher",
+                    "signal_watcher.alert_batch",
+                    SUPERSEDED_ALERT_REASON,
+                ),
+            )
             .await
         {
             Ok(cancelled) => info!(
@@ -2536,6 +2622,7 @@ mod tests {
     /// to rather than off the return value of any one call.
     struct FilingOrchestrator {
         tasks: std::sync::Mutex<Vec<Task>>,
+        requeued: std::sync::Mutex<Vec<(String, String)>>,
         /// 测试用：整份行表读不成（模拟一个读不出来的 store）。
         graph_unreadable: std::sync::atomic::AtomicBool,
         /// 测试用：读到这些 id 的那一问答不上来。
@@ -2546,6 +2633,7 @@ mod tests {
         fn holding(tasks: Vec<Task>) -> Self {
             Self {
                 tasks: std::sync::Mutex::new(tasks),
+                requeued: std::sync::Mutex::new(Vec::new()),
                 graph_unreadable: std::sync::atomic::AtomicBool::new(false),
                 unreadable: std::sync::Mutex::new(std::collections::HashSet::new()),
             }
@@ -2662,16 +2750,27 @@ mod tests {
         ) -> cog_core::SFResult<Vec<String>> {
             unimplemented!()
         }
-        async fn cancel_task(&self, t: &str) -> cog_core::SFResult<Vec<String>> {
-            self.cancel_task_with_reason(t, "cancelled".into()).await
+        async fn requeue_task(&self, task_id: &str, reason: &str) -> cog_core::SFResult<()> {
+            self.requeued
+                .lock()
+                .unwrap()
+                .push((task_id.to_string(), reason.to_string()));
+            if let Some(slot) = self
+                .tasks
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .find(|task| task.id == task_id)
+            {
+                slot.status = TaskStatus::Pending;
+                slot.error = Some(reason.to_string());
+            }
+            Ok(())
         }
-
-        /// Marks the row cancelled and keeps the text, so a test can read back
-        /// what the round said about the row rather than only that it moved.
-        async fn cancel_task_with_reason(
+        async fn cancel_task(
             &self,
             t: &str,
-            reason: String,
+            cancellation: cog_core::TaskCancellation,
         ) -> cog_core::SFResult<Vec<String>> {
             let mut held = self.tasks.lock().unwrap();
             let Some(slot) = held.iter_mut().find(|x| x.id == t) else {
@@ -2680,7 +2779,7 @@ mod tests {
                 )));
             };
             slot.status = TaskStatus::Cancelled;
-            slot.error = Some(reason);
+            slot.error = Some(cancellation.reason);
             Ok(Vec::new())
         }
         async fn get_dependents(&self, _t: &str) -> Option<Vec<Task>> {
@@ -4220,6 +4319,54 @@ mod tests {
                 scheduled.id.as_str()
             ],
             "only untouched pending/scheduled rows whose alerts cleared are retired"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiting_alert_batch_wakes_only_when_its_firing_set_changes() {
+        let mut task = alert_batch_row(
+            "self-signal-alert-batch-00000000000000aa",
+            &["a", "b"],
+            TaskStatus::Running,
+        )
+        .await;
+        task.result = Some(serde_json::json!({
+            "completion_review": {
+                "state": "waiting",
+                "facts": { "still_firing": ["a", "b"] }
+            }
+        }));
+        let unchanged = HashSet::from(["a".to_string(), "b".to_string()]);
+        assert!(
+            alert_wait_source_changed(&task, &unchanged).is_none(),
+            "the same firing set is not a source change"
+        );
+
+        let orch = Arc::new(FilingOrchestrator::holding(vec![task.clone()]));
+        let control: Arc<dyn OrchestratorControl> = orch.clone();
+        wake_alert_batches_whose_source_changed(&control, &[task.clone()], &unchanged).await;
+        assert!(
+            orch.requeued.lock().unwrap().is_empty(),
+            "no clock or unchanged source may wake the batch"
+        );
+
+        let changed = HashSet::from(["a".to_string()]);
+        let reason = alert_wait_source_changed(&task, &changed)
+            .expect("a key leaving the firing set changes the source");
+        assert!(reason.contains("[\"a\", \"b\"] -> [\"a\"]"), "{reason}");
+        wake_alert_batches_whose_source_changed(&control, &[task.clone()], &changed).await;
+        let requeued = orch.requeued.lock().unwrap().clone();
+        assert_eq!(requeued.len(), 1, "{requeued:?}");
+        assert_eq!(requeued[0].0, task.id);
+        assert!(requeued[0].1.contains("firing state"));
+
+        let mut not_waiting = task.clone();
+        not_waiting.result = Some(serde_json::json!({
+            "completion_review": { "state": "passed", "facts": { "still_firing": ["a", "b"] } }
+        }));
+        assert!(
+            alert_wait_source_changed(&not_waiting, &changed).is_none(),
+            "a settled direct employee is not woken"
         );
     }
 

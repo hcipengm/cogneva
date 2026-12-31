@@ -122,16 +122,42 @@ impl ReflectionTaskVerificationRegistry {
         let red = git_rev_parse(&facts.bare_repo, &facts.red_rev, false).await?;
         let current = git_rev_parse(&facts.bare_repo, &facts.branch, true).await?;
         if current == red {
-            return Ok(TaskVerificationVerdict::waiting(format!(
+            let mut result = TaskVerificationVerdict::waiting(format!(
                 "bare {} still points at the red revision {}",
                 facts.branch, facts.red_rev
-            )));
+            ));
+            result.facts = serde_json::json!({
+                "platform": facts.platform,
+                "repo": facts.repo,
+                "branch": facts.branch,
+                "red_rev": red,
+                "current_rev": current,
+                "required_checks": facts.required_checks,
+                "failed_checks": Vec::<String>::new(),
+                "verdict": serde_json::Value::Null,
+                "no_verdict_reason": "red_revision_still_current",
+                "waiting_for": "branch_head_advance",
+            });
+            return Ok(result);
         }
         if !git_is_ancestor(&facts.bare_repo, &red, &current).await? {
-            return Ok(TaskVerificationVerdict::waiting(format!(
+            let mut result = TaskVerificationVerdict::waiting(format!(
                 "bare {} advanced to {current}, which does not contain red revision {red}",
                 facts.branch
-            )));
+            ));
+            result.facts = serde_json::json!({
+                "platform": facts.platform,
+                "repo": facts.repo,
+                "branch": facts.branch,
+                "red_rev": red,
+                "current_rev": current,
+                "required_checks": facts.required_checks,
+                "failed_checks": Vec::<String>::new(),
+                "verdict": serde_json::Value::Null,
+                "no_verdict_reason": "red_revision_not_ancestor",
+                "waiting_for": "branch_head_contains_red",
+            });
+            return Ok(result);
         }
 
         let observation = observe_ci(

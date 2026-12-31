@@ -5054,7 +5054,7 @@ mod tests {
     use cog_core::contract::llm::UpstreamFailure;
     use cog_core::{
         ChangeIdentity, ChangeLedgerEvent, DispatchState, LiveRevisionGap, PoolWait, SFError,
-        SFResult, Task, TaskStatus, TaskType,
+        SFResult, Task, TaskCancellation, TaskStatus, TaskType,
     };
 
     fn row(state: ChangeState, measured_at: Option<i64>) -> ChangeLedgerRow {
@@ -6748,13 +6748,10 @@ mod tests {
         ) -> SFResult<Vec<String>> {
             Ok(Vec::new())
         }
-        async fn cancel_task(&self, _task_id: &str) -> SFResult<Vec<String>> {
-            Ok(Vec::new())
-        }
-        async fn cancel_task_with_reason(
+        async fn cancel_task(
             &self,
             task_id: &str,
-            reason: String,
+            cancellation: TaskCancellation,
         ) -> SFResult<Vec<String>> {
             let mut tasks = self.tasks.lock().unwrap();
             let Some(task) = tasks.get_mut(task_id) else {
@@ -6772,11 +6769,11 @@ mod tests {
                 });
             }
             task.status = TaskStatus::Cancelled;
-            task.error = Some(reason.clone());
+            task.error = Some(cancellation.reason.clone());
             self.cancelled
                 .lock()
                 .unwrap()
-                .push((task_id.to_string(), reason));
+                .push((task_id.to_string(), cancellation.reason));
             Ok(Vec::new())
         }
         async fn get_task(&self, task_id: &str) -> Option<Task> {

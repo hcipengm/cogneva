@@ -2273,7 +2273,11 @@ mod tests {
         ) -> SFResult<Vec<String>> {
             unimplemented!()
         }
-        async fn cancel_task(&self, _t: &str) -> SFResult<Vec<String>> {
+        async fn cancel_task(
+            &self,
+            _t: &str,
+            _cancellation: cog_core::TaskCancellation,
+        ) -> SFResult<Vec<String>> {
             unimplemented!()
         }
         async fn get_task(&self, task_id: &str) -> Option<Task> {

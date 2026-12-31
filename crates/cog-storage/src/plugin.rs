@@ -1,5 +1,6 @@
 //! Storage plugin — implements [`cog_core::SystemPlugin`].
 
+use sqlx::Connection;
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -299,7 +300,9 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     // 事务外 ROLLBACK 只是一条警告，代价是一次往返。
                     .after_release(|conn, _meta| {
                         Box::pin(async move {
-                            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                            if conn.is_in_transaction() {
+                                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                            }
                             Ok(true)
                         })
                     })

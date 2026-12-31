@@ -25,9 +25,10 @@ use sha2::{Digest, Sha256};
 
 use cog_core::{
     A2aTask, A2aTaskStatus, A2aVersion, Claims, MessagePart, OrchestratorControl, Task,
-    TaskArtifact, TaskMessage, TaskStatus,
+    TaskArtifact, TaskCancellation, TaskMessage, TaskStatus,
 };
 
+use crate::tasks::visible_to_claims;
 use crate::GatewayState;
 
 // ─── 端点、旗子，与那张「哪杆旗指着哪张端点」的表 ──────────────────────────
@@ -427,6 +428,28 @@ impl GoalReader for Arc<dyn OrchestratorControl> {
     async fn goal(&self, event_id: &str) -> cog_core::SFResult<Option<Task>> {
         self.get_task_checked(event_id).await
     }
+}
+
+/// A reader that hides rows outside the caller's workspace scope, so a stream
+/// cannot keep reading a task the caller was never allowed to name.
+struct ScopedGoalReader {
+    orchestrator: Arc<dyn OrchestratorControl>,
+    caller: Option<Claims>,
+}
+
+#[async_trait::async_trait]
+impl GoalReader for ScopedGoalReader {
+    async fn goal(&self, event_id: &str) -> cog_core::SFResult<Option<Task>> {
+        let task = self.orchestrator.get_task_checked(event_id).await?;
+        Ok(task.filter(|task| visible_to_claims(self.caller.as_ref(), task)))
+    }
+}
+
+fn scoped_goal_reader(state: &GatewayState, caller: Option<&Claims>) -> Arc<dyn GoalReader> {
+    Arc::new(ScopedGoalReader {
+        orchestrator: state.orchestrator.clone(),
+        caller: caller.cloned(),
+    })
 }
 
 // ─── 状态映射 ─────────────────────────────────────────────────────────────
@@ -1026,7 +1049,13 @@ pub async fn message_stream_handler(
             return (StatusCode::OK, Json(rpc_error(&rpc_id, -32009, message))).into_response();
         }
     };
-    message_stream_for(state, body, version, caller).await
+    message_stream_for(
+        state,
+        body,
+        version,
+        caller.as_ref().map(|Extension(claims)| claims),
+    )
+    .await
 }
 
 /// 版本已经定下来之后的流式受理。
@@ -1038,7 +1067,7 @@ async fn message_stream_for(
     state: Arc<GatewayState>,
     body: Value,
     version: A2aVersion,
-    caller: Option<Extension<Claims>>,
+    caller: Option<&Claims>,
 ) -> Response {
     let request = match parse_message_stream(&body) {
         Ok(request) => request,
@@ -1050,11 +1079,15 @@ async fn message_stream_for(
                 .into_response();
         }
     };
-    let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
-    match accept_a2a_message(state.as_ref(), &request, caller_claims).await {
+    match accept_a2a_message(state.as_ref(), &request, caller).await {
         Ok(task) => {
             tracing::info!(task_id = %task.id, "a2a message/stream filed a task");
-            goal_stream_response(&state, task.id, request.rpc_id, version)
+            goal_stream_response(
+                scoped_goal_reader(&state, caller),
+                task.id,
+                request.rpc_id,
+                version,
+            )
         }
         Err(message) => {
             let frame = sse_frame(&json!({
@@ -1077,6 +1110,7 @@ async fn accept_a2a_message(
     request: &StreamRequest,
     caller: Option<&Claims>,
 ) -> Result<Task, String> {
+    let workspace_id = a2a_workspace_for(caller)?;
     let arrival = record_a2a_arrival(state, &request.goal, request.message_id.as_deref(), caller)
         .await
         .ok_or_else(|| "the message could not be recorded as an arrival".to_string())?;
@@ -1098,10 +1132,7 @@ async fn accept_a2a_message(
     );
     task.terminal = "请求得到最终答复并写回任务结果".to_string();
     task.event_id = Some(arrival.clone());
-    task.workspace_id = std::env::var(cog_core::env::WORKSPACE_ID)
-        .ok()
-        .map(|workspace| workspace.trim().to_string())
-        .filter(|workspace| !workspace.is_empty());
+    task.workspace_id = workspace_id;
     let said_by = caller.map(|claims| claims.sub.trim()).unwrap_or("");
     if !said_by.is_empty() {
         task.submitted_by = Some(said_by.to_string());
@@ -1127,6 +1158,38 @@ async fn accept_a2a_message(
     .await
     .map_err(|e| format!("the task could not be submitted: {e}"))?;
     Ok(task)
+}
+
+/// Bind a filed A2A task to a workspace the caller is allowed to see.
+///
+/// A scoped caller has to name the workspace through the deployment's single
+/// workspace or through an unambiguous one-workspace credential. Guessing when
+/// the credential holds several would file work under a tenant the submitter
+/// may not even be looking at.
+fn a2a_workspace_for(caller: Option<&Claims>) -> Result<Option<String>, String> {
+    let deployment_workspace = std::env::var(cog_core::env::WORKSPACE_ID)
+        .ok()
+        .map(|workspace| workspace.trim().to_string())
+        .filter(|workspace| !workspace.is_empty());
+    let Some(caller) = caller else {
+        return Ok(deployment_workspace);
+    };
+    if caller.workspace_ids.is_empty() {
+        return Ok(deployment_workspace);
+    }
+    if let Some(workspace) = deployment_workspace.as_deref() {
+        if caller.workspace_ids.iter().any(|held| held == workspace) {
+            return Ok(Some(workspace.to_string()));
+        }
+    }
+    if caller.workspace_ids.len() == 1 {
+        let workspace = caller.workspace_ids[0].trim();
+        if workspace.is_empty() {
+            return Err("the caller's workspace scope is empty".into());
+        }
+        return Ok(Some(workspace.to_string()));
+    }
+    Err("the caller is scoped to several workspaces and the message does not select one".into())
 }
 
 /// 一帧任务快照结果：0.3 直接是 Task，1.0 包在 `task` 成员里。
@@ -1163,13 +1226,13 @@ fn single_frame_stream(frame: Bytes) -> Response {
 /// 之后看到的是同一个任务、同一套帧，各写一遍只会有一边忘了某条头、或者忘了
 /// 终态之后收流。
 fn goal_stream_response(
-    state: &Arc<GatewayState>,
+    reader: Arc<dyn GoalReader>,
     event_id: String,
     rpc_id: Value,
     version: A2aVersion,
 ) -> Response {
     let stream = goal_stream(StreamState {
-        reader: Arc::new(state.orchestrator.clone()),
+        reader,
         event_id,
         rpc_id,
         version,
@@ -1271,19 +1334,64 @@ pub async fn rpc_handler(
     };
     match body.get("method").and_then(Value::as_str) {
         Some("message/send") | Some("SendMessage") => {
-            rpc_message_send(&state, &body, &rpc_id, version, caller).await
+            rpc_message_send(
+                &state,
+                &body,
+                &rpc_id,
+                version,
+                caller.as_ref().map(|Extension(claims)| claims),
+            )
+            .await
         }
         Some("message/stream") | Some("SendStreamingMessage") => {
-            message_stream_for(state, body, version, caller).await
+            message_stream_for(
+                state,
+                body,
+                version,
+                caller.as_ref().map(|Extension(claims)| claims),
+            )
+            .await
         }
-        Some("tasks/get") | Some("GetTask") => rpc_tasks_get(&state, &body, &rpc_id, version).await,
+        Some("tasks/get") | Some("GetTask") => {
+            rpc_tasks_get(
+                &state,
+                &body,
+                &rpc_id,
+                version,
+                caller.as_ref().map(|Extension(claims)| claims),
+            )
+            .await
+        }
         Some("tasks/cancel") | Some("CancelTask") => {
-            rpc_tasks_cancel(&state, &body, &rpc_id, version).await
+            rpc_tasks_cancel(
+                &state,
+                &body,
+                &rpc_id,
+                version,
+                caller.as_ref().map(|Extension(claims)| claims),
+            )
+            .await
         }
         Some("tasks/resubscribe") | Some("SubscribeToTask") => {
-            rpc_tasks_resubscribe(&state, &body, &rpc_id, version).await
+            rpc_tasks_resubscribe(
+                &state,
+                &body,
+                &rpc_id,
+                version,
+                caller.as_ref().map(|Extension(claims)| claims),
+            )
+            .await
         }
-        Some("ListTasks") => rpc_list_tasks(&state, &body, &rpc_id, version).await,
+        Some("ListTasks") => {
+            rpc_list_tasks(
+                &state,
+                &body,
+                &rpc_id,
+                version,
+                caller.as_ref().map(|Extension(claims)| claims),
+            )
+            .await
+        }
         Some(method) if defined_but_unsupported(method) => (
             StatusCode::OK,
             Json(rpc_error(
@@ -1317,6 +1425,27 @@ fn rpc_task_id(body: &Value) -> Option<&str> {
         .get("id")
         .or_else(|| params.get("taskId"))
         .and_then(Value::as_str)
+}
+
+/// The caller's own explanation for a cancellation, when it supplied one.
+///
+/// `tasks/cancel` only requires `id`; a caller that knows why it is stopping
+/// the work can put the sentence in `params.reason` (or `params.metadata.reason`).
+/// Keeping it verbatim is the difference between a row that says who stopped
+/// it and one that also says what they saw.
+fn rpc_cancel_reason(body: &Value) -> Option<&str> {
+    let params = body.get("params")?;
+    params
+        .get("reason")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            params
+                .get("metadata")
+                .and_then(|metadata| metadata.get("reason"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
 }
 
 /// `message/send`：受理一条 message，回**从库里读回来的**那一行。
@@ -1386,7 +1515,7 @@ async fn rpc_message_send(
     body: &Value,
     rpc_id: &Value,
     version: A2aVersion,
-    caller: Option<Extension<Claims>>,
+    caller: Option<&Claims>,
 ) -> Response {
     let request = match parse_message_stream(body) {
         Ok(request) => request,
@@ -1394,8 +1523,7 @@ async fn rpc_message_send(
             return (StatusCode::OK, Json(rpc_error(rpc_id, -32602, message))).into_response()
         }
     };
-    let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
-    match accept_a2a_message(state.as_ref(), &request, caller_claims).await {
+    match accept_a2a_message(state.as_ref(), &request, caller).await {
         Ok(task) => {
             tracing::info!(task_id = %task.id, "a2a message/send filed a task");
             (
@@ -1417,6 +1545,7 @@ async fn rpc_tasks_get(
     body: &Value,
     rpc_id: &Value,
     version: A2aVersion,
+    caller: Option<&Claims>,
 ) -> Response {
     let Some(task_id) = rpc_task_id(body) else {
         return (
@@ -1429,6 +1558,11 @@ async fn rpc_tasks_get(
     // 「没有这条任务」是读到的答案；读失败是另一件事，不能答成同一个 -32001：
     // 对端据这个码决定是换 id 还是重试，而库读不出来时 id 完全可能还在。
     match state.orchestrator.get_task_checked(task_id).await {
+        Ok(Some(task)) if !visible_to_claims(caller, &task) => (
+            StatusCode::OK,
+            Json(rpc_error(rpc_id, -32001, format!("no task '{task_id}'"))),
+        )
+            .into_response(),
         Ok(Some(task)) => (
             StatusCode::OK,
             Json(jsonrpc_result(
@@ -1486,6 +1620,7 @@ async fn rpc_list_tasks(
     body: &Value,
     rpc_id: &Value,
     version: A2aVersion,
+    caller: Option<&Claims>,
 ) -> Response {
     let query = match parse_list_query(body) {
         Ok(query) => query,
@@ -1498,6 +1633,10 @@ async fn rpc_list_tasks(
         Ok(tasks) => tasks,
         Err(error) => return (StatusCode::OK, Json(error)).into_response(),
     };
+    let tasks: Vec<Task> = tasks
+        .into_iter()
+        .filter(|task| visible_to_claims(caller, task))
+        .collect();
     let (page, next, total) = list_page(tasks, &query);
     let tasks: Vec<Value> = page
         .iter()
@@ -1547,6 +1686,7 @@ async fn rpc_tasks_resubscribe(
     body: &Value,
     rpc_id: &Value,
     version: A2aVersion,
+    caller: Option<&Claims>,
 ) -> Response {
     let Some(task_id) = rpc_task_id(body) else {
         return (
@@ -1560,8 +1700,9 @@ async fn rpc_tasks_resubscribe(
             .into_response();
     };
 
-    match GoalReader::goal(&state.orchestrator, task_id).await {
-        Ok(Some(_)) => goal_stream_response(state, task_id.to_string(), rpc_id.clone(), version),
+    let reader = scoped_goal_reader(state, caller);
+    match GoalReader::goal(reader.as_ref(), task_id).await {
+        Ok(Some(_)) => goal_stream_response(reader, task_id.to_string(), rpc_id.clone(), version),
         Ok(None) => (
             StatusCode::OK,
             Json(rpc_error(rpc_id, -32001, format!("no task '{task_id}'"))),
@@ -1595,6 +1736,7 @@ async fn rpc_tasks_cancel(
     body: &Value,
     rpc_id: &Value,
     version: A2aVersion,
+    caller: Option<&Claims>,
 ) -> Response {
     let Some(task_id) = rpc_task_id(body) else {
         return (
@@ -1605,6 +1747,13 @@ async fn rpc_tasks_cancel(
     };
 
     match state.orchestrator.get_task_checked(task_id).await {
+        Ok(Some(task)) if !visible_to_claims(caller, &task) => {
+            return (
+                StatusCode::OK,
+                Json(rpc_error(rpc_id, -32001, format!("no task '{task_id}'"))),
+            )
+                .into_response();
+        }
         Ok(Some(_)) => {}
         Ok(None) => {
             return (
@@ -1628,7 +1777,18 @@ async fn rpc_tasks_cancel(
         }
     }
 
-    match state.orchestrator.cancel_task(task_id).await {
+    let actor = caller
+        .map(|claims| claims.sub.trim())
+        .filter(|subject| !subject.is_empty())
+        .unwrap_or("a2a");
+    let reason = rpc_cancel_reason(body)
+        .unwrap_or("task cancelled through A2A tasks/cancel")
+        .to_string();
+    match state
+        .orchestrator
+        .cancel_task(task_id, TaskCancellation::new(actor, "a2a", reason))
+        .await
+    {
         Ok(cascaded) => {
             tracing::info!(task_id, cascaded = cascaded.len(), "a2a tasks/cancel");
             match state.orchestrator.get_task_checked(task_id).await {

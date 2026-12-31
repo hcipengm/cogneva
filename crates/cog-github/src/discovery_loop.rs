@@ -3334,7 +3334,17 @@ impl GitHubDiscoveryLoop {
                 newest.run_id,
                 newest.head_sha.chars().take(8).collect::<String>(),
             );
-            match orch.cancel_task_with_reason(&row.id, reason.clone()).await {
+            match orch
+                .cancel_task(
+                    &row.id,
+                    cog_core::TaskCancellation::new(
+                        DISCOVERY_AGENT,
+                        "github.discovery.ci_superseded",
+                        reason.clone(),
+                    ),
+                )
+                .await
+            {
                 Ok(_) => {
                     settled.closed += 1;
                     tracing::info!(
@@ -4314,18 +4324,15 @@ pub(crate) mod tests {
         ) -> cog_core::SFResult<Vec<String>> {
             unimplemented!()
         }
-        async fn cancel_task(&self, _t: &str) -> cog_core::SFResult<Vec<String>> {
-            unimplemented!()
-        }
-        async fn cancel_task_with_reason(
+        async fn cancel_task(
             &self,
             task_id: &str,
-            reason: String,
+            cancellation: cog_core::TaskCancellation,
         ) -> cog_core::SFResult<Vec<String>> {
             self.cancelled
                 .lock()
                 .unwrap()
-                .push((task_id.to_string(), reason));
+                .push((task_id.to_string(), cancellation.reason));
             Ok(vec![])
         }
         async fn get_task(&self, id: &str) -> Option<Task> {

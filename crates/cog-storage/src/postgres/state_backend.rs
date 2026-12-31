@@ -377,6 +377,8 @@ impl PostgresStateBackend {
         root_task_id: &str,
         message: &str,
         clear_cause: bool,
+        actor: &str,
+        cause: &str,
     ) -> SFResult<Vec<String>> {
         let mut cancelled = Vec::new();
         let mut stack = vec![root_task_id.to_string()];
@@ -412,8 +414,8 @@ impl PostgresStateBackend {
                         task_id: &child,
                         from: Some(previous),
                         to: cog_core::TaskStatus::Cancelled,
-                        actor: "executor",
-                        cause: "cascade_cancel",
+                        actor,
+                        cause,
                         detail: t.error.as_deref(),
                         result: None,
                         error_cause: t.error_cause,
@@ -1673,7 +1675,15 @@ SELECT t.to_state, COUNT(*)::bigint
             "Cascade cancelled: upstream task '{task_id}' permanently failed with error: {error}"
         );
         let cancelled = self
-            .cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &message, true)
+            .cancel_dependents_in_tx(
+                &mut tx,
+                workspace_id,
+                task_id,
+                &message,
+                true,
+                "orchestrator",
+                "upstream_failed",
+            )
             .await?;
 
         tx.commit()
@@ -1686,7 +1696,7 @@ SELECT t.to_state, COUNT(*)::bigint
         &self,
         workspace_id: &str,
         task_id: &str,
-        reason: String,
+        cancellation: cog_core::TaskCancellation,
     ) -> SFResult<Vec<String>> {
         let mut tx = self
             .pool
@@ -1710,7 +1720,7 @@ SELECT t.to_state, COUNT(*)::bigint
         }
         let previous = task.status;
         task.status = cog_core::TaskStatus::Cancelled;
-        task.error = Some(reason.clone());
+        task.error = Some(cancellation.reason.clone());
         task.error_cause = None;
         task.updated_at = Utc::now();
         task_ledger::append_transition(
@@ -1719,18 +1729,29 @@ SELECT t.to_state, COUNT(*)::bigint
                 task_id,
                 from: Some(previous),
                 to: cog_core::TaskStatus::Cancelled,
-                actor: "executor",
-                cause: "cancel",
-                detail: Some(&reason),
+                actor: &cancellation.actor,
+                cause: &cancellation.source,
+                detail: Some(&cancellation.reason),
                 result: None,
                 error_cause: None,
                 failure_payer: task.failure_payer,
             },
         )
         .await?;
-        let message = format!("Cascade cancelled: upstream task '{task_id}' was cancelled");
+        let message = format!(
+            "Cascade cancelled: upstream task '{task_id}' was cancelled: {}",
+            cancellation.reason
+        );
         let cancelled = self
-            .cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &message, false)
+            .cancel_dependents_in_tx(
+                &mut tx,
+                workspace_id,
+                task_id,
+                &message,
+                false,
+                &cancellation.actor,
+                &cancellation.source,
+            )
             .await?;
 
         tx.commit()

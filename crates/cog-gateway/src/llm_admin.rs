@@ -219,35 +219,40 @@ pub(crate) async fn forwarded_llm_status() -> Result<ForwardedPool, String> {
     // 键不在（对面是还没滚到的旧网关）与键在但为空（池里没人报过窗口）是两件事：
     // 前者是「这次没读到这一格」，不能拿它去清掉本进程现有的起点；后者是配置面
     // 刚说完「一只都没公布」。所以只有读到数组才替换。
-    let windows = match body.get("windows").and_then(|v| v.as_array()) {
-        Some(list) => {
-            let pairs: Vec<(String, u64)> = list
-                .iter()
-                .filter_map(|e| {
-                    let model = e.get("model")?.as_str()?.trim().to_string();
-                    let window = e.get("context_window")?.as_u64()?;
-                    (!model.is_empty() && window > 0).then_some((model, window))
-                })
-                .collect();
-            let before = cog_core::model_windows::all();
-            cog_core::model_windows::replace(pairs.iter().cloned());
-            let after = cog_core::model_windows::all();
-            if before != after {
-                tracing::info!(
-                    windows = ?after,
-                    "LLM 配置里各型号公布的上下文窗口换了，循环裁剪的起点跟着换"
-                );
-            }
-            pairs
-        }
-        None => cog_core::model_windows::all(),
-    };
+    let windows = apply_forwarded_windows(body.get("windows"));
     Ok(ForwardedPool {
         configured,
         policy: pool_policy_json(upstreams, declared),
         names,
         windows,
     })
+}
+
+/// Apply the window array from a gateway pool-status reply to the process-wide
+/// `cog_core::model_windows` map. A missing key preserves the last reading; an
+/// explicit empty array is the pool saying no member declares a window.
+fn apply_forwarded_windows(value: Option<&serde_json::Value>) -> Vec<(String, u64)> {
+    let Some(list) = value.and_then(serde_json::Value::as_array) else {
+        return cog_core::model_windows::all();
+    };
+    let pairs: Vec<(String, u64)> = list
+        .iter()
+        .filter_map(|entry| {
+            let model = entry.get("model")?.as_str()?.trim().to_string();
+            let window = entry.get("context_window")?.as_u64()?;
+            (!model.is_empty() && window > 0).then_some((model, window))
+        })
+        .collect();
+    let before = cog_core::model_windows::all();
+    cog_core::model_windows::replace(pairs.iter().cloned());
+    let after = cog_core::model_windows::all();
+    if before != after {
+        tracing::info!(
+            windows = ?after,
+            "LLM 配置里各型号公布的上下文窗口换了，循环裁剪的起点跟着换"
+        );
+    }
+    pairs
 }
 
 /// 落盘那一份池的读数：家数、声明下限、成员名字，以及各条目自报的公布窗口。
@@ -1664,10 +1669,10 @@ impl KubeClient {
 #[cfg(test)]
 mod tests {
     use super::{
-        api_base_from, apiserver_denies_ownership, classify_probe, classify_temperature_probe,
-        classify_usage_probe, detect_api_style, merge_pool, pool_change_detail, pool_member_name,
-        pool_member_window, protocol_probe_url, resolve_upstream, union_size, ApiStyleProbe,
-        LlmUpstreamRequest, ProbeOutcome,
+        api_base_from, apiserver_denies_ownership, apply_forwarded_windows, classify_probe,
+        classify_temperature_probe, classify_usage_probe, detect_api_style, merge_pool,
+        pool_change_detail, pool_member_name, pool_member_window, protocol_probe_url,
+        resolve_upstream, union_size, ApiStyleProbe, LlmUpstreamRequest, ProbeOutcome,
     };
 
     /// apiserver 的地址来自这个 Pod 拿到的两个变量，而不是一个写死的服务名。
@@ -2179,6 +2184,44 @@ mod tests {
             None,
             "没有型号就没有下行可挂"
         );
+    }
+
+    /// The pool-status refresh must populate the process-wide table without a
+    /// conversation: background direct employees read that table when the
+    /// upstream reports which model answered.
+    #[test]
+    fn a_pool_status_read_refreshes_the_windows_background_employees_use() {
+        cog_core::model_windows::clear();
+        let status = serde_json::json!({
+            "windows": [
+                {"model": "k3", "context_window": 1_048_576},
+                {"model": "deepseek-flash", "context_window": 0},
+                {"model": " ", "context_window": 99_999}
+            ]
+        });
+        let windows = apply_forwarded_windows(status.get("windows"));
+        assert_eq!(
+            windows,
+            vec![("k3".to_string(), 1_048_576)],
+            "only declared positive windows enter the table"
+        );
+        assert_eq!(cog_core::model_windows::configured("k3"), Some(1_048_576));
+
+        let preserved = apply_forwarded_windows(None);
+        assert_eq!(
+            preserved,
+            vec![("k3".to_string(), 1_048_576)],
+            "a reply without the field keeps the last reading"
+        );
+
+        let cleared = apply_forwarded_windows(Some(&serde_json::json!([])));
+        assert!(cleared.is_empty());
+        assert_eq!(
+            cog_core::model_windows::configured("k3"),
+            None,
+            "an explicit empty list says the pool declares no window"
+        );
+        cog_core::model_windows::clear();
     }
 
     /// 窗口跟着条目落库：设置页发来的那个数写进池条目，缺省与 0 都不写键。

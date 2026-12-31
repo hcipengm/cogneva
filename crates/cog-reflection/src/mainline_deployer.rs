@@ -6827,7 +6827,6 @@ impl MainlineDeployer {
             (cog_core::INPUT_TASK_KIND): CI_HOLD_FIX_KIND,
             "rev": rev,
             "failed_checks": failed_checks,
-            (cog_core::INPUT_REQUIRES_CHANGE): true,
             // 这一行是停线单：判红的主线让整个部署器扣住，每一版新构建都
             // 滚不上去，所以它在变绿之前比任何普通变更都该先跑。写进输入
             // 而不是只写进优先级：就绪队列是先进先出的日志，一条已经排在
@@ -6951,7 +6950,17 @@ impl MainlineDeployer {
                 rev12(&ended.rev),
                 ended.outcome
             );
-            match orchestrator.cancel_task_with_reason(id, reason).await {
+            match orchestrator
+                .cancel_task(
+                    id,
+                    cog_core::TaskCancellation::new(
+                        "mainline_deployer",
+                        "mainline_deployer.ci_hold",
+                        reason,
+                    ),
+                )
+                .await
+            {
                 Ok(cascaded) => info!(
                     task_id = %id,
                     cascaded = cascaded.len(),
@@ -7029,6 +7038,105 @@ impl MainlineDeployer {
         self.retire_ci_holds_except(orchestrator, &keep).await;
     }
 
+    /// Whether a waiting CI repair's recorded source snapshot has moved.
+    ///
+    /// The wait is a completion-review fact on the event stream. It wakes only
+    /// when the branch head differs from the revision that verification saw,
+    /// or when the deployer observed a different CI verdict for that same
+    /// head. An unavailable source snapshot, or a wait for the branch head to
+    /// advance, never wakes on the clock.
+    fn ci_wait_source_changed(
+        task: &cog_core::Task,
+        head: &str,
+        last_verdict: Option<&CiVerdictRecord>,
+    ) -> Option<String> {
+        if task.status != cog_core::TaskStatus::Running || !task.awaits_external_fact() {
+            return None;
+        }
+        let source = task
+            .input
+            .get(cog_core::INPUT_VERIFICATION)
+            .and_then(|verification| verification.get("source"))
+            .and_then(|source| source.as_str())?;
+        if source != "github:ci" {
+            return None;
+        }
+        let review = task.completion_review()?;
+        let Some(facts) = review.get("facts").and_then(|facts| facts.as_object()) else {
+            return Some("the github:ci wait fact carries no structured source snapshot".into());
+        };
+        if facts.get("unavailable").and_then(|value| value.as_bool()) == Some(true) {
+            return None;
+        }
+        let Some(recorded_rev) = facts.get("current_rev").and_then(|value| value.as_str()) else {
+            return Some("the github:ci wait fact carries no current branch revision".into());
+        };
+        if recorded_rev != head {
+            return Some(format!(
+                "bare main moved from {} to {}; the CI repair must re-verify against the new head",
+                rev12(recorded_rev),
+                rev12(head)
+            ));
+        }
+        if facts
+            .get("waiting_for")
+            .and_then(|value| value.as_str())
+            .is_some()
+        {
+            return None;
+        }
+        let last = last_verdict.filter(|verdict| verdict.rev == head)?;
+        let expected = match last.verdict.as_str() {
+            "pass" => Some(true),
+            "fail" => Some(false),
+            _ => None,
+        };
+        let stored = facts.get("verdict").and_then(|value| value.as_bool());
+        (stored != expected).then(|| {
+            format!(
+                "upstream CI verdict on {} changed from {:?} to {:?}",
+                rev12(head),
+                stored,
+                expected
+            )
+        })
+    }
+
+    async fn wake_waiting_ci_repairs(
+        &self,
+        orchestrator: &std::sync::Arc<dyn cog_core::OrchestratorControl>,
+        head: &str,
+        last_verdict: Option<&CiVerdictRecord>,
+    ) {
+        let tasks = match orchestrator.get_all_tasks_checked().await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                warn!(
+                    error = %error,
+                    "the task graph could not be read; waiting CI repairs were not woken"
+                );
+                return;
+            }
+        };
+        for task in tasks {
+            let Some(reason) = Self::ci_wait_source_changed(&task, head, last_verdict) else {
+                continue;
+            };
+            match orchestrator.requeue_task(&task.id, &reason).await {
+                Ok(()) => info!(
+                    task_id = %task.id,
+                    reason = %reason,
+                    "CI repair source fact changed; the direct employee will re-verify its acceptance"
+                ),
+                Err(error) => warn!(
+                    task_id = %task.id,
+                    error = %error,
+                    "a waiting CI repair could not be woken after its source fact changed"
+                ),
+            }
+        }
+    }
+
     /// 收掉追着 `keep` 之外任何一版还活着的停线单。见
     /// [`Self::retire_ci_holds_for_other_revs`]。
     async fn retire_ci_holds_except(
@@ -7083,7 +7191,17 @@ impl MainlineDeployer {
                 rev12(rev),
                 still_live
             );
-            match orchestrator.cancel_task_with_reason(&task.id, reason).await {
+            match orchestrator
+                .cancel_task(
+                    &task.id,
+                    cog_core::TaskCancellation::new(
+                        "mainline_deployer",
+                        "mainline_deployer.ci_hold",
+                        reason,
+                    ),
+                )
+                .await
+            {
                 Ok(cascaded) => {
                     retired += 1;
                     info!(
@@ -8970,6 +9088,10 @@ impl MainlineDeployer {
         // 让这一拍不推进——扣着、在飞、撞撤回钉的那些拍恰恰是行最容易积起来的拍。
         // 放在 `bare` 刚推进过之后：比的是这一拍真正看见的头。
         self.retire_ci_holds_that_lag_the_round(&state, &bare).await;
+        if let Some(orchestrator) = self.orchestrator.as_ref() {
+            self.wake_waiting_ci_repairs(orchestrator, &bare, state.last_ci_verdict.as_ref())
+                .await;
+        }
         // The version contract is judged every round rather than tied to "did
         // this round advance main": a judgement that only runs on an advance
         // stays silent while main stands still, which is exactly when whether the
@@ -9473,6 +9595,10 @@ impl MainlineDeployer {
                     }
                 }
             }
+        }
+        if let Some(orchestrator) = self.orchestrator.as_ref() {
+            self.wake_waiting_ci_repairs(orchestrator, &bare, state.last_ci_verdict.as_ref())
+                .await;
         }
         let Some(pick) = pick else {
             // 连历史都没读出来（裸仓库读不动、头不是一个 sha）：这一拍什么都别动，
@@ -20612,19 +20738,15 @@ exec {real} "$@"
         ) -> SFResult<Vec<String>> {
             unimplemented!("the hold submits through submit_goal_auto")
         }
-        async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
-            self.cancel_task_with_reason(task_id, "cancelled".into())
-                .await
-        }
-        async fn cancel_task_with_reason(
+        async fn cancel_task(
             &self,
             task_id: &str,
-            reason: String,
+            cancellation: cog_core::TaskCancellation,
         ) -> SFResult<Vec<String>> {
             self.cancels
                 .lock()
                 .unwrap()
-                .push((task_id.to_string(), reason));
+                .push((task_id.to_string(), cancellation.reason));
             if let Some(task) = self.graph.lock().unwrap().get_mut(task_id) {
                 task.status = cog_core::TaskStatus::Cancelled;
             }
@@ -35519,6 +35641,125 @@ exit 0
             second.decided_unix
         );
         handle.await.unwrap();
+    }
+
+    #[test]
+    fn a_waiting_ci_repair_wakes_on_head_advance_or_verdict_change_only() {
+        let waiting = |facts: serde_json::Value| {
+            let mut task = cog_core::Task::new(
+                "ci-wait-source".to_string(),
+                cog_core::TaskType::Custom("ci_hold_fix".into()),
+                serde_json::json!({
+                    cog_core::INPUT_VERIFICATION: {
+                        "mode": "external",
+                        "source": "github:ci"
+                    }
+                }),
+            );
+            task.status = cog_core::TaskStatus::Running;
+            task.terminal = "the failed checks are green on the new main".into();
+            task.now = "main is red".into();
+            task.gap = "fix the failing checks".into();
+            task.result = Some(serde_json::json!({
+                "completion_review": {"state": "waiting", "facts": facts}
+            }));
+            task
+        };
+        let verdict = |rev: &str, verdict: &str| CiVerdictRecord {
+            rev: rev.into(),
+            verdict: verdict.into(),
+            ..Default::default()
+        };
+        let old_head = "aaaa1111bbbb";
+        let new_head = "cccc2222dddd";
+
+        let same_head = waiting(serde_json::json!({
+            "current_rev": old_head,
+            "verdict": null
+        }));
+        assert!(
+            MainlineDeployer::ci_wait_source_changed(&same_head, old_head, None).is_none(),
+            "no newly observed verdict is not a source change"
+        );
+        assert!(
+            MainlineDeployer::ci_wait_source_changed(
+                &same_head,
+                old_head,
+                Some(&verdict(old_head, "pass"))
+            )
+            .is_some_and(|reason| reason.contains("verdict")),
+            "a verdict arriving on the same head is a source change"
+        );
+        assert!(
+            MainlineDeployer::ci_wait_source_changed(
+                &same_head,
+                old_head,
+                Some(&verdict(old_head, "no_evidence"))
+            )
+            .is_none(),
+            "a verdict that is still unknown does not wake the repair"
+        );
+        assert!(
+            MainlineDeployer::ci_wait_source_changed(
+                &waiting(serde_json::json!({
+                    "current_rev": old_head,
+                    "verdict": true
+                })),
+                old_head,
+                Some(&verdict(old_head, "pass"))
+            )
+            .is_none(),
+            "the same recorded verdict on the same head is not a source change"
+        );
+
+        let advanced = MainlineDeployer::ci_wait_source_changed(
+            &same_head,
+            new_head,
+            Some(&verdict(old_head, "fail")),
+        )
+        .expect("a new branch head wakes the repair even before a verdict exists");
+        assert!(advanced.contains("moved"), "{advanced}");
+
+        let awaiting_head = waiting(serde_json::json!({
+            "current_rev": old_head,
+            "waiting_for": "branch_head_advance",
+            "verdict": null
+        }));
+        assert!(
+            MainlineDeployer::ci_wait_source_changed(
+                &awaiting_head,
+                old_head,
+                Some(&verdict(old_head, "fail"))
+            )
+            .is_none(),
+            "waiting for the head to advance does not wake while the head stands still"
+        );
+
+        let unavailable = waiting(serde_json::json!({"unavailable": true}));
+        assert!(
+            MainlineDeployer::ci_wait_source_changed(
+                &unavailable,
+                old_head,
+                Some(&verdict(old_head, "pass"))
+            )
+            .is_none(),
+            "an unavailable source snapshot cannot spin the dispatcher"
+        );
+
+        let mut alert_waiter = same_head.clone();
+        alert_waiter.input[cog_core::INPUT_VERIFICATION] = serde_json::json!({
+            "mode": "external",
+            "source": "alerts:firing"
+        });
+        assert!(
+            MainlineDeployer::ci_wait_source_changed(
+                &alert_waiter,
+                new_head,
+                Some(&verdict(new_head, "pass"))
+            )
+            .is_none(),
+            "a non-CI wait is not owned by the deployer"
+        );
     }
 }
 

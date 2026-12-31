@@ -47,7 +47,7 @@ use cog_storage::MemoryAgentRegistry;
 use cog_stream::MemoryMessageBackend;
 
 /// The names the whole built-in set answers to. Written out, not derived.
-const WHOLE_SET: [&str; 25] = [
+const WHOLE_SET: [&str; 26] = [
     "apply_patch",
     "await_task",
     "command_output",
@@ -62,6 +62,7 @@ const WHOLE_SET: [&str; 25] = [
     "raw_fetch",
     "raw_list",
     "read_design_doc",
+    "read_evidence_body",
     "read_file",
     "read_task_ledger",
     "run_command",
@@ -121,6 +122,7 @@ fn names_with(client: Option<Arc<dyn HttpClient>>, messaging: bool) -> Vec<Strin
             message_events: None,
             intent_events: None,
             object_backend: None,
+            body_store: None,
             page_budget: None,
         },
     );
@@ -141,7 +143,7 @@ fn the_whole_builtin_set_is_registered_by_one_constructor() {
     let expected: Vec<String> = WHOLE_SET.iter().map(|n| (*n).to_string()).collect();
     assert_eq!(
         names, expected,
-        "the built-in set is the twenty-four named tools; a tool added or dropped here is \
+        "the built-in set is the twenty-six named tools; a tool added or dropped here is \
          a change to what every caller of this process is offered"
     );
 }

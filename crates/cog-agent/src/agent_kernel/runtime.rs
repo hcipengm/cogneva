@@ -1405,6 +1405,44 @@ impl AgentRuntime {
         self.config.owner_task_id.as_deref().or(run_task_id)
     }
 
+    /// Stop this run at the next boundary once the canonical task stream says
+    /// the task is no longer running.
+    ///
+    /// The LLM wrapper already checks before buying another model call, but a
+    /// response can carry several tool calls and a cancellation can commit
+    /// between them. Waiting for the next LLM call would execute the rest of
+    /// that batch after the task was cancelled. One read at each boundary uses
+    /// the same event stream state as the model-call guard, with no second
+    /// cancellation flag to drift from it.
+    async fn ensure_task_running(&self, run_task_id: Option<&str>) -> SFResult<()> {
+        let Some(task_id) = self.ledger_task_id(run_task_id) else {
+            return Ok(());
+        };
+        let Some(events) = self.tool_call_events.as_ref() else {
+            return Ok(());
+        };
+        match events.task_is_running(task_id).await {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                tracing::info!(
+                    agent_id = %self.config.agent_id,
+                    task_id,
+                    "task left running; aborting the agent loop before the next action"
+                );
+                Err(SFError::Aborted)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    agent_id = %self.config.agent_id,
+                    task_id,
+                    error = %error,
+                    "could not read task state at an agent-loop boundary; proceeding"
+                );
+                Ok(())
+            }
+        }
+    }
+
     /// The actor label this run's calls carry: `agent:<identity>`.
     ///
     /// The identity is the employee who occupies the seat; a seat address is an
@@ -2772,6 +2810,7 @@ impl AgentRuntime {
             self.state = RuntimeState::Thinking;
             tracing::info!(agent_id = %self.config.agent_id, "AgentRuntime::run calling think_stream");
             let assistant_msg = self.think_stream(llm).await?;
+            self.ensure_task_running(run_task_id).await?;
 
             let thought_text = assistant_text(&assistant_msg);
 
@@ -2814,6 +2853,7 @@ impl AgentRuntime {
             // never put as one that cannot be answered — and the budget it
             // would have answered out of is already paid for.
             if iteration + 1 == budget_end {
+                self.ensure_task_running(run_task_id).await?;
                 tracing::warn!(
                     agent_id = %self.config.agent_id,
                     max_iterations = self.config.max_iterations,
@@ -2966,6 +3006,7 @@ impl AgentRuntime {
             let mut tool_result_messages: Vec<Message> = Vec::new();
 
             for (frame, tc) in tool_calls.iter_mut().enumerate() {
+                self.ensure_task_running(run_task_id).await?;
                 // before_tool_call hook — asked *before* the start frame, so
                 // the frame carries the arguments the tool is actually given.
                 // A rewrite that landed after the frame would leave the bus
@@ -3413,6 +3454,8 @@ impl AgentRuntime {
         iterations: u32,
         outcome: crate::observable::RunOutcome,
     ) -> SFResult<serde_json::Value> {
+        self.ensure_task_running(self.run_task_id.as_deref())
+            .await?;
         // The finished reply meets the same gate the tool calls meet. The host
         // refuses a turn at the moment it would otherwise be sent, and a
         // platform that judged only tool calls would let the last word through
@@ -8634,6 +8677,169 @@ mod tests {
             stub["deduplicated"],
             serde_json::json!(true),
             "被裁过的结果换了轮次号，也仍然是同一份输出"
+        );
+    }
+
+    struct StopsAfterTaskChecks {
+        running_checks_left: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::EventStore for StopsAfterTaskChecks {
+        fn writer(&self) -> &str {
+            "cancel-boundary-test"
+        }
+
+        fn next_event_id(&self) -> String {
+            "cancel-boundary-event".into()
+        }
+
+        async fn append(&self, _event: cog_core::FactEvent) -> SFResult<()> {
+            Ok(())
+        }
+
+        async fn task_is_running(&self, _task_id: &str) -> SFResult<bool> {
+            let left = self
+                .running_checks_left
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if left == 0 {
+                return Ok(false);
+            }
+            self.running_checks_left
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(true)
+        }
+    }
+
+    struct TwoToolCallsLlm {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::LlmClient for TwoToolCallsLlm {
+        async fn chat_stream(
+            &self,
+            _messages: &[Message],
+            _options: &cog_core::ChatOptions,
+        ) -> SFResult<cog_core::AssistantMessageEventStream> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (stream, producer) = cog_core::EventStream::with_capacity(4);
+            tokio::spawn(async move {
+                let mut producer = producer;
+                let _ = producer
+                    .push(AssistantMessageEvent::TextDelta {
+                        content_index: 0,
+                        delta: String::new(),
+                        timestamp: chrono::Utc::now(),
+                    })
+                    .await;
+                producer.end(cog_core::ChatResponse {
+                    content: vec![
+                        ContentBlock::tool_call("call-first", "first", serde_json::json!({})),
+                        ContentBlock::tool_call("call-second", "second", serde_json::json!({})),
+                    ],
+                    api: "mock".into(),
+                    provider: "mock".into(),
+                    model: "mock".into(),
+                    response_id: None,
+                    usage: cog_core::Usage::default(),
+                    stop_reason: cog_core::StopReason::Stop,
+                    error_message: None,
+                    upstream_failure: None,
+                    retry_after_secs: None,
+                    timestamp: chrono::Utc::now(),
+                });
+            });
+            Ok(stream)
+        }
+
+        async fn complete_stream(
+            &self,
+            _prompt: &str,
+            _options: &cog_core::CompleteOptions,
+        ) -> SFResult<cog_core::AssistantMessageEventStream> {
+            unimplemented!()
+        }
+
+        async fn chat(
+            &self,
+            _messages: &[Message],
+            _options: &cog_core::ChatOptions,
+        ) -> SFResult<cog_core::ChatResponse> {
+            unimplemented!()
+        }
+
+        async fn health_check(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_task_does_not_execute_the_rest_of_its_tool_batch() {
+        let registry = ToolRegistry::new();
+        let first_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let second_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for (name, runs) in [
+            ("first", first_runs.clone()),
+            ("second", second_runs.clone()),
+        ] {
+            cog_core::ToolRegistry::register(
+                &registry,
+                cog_core::Tool {
+                    name: name.into(),
+                    description: "records that it ran".into(),
+                    parameters: serde_json::json!({"type": "object"}),
+                    implementation: cog_core::ToolImplementation::Native(Arc::new(move |_args| {
+                        let runs = runs.clone();
+                        Box::pin(async move {
+                            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            Ok(serde_json::json!({"ran": true}))
+                        })
+                    })),
+                },
+            );
+        }
+
+        let store = Arc::new(StopsAfterTaskChecks {
+            // The post-response check and the first tool's check see Running;
+            // the check before the second tool sees Cancelled.
+            running_checks_left: std::sync::atomic::AtomicUsize::new(2),
+        });
+        let (tx, mut rx) = mpsc::channel::<AgentEvent>(100);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let config = RuntimeConfig {
+            agent_id: "cancel-boundary".into(),
+            role: "cancel-boundary".into(),
+            owner_task_id: Some("task-cancelled".into()),
+            max_iterations: 4,
+            ..Default::default()
+        };
+        let llm = TwoToolCallsLlm {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let mut runtime = AgentRuntime::new(config, tx)
+            .with_tools(registry)
+            .with_tool_call_events(store);
+
+        let error = runtime
+            .run(serde_json::json!({"task": "cancelled midway"}), &llm)
+            .await
+            .expect_err("the cancelled task must stop the tool batch");
+        assert!(matches!(error, SFError::Aborted), "{error:?}");
+        assert_eq!(
+            first_runs.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the call checked before cancellation still ran"
+        );
+        assert_eq!(
+            second_runs.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no later call in the batch may run after the task was cancelled"
+        );
+        assert_eq!(
+            llm.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "cancellation must not buy another model turn to notice it"
         );
     }
 }

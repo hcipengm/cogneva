@@ -484,7 +484,7 @@ impl StateBackend for MemoryStateBackend {
         &self,
         workspace_id: &str,
         task_id: &str,
-        reason: String,
+        cancellation: cog_core::TaskCancellation,
     ) -> SFResult<Vec<String>> {
         let mut store = self
             .store
@@ -508,7 +508,7 @@ impl StateBackend for MemoryStateBackend {
             });
         }
         task.status = cog_core::TaskStatus::Cancelled;
-        task.error = Some(reason.clone());
+        task.error = Some(cancellation.reason.clone());
         // 取消的理由是编排层给的，不是上游给的：类型跟着理由一起换掉，
         // 别让上一次失败的 cause 留在一条已取消的记录上。
         task.error_cause = None;
@@ -526,8 +526,8 @@ impl StateBackend for MemoryStateBackend {
                 ) {
                     t.status = cog_core::TaskStatus::Cancelled;
                     t.error = Some(format!(
-                        "Cascade cancelled: upstream task '{}' was cancelled",
-                        task_id
+                        "Cascade cancelled: upstream task '{}' was cancelled: {}",
+                        task_id, cancellation.reason
                     ));
                     t.updated_at = chrono::Utc::now();
                     cancelled.push(dep_id.clone());

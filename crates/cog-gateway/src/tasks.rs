@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::{error::ApiError, GatewayState};
 #[cfg(test)]
 use cog_core::TaskFilter;
-use cog_core::{AgentEvent, Task, TaskType};
+use cog_core::{AgentEvent, Task, TaskCancellation, TaskType};
 use std::collections::HashSet;
 
 /// Put a task's new state on the bus.
@@ -426,6 +426,14 @@ pub(crate) fn visible_to_claims(claims: Option<&cog_core::Claims>, task: &Task) 
         Some(ws) => claims.workspace_ids.iter().any(|held| held == ws),
         None => false,
     }
+}
+
+fn caller_actor(claims: Option<&cog_core::Claims>, fallback: &str) -> String {
+    claims
+        .map(|claims| claims.sub.trim())
+        .filter(|subject| !subject.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
 }
 
 #[derive(Debug, Serialize)]
@@ -1078,11 +1086,23 @@ pub async fn fail_task_handler(
 
 pub async fn cancel_task_handler(
     State(state): State<Arc<GatewayState>>,
+    claims: Option<axum::Extension<cog_core::Claims>>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<String>>, ApiError> {
+    let actor = caller_actor(
+        claims.as_ref().map(|axum::Extension(claims)| claims),
+        "gateway",
+    );
     let cancelled = state
         .orchestrator
-        .cancel_task(&id)
+        .cancel_task(
+            &id,
+            TaskCancellation::new(
+                actor,
+                "gateway.http",
+                "task cancelled through the gateway task endpoint",
+            ),
+        )
         .await
         .map_err(|e| ApiError::internal(format!("cancel failed: {}", e)))?;
     broadcast_task_status(&state, &id, cog_core::TaskStatus::Cancelled, None);
@@ -1184,8 +1204,20 @@ pub async fn purge_tasks_handler(
     let mut cancelled: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     if !dry_run {
+        let actor = caller_actor(claims, "gateway");
         for task in &matched {
-            match state.orchestrator.cancel_task(&task.id).await {
+            match state
+                .orchestrator
+                .cancel_task(
+                    &task.id,
+                    TaskCancellation::new(
+                        actor.clone(),
+                        "gateway.purge",
+                        "task retired by backlog purge",
+                    ),
+                )
+                .await
+            {
                 Ok(_) => {
                     broadcast_task_status(&state, &task.id, cog_core::TaskStatus::Cancelled, None);
                     cancelled.push(task.id.clone());
@@ -1810,7 +1842,17 @@ pub async fn move_task_handler(
                 .await?;
         }
         MoveStep::Cancel => {
-            state.orchestrator.cancel_task(&id).await?;
+            state
+                .orchestrator
+                .cancel_task(
+                    &id,
+                    TaskCancellation::new(
+                        actor,
+                        "gateway.board",
+                        format!("moved to cancelled on the board by {actor}"),
+                    ),
+                )
+                .await?;
         }
     }
     broadcast_task_status(&state, &id, target, task.agent_id.clone());

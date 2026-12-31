@@ -252,6 +252,17 @@ pub async fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     plugin_runner.init_all(&ctx).await?;
     cog_observability::boot_footprint::mark("plugins-initialized");
 
+    // The published model windows are a pool property, not a conversation
+    // property. Refresh them once the gateway client is assembled so a
+    // background direct employee starts from the configured specification
+    // even when nobody has opened a conversation.
+    if let Err(error) = cog_gateway::llm_admin::refresh_model_windows().await {
+        tracing::debug!(
+            %error,
+            "startup model window refresh unavailable; direct employees keep measured limits until the next refresh"
+        );
+    }
+
     // 账上此刻生效的规则交给内核：每轮开头随基础指令一起交给员工。与提示词
     // 本子同一类东西——部署的账，不是编译进二进制的一句；也没有「谁是属主」的
     // 分支，跑任务的进程与坐在界面里的进程读的是同一本。
@@ -554,7 +565,8 @@ pub async fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                 };
-                if active_llm_routing != new_llm_routing {
+                let llm_routing_changed = active_llm_routing != new_llm_routing;
+                if llm_routing_changed {
                     let new_stream_capacity = match cog_llm::TuningConfig::load() {
                         Ok(t) => t.stream_capacity_or_default(),
                         Err(e) => {
@@ -584,6 +596,14 @@ pub async fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         need_restart
                             .push("llm_config_changed_but_no_provider_initialized".to_string());
+                    }
+                    if let Err(error) = cog_gateway::llm_admin::refresh_model_windows().await {
+                        tracing::debug!(
+                            %error,
+                            "hot reload could not refresh the LLM model windows"
+                        );
+                    } else {
+                        applied.push("llm_model_windows_refreshed".to_string());
                     }
                 }
 

@@ -536,6 +536,7 @@ impl ToolRegistry {
     pub fn read_only(&self) -> Self {
         const READ_ONLY: &[&str] = &[
             "read_file",
+            "read_evidence_body",
             "grep",
             "search_code",
             "glob",
@@ -1255,6 +1256,7 @@ mod tests {
                 message_events: None,
                 intent_events: None,
                 object_backend: None,
+                body_store: None,
                 page_budget: None,
             },
         );
@@ -2069,6 +2071,7 @@ mod tests {
                 message_events: None,
                 intent_events: None,
                 object_backend: None,
+                body_store: None,
                 page_budget: None,
             },
         );
@@ -3665,6 +3668,10 @@ pub mod builtins {
         /// Projected design-document bytes live in the object store under
         /// `wiki/design-docs/<doc_path>`; the read tool fetches one on demand.
         pub object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
+        /// Lossless material bodies referenced by `BodyRef` pointers in task
+        /// evidence. The tool is registered even when this is absent so a
+        /// caller can distinguish a missing body layer from a missing tool.
+        pub body_store: Option<Arc<dyn cog_core::BodyStore>>,
         /// 共享的一页字符预算；与注册表 `page_chars()` 同一格。`None` 表示
         /// 还没有窗口读数，设计文档不设界（同 `read_file` 的 None 口径）。
         pub page_budget: Option<Arc<AtomicUsize>>,
@@ -3685,6 +3692,10 @@ pub mod builtins {
         cog_core::ToolRegistry::register(
             registry,
             read_design_doc(inputs.object_backend.clone(), inputs.page_budget.clone()),
+        );
+        cog_core::ToolRegistry::register(
+            registry,
+            read_evidence_body(inputs.body_store.clone(), inputs.page_budget.clone()),
         );
         cog_core::ToolRegistry::register(registry, write_file());
         cog_core::ToolRegistry::register(registry, edit_file());
@@ -6104,6 +6115,339 @@ pub mod builtins {
         }
     }
 
+    /// Read one evidence body by its sealed `BodyRef`, losslessly.
+    ///
+    /// Evidence carries the pointer and not the bytes so the first prompt is
+    /// not charged for a whole snapshot. This tool is the read side of that
+    /// split: it verifies the length and sha256 before returning any bytes,
+    /// pages by byte offset, and never silently drops a suffix. Text pages are
+    /// aligned to UTF-8 boundaries; binary pages are base64.
+    pub fn read_evidence_body(
+        bodies: Option<Arc<dyn cog_core::BodyStore>>,
+        page_budget: Option<Arc<AtomicUsize>>,
+    ) -> Tool {
+        Tool {
+            name: "read_evidence_body".into(),
+            description: "Read a sealed evidence body by its BodyRef pointer, verifying \
+                          bytes and sha256. Text is returned as UTF-8 and binary as base64; \
+                          `encoding` says which. Use offset/limit (bytes) to page large bodies; \
+                          replies carry total_bytes, has_more and next_offset."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "body": {
+                        "type": "object",
+                        "description": "The complete BodyRef object from an evidence item",
+                        "properties": {
+                            "oid": { "type": "integer" },
+                            "sha256": { "type": "string" },
+                            "bytes": { "type": "integer" }
+                        },
+                        "required": ["oid", "sha256", "bytes"]
+                    },
+                    "oid": {
+                        "type": "integer",
+                        "description": "Body oid when not passing the complete BodyRef object"
+                    },
+                    "sha256": {
+                        "type": "string",
+                        "description": "Expected sealed sha256; pass with bytes to verify a flat reference"
+                    },
+                    "bytes": {
+                        "type": "integer",
+                        "description": "Expected sealed byte length; pass with sha256 to verify a flat reference"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Byte offset to start at; defaults to 0"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum bytes in this page; defaults to one page of the shared context budget"
+                    }
+                },
+                "anyOf": [
+                    { "required": ["body"] },
+                    { "required": ["oid", "sha256", "bytes"] }
+                ]
+            }),
+            implementation: ToolImplementation::Native(Arc::new(move |args| {
+                let bodies = bodies.clone();
+                let page_budget = page_budget.clone();
+                Box::pin(async move {
+                    let has_flat = ["oid", "sha256", "bytes"]
+                        .iter()
+                        .any(|key| args.get(*key).is_some());
+                    let (oid, expected_sha256, expected_bytes) = if let Some(body) =
+                        args.get("body")
+                    {
+                        if has_flat {
+                            return Err(SFError::Validation(
+                                "pass either one complete body pointer or oid+sha256+bytes, not both"
+                                    .into(),
+                            ));
+                        }
+                        if !body.is_object() {
+                            return Err(SFError::Validation(
+                                "body must be the complete BodyRef object".into(),
+                            ));
+                        }
+                        let body_object = body.as_object().expect("checked above");
+                        let exact_fields = ["oid", "sha256", "bytes"];
+                        if body_object.len() != exact_fields.len()
+                            || !exact_fields
+                                .iter()
+                                .all(|key| body_object.contains_key(*key))
+                        {
+                            return Err(SFError::Validation(
+                                "body must contain exactly oid, sha256 and bytes".into(),
+                            ));
+                        }
+                        let reference: cog_core::BodyRef = serde_json::from_value(body.clone())
+                            .map_err(|error| {
+                                SFError::Validation(format!(
+                                    "evidence body pointer is malformed: {error}"
+                                ))
+                            })?;
+                        if !reference.is_well_formed() || reference.bytes == 0 {
+                            return Err(SFError::Validation(
+                                "evidence body pointer is not sealed correctly".into(),
+                            ));
+                        }
+                        (reference.oid, reference.sha256, reference.bytes)
+                    } else {
+                        let oid = args
+                            .get("oid")
+                            .and_then(|value| value.as_u64())
+                            .ok_or_else(|| SFError::Validation("oid is required".into()))?;
+                        let oid = u32::try_from(oid)
+                            .map_err(|_| SFError::Validation("oid is out of range".into()))?;
+                        let sha256 = args
+                            .get("sha256")
+                            .and_then(|value| value.as_str())
+                            .ok_or_else(|| {
+                                SFError::Validation("sha256 is required with oid and bytes".into())
+                            })?
+                            .to_string();
+                        let bytes = args
+                            .get("bytes")
+                            .and_then(|value| value.as_u64())
+                            .ok_or_else(|| {
+                                SFError::Validation("bytes is required with oid and sha256".into())
+                            })?;
+                        let reference = cog_core::BodyRef { oid, sha256, bytes };
+                        if !reference.is_well_formed() || reference.bytes == 0 {
+                            return Err(SFError::Validation(
+                                "the flat evidence pointer is not sealed correctly".into(),
+                            ));
+                        }
+                        (reference.oid, reference.sha256, reference.bytes)
+                    };
+
+                    let bodies = bodies.ok_or_else(|| {
+                        SFError::Agent("body storage is not configured for evidence reads".into())
+                    })?;
+                    let raw = bodies.read(oid).await?;
+                    let total_bytes = raw.len();
+                    if total_bytes as u64 != expected_bytes {
+                        return Err(SFError::Validation(format!(
+                            "evidence body {oid} has {total_bytes} bytes, the pointer seals {expected_bytes}"
+                        )));
+                    }
+                    use sha2::{Digest, Sha256};
+                    let digest = Sha256::digest(&raw);
+                    let actual_sha256: String =
+                        digest.iter().map(|byte| format!("{byte:02x}")).collect();
+                    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+                        return Err(SFError::Validation(format!(
+                            "evidence body {oid} has sha256 {actual_sha256}, the pointer seals {expected_sha256}"
+                        )));
+                    }
+
+                    let offset = args
+                        .get("offset")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(0);
+                    let offset = usize::try_from(offset)
+                        .map_err(|_| SFError::Validation("offset is out of range".into()))?;
+                    if offset > total_bytes {
+                        return Err(SFError::Validation(format!(
+                            "offset {offset} is past the end of evidence body {oid} ({total_bytes} bytes)"
+                        )));
+                    }
+                    let requested = args
+                        .get("limit")
+                        .and_then(|value| value.as_u64())
+                        .map(|n| {
+                            usize::try_from(n)
+                                .map_err(|_| SFError::Validation("limit is out of range".into()))
+                        })
+                        .transpose()?;
+                    if requested == Some(0) {
+                        return Err(SFError::Validation("limit must be at least 1".into()));
+                    }
+                    let page_budget_chars = page_budget
+                        .as_ref()
+                        .map(|budget| budget.load(Ordering::Relaxed))
+                        .unwrap_or(usize::MAX);
+                    if page_budget_chars == 0 {
+                        return Err(SFError::Validation(
+                            "the shared evidence page budget is zero".into(),
+                        ));
+                    }
+
+                    let whole_text = match std::str::from_utf8(&raw) {
+                        Ok(text) => Some(text),
+                        Err(_) => None,
+                    };
+                    let whole_is_utf8 = whole_text.is_some();
+                    if let Some(text) = whole_text {
+                        if !text.is_char_boundary(offset) {
+                            return Err(SFError::Validation(format!(
+                                "offset {offset} is not on a UTF-8 character boundary"
+                            )));
+                        }
+                    }
+                    let make_reply = |end: usize| -> serde_json::Map<String, serde_json::Value> {
+                        let slice = &raw[offset..end];
+                        let returned_bytes = slice.len();
+                        let has_more = end < total_bytes;
+                        let next_offset = has_more.then_some(end);
+                        let mut reply = serde_json::Map::new();
+                        reply.insert("oid".into(), serde_json::json!(oid));
+                        reply.insert("sha256".into(), serde_json::json!(actual_sha256));
+                        reply.insert("offset".into(), serde_json::json!(offset));
+                        reply.insert("returned_bytes".into(), serde_json::json!(returned_bytes));
+                        reply.insert("total_bytes".into(), serde_json::json!(total_bytes));
+                        reply.insert("has_more".into(), serde_json::json!(has_more));
+                        reply.insert("next_offset".into(), serde_json::json!(next_offset));
+                        if whole_is_utf8 {
+                            let text =
+                                std::str::from_utf8(slice).expect("page ends on a UTF-8 boundary");
+                            reply.insert("encoding".into(), serde_json::json!("utf8"));
+                            reply.insert("content".into(), serde_json::json!(text));
+                        } else {
+                            use base64::Engine as _;
+                            reply.insert("encoding".into(), serde_json::json!("base64"));
+                            reply.insert(
+                                "content_base64".into(),
+                                serde_json::json!(
+                                    base64::engine::general_purpose::STANDARD.encode(slice)
+                                ),
+                            );
+                        }
+                        reply
+                    };
+                    if offset == total_bytes {
+                        return Ok(serde_json::Value::Object(make_reply(offset)));
+                    }
+                    let requested_end = requested
+                        .map(|limit| offset.saturating_add(limit).min(total_bytes))
+                        .unwrap_or(total_bytes);
+                    let budget_cap = if page_budget_chars == usize::MAX {
+                        requested_end
+                    } else if whole_is_utf8 {
+                        offset
+                            .saturating_add(page_budget_chars.saturating_mul(4))
+                            .min(requested_end)
+                    } else {
+                        offset
+                            .saturating_add(page_budget_chars.saturating_mul(3) / 4 + 3)
+                            .min(requested_end)
+                    };
+                    let reply_chars = |end: usize| -> usize {
+                        serde_json::to_string(&make_reply(end))
+                            .map(|text| text.chars().count())
+                            .unwrap_or(usize::MAX)
+                    };
+                    let fits = |end: usize| reply_chars(end) <= page_budget_chars;
+                    let end = if let Some(text) = whole_text {
+                        let mut limit_end = requested_end;
+                        while limit_end > offset && !text.is_char_boundary(limit_end) {
+                            limit_end -= 1;
+                        }
+                        if limit_end == offset {
+                            return Err(SFError::Validation(format!(
+                                "limit ends before one complete UTF-8 character at offset {offset}"
+                            )));
+                        }
+                        let mut max_end = budget_cap.min(limit_end);
+                        while max_end > offset && !text.is_char_boundary(max_end) {
+                            max_end -= 1;
+                        }
+                        if max_end == offset {
+                            return Err(SFError::Validation(format!(
+                                "the shared evidence page budget {page_budget_chars} is too small to encode one UTF-8 character"
+                            )));
+                        }
+                        let mut min_end = offset + 1;
+                        while min_end < total_bytes && !text.is_char_boundary(min_end) {
+                            min_end += 1;
+                        }
+                        if fits(max_end) {
+                            max_end
+                        } else if !fits(min_end) {
+                            return Err(SFError::Validation(format!(
+                                "the shared evidence page budget {page_budget_chars} is too small to encode one UTF-8 character"
+                            )));
+                        } else {
+                            let boundaries: Vec<usize> = text[offset..max_end]
+                                .char_indices()
+                                .map(|(index, _)| offset + index)
+                                .filter(|position| *position > offset)
+                                .collect();
+                            let mut lo = 0usize;
+                            let mut hi = boundaries.len();
+                            let mut best = min_end;
+                            while lo < hi {
+                                let mid = lo + (hi - lo) / 2;
+                                let candidate = boundaries[mid];
+                                if fits(candidate) {
+                                    best = candidate;
+                                    lo = mid + 1;
+                                } else {
+                                    hi = mid;
+                                }
+                            }
+                            best
+                        }
+                    } else {
+                        let min_end = offset + 1;
+                        let max_end = budget_cap.max(min_end).min(total_bytes);
+                        if fits(max_end) {
+                            max_end
+                        } else if !fits(min_end) {
+                            return Err(SFError::Validation(format!(
+                                "the shared evidence page budget {page_budget_chars} is too small to encode one byte of base64"
+                            )));
+                        } else {
+                            let mut lo = min_end;
+                            let mut hi = max_end;
+                            let mut best = min_end;
+                            while lo <= hi {
+                                let mid = lo + (hi - lo) / 2;
+                                if fits(mid) {
+                                    best = mid;
+                                    lo = mid.saturating_add(1);
+                                } else {
+                                    if mid == 0 {
+                                        break;
+                                    }
+                                    hi = mid - 1;
+                                }
+                            }
+                            best
+                        }
+                    };
+                    Ok(serde_json::Value::Object(make_reply(end)))
+                })
+            })),
+        }
+    }
+
     pub fn raw_list(client: Option<Arc<dyn HttpClient>>, base: Option<String>) -> Tool {
         Tool {
             name: "raw_list".into(),
@@ -7346,6 +7690,297 @@ pub mod builtins {
             assert_eq!(slice["content"], "line 3\nline 4");
             assert_eq!(slice["has_more"], true);
             assert_eq!(slice["total_lines"], 6);
+        }
+
+        struct OneBody(std::collections::HashMap<u32, Vec<u8>>);
+
+        #[async_trait::async_trait]
+        impl cog_core::BodyStore for OneBody {
+            async fn open(&self) -> SFResult<Box<dyn cog_core::BodyWriter>> {
+                Err(SFError::Agent("test body store is read-only".into()))
+            }
+
+            async fn read(&self, oid: u32) -> SFResult<Vec<u8>> {
+                self.0
+                    .get(&oid)
+                    .cloned()
+                    .ok_or_else(|| SFError::Agent(format!("no test body {oid}")))
+            }
+        }
+
+        fn sealed_body(oid: u32, bytes: &[u8]) -> serde_json::Value {
+            use sha2::{Digest, Sha256};
+            let sha256: String = Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            serde_json::json!({ "oid": oid, "sha256": sha256, "bytes": bytes.len() })
+        }
+
+        fn evidence_registry(
+            oid: u32,
+            bytes: &[u8],
+            budget: Option<Arc<AtomicUsize>>,
+        ) -> (ToolRegistry, serde_json::Value) {
+            let bodies = Arc::new(OneBody(std::iter::once((oid, bytes.to_vec())).collect()));
+            let registry = ToolRegistry::new();
+            cog_core::ToolRegistry::register(&registry, read_evidence_body(Some(bodies), budget));
+            (registry, sealed_body(oid, bytes))
+        }
+
+        #[tokio::test]
+        async fn read_evidence_body_requires_one_exact_sealed_pointer() {
+            let raw = b"hello";
+            let (registry, pointer) = evidence_registry(7, raw, None);
+            let sha = pointer["sha256"].as_str().unwrap().to_string();
+
+            let invalid = [
+                (serde_json::json!({ "oid": 7 }), "sha256 is required"),
+                (
+                    serde_json::json!({ "oid": 7, "sha256": sha }),
+                    "bytes is required",
+                ),
+                (
+                    serde_json::json!({ "sha256": sha, "bytes": 5 }),
+                    "oid is required",
+                ),
+                (
+                    serde_json::json!({ "body": { "oid": 7, "sha256": sha } }),
+                    "exactly oid, sha256 and bytes",
+                ),
+                (
+                    serde_json::json!({
+                        "body": { "oid": 7, "sha256": sha, "bytes": 5, "extra": true }
+                    }),
+                    "exactly oid, sha256 and bytes",
+                ),
+                (
+                    serde_json::json!({
+                        "body": { "oid": 7, "sha256": "not-a-sha", "bytes": 5 }
+                    }),
+                    "not sealed correctly",
+                ),
+                (
+                    serde_json::json!({ "oid": 7, "sha256": sha, "bytes": 5, "body": pointer }),
+                    "not both",
+                ),
+                (
+                    serde_json::json!({
+                        "body": { "oid": 7, "sha256": sha, "bytes": 4 }
+                    }),
+                    "has 5 bytes",
+                ),
+                (
+                    serde_json::json!({
+                        "body": {
+                            "oid": 7,
+                            "sha256": sealed_body(8, b"hellx")["sha256"],
+                            "bytes": 5
+                        }
+                    }),
+                    "has sha256",
+                ),
+            ];
+            for (arguments, expected) in invalid {
+                let error = registry
+                    .execute("read_evidence_body", arguments.clone())
+                    .await
+                    .expect_err(&format!("pointer must be refused: {arguments}"));
+                assert!(
+                    error.to_string().contains(expected),
+                    "expected {expected:?} for {arguments}, got {error}"
+                );
+            }
+
+            let flat = registry
+                .execute(
+                    "read_evidence_body",
+                    serde_json::json!({
+                        "oid": 7,
+                        "sha256": sha,
+                        "bytes": 5
+                    }),
+                )
+                .await
+                .expect("the complete flat pointer reads");
+            assert_eq!(flat["content"], "hello");
+            assert_eq!(flat["encoding"], "utf8");
+            assert_eq!(flat["has_more"], false);
+        }
+
+        #[tokio::test]
+        async fn read_evidence_body_pages_utf8_without_exceeding_limit() {
+            let text = "aé中🙂z";
+            let (registry, pointer) = evidence_registry(9, text.as_bytes(), None);
+
+            let whole = registry
+                .execute("read_evidence_body", serde_json::json!({ "body": pointer }))
+                .await
+                .unwrap();
+            assert_eq!(whole["content"], text);
+            assert_eq!(whole["total_bytes"], text.len() as u64);
+            assert_eq!(whole["returned_bytes"], text.len() as u64);
+            assert_eq!(whole["has_more"], false);
+            assert!(whole["next_offset"].is_null());
+
+            let first = registry
+                .execute(
+                    "read_evidence_body",
+                    serde_json::json!({ "body": pointer, "limit": 2 }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(first["content"], "a");
+            assert_eq!(first["next_offset"], 1);
+            assert_eq!(first["has_more"], true);
+
+            let second = registry
+                .execute(
+                    "read_evidence_body",
+                    serde_json::json!({ "body": pointer, "offset": 1, "limit": 2 }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(second["content"], "é");
+            assert_eq!(second["next_offset"], 3);
+
+            let third = registry
+                .execute(
+                    "read_evidence_body",
+                    serde_json::json!({ "body": pointer, "offset": 3, "limit": 3 }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(third["content"], "中");
+            assert_eq!(third["next_offset"], 6);
+
+            let short = registry
+                .execute(
+                    "read_evidence_body",
+                    serde_json::json!({ "body": pointer, "offset": 6, "limit": 3 }),
+                )
+                .await
+                .expect_err("a limit ending inside the first character must not expand past it");
+            assert!(
+                short
+                    .to_string()
+                    .contains("limit ends before one complete UTF-8 character"),
+                "{short}"
+            );
+
+            let last = registry
+                .execute(
+                    "read_evidence_body",
+                    serde_json::json!({ "body": pointer, "offset": 6, "limit": 5 }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(last["content"], "🙂z");
+            assert_eq!(last["has_more"], false);
+
+            let end = registry
+                .execute(
+                    "read_evidence_body",
+                    serde_json::json!({ "body": pointer, "offset": text.len() }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(end["content"], "");
+            assert_eq!(end["returned_bytes"], 0);
+            assert_eq!(end["has_more"], false);
+
+            for arguments in [
+                serde_json::json!({ "body": pointer, "offset": 2 }),
+                serde_json::json!({ "body": pointer, "offset": text.len() + 1 }),
+                serde_json::json!({ "body": pointer, "limit": 0 }),
+            ] {
+                assert!(registry
+                    .execute("read_evidence_body", arguments)
+                    .await
+                    .is_err());
+            }
+
+            let full_chars = serde_json::to_string(&whole).unwrap().chars().count();
+            let budget = Arc::new(AtomicUsize::new(full_chars.saturating_sub(3)));
+            let (registry, pointer) = evidence_registry(9, text.as_bytes(), Some(budget.clone()));
+            let mut offset = 0usize;
+            let mut seen = String::new();
+            let mut pages = 0usize;
+            loop {
+                let page = registry
+                    .execute(
+                        "read_evidence_body",
+                        serde_json::json!({ "body": pointer, "offset": offset }),
+                    )
+                    .await
+                    .unwrap();
+                let encoded = serde_json::to_string(&page).unwrap().chars().count();
+                assert!(
+                    encoded <= budget.load(Ordering::Relaxed),
+                    "page uses {encoded} chars over budget {}: {page}",
+                    budget.load(Ordering::Relaxed)
+                );
+                seen.push_str(page["content"].as_str().unwrap());
+                pages += 1;
+                if page["has_more"] != true {
+                    break;
+                }
+                let next = page["next_offset"].as_u64().unwrap() as usize;
+                assert!(next > offset);
+                offset = next;
+            }
+            assert!(pages > 1, "the tight budget must page the body");
+            assert_eq!(seen, text);
+        }
+
+        #[tokio::test]
+        async fn read_evidence_body_pages_binary_as_budgeted_base64() {
+            let raw: Vec<u8> = (0u8..64).map(|byte| byte | 0x80).collect();
+            let (registry, pointer) = evidence_registry(11, &raw, None);
+
+            let whole = registry
+                .execute("read_evidence_body", serde_json::json!({ "body": pointer }))
+                .await
+                .unwrap();
+            assert_eq!(whole["encoding"], "base64");
+            let full_chars = serde_json::to_string(&whole).unwrap().chars().count();
+            let budget = Arc::new(AtomicUsize::new(full_chars.saturating_sub(20)));
+            let (registry, pointer) = evidence_registry(11, &raw, Some(budget.clone()));
+
+            use base64::Engine as _;
+            let mut offset = 0usize;
+            let mut decoded = Vec::new();
+            let mut pages = 0usize;
+            loop {
+                let page = registry
+                    .execute(
+                        "read_evidence_body",
+                        serde_json::json!({ "body": pointer, "offset": offset }),
+                    )
+                    .await
+                    .unwrap();
+                let encoded = serde_json::to_string(&page).unwrap().chars().count();
+                assert!(
+                    encoded <= budget.load(Ordering::Relaxed),
+                    "binary page uses {encoded} chars over budget {}: {page}",
+                    budget.load(Ordering::Relaxed)
+                );
+                assert_eq!(page["encoding"], "base64");
+                let chunk = base64::engine::general_purpose::STANDARD
+                    .decode(page["content_base64"].as_str().unwrap())
+                    .unwrap();
+                assert_eq!(chunk.len() as u64, page["returned_bytes"].as_u64().unwrap());
+                decoded.extend_from_slice(&chunk);
+                pages += 1;
+                if page["has_more"] != true {
+                    break;
+                }
+                let next = page["next_offset"].as_u64().unwrap() as usize;
+                assert!(next > offset);
+                offset = next;
+            }
+            assert!(pages > 1, "the tight budget must page the binary body");
+            assert_eq!(decoded, raw);
         }
     }
 }

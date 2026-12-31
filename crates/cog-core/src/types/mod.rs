@@ -27,10 +27,10 @@ pub use message::{
 pub use self_review::{SelfReviewConfig, SelfReviewRecord, SelfReviewResult};
 pub use task::{
     task_result_stream, ActionPlannerMeta, ActionPlannerSource, DagMessage, DesignDocRef,
-    EvolutionIntent, GoalMessage, GoalSource, Task, TaskDefinedFact, TaskFilter, TaskKindRecord,
-    TaskOrchestration, TaskPayload, TaskPlan, TaskStatus, TaskStatusCounts, TaskTransitionFact,
-    TaskType, TerminalRevisedFact, CHAT_INTENT_TASK_KIND, EVOLUTION_MODE_GENERATE_CHANGE,
-    INPUT_EVIDENCE, INPUT_EVOLUTION_MODE, INPUT_PLANNER_PRINCIPLES, INPUT_PRINCIPLES,
-    INPUT_READY_LANE, INPUT_REQUIRES_CHANGE, INPUT_SIGNAL, INPUT_TASK_KIND, INPUT_VERIFICATION,
+    EvolutionIntent, GoalMessage, GoalSource, Task, TaskCancellation, TaskDefinedFact, TaskFilter,
+    TaskKindRecord, TaskOrchestration, TaskPayload, TaskPlan, TaskStatus, TaskStatusCounts,
+    TaskTransitionFact, TaskType, TerminalRevisedFact, CHAT_INTENT_TASK_KIND,
+    EVOLUTION_MODE_GENERATE_CHANGE, INPUT_EVIDENCE, INPUT_EVOLUTION_MODE, INPUT_PLANNER_PRINCIPLES,
+    INPUT_PRINCIPLES, INPUT_READY_LANE, INPUT_SIGNAL, INPUT_TASK_KIND, INPUT_VERIFICATION,
     READY_LANE_STOP_THE_LINE, TASK_RESULT_STREAM_PREFIX, TASTE_SIGNAL_KIND, UNGROUPED_PROJECT,
 };

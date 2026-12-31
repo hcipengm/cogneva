@@ -1,6 +1,6 @@
 //! DAG 执行器编排核心：任务状态、依赖推进与自修复都在这里汇合。
 use cog_core::contract::outcome::FailureCause;
-use cog_core::{SFError, SFResult, Task, TaskStatus, UpstreamFailure};
+use cog_core::{SFError, SFResult, Task, TaskCancellation, TaskStatus, UpstreamFailure};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
@@ -1085,17 +1085,20 @@ impl DagExecutor {
         Ok(cancelled)
     }
 
-    /// The store-mode half of [`Self::cancel_task_with_reason`]: one conditional
-    /// write on the backend, then the events for the task and everything it
-    /// cascaded to.
-    async fn cancel_task_store_with(&self, task_id: &str, reason: String) -> SFResult<Vec<String>> {
+    /// The store-mode half of [`Self::cancel_task`]: one conditional write on
+    /// the backend, then the events for the task and everything it cascaded to.
+    async fn cancel_task_store_with(
+        &self,
+        task_id: &str,
+        cancellation: TaskCancellation,
+    ) -> SFResult<Vec<String>> {
         let be = self.fg().expect("store mode");
         let cancelled = be
-            .dag_cancel_task(&self.workspace_id, task_id, reason.clone())
+            .dag_cancel_task(&self.workspace_id, task_id, cancellation.clone())
             .await?;
         self.emit_event(cog_core::TaskEvent::TaskCancelled {
             task_id: task_id.into(),
-            reason: reason.clone(),
+            reason: cancellation.reason.clone(),
             timestamp: chrono::Utc::now(),
         })
         .await;
@@ -1103,8 +1106,8 @@ impl DagExecutor {
             self.emit_event(cog_core::TaskEvent::TaskCancelled {
                 task_id: dep_id.clone(),
                 reason: format!(
-                    "Cascade cancelled: upstream task '{}' was cancelled",
-                    task_id
+                    "Cascade cancelled: upstream task '{}' was cancelled: {}",
+                    task_id, cancellation.reason
                 ),
                 timestamp: chrono::Utc::now(),
             })
@@ -1346,7 +1349,17 @@ impl DagExecutor {
                 "Cancelled without being run: predecessor '{blocker}' is {blocker_state}, \
                  so this task can never become ready"
             );
-            match self.cancel_task_with_reason(&task_id, reason).await {
+            match self
+                .cancel_task(
+                    &task_id,
+                    TaskCancellation::new(
+                        "orchestrator",
+                        "orchestrator.dependency_reclaim",
+                        reason,
+                    ),
+                )
+                .await
+            {
                 Ok(downstream) => {
                     tracing::warn!(
                         task_id = %task_id,
@@ -1806,29 +1819,22 @@ impl DagExecutor {
         Ok(())
     }
 
-    pub async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
-        self.cancel_task_with_reason(task_id, "Direct cancellation".into())
-            .await
-    }
-
-    /// [`Self::cancel_task`] with a reason that says why, not just that.
-    ///
-    /// The caller that knows more than "someone cancelled it" — the sweep that
-    /// finds a task no predecessor can ever release — has to be able to leave
-    /// that in the row: the reason is the only trace the task keeps.
-    pub async fn cancel_task_with_reason(
+    /// Cancel a task and cascade its dependents. The context's actor, source
+    /// and reason are written into the task row and transition fact.
+    pub async fn cancel_task(
         &self,
         task_id: &str,
-        reason: String,
+        cancellation: TaskCancellation,
     ) -> SFResult<Vec<String>> {
         if self.fg().is_some() {
-            let cancelled = self.cancel_task_store_with(task_id, reason).await?;
+            let cancelled = self.cancel_task_store_with(task_id, cancellation).await?;
             self.on_task_terminal(task_id).await;
             for dep_id in &cancelled {
                 self.on_task_terminal(dep_id).await;
             }
             return Ok(cancelled);
         }
+        let reason = cancellation.reason;
         self.ensure_task_present(task_id).await?;
         let mut inner = self.inner.write().await;
         let task = inner
@@ -1863,8 +1869,8 @@ impl DagExecutor {
                 {
                     t.status = TaskStatus::Cancelled;
                     t.error = Some(format!(
-                        "Cascade cancelled: upstream task '{}' was cancelled",
-                        task_id
+                        "Cascade cancelled: upstream task '{}' was cancelled: {}",
+                        task_id, reason
                     ));
                     t.error_cause = None;
                     t.updated_at = chrono::Utc::now();
@@ -1873,8 +1879,8 @@ impl DagExecutor {
                     self.emit_event(cog_core::TaskEvent::TaskCancelled {
                         task_id: dep_id.clone(),
                         reason: format!(
-                            "Cascade cancelled: upstream task '{}' was cancelled",
-                            task_id
+                            "Cascade cancelled: upstream task '{}' was cancelled: {}",
+                            task_id, reason
                         ),
                         timestamp: chrono::Utc::now(),
                     })
@@ -2360,16 +2366,12 @@ impl cog_core::DagExecutor for DagExecutor {
         DagExecutor::requeue_task(self, task_id, reason).await
     }
 
-    async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
-        self.cancel_task(task_id).await
-    }
-
-    async fn cancel_task_with_reason(
+    async fn cancel_task(
         &self,
         task_id: &str,
-        reason: String,
+        cancellation: TaskCancellation,
     ) -> SFResult<Vec<String>> {
-        self.cancel_task_with_reason(task_id, reason).await
+        self.cancel_task(task_id, cancellation).await
     }
 
     async fn find_ready_tasks(&self) -> Vec<Task> {
@@ -3333,7 +3335,13 @@ mod tests {
             .await
             .unwrap();
 
-        let cancelled = pod_b.cancel_task("root").await.unwrap();
+        let cancelled = pod_b
+            .cancel_task(
+                "root",
+                TaskCancellation::new("test", "test.direct", "direct cancellation"),
+            )
+            .await
+            .unwrap();
         assert_eq!(cancelled, vec!["child".to_string()]);
         assert_eq!(
             pod_a.get_task("root").await.unwrap().status,
@@ -3416,7 +3424,12 @@ mod tests {
         dag.add_task(Task::new("pre", TaskType::DagNode, serde_json::json!({})))
             .await
             .unwrap();
-        dag.cancel_task("pre").await.unwrap();
+        dag.cancel_task(
+            "pre",
+            TaskCancellation::new("test", "test.direct", "direct cancellation"),
+        )
+        .await
+        .unwrap();
 
         let mut dep = Task::new("dep", TaskType::DagNode, serde_json::json!({}));
         dep.blocked_by = vec!["pre".into()];
@@ -3456,7 +3469,12 @@ mod tests {
         dag.add_task(Task::new("pre", TaskType::DagNode, serde_json::json!({})))
             .await
             .unwrap();
-        dag.cancel_task("pre").await.unwrap();
+        dag.cancel_task(
+            "pre",
+            TaskCancellation::new("test", "test.direct", "direct cancellation"),
+        )
+        .await
+        .unwrap();
 
         let mut dep = Task::new("dep", TaskType::DagNode, serde_json::json!({}));
         dep.blocked_by = vec!["pre".into()];
@@ -3531,9 +3549,12 @@ mod tests {
             let task = Task::new("t-cancel", TaskType::DagNode, serde_json::json!({}));
             let task_id = task.id.clone();
             dag.add_task(task).await.unwrap();
-            dag.cancel_task_with_reason(&task_id, REASON.into())
-                .await
-                .unwrap();
+            dag.cancel_task(
+                &task_id,
+                TaskCancellation::new("test", "test.direct", REASON),
+            )
+            .await
+            .unwrap();
 
             let cancelled = dag
                 .fail_task(

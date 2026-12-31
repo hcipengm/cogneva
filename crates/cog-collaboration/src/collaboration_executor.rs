@@ -586,7 +586,7 @@ impl CollaborationExecutor {
             crate::observable::global_observable().record_work_item_taken(&selected_agent);
             let _taking = TakeNote::new(&self.live_takes, &selected_agent);
 
-            let input = Self::direct_employee_input(task, bodies.as_ref()).await?;
+            let input = Self::direct_employee_input(task)?;
             agent.reset().await?;
             answer = match agent.prompt_for_task(&task.id, input).await {
                 Ok(answer) => answer,
@@ -663,13 +663,6 @@ impl CollaborationExecutor {
                 }
             }
 
-            if task.requires_change() && change_ids.is_empty() {
-                let reason =
-                    "the task requires a change but the direct employee left the checkout untouched"
-                        .to_string();
-                self.archive_direct_failure(task, &selected_agent, &reason);
-                return Err(SFError::Agent(reason));
-            }
             agent_id = Some(selected_agent);
             executed_new_work = true;
         }
@@ -908,10 +901,7 @@ impl CollaborationExecutor {
         Ok((agent_id, agent))
     }
 
-    async fn direct_employee_input(
-        task: &Task,
-        bodies: &dyn cog_core::BodyStore,
-    ) -> SFResult<serde_json::Value> {
+    fn direct_employee_input(task: &Task) -> SFResult<serde_json::Value> {
         let mut input = task.input.clone();
         if !input.is_object() {
             input = serde_json::json!({});
@@ -940,37 +930,23 @@ impl CollaborationExecutor {
                 serde_json::from_value(body_value.clone()).map_err(|error| {
                     SFError::Validation(format!("an evidence body pointer is malformed: {error}"))
                 })?;
-            let raw = bodies.read(reference.oid).await?;
-            if raw.len() as u64 != reference.bytes {
+            if !reference.is_well_formed() || reference.bytes == 0 {
                 return Err(SFError::Validation(format!(
-                    "evidence body {} has {} bytes, the pointer seals {}",
-                    reference.oid,
-                    raw.len(),
-                    reference.bytes
+                    "an evidence body pointer is not sealed correctly: {body_value}"
                 )));
             }
-            use sha2::{Digest, Sha256};
-            let actual = format!("{:x}", Sha256::digest(&raw));
-            if actual != reference.sha256 {
-                return Err(SFError::Validation(format!(
-                    "evidence body {} has sha256 {actual}, the pointer seals {}",
-                    reference.oid, reference.sha256
-                )));
-            }
-            let content = match serde_json::from_slice(&raw) {
-                Ok(value) => value,
-                Err(_) => serde_json::Value::String(String::from_utf8(raw).map_err(|error| {
-                    SFError::Validation(format!(
-                        "evidence body {} is neither JSON nor UTF-8 text: {error}",
-                        reference.oid
-                    ))
-                })?),
-            };
-            resolved.push(serde_json::json!({
-                "source": item.get("source").cloned().unwrap_or(serde_json::Value::Null),
-                "body": body_value,
-                "content": content,
-            }));
+            // A material that names an evidence body is a summary, not a second
+            // copy of the bytes. Reading the body here pasted the whole firing
+            // snapshot into the first prompt before the employee made a single
+            // decision. Keep every pointer field and every metadata field, drop
+            // any accidental inline copy, and let `read_evidence_body` fetch
+            // verified pages on demand.
+            let mut kept = item.as_object().cloned().unwrap_or_default();
+            kept.remove("content");
+            kept.entry("source")
+                .or_insert_with(|| serde_json::Value::Null);
+            kept.insert("body".into(), body_value);
+            resolved.push(serde_json::Value::Object(kept));
         }
         input[cog_core::INPUT_EVIDENCE] = serde_json::Value::Array(resolved);
         Ok(input)
@@ -3291,11 +3267,7 @@ mod employee_dispatch_tests {
         }
     }
 
-    async fn direct_employee_task(
-        id: &str,
-        bodies: &DirectBodies,
-        requires_change: bool,
-    ) -> cog_core::Task {
+    async fn direct_employee_task(id: &str, bodies: &DirectBodies) -> cog_core::Task {
         let raw = serde_json::to_vec(&serde_json::json!({
             "log": "error: could not compile"
         }))
@@ -3314,7 +3286,6 @@ mod employee_dispatch_tests {
                     "mode": "external",
                     "source": "github:ci",
                 },
-                (cog_core::INPUT_REQUIRES_CHANGE): requires_change,
             }),
         );
         task = task.with_cells("CI is green", "CI is red", "fix the failing check");
@@ -3327,7 +3298,7 @@ mod employee_dispatch_tests {
         use cog_core::StateBackend as _;
 
         let bodies = std::sync::Arc::new(DirectBodies::default());
-        let task = direct_employee_task("direct-wait", bodies.as_ref(), false).await;
+        let task = direct_employee_task("direct-wait", bodies.as_ref()).await;
         let mut stored = task.clone();
         stored.result = Some(serde_json::json!({
             "completion_review": {
@@ -3387,7 +3358,7 @@ mod employee_dispatch_tests {
         use cog_core::StateBackend as _;
 
         let bodies = std::sync::Arc::new(DirectBodies::default());
-        let task = direct_employee_task("direct-outage", bodies.as_ref(), false).await;
+        let task = direct_employee_task("direct-outage", bodies.as_ref()).await;
         let state = std::sync::Arc::new(cog_test_support::MemoryStateBackend::new());
         state
             .dag_set_task("ws-test", &task.id, &task)
@@ -3414,9 +3385,16 @@ mod employee_dispatch_tests {
         assert!(error.is_environment_failure(), "{error}");
         assert_eq!(employee.seen().len(), 1);
         let seen = employee.seen();
-        assert_eq!(
-            seen[0]["evidence"][0]["content"]["log"], "error: could not compile",
-            "the employee reads the decoded evidence, not only the body pointer"
+        assert!(
+            seen[0]["evidence"][0].get("content").is_none(),
+            "the prompt carries the lossless body pointer, not a second copy of the bytes"
+        );
+        assert!(
+            seen[0]["evidence"][0]["body"]["oid"].is_u64()
+                && seen[0]["evidence"][0]["body"]["sha256"]
+                    .as_str()
+                    .is_some_and(|sha| sha.len() == 64),
+            "the evidence item keeps its sealed BodyRef"
         );
         assert!(
             seen[0]["change_delivery"]
@@ -3438,11 +3416,11 @@ mod employee_dispatch_tests {
     }
 
     #[tokio::test]
-    async fn a_change_requiring_direct_task_without_a_diff_fails() {
+    async fn a_direct_task_without_a_diff_completes_only_on_passed_acceptance() {
         use cog_core::StateBackend as _;
 
         let bodies = std::sync::Arc::new(DirectBodies::default());
-        let task = direct_employee_task("direct-no-diff", bodies.as_ref(), true).await;
+        let task = direct_employee_task("direct-no-diff", bodies.as_ref()).await;
         let state = std::sync::Arc::new(cog_test_support::MemoryStateBackend::new());
         state
             .dag_set_task("ws-test", &task.id, &task)
@@ -3456,25 +3434,27 @@ mod employee_dispatch_tests {
             reply: VerifierReply::Passed,
             calls: std::sync::atomic::AtomicUsize::new(0),
         });
-        let sink = std::sync::Arc::new(RecordingSink::default());
         let executor = CollaborationExecutor::new()
             .with_agent_manager(manager)
-            .with_state_backend(state)
+            .with_state_backend(state.clone())
             .with_body_store(bodies as std::sync::Arc<dyn cog_core::BodyStore>)
-            .with_task_verification(verifier.clone())
-            .with_change_sink(sink.clone() as std::sync::Arc<dyn cog_core::ChangeSink>);
+            .with_task_verification(verifier.clone());
 
-        let error = executor
+        executor
             .execute(&task)
             .await
-            .expect_err("requires_change cannot pass on an untouched checkout");
-        assert!(error.to_string().contains("requires a change"), "{error}");
+            .expect("acceptance, not a forced diff, decides completion");
         assert_eq!(
             verifier.calls.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "acceptance must not be read before a required change exists"
+            1,
+            "the external criterion is read even when the employee left the checkout untouched"
         );
-        assert!(sink.submitted.lock().unwrap().is_empty());
+        let stored = state
+            .dag_get_task("ws-test", &task.id)
+            .await
+            .unwrap()
+            .expect("the task stays in the graph");
+        assert_eq!(stored.status, cog_core::TaskStatus::Completed);
     }
 
     #[tokio::test]
@@ -3488,7 +3468,7 @@ mod employee_dispatch_tests {
                     -old\n\
                     +new\n";
         let bodies = std::sync::Arc::new(DirectBodies::default());
-        let task = direct_employee_task("direct-change", bodies.as_ref(), true).await;
+        let task = direct_employee_task("direct-change", bodies.as_ref()).await;
         let state = std::sync::Arc::new(cog_test_support::MemoryStateBackend::new());
         state
             .dag_set_task("ws-test", &task.id, &task)

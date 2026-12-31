@@ -149,7 +149,11 @@ impl OrchestratorControl for TaskGraphStub {
         Ok(Vec::new())
     }
 
-    async fn cancel_task(&self, _task_id: &str) -> SFResult<Vec<String>> {
+    async fn cancel_task(
+        &self,
+        _task_id: &str,
+        _cancellation: cog_core::TaskCancellation,
+    ) -> SFResult<Vec<String>> {
         Ok(Vec::new())
     }
 

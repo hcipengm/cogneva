@@ -91,6 +91,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             files.push("154_change_scope_reads_its_old_spelling.up.sql");
         }
         files.push("164_task_read_indexes.up.sql");
+        files.push("193_task_dependents_by_blocked_by.up.sql");
         if !task_read_views_ready(conn)
             .await
             .map_err(|e| format!("check task read views: {e}"))?
@@ -147,6 +148,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         // state backend 写完事件后直接从这些视图读回。
         "164_task_read_indexes.up.sql",
         "190_task_read_folds.up.sql",
+        "193_task_dependents_by_blocked_by.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

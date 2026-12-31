@@ -365,20 +365,37 @@ SELECT t.workspace_id       AS workspace_id,
     )
 }
 
-/// Which tasks name `$2` in their `blocked_by`, in workspace `$1`.
+/// Which tasks name `$2` in their latest `blocked_by`, in workspace `$1`.
 ///
-/// The same reverse read [`ledger_sql`] does for one task's `blocks` column,
-/// asked on its own. It goes through the GIN index on `blocked_by`: reading the
-/// whole definition table and testing containment in Rust would make the
-/// dispatcher's dependency check cost the size of the ledger.
+/// `blocked_by` lives inside the definition payload of `cogneva_event`, not in
+/// a materialized column; the view expands it with a correlated aggregate,
+/// which made the old containment predicate scan every historical definition.
+/// Use the expression GIN index (migration 193) to find candidate task ids
+/// first, then read each candidate's latest revision through the existing
+/// `(task_id, rev DESC)` index and test the live edge there. Testing the live
+/// revision is also what keeps a dependency removed by re-planning from
+/// surviving as a stale reverse edge.
 pub(crate) const DEPENDENTS_SQL: &str = r#"
-SELECT x.task_id
-  FROM (SELECT DISTINCT ON (task_id) task_id, workspace_id, blocked_by
-          FROM task_definition_fold
-         WHERE blocked_by @> ARRAY[$2]
-         ORDER BY task_id, rev DESC) x
- WHERE x.workspace_id = $1
- ORDER BY x.task_id
+WITH candidates AS (
+    SELECT DISTINCT e.task_id
+      FROM cogneva_event e
+     WHERE e.kind IN ('task_defined', 'task.defined')
+       AND e.task_id IS NOT NULL
+       AND jsonb_typeof(e.attributes::jsonb -> 'task' -> 'blocked_by') = 'array'
+       AND (e.attributes::jsonb -> 'task' -> 'blocked_by') ? $2
+)
+SELECT latest.task_id
+  FROM candidates c
+  CROSS JOIN LATERAL (
+      SELECT d.task_id, d.workspace_id, d.blocked_by
+        FROM task_definition_fold d
+       WHERE d.task_id = c.task_id
+       ORDER BY d.rev DESC
+       LIMIT 1
+  ) latest
+ WHERE latest.workspace_id = $1
+   AND latest.blocked_by @> ARRAY[$2]
+ ORDER BY latest.task_id
 "#;
 
 /// Serialise the ledger write for one workspace.

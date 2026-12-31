@@ -4003,7 +4003,14 @@ fn cancel_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
             let id = require_str(&args, "task_id")?.to_string();
             let reason = require_str(&args, "reason")?.to_string();
             let cascaded = orchestrator
-                .cancel_task_with_reason(&id, reason)
+                .cancel_task(
+                    &id,
+                    cog_core::TaskCancellation::new(
+                        "conversation",
+                        "conversation.cancel_task",
+                        reason,
+                    ),
+                )
                 .await
                 .map_err(|e| SFError::Agent(format!("{id} 没能取消：{e}")))?;
             Ok(serde_json::json!({

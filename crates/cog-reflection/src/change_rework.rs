@@ -228,7 +228,11 @@ mod tests {
         ) -> SFResult<Vec<String>> {
             unimplemented!("the gate only holds the orchestrator")
         }
-        async fn cancel_task(&self, _task_id: &str) -> SFResult<Vec<String>> {
+        async fn cancel_task(
+            &self,
+            _task_id: &str,
+            _cancellation: cog_core::TaskCancellation,
+        ) -> SFResult<Vec<String>> {
             unimplemented!("the gate only holds the orchestrator")
         }
         async fn get_task(&self, _task_id: &str) -> Option<Task> {

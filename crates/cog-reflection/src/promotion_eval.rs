@@ -488,7 +488,18 @@ impl PromotionEval {
             if !is_abandoned_promotion_eval(&task, now) {
                 continue;
             }
-            match self.orchestrator.cancel_task(&task.id).await {
+            match self
+                .orchestrator
+                .cancel_task(
+                    &task.id,
+                    cog_core::TaskCancellation::new(
+                        "promotion_eval",
+                        "promotion_eval.cleanup",
+                        "abandoned A/B promotion evaluation withdrawn",
+                    ),
+                )
+                .await
+            {
                 Ok(_) => {
                     withdrawn += 1;
                     // 默认可见级别：收走一行是个罕见的、属于运维面的事件，而它同时
@@ -770,7 +781,11 @@ mod tests {
         ) -> SFResult<Vec<String>> {
             unimplemented!()
         }
-        async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
+        async fn cancel_task(
+            &self,
+            task_id: &str,
+            _cancellation: cog_core::TaskCancellation,
+        ) -> SFResult<Vec<String>> {
             self.cancelled.lock().unwrap().push(task_id.to_string());
             if let Some(task) = self.tasks.lock().unwrap().get_mut(task_id) {
                 task.status = TaskStatus::Cancelled;

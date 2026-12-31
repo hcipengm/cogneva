@@ -1161,7 +1161,7 @@ pub trait StateBackend: Send + Sync {
         &self,
         workspace_id: &str,
         task_id: &str,
-        _reason: String,
+        _cancellation: crate::TaskCancellation,
     ) -> SFResult<Vec<String>> {
         let _ = workspace_id;
         let _ = task_id;

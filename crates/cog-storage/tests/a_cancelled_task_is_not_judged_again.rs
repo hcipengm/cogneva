@@ -66,9 +66,38 @@ async fn a_late_failure_leaves_a_cancelled_row_cancelled() {
         .await
         .expect("write the task");
     backend
-        .dag_cancel_task(WORKSPACE, TASK, REASON.to_string())
+        .dag_cancel_task(
+            WORKSPACE,
+            TASK,
+            cog_core::TaskCancellation::new("deployer", "test.harness", REASON),
+        )
         .await
         .expect("cancel the task");
+
+    let (actor, cause, detail): (String, String, String) = sqlx::query_as(
+        "SELECT attributes::jsonb->>'actor', attributes::jsonb->>'cause', \
+                attributes::jsonb->>'detail' \
+           FROM cogneva_event \
+          WHERE task_id = $1 AND kind = 'task.transitioned' \
+            AND attributes::jsonb->>'to' = 'cancelled' \
+          ORDER BY at DESC LIMIT 1",
+    )
+    .bind(TASK)
+    .fetch_one(&pool)
+    .await
+    .expect("the cancellation transition is a fact on the event stream");
+    assert_eq!(
+        actor, "deployer",
+        "who decided the cancellation must survive"
+    );
+    assert_eq!(
+        cause, "test.harness",
+        "how the decision arrived must survive"
+    );
+    assert_eq!(
+        detail, REASON,
+        "the cancellation reason must stay verbatim on the transition fact"
+    );
 
     let cancelled = backend
         .dag_fail_task(WORKSPACE, TASK, LATE_FAILURE.to_string(), None, None)

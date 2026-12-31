@@ -54,20 +54,62 @@ impl OrchestratorPlugin {
     }
 }
 
+fn direct_runner_may_touch(task: &cog_core::Task) -> bool {
+    !(task.status == cog_core::TaskStatus::Running && task.awaits_external_fact())
+}
+
 async fn execute_and_settle_task(
     orchestrator: Arc<crate::DagExecutor>,
     executors: Arc<crate::TaskExecutorRouter>,
     task_id: String,
     task: cog_core::Task,
 ) {
+    let route = task.orchestration();
     match executors.execute(&task).await {
         Ok(result) => match orchestrator.get_task_checked(&task_id).await {
             Ok(Some(fresh)) => {
                 if fresh.status != cog_core::TaskStatus::Running {
                     return;
                 }
+                if route == cog_core::TaskOrchestration::DirectEmployee {
+                    match fresh.completion_review_state() {
+                        Some("waiting") => {
+                            info!(
+                                task_id = %task_id,
+                                "direct employee is waiting on its external fact; the source watcher will wake it when that fact changes"
+                            );
+                            return;
+                        }
+                        Some("passed") => return,
+                        Some("failed") => {
+                            let reason = fresh
+                                .completion_review()
+                                .and_then(|review| review.get("reason"))
+                                .and_then(|reason| reason.as_str())
+                                .filter(|reason| !reason.trim().is_empty())
+                                .unwrap_or("the declared acceptance criterion failed")
+                                .to_string();
+                            if let Err(error) =
+                                orchestrator.fail_task(&task_id, reason, None, None).await
+                            {
+                                warn!(task_id = %task_id, error = %error, "direct runner could not record a failed acceptance verdict");
+                            }
+                            return;
+                        }
+                        _ => {
+                            let reason = "the direct employee ended without a completion verdict"
+                                .to_string();
+                            if let Err(error) =
+                                orchestrator.fail_task(&task_id, reason, None, None).await
+                            {
+                                warn!(task_id = %task_id, error = %error, "direct runner could not fail a task with no verdict");
+                            }
+                            return;
+                        }
+                    }
+                }
                 let must_review = fresh.completion_review().is_some()
-                    || fresh.cells().is_some()
+                    || route == cog_core::TaskOrchestration::Pge
                     || fresh.orchestration() == cog_core::TaskOrchestration::Pge;
                 if must_review {
                     let reason = fresh
@@ -96,6 +138,21 @@ async fn execute_and_settle_task(
             ),
         },
         Err(error) => {
+            if route == cog_core::TaskOrchestration::DirectEmployee {
+                if let Ok(Some(fresh)) = orchestrator.get_task_checked(&task_id).await {
+                    if fresh.status != cog_core::TaskStatus::Running {
+                        return;
+                    }
+                    if fresh.awaits_external_fact() {
+                        info!(
+                            task_id = %task_id,
+                            error = %error,
+                            "direct employee left a persisted wait fact after an environment refusal; not requeueing until the source changes"
+                        );
+                        return;
+                    }
+                }
+            }
             if error.is_environment_failure() {
                 let reason = error.to_string();
                 if let Err(error) = orchestrator.requeue_task(&task_id, &reason).await {
@@ -447,6 +504,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                     tasks.iter().map(|t| (t.id.as_str(), t)).collect();
                                 let mut candidates: Vec<cog_core::Task> = tasks
                                     .iter()
+                                    .filter(|t| direct_runner_may_touch(t))
                                     .filter(|t| match t.status {
                                         cog_core::TaskStatus::Running => true,
                                         cog_core::TaskStatus::Scheduled => true,
@@ -816,3 +874,130 @@ pub const DESCRIPTOR: cog_core::PluginDescriptor = cog_core::PluginDescriptor {
     ],
     factory: || Box::new(OrchestratorPlugin::new()),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cog_core::{Task, TaskExecutor, TaskResult, TaskResultMetadata, TaskStatus, TaskType};
+
+    fn direct_task(id: &str) -> Task {
+        let input = serde_json::json!({
+            cog_core::INPUT_EVIDENCE: [{
+                "source": "direct-test",
+                "body": {
+                    "oid": 1,
+                    "sha256": "0".repeat(64),
+                    "bytes": 1
+                }
+            }],
+            cog_core::INPUT_VERIFICATION: {
+                "mode": "external",
+                "source": "direct-test.external"
+            }
+        });
+        Task::new(
+            id.to_string(),
+            TaskType::Custom("direct_test".into()),
+            input,
+        )
+        .with_cells("done is observable", "not done yet", "wait for source")
+    }
+
+    struct PersistWaiting {
+        orchestrator: Arc<crate::DagExecutor>,
+        fail_with_environment_refusal: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl TaskExecutor for PersistWaiting {
+        fn supports(&self, _task_type: &TaskType) -> bool {
+            true
+        }
+
+        async fn execute(&self, task: &Task) -> cog_core::SFResult<TaskResult> {
+            let mut waiting = task.clone();
+            waiting.result = Some(serde_json::json!({
+                "completion_review": {
+                    "state": "waiting",
+                    "facts": { "current_rev": "abc123", "waiting_for": "source" }
+                }
+            }));
+            self.orchestrator.replace_task(waiting).await?;
+            if self.fail_with_environment_refusal {
+                return Err(cog_core::SFError::LLM("temporary upstream refusal".into()));
+            }
+            Ok(TaskResult {
+                success: true,
+                output: serde_json::json!({
+                    "completion_review": { "state": "waiting" }
+                }),
+                metadata: TaskResultMetadata::new("waiting-executor"),
+            })
+        }
+    }
+
+    async fn run_waiting_direct_employee(id: &str, fail_with_environment_refusal: bool) -> Task {
+        let orchestrator = Arc::new(crate::DagExecutor::new("ws-direct-wait".into()));
+        let task = direct_task(id);
+        assert_eq!(
+            task.orchestration(),
+            cog_core::TaskOrchestration::DirectEmployee
+        );
+        orchestrator.add_task(task.clone()).await.unwrap();
+        orchestrator.start_task(&task.id).await.unwrap();
+        let running = orchestrator
+            .get_task_checked(&task.id)
+            .await
+            .unwrap()
+            .expect("started task");
+        let executors = Arc::new(
+            crate::TaskExecutorRouter::new()
+                .with_executor(Arc::new(PersistWaiting {
+                    orchestrator: orchestrator.clone(),
+                    fail_with_environment_refusal,
+                }))
+                .await,
+        );
+        execute_and_settle_task(orchestrator.clone(), executors, task.id.clone(), running).await;
+        orchestrator
+            .get_task_checked(id)
+            .await
+            .unwrap()
+            .expect("the task remains in the graph")
+    }
+
+    #[tokio::test]
+    async fn a_waiting_direct_employee_is_not_requeued() {
+        let after = run_waiting_direct_employee("direct-waiting", false).await;
+        assert_eq!(after.status, TaskStatus::Running);
+        assert_eq!(after.completion_review_state(), Some("waiting"));
+        assert!(
+            after.error.is_none(),
+            "waiting is not a requeue or a failure: {after:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_environment_refusal_does_not_requeue_a_waiting_direct_employee() {
+        let after = run_waiting_direct_employee("direct-waiting-refused", true).await;
+        assert_eq!(after.status, TaskStatus::Running);
+        assert!(after.awaits_external_fact());
+        assert!(after.error.is_none(), "{after:?}");
+    }
+
+    #[test]
+    fn the_direct_runner_skips_a_waiting_running_employee() {
+        let mut waiting = direct_task("direct-candidate");
+        waiting.status = TaskStatus::Running;
+        waiting.result = Some(serde_json::json!({
+            "completion_review": { "state": "waiting" }
+        }));
+        assert!(!direct_runner_may_touch(&waiting));
+
+        let mut running = direct_task("direct-running");
+        running.status = TaskStatus::Running;
+        assert!(direct_runner_may_touch(&running));
+        running.status = TaskStatus::Pending;
+        assert!(direct_runner_may_touch(&running));
+    }
+}

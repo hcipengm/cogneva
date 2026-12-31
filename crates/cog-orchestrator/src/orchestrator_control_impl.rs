@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use cog_core::contract::outcome::FailureCause;
-use cog_core::{OrchestratorControl, SFError, SFResult, Task, UpstreamFailure};
+use cog_core::{OrchestratorControl, SFError, SFResult, Task, TaskCancellation, UpstreamFailure};
 use std::sync::Arc;
 
 /// High-level orchestrator control that composes a [`cog_core::DagExecutor`]
@@ -224,18 +224,12 @@ impl OrchestratorControl for OrchestratorControlImpl {
         self.dag_executor.requeue_task(task_id, reason).await
     }
 
-    async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
-        self.dag_executor.cancel_task(task_id).await
-    }
-
-    async fn cancel_task_with_reason(
+    async fn cancel_task(
         &self,
         task_id: &str,
-        reason: String,
+        cancellation: TaskCancellation,
     ) -> SFResult<Vec<String>> {
-        self.dag_executor
-            .cancel_task_with_reason(task_id, reason)
-            .await
+        self.dag_executor.cancel_task(task_id, cancellation).await
     }
 
     async fn get_task(&self, task_id: &str) -> Option<Task> {
