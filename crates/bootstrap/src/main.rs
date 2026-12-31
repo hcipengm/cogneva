@@ -3491,6 +3491,32 @@ async fn build_image_locally(image: &str) -> Result<()> {
     if cn_mirror() {
         build_args.extend(meta_bootstrap_mirror_build_args().await?);
     }
+    // 宿主刚在 root/target 里编过同一棵树；Dockerfile 的 builder 也把
+    // CARGO_HOME/RUSTUP_HOME 固定为 /usr/local/{cargo,rustup}。把这三份目录
+    // 挂进 buildah，外部依赖的编译产物直接复用，而不是在容器里从零再编一遍。
+    let cargo_home = match std::env::var_os("CARGO_HOME") {
+        Some(path) if !path.is_empty() => PathBuf::from(path),
+        _ => home_dir(std::env::var("HOME").ok().as_deref())
+            .map(|home| home.join(".cargo"))
+            .context("读不到 HOME 与 CARGO_HOME，无法复用宿主 Cargo 缓存")?,
+    };
+    let rustup_home = match std::env::var_os("RUSTUP_HOME") {
+        Some(path) if !path.is_empty() => PathBuf::from(path),
+        _ => home_dir(std::env::var("HOME").ok().as_deref())
+            .map(|home| home.join(".rustup"))
+            .context("读不到 HOME 与 RUSTUP_HOME，无法复用宿主 Rust 工具链")?,
+    };
+    let cargo_target = root.join("target");
+    for (host, guest) in [
+        (&cargo_target, "/build/target"),
+        (&cargo_home, "/usr/local/cargo"),
+        (&rustup_home, "/usr/local/rustup"),
+    ] {
+        std::fs::create_dir_all(host)
+            .with_context(|| format!("无法创建构建缓存目录 {}", host.display()))?;
+        build_args.push("--volume".into());
+        build_args.push(format!("{}:{guest}", host.display()));
+    }
     // Cargo parallelism and peak calibration are owned by the shared
     // cog-core wrapper; both bootstrap and the site build Job execute the same
     // rendered algorithm. The wrapper exports CARGO_BUILD_JOBS, which the

@@ -622,6 +622,10 @@ ensure_rust() {
         return
     fi
     echo "[bootstrap] 未检测到 Rust，安装 rustup..."
+    rust_toolchain="stable"
+    if [ "$CN_MIRROR" != "1" ] && [ -f "${REPO_ROOT:-}/deploy/scripts/declared-toolchain.sh" ]; then
+        rust_toolchain="$(bash "$REPO_ROOT/deploy/scripts/declared-toolchain.sh")"
+    fi
     if [ "$CN_MIRROR" = "1" ]; then
         # rustup 候选：TUNA → USTC（两家布局不同）；按实测下载吞吐选最快。
         arch="$(uname -m)"
@@ -634,7 +638,7 @@ ensure_rust() {
         # 镜像站都不托管 rustup-init.sh 脚本（404），直接拉 rustup-init 二进制
         curl --proto '=https' --tlsv1.2 -fsSL "$init_url" -o /tmp/rustup-init
         chmod +x /tmp/rustup-init
-        /tmp/rustup-init -y --profile minimal
+        /tmp/rustup-init -y --profile minimal --default-toolchain "$rust_toolchain"
         rm -f /tmp/rustup-init
     else
         # `curl … | sh -s` 的退出码是 sh 的，而 sh 读到空 stdin 会以 0 退出：取不到与
@@ -647,17 +651,17 @@ ensure_rust() {
             echo "[bootstrap] rustup 安装脚本取不到（sh.rustup.rs 不可达，网络受限）；Rust 未安装，未做其他改动" >&2
             exit 1
         fi
-        printf '%s\n' "$rustup_sh" | sh -s -- -y --profile minimal
+        printf '%s\n' "$rustup_sh" | sh -s -- -y --profile minimal --default-toolchain "$rust_toolchain"
         unset rustup_sh
     fi
     # shellcheck disable=SC1091
-    . "$HOME/.cargo/env"
+    . "${CARGO_HOME:-$HOME/.cargo}/env"
 }
 
 ensure_cargo_mirror() {
     [ "$CN_MIRROR" = "1" ] || return
-    cfg="$HOME/.cargo/config.toml"
-    mkdir -p "$HOME/.cargo"
+    cfg="${CARGO_HOME:-$HOME/.cargo}/config.toml"
+    mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
     if [ -f "$cfg" ] && grep -q 'source.crates-io' "$cfg"; then
         echo "[bootstrap] cargo 已配置源替换，跳过镜像写入"
         return
@@ -905,6 +909,12 @@ main() {
     detect_restricted_net
     # 权限在此结算：后面每一步都要写系统目录，越早失败越省事，报错也才指得准。
     ensure_privileges
+    # 宿主引导器与 buildah 里的镜像构建使用同一套工具链/crate 缓存路径；
+    # Dockerfile 的 builder 固定从 /usr/local/{cargo,rustup} 读取。只在这个入口
+    # 里定默认值，函数级测试仍可把 HOME 指向临时目录验证取不到 rustup 的分支。
+    export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"
+    export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"
+    export PATH="$CARGO_HOME/bin:$PATH"
     # 一键入口只走一条路径：取当前源码 → 编译同一代的引导器。
     # 引导器再使用同一份源码树构建运行时镜像，避免旧 release 制品与当前
     # 源码混代；参数已由 settle_args 结算，不再透传任何参数。
