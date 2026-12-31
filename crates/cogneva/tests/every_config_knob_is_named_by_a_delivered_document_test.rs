@@ -210,11 +210,6 @@ const CODE_ONLY: &[CodeOnly] = &[
         "同上：从已见 id 续读的那一侧更短，默认值与阻塞读一起推导；样例不复制推导值",
     ),
     code_only(
-        "dag_executor.scheduled_task_stall_secs",
-        "默认值必须不短于传输层自己的回收窗口（见字段注释）；两者是一起推导的，\
-         样例写死一个数会把耦合关系藏起来",
-    ),
-    code_only(
         "gateway.access_token_ttl_minutes",
         "`0` = 用内置缺省（`DEFAULT_ACCESS_TOKEN_TTL_MINUTES`）；把 0 写进样例是把\
          「没选」写成一个选择。键由 `GatewayConfig` 声明，配置文件写入即生效，样例\

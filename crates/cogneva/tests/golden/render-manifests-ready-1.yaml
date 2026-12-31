@@ -1379,7 +1379,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
+        checksum/config: 11ff37b4271e2130ee47e25f27c955ad7025ce31845d9b324dc3c2b540329eb9
         checksum/patroni-config: 6a4d936d0972364efb20c8e01763a8015b00d21e4e3b8c5fd1d8a8c1af8dffd3
       labels:
         application: patroni
@@ -2842,15 +2842,6 @@ rules:
   verbs:
   - get
   - patch
-- apiGroups:
-  - ''
-  resourceNames:
-  - cogneva-secrets
-  resources:
-  - secrets
-  verbs:
-  - get
-  - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -3059,7 +3050,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
+        checksum/config: 11ff37b4271e2130ee47e25f27c955ad7025ce31845d9b324dc3c2b540329eb9
       labels:
         app.kubernetes.io/component: security-gateway
         app.kubernetes.io/name: cogneva
@@ -3337,7 +3328,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
+        checksum/config: 11ff37b4271e2130ee47e25f27c955ad7025ce31845d9b324dc3c2b540329eb9
       labels:
         app.kubernetes.io/component: gateway
         app.kubernetes.io/name: cogneva
@@ -3608,7 +3599,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
+        checksum/config: 11ff37b4271e2130ee47e25f27c955ad7025ce31845d9b324dc3c2b540329eb9
       labels:
         app.kubernetes.io/component: edge
         app.kubernetes.io/name: cogneva
@@ -3873,7 +3864,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
+        checksum/config: 11ff37b4271e2130ee47e25f27c955ad7025ce31845d9b324dc3c2b540329eb9
       labels:
         app.kubernetes.io/component: evolution
         app.kubernetes.io/name: cogneva-evolution
@@ -4172,7 +4163,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
+        checksum/config: 11ff37b4271e2130ee47e25f27c955ad7025ce31845d9b324dc3c2b540329eb9
       labels:
         app.kubernetes.io/component: evolution
         app.kubernetes.io/name: evolution-standby
@@ -5921,7 +5912,6 @@ data:
   COGNEVA_APP_NAME: cogneva
   COGNEVA_APP_VERSION: 0.5.10
   COGNEVA_BOARD_WIP_LIMITS: ''
-  COGNEVA_CONSUMER_GROUP: cogneva
   COGNEVA_DATA_DIR: /var/lib/cogneva-data
   COGNEVA_DB_PROVIDER: mysql
   COGNEVA_GRAFANA_URL: ''
@@ -6056,7 +6046,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 6f8f26fed38cdbfbbdd57e9186e0716d9be1f8d49255086d394cc6477564668b
+        checksum/config: 11ff37b4271e2130ee47e25f27c955ad7025ce31845d9b324dc3c2b540329eb9
       labels:
         app.kubernetes.io/component: sandbox-executor
         app.kubernetes.io/name: cogneva

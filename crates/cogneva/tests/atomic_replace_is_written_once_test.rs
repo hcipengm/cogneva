@@ -59,6 +59,11 @@ const REGISTERED: &[(&str, &str, &str)] = &[
          一个多 GiB 的包变成内存峰值；这里唯一要满足的原子性就是最后那一步 rename。",
     ),
     (
+        "cog-gateway/src/restore_admin.rs",
+        "part",
+        "恢复包上传按块流式写进同一份 .part，每块到达就落盘，只有最后一块缀完才换名；把整包读回内存走通用写函数会把多 GiB 的上传变成内存峰值。",
+    ),
+    (
         "cog-reflection/src/build_gate/mod.rs",
         "tmp",
         "gate 文件必须以 O_NOFOLLOW|O_CLOEXEC 打开，并且在**写入之前**就设好共享\

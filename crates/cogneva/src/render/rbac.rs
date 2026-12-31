@@ -172,8 +172,7 @@ fn restore_rules() -> Value {
         {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get", "list", "patch"]},
         {"apiGroups": ["apps"], "resources": ["statefulsets"], "verbs": ["get", "list"]},
         {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]},
-        {"apiGroups": ["batch"], "resources": ["cronjobs"], "resourceNames": ["evolution-standby-reconcile"], "verbs": ["get", "patch"]},
-        {"apiGroups": [""], "resources": ["secrets"], "resourceNames": [SECRET_INTERNAL], "verbs": ["get", "patch"]}
+        {"apiGroups": ["batch"], "resources": ["cronjobs"], "resourceNames": ["evolution-standby-reconcile"], "verbs": ["get", "patch"]}
     ])
 }
 
@@ -224,7 +223,7 @@ mod tests {
         assert!(backup.contains("patroni"));
         let restore = serde_json::to_string(find("cogneva-restore")).unwrap();
         assert!(restore.contains("deployments"));
-        assert!(restore.contains("cogneva-secrets"));
+        assert!(!restore.contains("secrets"));
     }
 
     #[test]

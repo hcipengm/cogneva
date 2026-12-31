@@ -54,7 +54,7 @@ const CONSTRUCTION_CALLS: [(&str, usize); 4] = [
 /// 读法：多一处，说明同一进程里又有了第二份超时／连接池／代理；少一处，说明这里的
 /// 理由已经不成立——要么那个客户端被删了却没删这一行，要么它改走了工厂。两种都要
 /// 重新决定，改哪一边都行，就是不许留着一条替不存在的构造说话。
-const DECLARED: [(&str, &str); 12] = [
+const DECLARED: [(&str, &str); 13] = [
     (
         "crates/bootstrap/src/discovery.rs",
         "发现与入群跑在全新节点上，那时 `http_client` 段还不存在（也正是这一步去取的值）：\
@@ -111,6 +111,10 @@ const DECLARED: [(&str, &str); 12] = [
         "crates/cog-gateway/src/security_gateway.rs",
         "网关自己那一对（短交换 + 流式），出口身份走 `default_headers`，工厂没有这个旋钮；\
          附件代理那条还要逐跳 host 白名单的 `redirect` 策略，跳数就是它的上界",
+    ),
+    (
+        "crates/cogneva/src/backup_restore.rs",
+        "恢复 Job 是独立进程，早于装配层交出 `dyn HttpClient`，也没有 http_client 段；只用于一次带 60 秒上界的短交换（通知安全网关写回实例指纹），不是业务出口",
     ),
     (
         "crates/cog-observability/src/probes.rs",

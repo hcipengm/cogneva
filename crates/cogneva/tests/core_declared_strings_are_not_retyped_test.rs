@@ -162,6 +162,13 @@ const EXEMPT: &[Exemption] = &[
         "换机损失清单里的一行，写的是这一行的主题而不是选择器",
     ),
     Exemption::new(
+        "crates/cog-reflection/src/mainline_deployer.rs",
+        "state.json",
+        "主循环部署状态文件名（state_dir 下的主循环自写自读），与恢复包清单里的\
+         RESTORE_STATE_FILE 同形不同物：一个由部署循环每拍整份重写，一个是恢复包\
+         目录内固定的一项，两者不在同一棵目录里",
+    ),
+    Exemption::new(
         "crates/cog-gateway/src/security_gateway.rs",
         "%Y-%m-%d",
         "解析调用方送进来的时间戳，是接受两种外部写法，不是我们自己写出去的名字",

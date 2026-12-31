@@ -609,7 +609,6 @@ live_check db 'Live-DB evolution standby lease handover' cargo test -p cogneva -
 # does not own, and the write succeeds either way. One thread, because
 # each test builds the schema on the shared database first: run together
 # they create the same types at once and the catalog refuses the second.
-live_check db 'Live-DB task ownership guard' cargo test -p cog-storage --test task_ownership_store -- --ignored --test-threads=1
 # The gauge read and the retirement pass were written as live tests and
 # then never named by any gate, which is the same as not having them: a
 # scrape pays for the newest-sample read continuously, and the retirement

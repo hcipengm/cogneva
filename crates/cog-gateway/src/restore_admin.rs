@@ -71,6 +71,7 @@ fn acquire_restore_lock() -> Result<RestoreLock, String> {
     std::fs::create_dir_all(package_dir()).map_err(|e| format!("创建恢复目录失败: {e}"))?;
     let file = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(lock_path())
@@ -95,7 +96,7 @@ fn error_response(status: StatusCode, code: &str, message: impl Into<String>) ->
 }
 
 /// 一个包允许的最大分块。协议固定值：浏览器与服务端共用同一个声明，避免任一边
-/// 改成 9 MiB 时被网关 10 MiB 请求体上限以另一种方式拒绝。
+/// 改成默认的 9 MiB 时被网关默认 10 MiB 请求体上限以另一种方式拒绝。
 fn chunk_limit() -> u64 {
     RESTORE_UPLOAD_CHUNK_BYTES as u64
 }
@@ -311,6 +312,7 @@ fn restore_job(
     job_name: &str,
     patroni: bool,
     accept_rev_mismatch: bool,
+    gateway_base: &str,
 ) -> Result<Value, String> {
     let mut spec = cronjob
         .pointer("/spec/jobTemplate/spec")
@@ -383,10 +385,10 @@ fn restore_job(
             Some(cog_core::progress::PROGRESS_FILE_ENV)
                 | Some("APP_PASSWORD")
                 | Some(RESTORE_DATABASE_PASSWORD_ENV)
-                | Some("COGNEVA_RESTORE_EXTRA_DATA_ROOTS")
-                | Some("COGNEVA_RESTORE_GIT_REMOTE_DIR")
-                | Some("COGNEVA_RESTORE_ORCHESTRATE")
-                | Some("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH")
+                | Some(cog_core::env::RESTORE_EXTRA_DATA_ROOTS)
+                | Some(cog_core::env::RESTORE_GIT_REMOTE_DIR)
+                | Some(cog_core::env::RESTORE_ORCHESTRATE)
+                | Some(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH)
         ) && name != Some(RESTORE_DATABASE_URL_ENV)
     });
 
@@ -398,8 +400,29 @@ fn restore_job(
     let (user, secret, key) = if patroni {
         ("postgres", "patroni-credentials", "superuser-password")
     } else {
-        ("cog_user", "cogneva-secrets", "pg-password")
+        (
+            "cog_user",
+            cog_core::topology::SECRET_INTERNAL,
+            "pg-password",
+        )
     };
+    if gateway_base.trim().is_empty() {
+        return Err(
+            "网关未配置 COGNEVA_SECURITY_GATEWAY_BASE，恢复 Job 无法写回实例指纹".to_string(),
+        );
+    }
+    env.push(json!({
+        "name": cog_core::env::WEBHOOK_INTERNAL_SECRET,
+        "valueFrom": {"secretKeyRef": {
+            "name": cog_core::topology::SECRET_INTERNAL,
+            "key": "webhook-internal",
+            "optional": true
+        }}
+    }));
+    env.push(json!({
+        "name": cog_core::env::SECURITY_GATEWAY_BASE,
+        "value": gateway_base
+    }));
     env.push(json!({
         "name": RESTORE_DATABASE_PASSWORD_ENV,
         "valueFrom": {"secretKeyRef": {"name": secret, "key": key}}
@@ -409,19 +432,19 @@ fn restore_job(
         "value": format!("postgres://{user}:$({RESTORE_DATABASE_PASSWORD_ENV})@{rest}")
     }));
     env.push(json!({
-        "name": "COGNEVA_RESTORE_EXTRA_DATA_ROOTS",
+        "name": cog_core::env::RESTORE_EXTRA_DATA_ROOTS,
         "value": format!("evolution=/var/lib/{}-data", cog_core::topology::EVOLUTION)
     }));
     env.push(json!({
-        "name": "COGNEVA_RESTORE_GIT_REMOTE_DIR",
+        "name": cog_core::env::RESTORE_GIT_REMOTE_DIR,
         "value": "/git-remote"
     }));
     env.push(json!({
-        "name": "COGNEVA_RESTORE_ORCHESTRATE",
+        "name": cog_core::env::RESTORE_ORCHESTRATE,
         "value": "1"
     }));
     env.push(json!({
-        "name": "COGNEVA_RESTORE_ACCEPT_REV_MISMATCH",
+        "name": cog_core::env::RESTORE_ACCEPT_REV_MISMATCH,
         "value": if accept_rev_mismatch { "1" } else { "0" }
     }));
 
@@ -692,12 +715,14 @@ pub async fn start_handler(Json(request): Json<StartRequest>) -> Response {
         "cogneva-restore-{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     );
+    let gateway_base = std::env::var(cog_core::env::SECURITY_GATEWAY_BASE).unwrap_or_default();
     let job = match restore_job(
         &cronjob,
         &request.name,
         &job_name,
         patroni,
         request.accept_rev_mismatch,
+        &gateway_base,
     ) {
         Ok(job) => job,
         Err(error) => {
@@ -801,6 +826,7 @@ mod tests {
             "cogneva-restore-test",
             false,
             false,
+            "http://cogneva-security-gateway:8081",
         )
         .unwrap();
         assert_eq!(job["spec"]["backoffLimit"], 0);

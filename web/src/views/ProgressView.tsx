@@ -112,7 +112,7 @@ export function ProgressView() {
                 label="没人认领"
                 value={tasks.unowned_open}
                 tone={tasks.unowned_open > 0 ? 'danger' : 'ok'}
-                note="开着的活里没有 owner_unit 的那些。它们不在任何一个责任人名下，所以也不会出现在下面的表里。"
+                note="开着的活里没有 agent_id 的那些。它们不在任何一个责任人名下，所以也不会出现在下面的表里。"
               />
               <Reading
                 label="被放回队里"

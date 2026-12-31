@@ -111,10 +111,6 @@ fn default_env_mappings() -> HashMap<String, String> {
         "dag_executor.workspace_id".into(),
     );
     m.insert(
-        cog_core::env::CONSUMER_GROUP.into(),
-        "dag_executor.consumer_group".into(),
-    );
-    m.insert(
         "COGNEVA_ARCHIVE_ENABLED".into(),
         "dag_executor.archive_enabled".into(),
     );
@@ -125,18 +121,6 @@ fn default_env_mappings() -> HashMap<String, String> {
     m.insert(
         "COGNEVA_ARCHIVE_POLL_INTERVAL_SECS".into(),
         "dag_executor.archive_poll_interval_secs".into(),
-    );
-    m.insert(
-        "COGNEVA_RESULT_CLAIM_IDLE_SECS".into(),
-        "dag_executor.result_claim_idle_secs".into(),
-    );
-    m.insert(
-        "COGNEVA_RESULT_CLAIM_INTERVAL_SECS".into(),
-        "dag_executor.result_claim_interval_secs".into(),
-    );
-    m.insert(
-        "COGNEVA_RESULT_CLAIM_BATCH".into(),
-        "dag_executor.result_claim_batch".into(),
     );
     m.insert(
         "COGNEVA_DAG_TASK_LEASE_SECS".into(),
@@ -1360,8 +1344,8 @@ mod tests {
     fn the_copies_of_the_env_table_agree_on_where_a_name_goes() {
         let builtin = default_env_mappings();
         assert!(
-            builtin.len() >= 95,
-            "built-in table parsed {} entries, floor 95 — suspect the reader",
+            builtin.len() >= 90,
+            "built-in table parsed {} entries, floor 90 — suspect the reader",
             builtin.len()
         );
         let documents = documents_with_an_env_map();

@@ -4,6 +4,9 @@
 use std::sync::Arc;
 use tracing::{info, warn};
 
+/// Background loop name for the direct task runner.
+pub const DIRECT_RUNNER_LOOP: &str = "orchestrator_direct_runner";
+
 /// How many stall windows a task may wait behind a queue's undelivered
 /// entries before the sweep takes it back anyway.
 ///
@@ -286,126 +289,152 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 .effective_ready_task_poll_interval_secs()
                 .max(1);
             let owns_executor_role = ctx.config().self_evolution.executor_enabled;
-            if let Some(broadcast_tx) = ctx.consume::<cog_core::ShutdownBroadcastTx>() {
-                let mut shutdown_rx = broadcast_tx.0.subscribe();
-                let slots_in_loop = slots.clone();
-                tokio::spawn(async move {
-                    let mut ticker =
-                        tokio::time::interval(std::time::Duration::from_secs(poll_secs));
-                    let running = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<
-                        String,
-                    >::new()));
-                    loop {
-                        tokio::select! {
-                            _ = shutdown_rx.recv() => break,
-                            _ = ticker.tick() => {}
-                        }
-                        if !owns_executor_role {
-                            continue;
-                        }
-                        let tasks = match orchestrator.all_tasks_checked().await {
-                            Ok(tasks) => tasks,
-                            Err(e) => {
-                                warn!(error = %e, "direct runner could not read tasks");
-                                continue;
-                            }
-                        };
-                        let by_id: std::collections::HashMap<&str, &cog_core::Task> =
-                            tasks.iter().map(|t| (t.id.as_str(), t)).collect();
-                        let now = chrono::Utc::now();
-                        let mut candidates: Vec<cog_core::Task> = tasks
-                            .iter()
-                            .filter(|t| match t.status {
-                                cog_core::TaskStatus::Running => true,
-                                cog_core::TaskStatus::Scheduled => true,
-                                cog_core::TaskStatus::Pending => {
-                                    crate::ready_queue::is_dispatchable_work(t)
-                                        && t.retry_not_before.is_none_or(|due| due <= now)
-                                        && t.blocked_by.iter().all(|dep| {
-                                            by_id.get(dep.as_str()).is_some_and(|d| {
-                                                d.status == cog_core::TaskStatus::Completed
-                                            })
-                                        })
+            let loop_shutdown = ctx
+                .consume::<cog_core::ShutdownSignal>()
+                .map(|s| (*s).clone())
+                .unwrap_or_default();
+            let slots_in_loop = slots.clone();
+            {
+                let orchestrator = orchestrator.clone();
+                let exec_loop = exec_loop.clone();
+                let slots_in_loop = slots_in_loop.clone();
+                let shutdown = loop_shutdown.clone();
+                drop(cog_core::loop_health::spawn(
+                    DIRECT_RUNNER_LOOP,
+                    cog_core::loop_health::Cadence::Periodic(std::time::Duration::from_secs(
+                        poll_secs,
+                    )),
+                    loop_shutdown.clone(),
+                    move |beat| {
+                        let orchestrator = orchestrator.clone();
+                        let exec_loop = exec_loop.clone();
+                        let slots_in_loop = slots_in_loop.clone();
+                        let shutdown = shutdown.clone();
+                        async move {
+                            let mut ticker =
+                                tokio::time::interval(std::time::Duration::from_secs(poll_secs));
+                            let running = Arc::new(std::sync::Mutex::new(
+                                std::collections::HashSet::<String>::new(),
+                            ));
+                            loop {
+                                beat.beat();
+                                tokio::select! {
+                                    _ = shutdown.wait() => break,
+                                    // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
+                                    _ = ticker.tick() => {}
                                 }
-                                _ => false,
-                            })
-                            .cloned()
-                            .collect();
-                        candidates.sort_by_key(|t| -t.priority);
-                        for task in candidates {
-                            let id = task.id.clone();
-                            if running
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .contains(&id)
-                            {
-                                continue;
-                            }
-                            let Ok(permit) = slots_in_loop.clone().try_acquire_owned() else {
-                                break;
-                            };
-                            if task.status == cog_core::TaskStatus::Pending {
-                                if let Err(e) = orchestrator.schedule_task(&id).await {
-                                    warn!(task_id = %id, error = %e, "direct runner could not schedule task");
+                                if !owns_executor_role {
                                     continue;
                                 }
-                            }
-                            if task.status != cog_core::TaskStatus::Running {
-                                if let Err(e) = orchestrator.start_task(&id).await {
-                                    warn!(task_id = %id, error = %e, "direct runner could not start task");
-                                    continue;
-                                }
-                            }
-                            let run_task = orchestrator.get_task(&id).await.unwrap_or(task);
-                            running
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(id.clone());
-                            let orch = orchestrator.clone();
-                            let execs = exec_loop.clone();
-                            let run_id = id.clone();
-                            let running_done = running.clone();
-                            tokio::spawn(async move {
-                                let result = execs.execute(&run_task).await;
-                                match result {
-                                    Ok(r) => {
-                                        if let Err(e) = orch.complete_task(&run_id, r.output).await
-                                        {
-                                            warn!(task_id = %run_id, error = %e, "direct runner could not complete task");
-                                        }
-                                    }
+                                let tasks = match orchestrator.all_tasks_checked().await {
+                                    Ok(tasks) => tasks,
                                     Err(e) => {
-                                        let cause = e.upstream_failure();
-                                        let payer = e.environment_cause();
-                                        let retry_after = e.retry_after_secs();
-                                        let text = e.to_string();
-                                        let applied = if payer.is_some() {
-                                            orch.fail_task_after_paid(
-                                                &run_id,
-                                                text,
-                                                cause,
-                                                payer,
-                                                retry_after,
-                                            )
-                                            .await
-                                            .map(|_| ())
-                                        } else {
-                                            orch.fail_task(&run_id, text, cause).await.map(|_| ())
-                                        };
-                                        if let Err(e) = applied {
-                                            warn!(task_id = %run_id, error = %e, "direct runner could not apply task failure");
+                                        warn!(error = %e, "direct runner could not read tasks");
+                                        continue;
+                                    }
+                                };
+                                let by_id: std::collections::HashMap<&str, &cog_core::Task> =
+                                    tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+                                let now = chrono::Utc::now();
+                                let mut candidates: Vec<cog_core::Task> = tasks
+                                    .iter()
+                                    .filter(|t| match t.status {
+                                        cog_core::TaskStatus::Running => true,
+                                        cog_core::TaskStatus::Scheduled => true,
+                                        cog_core::TaskStatus::Pending => {
+                                            crate::ready_queue::is_dispatchable_work(t)
+                                                && t.retry_not_before.is_none_or(|due| due <= now)
+                                                && t.blocked_by.iter().all(|dep| {
+                                                    by_id.get(dep.as_str()).is_some_and(|d| {
+                                                        d.status == cog_core::TaskStatus::Completed
+                                                    })
+                                                })
+                                        }
+                                        _ => false,
+                                    })
+                                    .cloned()
+                                    .collect();
+                                candidates.sort_by_key(|t| -t.priority);
+                                for task in candidates {
+                                    let id = task.id.clone();
+                                    if running
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .contains(&id)
+                                    {
+                                        continue;
+                                    }
+                                    let Ok(permit) = slots_in_loop.clone().try_acquire_owned()
+                                    else {
+                                        break;
+                                    };
+                                    if task.status == cog_core::TaskStatus::Pending {
+                                        if let Err(e) = orchestrator.schedule_task(&id).await {
+                                            warn!(task_id = %id, error = %e, "direct runner could not schedule task");
+                                            continue;
                                         }
                                     }
+                                    if task.status != cog_core::TaskStatus::Running {
+                                        if let Err(e) = orchestrator.start_task(&id).await {
+                                            warn!(task_id = %id, error = %e, "direct runner could not start task");
+                                            continue;
+                                        }
+                                    }
+                                    let run_task = orchestrator.get_task(&id).await.unwrap_or(task);
+                                    running
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(id.clone());
+                                    let orch = orchestrator.clone();
+                                    let execs = exec_loop.clone();
+                                    let run_id = id.clone();
+                                    let running_done = running.clone();
+                                    tokio::spawn(async move {
+                                        let result = execs.execute(&run_task).await;
+                                        match result {
+                                            Ok(r) => {
+                                                if let Err(e) =
+                                                    orch.complete_task(&run_id, r.output).await
+                                                {
+                                                    warn!(task_id = %run_id, error = %e, "direct runner could not complete task");
+                                                }
+                                            }
+                                            Err(e) => {
+                                                let cause = e.upstream_failure();
+                                                let payer = e.environment_cause();
+                                                let retry_after = e.retry_after_secs();
+                                                let text = e.to_string();
+                                                let applied = if payer.is_some() {
+                                                    orch.fail_task_after_paid(
+                                                        &run_id,
+                                                        text,
+                                                        cause,
+                                                        payer,
+                                                        retry_after,
+                                                    )
+                                                    .await
+                                                    .map(|_| ())
+                                                } else {
+                                                    orch.fail_task(&run_id, text, cause)
+                                                        .await
+                                                        .map(|_| ())
+                                                };
+                                                if let Err(e) = applied {
+                                                    warn!(task_id = %run_id, error = %e, "direct runner could not apply task failure");
+                                                }
+                                            }
+                                        }
+                                        running_done
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .remove(&run_id);
+                                        drop(permit);
+                                    });
                                 }
-                                running_done
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .remove(&run_id);
-                                drop(permit);
-                            });
+                            }
                         }
-                    }
-                });
+                    },
+                ));
             }
         }
 

@@ -603,10 +603,9 @@ pub(crate) const OBJECT_STORE_INTERNAL_PREFIXES: &[&str] = &[
     "backup-packages/",
     "registry-backups/",
 ];
-const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
 
 /// 备份与恢复各读一个 env（[`BACKUP_EXTRA_DATA_ROOTS_ENV`] /
-/// [`RESTORE_EXTRA_DATA_ROOTS_ENV`]），形状同一条：恢复端面对的是一个包里已经
+/// [`cog_core::env::RESTORE_EXTRA_DATA_ROOTS`]），形状同一条：恢复端面对的是一个包里已经
 /// 写下的根名，能不能给出目标路径是另一件事，所以两份表必须用同一个口径解析——
 /// 两份各写一遍解析只会在某一天分叉。`var` 只用于让错误点名是哪一份表坏了。
 ///
@@ -2153,7 +2152,7 @@ fn extract_logical_package(
     restrict_to_owner(dest, SECRET_DIR_MODE)?;
 
     let mut streamed = StreamedPhysicalSections::default();
-    let mut buf = vec![0u8; 256 * 1024];
+    let mut buf = vec![0u8; RESTORE_COPY_CHUNK_BYTES];
     for entry in archive.entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
@@ -2180,25 +2179,24 @@ fn extract_logical_package(
                 .filter(|_| components.len() == 3)
                 .and_then(|component| component.as_os_str().to_str())
                 .filter(|name| crate::pg_wal_archive::valid_wal_file_name(name));
-            if entry_type.is_file() && wal_name.is_some() {
-                let mut bytes = 0u64;
-                loop {
-                    let read = entry.read(&mut buf)?;
-                    if read == 0 {
-                        break;
+            if entry_type.is_file() {
+                if let Some(wal_name) = wal_name {
+                    let mut bytes = 0u64;
+                    loop {
+                        let read = entry.read(&mut buf)?;
+                        if read == 0 {
+                            break;
+                        }
+                        bytes += read as u64;
                     }
-                    bytes += read as u64;
+                    streamed.postgres_wal.insert(wal_name.to_string(), bytes);
+                    continue;
                 }
-                streamed
-                    .postgres_wal
-                    .insert(wal_name.unwrap().to_string(), bytes);
-            } else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("invalid entry in skipped WAL section: {}", path.display()),
-                ));
             }
-            continue;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid entry in skipped WAL section: {}", path.display()),
+            ));
         }
         if section == Some(std::ffi::OsStr::new(PG_BASEBACKUP_DIR)) {
             let entry_type = entry.header().entry_type();
@@ -5128,10 +5126,10 @@ fn seed_evolution_bundle(
         return Ok(());
     };
     let bundle = pkg_dir.join(GIT_DIR).join(EVOLUTION_BUNDLE_FILE);
-    let target = match env_path("COGNEVA_RESTORE_GIT_REMOTE_DIR") {
+    let target = match env_path(cog_core::env::RESTORE_GIT_REMOTE_DIR) {
         Some(path) => path,
         None => {
-            if env_bool("COGNEVA_RESTORE_SKIP_GIT_BUNDLE", false)? {
+            if env_bool(cog_core::env::RESTORE_SKIP_GIT_BUNDLE, false)? {
                 let tree = cog_core::paths::TREE_REPO;
                 tracing::warn!(
                     bundle_bytes = report.bytes,
@@ -5392,12 +5390,12 @@ struct RevAcceptance {
 impl RevAcceptance {
     fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
-            explicit: env_bool("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH", false)?,
-            ancestry_package: std::env::var("COGNEVA_RESTORE_ANCESTRY_PACKAGE_REV")
+            explicit: env_bool(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH, false)?,
+            ancestry_package: std::env::var(cog_core::env::RESTORE_ANCESTRY_PACKAGE_REV)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
-            ancestry_source: std::env::var("COGNEVA_RESTORE_ANCESTRY_SOURCE_REV")
+            ancestry_source: std::env::var(cog_core::env::RESTORE_ANCESTRY_SOURCE_REV)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
@@ -5508,8 +5506,8 @@ async fn restore_artifacts(
     }
     let mut targets: Vec<(String, PathBuf)> = vec![("app".to_string(), data_dir.to_path_buf())];
     targets.extend(parse_extra_data_roots(
-        RESTORE_EXTRA_DATA_ROOTS_ENV,
-        std::env::var(RESTORE_EXTRA_DATA_ROOTS_ENV).ok(),
+        cog_core::env::RESTORE_EXTRA_DATA_ROOTS,
+        std::env::var(cog_core::env::RESTORE_EXTRA_DATA_ROOTS).ok(),
     )?);
     restore_artifacts_into(pkg_dir, manifest, &targets).await
 }
@@ -6634,6 +6632,9 @@ async fn backend_pid(tx: &mut sqlx::PgConnection) -> Option<i32> {
         .await
         .ok()
 }
+
+// cap: fixed — 恢复拷贝缓冲：一次读/写一块，块大小只决定吞吐与内存的折中，不参与判据
+const RESTORE_COPY_CHUNK_BYTES: usize = 256 * 1024;
 
 /// 搬多少字节记一拍。它只决定读数的分辨率，不参与任何判断——判据是「多久没有一拍」，
 /// 拍子越密，「静默」越接近「真的没在搬」。
@@ -7846,7 +7847,7 @@ pub async fn run_restore_pg_physical_from_env() -> Result<(), Box<dyn std::error
 
 pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let mut overwrite = false;
-    let mut allow_lossy = env_bool("COGNEVA_RESTORE_ALLOW_LOSSY", false)?;
+    let mut allow_lossy = env_bool(cog_core::env::RESTORE_ALLOW_LOSSY, false)?;
     let mut pkg = None;
     for arg in std::env::args().skip(2) {
         match arg.as_str() {
@@ -7863,7 +7864,7 @@ pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
     }
     let pkg =
         pkg.ok_or("usage: cogneva restore <package.tar.zst|dir> [--overwrite] [--allow-lossy]")?;
-    if env_bool("COGNEVA_RESTORE_ORCHESTRATE", false)? {
+    if env_bool(cog_core::env::RESTORE_ORCHESTRATE, false)? {
         crate::backup_restore::run_orchestrated(Path::new(&pkg), overwrite, allow_lossy).await
     } else {
         run_restore_with_options(Path::new(&pkg), overwrite, allow_lossy).await
@@ -10125,7 +10126,7 @@ mod tests {
             .expect_err("跨代默认要拦");
         assert!(
             err.to_string()
-                .contains("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH"),
+                .contains(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH),
             "错误里要点名那个开关：{err}"
         );
     }
@@ -10139,7 +10140,7 @@ mod tests {
             .expect_err("缺少 rev 不能绕过代次核对");
         assert!(
             err.to_string()
-                .contains("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH"),
+                .contains(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH),
             "错误里要点名那个开关：{err}"
         );
         let accepted = RevAcceptance {

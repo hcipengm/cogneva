@@ -111,6 +111,11 @@ const UNJUDGED: &[(&str, &str, &str)] = &[
         "同上：伴随序列，键随本体那条读数走",
     ),
     (
+        "cogneva_ready_admission_readings",
+        "kind",
+        "旧 ready 发布器已删除，这一读数不再由本树发布；告警规则里对它的条件应随下一次告警收敛一起删，眼下判不了所以登记",
+    ),
+    (
         "cogneva_ready_admission_readings_observed_timestamp_seconds",
         "kind",
         "同上：伴随序列，键随本体那条读数走",

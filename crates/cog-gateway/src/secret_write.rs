@@ -18,13 +18,13 @@ use sha2::Sha256;
 type HmacSha256 = Hmac<Sha256>;
 
 /// 安全网关上的内部端点；挂在 LLM 通道（8081），主应用已经能到达那个地址。
-pub(crate) const SECRET_PATCH_PATH: &str = "/internal/secret-patch";
+pub const SECRET_PATCH_PATH: &str = "/internal/secret-patch";
 /// 内部请求的签名头，与 webhook 转发同一个形状（`sha256=<hex>`）。
-pub(crate) const SIGNATURE_HEADER: &str = "x-cogneva-signature-256";
+pub const SIGNATURE_HEADER: &str = "x-cogneva-signature-256";
 /// 内部转发凭证的变量名。写入的转发与收端的校验各读一次，名字只在这里写。
 const WEBHOOK_INTERNAL_SECRET_ENV: &str = cog_core::env::WEBHOOK_INTERNAL_SECRET;
 
-pub(crate) fn sign(secret: &str, body: &[u8]) -> String {
+pub fn sign(secret: &str, body: &[u8]) -> String {
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac accepts any key");
     mac.update(body);
     format!("sha256={}", hex::encode(mac.finalize().into_bytes()))

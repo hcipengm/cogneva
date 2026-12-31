@@ -17,10 +17,10 @@ use crate::backup::{
     run_restore_with_options, self_rebuilding_surface_plan, BackupManifest,
 };
 
-const STANDBY_CRONJOB: &str = "evolution-standby-reconcile";
-const SECRET_INTERNAL: &str = cog_core::topology::SECRET_INTERNAL;
-// fixed — polling cadence for Kubernetes convergence; no total-time cap is applied here.
+// cap: fixed — polling cadence for Kubernetes convergence; no total-time cap is applied here.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+// cap: fixed — 一次写密钥短交换的上界：内部调用只写一个键，超时即失败重试，不是可调容量
+const GATEWAY_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub async fn run_orchestrated(
     package: &Path,
@@ -194,10 +194,10 @@ fn prove_ancestry(manifest: &BackupManifest) -> Result<(), Box<dyn std::error::E
     if manifest.revision.is_empty() || manifest.revision == current {
         return Ok(());
     }
-    let explicit = std::env::var("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH")
+    let explicit = std::env::var(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH)
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
         .unwrap_or(false);
-    let repo = std::env::var("COGNEVA_RESTORE_GIT_REMOTE_DIR")
+    let repo = std::env::var(cog_core::env::RESTORE_GIT_REMOTE_DIR)
         .unwrap_or_else(|_| "/git-remote".to_string());
     let known = git_command(Path::new(&repo))
         .args(["cat-file", "-e", &format!("{current}^{{commit}}")])
@@ -211,8 +211,11 @@ fn prove_ancestry(manifest: &BackupManifest) -> Result<(), Box<dyn std::error::E
             .map(|status| status.success())
             .unwrap_or(false);
     if ancestor {
-        std::env::set_var("COGNEVA_RESTORE_ANCESTRY_PACKAGE_REV", &manifest.revision);
-        std::env::set_var("COGNEVA_RESTORE_ANCESTRY_SOURCE_REV", current);
+        std::env::set_var(
+            cog_core::env::RESTORE_ANCESTRY_PACKAGE_REV,
+            &manifest.revision,
+        );
+        std::env::set_var(cog_core::env::RESTORE_ANCESTRY_SOURCE_REV, current);
         tracing::info!(
             package = %manifest.revision,
             source = current,
@@ -237,22 +240,45 @@ fn prove_ancestry(manifest: &BackupManifest) -> Result<(), Box<dyn std::error::E
 }
 
 async fn write_instance_fingerprint(
-    client: &KubeClient,
-    namespace: &str,
+    _client: &KubeClient,
+    _namespace: &str,
     fingerprint: &str,
 ) -> Result<(), String> {
-    let secret_path = format!("/api/v1/namespaces/{namespace}/secrets/{SECRET_INTERNAL}");
-    if client.get_optional_json(&secret_path).await?.is_none() {
-        return Err(format!(
-            "Secret/{SECRET_INTERNAL} 不存在；正常安装路径应先重建内部密钥"
-        ));
-    }
-    client
-        .patch(
-            &secret_path,
-            json!({"stringData": {"instance-fingerprint": fingerprint}}),
+    let base = std::env::var(cog_core::env::SECURITY_GATEWAY_BASE)
+        .map_err(|_| "恢复 Job 未配置 COGNEVA_SECURITY_GATEWAY_BASE".to_string())?;
+    let secret = std::env::var(cog_core::env::WEBHOOK_INTERNAL_SECRET)
+        .map_err(|_| "恢复 Job 未配置 COGNEVA_WEBHOOK_INTERNAL_SECRET".to_string())?;
+    let body = serde_json::to_vec(&json!({
+        "fields": {"instance-fingerprint": fingerprint},
+        "b64": false,
+        "restart": false
+    }))
+    .map_err(|e| format!("实例指纹写入请求序列化失败: {e}"))?;
+    let client = reqwest::Client::builder()
+        .timeout(GATEWAY_WRITE_TIMEOUT)
+        .build()
+        .map_err(|e| format!("构造安全网关客户端失败: {e}"))?;
+    let response = client
+        .post(format!(
+            "{}{}",
+            base.trim_end_matches('/'),
+            cog_gateway::secret_write::SECRET_PATCH_PATH
+        ))
+        .header("Content-Type", cog_core::CONTENT_TYPE_JSON)
+        .header(
+            cog_gateway::secret_write::SIGNATURE_HEADER,
+            cog_gateway::secret_write::sign(&secret, &body),
         )
+        .body(body)
+        .send()
         .await
+        .map_err(|e| format!("通知安全网关写实例指纹失败: {e}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("安全网关拒绝写实例指纹（{status}）: {text}"));
+    }
+    Ok(())
 }
 
 async fn discover_app_deployments(
@@ -374,7 +400,10 @@ async fn suspend_standby(
     namespace: &str,
     state: &mut RestoreState,
 ) -> Result<(), String> {
-    let path = format!("/apis/batch/v1/namespaces/{namespace}/cronjobs/{STANDBY_CRONJOB}");
+    let path = format!(
+        "/apis/batch/v1/namespaces/{namespace}/cronjobs/{}",
+        crate::render::evolution::RECONCILE_NAME
+    );
     let Some(cronjob) = client.get_optional_json(&path).await? else {
         return Ok(());
     };
@@ -398,7 +427,10 @@ async fn unsuspend_standby(
     }
     client
         .patch(
-            &format!("/apis/batch/v1/namespaces/{namespace}/cronjobs/{STANDBY_CRONJOB}"),
+            &format!(
+                "/apis/batch/v1/namespaces/{namespace}/cronjobs/{}",
+                crate::render::evolution::RECONCILE_NAME
+            ),
             json!({"spec": {"suspend": false}}),
         )
         .await?;

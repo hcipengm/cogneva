@@ -119,7 +119,7 @@ function AgentCell({
   }
 
   const row = owners.get(link.source_task_id);
-  const current = row?.agent_id ?? row?.owner_unit ?? null;
+  const current = row?.agent_id ?? null;
   if (current) {
     return (
       <button

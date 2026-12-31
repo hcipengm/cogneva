@@ -245,11 +245,6 @@ fn cogneva_config_data(
         "/dag_executor/workspace_id",
         "dag_executor.workspace_id",
     )?;
-    let consumer_group = cogneva_json_field(
-        doc,
-        "/dag_executor/consumer_group",
-        "dag_executor.consumer_group",
-    )?;
 
     let ns = inputs.namespace.as_str();
     insert(&mut data, cog_core::env::APP_NAME, app_name);
@@ -277,7 +272,6 @@ fn cogneva_config_data(
     insert(&mut data, cog_core::env::MEDIA_PROVIDER, media_provider);
     insert(&mut data, cog_core::env::STORAGE_PROVIDER, storage_provider);
     insert(&mut data, WORKSPACE_ID, workspace_id);
-    insert(&mut data, cog_core::env::CONSUMER_GROUP, consumer_group);
     insert(&mut data, BOARD_WIP_LIMITS_ENV, BOARD_WIP_LIMITS);
     insert(
         &mut data,
@@ -527,7 +521,7 @@ mod tests {
     fn the_config_data_has_the_chart_keys_and_no_extra() {
         let docs = render(&inputs(Profile::Single)).unwrap();
         let cfg = named(&docs, "cogneva-config").unwrap();
-        assert_eq!(cfg["data"].as_object().unwrap().len(), 37);
+        assert_eq!(cfg["data"].as_object().unwrap().len(), 36);
         assert!(cfg["data"].get(cog_core::env::LOKI_ENDPOINT_ENV).is_none());
         assert_eq!(
             cfg["data"][cog_core::env::SECURITY_GATEWAY_BASE],
@@ -535,7 +529,7 @@ mod tests {
         );
         let multi = render(&inputs(Profile::Multi)).unwrap();
         let cfg = named(&multi, "cogneva-config").unwrap();
-        assert_eq!(cfg["data"].as_object().unwrap().len(), 39);
+        assert_eq!(cfg["data"].as_object().unwrap().len(), 38);
         assert_eq!(cfg["data"][REDIS_MASTER_NAME], "cogneva-master");
     }
 

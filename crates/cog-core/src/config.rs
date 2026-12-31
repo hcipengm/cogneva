@@ -230,30 +230,9 @@ pub struct DagExecutorConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nats_url: Option<String>,
     pub workspace_id: String,
-    pub consumer_group: String,
     pub max_retries: u32,
     #[serde(default = "default_ready_task_poll_interval_secs")]
     pub ready_task_poll_interval_secs: u64,
-    /// How long a task may sit in `Scheduled` before the publisher treats its
-    /// ready message as lost and puts the task back on the queue (seconds).
-    ///
-    /// `Scheduled` says one thing: a ready message carrying this task was
-    /// handed to the transport. The task's only way out of that state is that
-    /// message being consumed, so when the message is acked without the task
-    /// reaching `Running` — the consumer died between the two, or the ack
-    /// landed and the start did not — the durable row keeps a state that
-    /// nothing revisits: the publisher scans `Pending`, and the timeout
-    /// checker reclaims only `Running`. The work is then held forever without
-    /// ever being reported as lost.
-    ///
-    /// The value must not be shorter than the transport's own reclaim window
-    /// ([`DEFAULT_READY_CLAIM_IDLE_SECS`]). Below it, an unacknowledged
-    /// message is still claimable, so this would re-run work that is merely
-    /// slow — the cost paid twice to fix a task that was never stuck. At the
-    /// default the sweeper has already had its chance, so a task still
-    /// `Scheduled` is one whose message is gone.
-    #[serde(default = "default_scheduled_task_stall_secs")]
-    pub scheduled_task_stall_secs: u64,
     /// Archive terminated tasks from memory after they have been in a
     /// terminal state for longer than `archive_after_secs`.
     #[serde(default = "default_archive_enabled")]
@@ -279,20 +258,6 @@ pub struct DagExecutorConfig {
     /// Interval between archive scans (seconds).
     #[serde(default = "default_archive_poll_interval_secs")]
     pub archive_poll_interval_secs: u64,
-    /// How long a task-result message may stay unacknowledged before the
-    /// consumer's sweep reclaims and replays it (seconds). A result is acked
-    /// only after its state transition is applied, so anything still pending
-    /// after this long belongs to a consumer that died mid-handling. Must
-    /// exceed the longest result-handling time, or an in-flight message is
-    /// reclaimed concurrently.
-    #[serde(default = "default_result_claim_idle_secs")]
-    pub result_claim_idle_secs: u64,
-    /// Cadence of the result pending sweep (seconds).
-    #[serde(default = "default_result_claim_interval_secs")]
-    pub result_claim_interval_secs: u64,
-    /// Maximum result messages reclaimed per sweep.
-    #[serde(default = "default_result_claim_batch")]
-    pub result_claim_batch: usize,
     /// How long a running task's lease stays valid without a heartbeat
     /// (seconds). A process holds the lease of every task it started and
     /// pushes the expiry forward while it works; when it is replaced, the
@@ -519,16 +484,11 @@ impl Default for DagExecutorConfig {
             nats: NatsConfig::default(),
             nats_url: None,
             workspace_id: String::new(),
-            consumer_group: String::new(),
             max_retries: DAG_NODE_MAX_RETRIES,
             ready_task_poll_interval_secs: default_ready_task_poll_interval_secs(),
-            scheduled_task_stall_secs: default_scheduled_task_stall_secs(),
             archive_enabled: default_archive_enabled(),
             archive_after_secs: default_archive_after_secs(),
             archive_poll_interval_secs: default_archive_poll_interval_secs(),
-            result_claim_idle_secs: default_result_claim_idle_secs(),
-            result_claim_interval_secs: default_result_claim_interval_secs(),
-            result_claim_batch: default_result_claim_batch(),
             task_lease_secs: default_task_lease_secs(),
             redis_read_block_ms: default_redis_read_block_ms(),
             redis_read_resume_block_ms: default_redis_read_resume_block_ms(),
@@ -795,16 +755,6 @@ fn default_request_timeout_secs() -> u64 {
 fn default_ready_task_poll_interval_secs() -> u64 {
     DEFAULT_READY_TASK_POLL_INTERVAL_SECS
 }
-/// 检查点节拍：进度最多丢这么久。
-///
-/// 取值不是拍脑袋的：它是「一次检查点的开销」与「可接受的重跑时长」之间的
-/// 取舍，而重跑的上界由任务自己的预算决定——30s 意味着一次换版最多让每个在跑
-/// 任务白跑半分钟，代价小于更密的快照对 agent 命令通道的占用。
-// cap: fixed — 一拍＝一个消费者阻塞读预算（`DEFAULT_READY_CLAIM_IDLE_SECS`）：一次检查点最多让重跑等一拍
-// keep: 删掉后回到「一拍＝一个消费者阻塞读预算（`DEFAULT_READY_CLAIM_IDLE_SECS`）：一次检查点最多让重跑等一拍」所描述的情形；由这条约定兜住
-fn default_scheduled_task_stall_secs() -> u64 {
-    DEFAULT_READY_CLAIM_IDLE_SECS
-}
 fn default_archive_enabled() -> bool {
     false
 }
@@ -818,22 +768,6 @@ fn default_archive_after_secs() -> u64 {
 // keep: 删掉后归档没有走一遍的节拍，部署开启归档后不知道隔多久再走；由「与归档年龄同一档」兜住
 fn default_archive_poll_interval_secs() -> u64 {
     (5 * crate::day::SECONDS_PER_MINUTE) as u64
-}
-fn default_result_claim_idle_secs() -> u64 {
-    // 与就绪流的清扫窗口同一个数：发布方的停止阈值与清扫者的认领阈值是同一条。
-    DEFAULT_READY_CLAIM_IDLE_SECS
-}
-fn default_result_claim_interval_secs() -> u64 {
-    crate::day::SECONDS_PER_MINUTE as u64
-}
-// 一拍认领十六条：认领与状态迁移在同一条语句里，这个量既能让一次进程死亡留下的
-// 积压在一两个扫描周期内清掉，又不至于让一次扫描把事务拖成一把长锁。
-// cap: fixed — 十六条：一拍清得掉一次进程死亡留下的积压，又不拖成长事务
-// keep: 删掉后一拍要么清不掉一次进程死亡的积压，要么拖成长事务；由「十六条」兜住
-const RESULT_CLAIM_BATCH: usize = 16;
-
-fn default_result_claim_batch() -> usize {
-    RESULT_CLAIM_BATCH
 }
 
 /// Configuration for the Hot/Warm/Cold tier migrator.
@@ -2620,14 +2554,6 @@ mod tests {
 
         let cfg: TierMigratorConfig = serde_json::from_str(r#"{"trace_scan_batch": 123}"#).unwrap();
         assert_eq!(cfg.trace_scan_batch, 123);
-    }
-
-    /// 分解重试次数与结果认领批各只有一处声明：默认值读具名常量，常量上写着
-    /// 它由什么钉住。
-    #[test]
-    fn the_dag_executor_retry_and_claim_defaults_read_their_names() {
-        let cfg = DagExecutorConfig::default();
-        assert_eq!(cfg.result_claim_batch, RESULT_CLAIM_BATCH);
     }
 
     /// The refresher's two knobs default to zero, which means "use the built-in

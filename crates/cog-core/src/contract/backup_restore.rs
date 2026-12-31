@@ -16,6 +16,7 @@ use crate::{SFError, SFResult};
 
 pub const RESTORE_DIR: &str = "exports/restore";
 pub const RESTORE_STATE_FILE: &str = "state.json";
+// cap: fixed — 分块上传的协议块：浏览器与服务端共用同一份声明，块大小必须小于网关请求体上限
 pub const RESTORE_UPLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 pub const RESTORE_JOB_LABEL_KEY: &str = "cogneva.io/backup-restore";
 pub const RESTORE_JOB_LABEL_VALUE: &str = "manual";

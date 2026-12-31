@@ -9,7 +9,7 @@ use cog_core::topology::{EVOLUTION, LABEL_NAME, SECRET_INTERNAL};
 use serde_json::{json, Value};
 
 pub(crate) const STANDBY_NAME: &str = "evolution-standby";
-const RECONCILE_NAME: &str = "evolution-standby-reconcile";
+pub(crate) const RECONCILE_NAME: &str = "evolution-standby-reconcile";
 // cap: fixed — Kubernetes CronJob cadence for watching the advisory-lock lease;
 // the observer is a short read+scale and the lease itself releases on TCP close.
 const RECONCILE_SCHEDULE: &str = "* * * * *";

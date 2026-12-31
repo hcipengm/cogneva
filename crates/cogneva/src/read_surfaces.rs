@@ -76,6 +76,16 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "read_all(",
     },
     ReadSurface {
+        function: "get_json",
+        path: "crates/cog-gateway/src/llm_admin.rs",
+        delegates: ".bearer_auth(self.token()?)",
+    },
+    ReadSurface {
+        function: "get_optional_json",
+        path: "crates/cog-gateway/src/llm_admin.rs",
+        delegates: ".bearer_auth(self.token()?)",
+    },
+    ReadSurface {
         function: "get_me_handler",
         path: "crates/cog-gateway/src/auth/mod.rs",
         delegates: "state.user_store.as_ref(",

@@ -1368,7 +1368,6 @@ export interface TaskRow {
   id: string;
   task_type: string;
   status: string;
-  owner_unit: string | null;
   agent_id: string | null;
   event_id: string | null;
   error: string | null;
@@ -1393,7 +1392,6 @@ export interface TaskRow {
   parent_task_id?: string | null;
   sink_task_id?: string | null;
   face_id?: string | null;
-  bound_by_handover_id?: string | null;
   /** 这道活落在哪个场地（memory / wiki / eval …）。与 `face_id` 不是一列。 */
   venue?: string | null;
   /** 这道活怎样算做完，一句一句写在行上。 */
@@ -2599,7 +2597,7 @@ export interface OwnerProgress {
 export interface TaskProgress {
   rows: number;
   open: number;
-  /** 开着、行上却没有 `owner_unit`、而且本来该有人领的活。它们不在任何一个责任人名下。 */
+  /** 开着、行上却没有 `agent_id`、而且本来该有人领的活。它们不在任何一个责任人名下。 */
   unowned_open: number;
   /** 开着、没有归属、但本来就不该被谁领的行：没闭上的目标占位行。 */
   /** 还是 pending、行上却带着错的活：被放回队里、从未开工的那一批。 */

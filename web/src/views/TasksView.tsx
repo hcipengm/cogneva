@@ -193,7 +193,7 @@ export function TasksView() {
               { key: 'type', title: '类型', width: '130px', render: (t) => t.task_type },
               { key: 'status', title: '状态', width: '130px', render: (t) => <Status value={t.status} /> },
               { key: 'owner', title: '谁在做', width: '170px', render: (t) => {
-                const who = t.owner_unit ?? t.agent_id;
+                const who = t.agent_id;
                 if (!who) {
                   return <span className="text-[11px] text-[var(--muted)]">—</span>;
                 }
@@ -371,7 +371,7 @@ function TaskGraphPanel({
                   {task.task_type}
                 </text>
                 <text x={at.x + 12} y={at.y + 49} fontSize={10} fill="var(--muted)">
-                  {task.owner_unit ?? task.agent_id ?? '未归属'}
+                  {task.agent_id ?? '未归属'}
                   {' · '}
                   {task.status}
                   {task.face_id ? ` · ${task.face_id}` : ''}
@@ -417,11 +417,7 @@ function TaskDetail({
       <TaskActions task={task} onChanged={onChanged} />
       <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 px-4 pb-3 text-[11px]">
         <Field label="类型">{task.task_type}</Field>
-        <Field label="归属">
-          {task.owner_unit ?? '—'}
-          {task.agent_id ? ` · 交付 ${task.agent_id}` : ''}
-          {task.bound_by_handover_id ? ` · 交接单 ${task.bound_by_handover_id}` : ''}
-        </Field>
+        <Field label="归属">{task.agent_id ?? '—'}</Field>
         <Field label="场地">{task.venue ?? '不属于任何场地'}</Field>
         <Field label="服务面">{task.face_id ?? '不服务任何面'}</Field>
         {task.cells ? (
