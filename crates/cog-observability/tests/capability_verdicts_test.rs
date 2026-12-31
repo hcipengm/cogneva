@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use cog_core::contract::observability::Observable;
 use cog_core::loop_health::Cadence;
-use cog_core::observability::Observable;
 use cog_observability::capability::{
     Capability, CapabilityLedger, DeclareError, Verdict, CAPABILITY_AGE_METRIC,
     CAPABILITY_CADENCE_METRIC, CAPABILITY_DECLARED_METRIC, CAPABILITY_LABEL,
@@ -54,10 +54,10 @@ impl Capability for Fixed {
 }
 
 fn sample<'a>(
-    metrics: &'a [cog_core::observability::RawMetric],
+    metrics: &'a [cog_core::contract::observability::RawMetric],
     name: &str,
     id: &str,
-) -> Option<&'a cog_core::observability::RawMetric> {
+) -> Option<&'a cog_core::contract::observability::RawMetric> {
     metrics
         .iter()
         .find(|m| m.name == name && m.labels.get(CAPABILITY_LABEL).map(String::as_str) == Some(id))

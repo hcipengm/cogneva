@@ -1,4 +1,4 @@
-use crate::{skill::SkillRegistry, SFResult, Task, TaskType};
+use crate::{contract::skill::SkillRegistry, SFResult, Task, TaskType};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

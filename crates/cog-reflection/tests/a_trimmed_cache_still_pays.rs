@@ -24,8 +24,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use cog_core::config::BuildGateConfig;
+use cog_core::contract::observability::Observable;
 use cog_core::fs_size;
-use cog_core::observability::Observable;
 use cog_reflection::build_cache_readings::{
     BuildCacheReadings, BUILD_TARGET_OVER_CAP_METRIC, BUILD_TARGET_UNMET_METRIC, CACHE_LAYER_DEPTH,
     OUTCOME_LABEL, OUTCOME_RECLAIMED,

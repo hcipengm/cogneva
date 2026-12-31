@@ -9,7 +9,6 @@ pub mod build_gate;
 pub mod change_ledger;
 pub mod ci;
 pub mod codec;
-pub mod context_builder;
 pub mod conversation;
 pub mod dataset;
 pub mod decision_stats;

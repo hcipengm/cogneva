@@ -58,7 +58,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use cog_core::claim_footprint::ClaimFootprint;
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::{SFResult, ShutdownSignal};
 
 /// The series carrying each claim's measured footprint.

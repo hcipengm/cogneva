@@ -1,4 +1,4 @@
-//! Standard [`cog_core::TaskContextBuilder`] implementation for PGE actors.
+//! PGE prompt context contract and its standard implementation.
 //!
 //! Centralizes the prompt context JSON that Planner / Generator /
 //! Evaluator previously hand-assembled inline. The per-role field sets below
@@ -6,8 +6,52 @@
 //! (self-evolution mode, output schema overrides, prompt skills, knowledge
 //! retrieval) are layered on top by the actors themselves.
 
-use cog_core::{PgeRole, Task, TaskContextBuilder, TaskContextInput};
+use cog_core::Task;
 use serde_json::{json, Value};
+
+/// The PGE role requesting a prompt context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PgeRole {
+    Planner,
+    Generator,
+    Evaluator,
+    Moderator,
+    Merger,
+}
+
+impl std::fmt::Display for PgeRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PgeRole::Planner => f.write_str(cog_core::roles::PLANNER),
+            PgeRole::Generator => f.write_str(cog_core::roles::GENERATOR),
+            PgeRole::Evaluator => f.write_str(cog_core::roles::EVALUATOR),
+            PgeRole::Moderator => f.write_str(cog_core::roles::MODERATOR),
+            PgeRole::Merger => f.write_str(cog_core::roles::MERGER),
+        }
+    }
+}
+
+/// Everything a [`TaskContextBuilder`] may need to assemble a prompt context.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TaskContextInput<'a> {
+    pub task: Option<&'a Task>,
+    pub attempt: u32,
+    pub plan: Option<&'a serde_json::Value>,
+    pub generation: Option<&'a serde_json::Value>,
+    pub history: &'a [serde_json::Value],
+    pub criteria: &'a [&'a str],
+    pub previous_feedback: Option<&'a str>,
+    pub previous_score: Option<u32>,
+    pub previous_evaluation: Option<&'a serde_json::Value>,
+    pub repair_feedback: Option<&'a str>,
+    pub context_board: Option<&'a serde_json::Value>,
+}
+
+/// Builds the JSON prompt context for a PGE role.
+pub trait TaskContextBuilder: Send + Sync {
+    /// Assemble the prompt context for `role` from `input`.
+    fn build(&self, role: PgeRole, input: &TaskContextInput<'_>) -> serde_json::Value;
+}
 
 /// Default context builder used by all PGE actors unless overridden.
 #[derive(Debug, Clone, Copy, Default)]

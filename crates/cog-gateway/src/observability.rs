@@ -69,7 +69,7 @@ fn cluster_health_of(firing: &[cog_core::PersistedAlert]) -> cog_core::ClusterHe
 /// failed — "I did not look" and "nothing is firing" must not arrive as the
 /// same string, and a query that errored is not evidence of quiet.
 async fn apply_alert_verdict(
-    overview: &mut cog_core::observability::ClusterOverview,
+    overview: &mut cog_core::contract::observability::ClusterOverview,
     source: Option<&Arc<dyn cog_core::ActiveAlertSource>>,
 ) {
     let Some(source) = source else {
@@ -93,7 +93,7 @@ async fn apply_alert_verdict(
 /// printed next to it. A failed read leaves both `None`, because "unknown" and
 /// "zero" are the two answers this exists to keep apart.
 async fn apply_agent_census(
-    overview: &mut cog_core::observability::ClusterOverview,
+    overview: &mut cog_core::contract::observability::ClusterOverview,
     registry: Option<&Arc<dyn cog_core::AgentRegistry>>,
 ) {
     let Some(registry) = registry else {
@@ -134,7 +134,7 @@ pub async fn cluster_overview_handler(
 #[derive(Debug, Serialize)]
 pub struct ClusterOverviewResponse {
     #[serde(flatten)]
-    pub overview: cog_core::observability::ClusterOverview,
+    pub overview: cog_core::contract::observability::ClusterOverview,
     pub llm_pool: Option<LlmPoolView>,
 }
 
@@ -1307,7 +1307,7 @@ fn spenders_response(
 pub async fn task_metrics_handler(
     State(state): State<Arc<GatewayState>>,
     Path(task_id): Path<String>,
-) -> Result<Json<cog_core::observability::TaskMetrics>, ApiError> {
+) -> Result<Json<cog_core::contract::observability::TaskMetrics>, ApiError> {
     let gateway = state
         .observability_gateway
         .as_ref()
@@ -1325,7 +1325,7 @@ pub async fn task_logs_handler(
     State(state): State<Arc<GatewayState>>,
     Path(task_id): Path<String>,
     Query(query): Query<LogsQuery>,
-) -> Result<Json<Vec<cog_core::observability::LogEntry>>, ApiError> {
+) -> Result<Json<Vec<cog_core::contract::observability::LogEntry>>, ApiError> {
     let gateway = state
         .observability_gateway
         .as_ref()
@@ -1530,8 +1530,10 @@ mod tests {
         }
     }
 
-    fn overview(health: cog_core::ClusterHealth) -> cog_core::observability::ClusterOverview {
-        cog_core::observability::ClusterOverview {
+    fn overview(
+        health: cog_core::ClusterHealth,
+    ) -> cog_core::contract::observability::ClusterOverview {
+        cog_core::contract::observability::ClusterOverview {
             total_agents: None,
             active_agents: None,
             total_tasks: None,

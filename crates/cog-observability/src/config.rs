@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use cog_core::alerts::{AlertChannel, SmtpConfig};
+use cog_core::contract::alerts::{AlertChannel, SmtpConfig};
 use cog_core::{SFError, SFResult};
 
 /// The document this revision declares, compiled into the binary.
@@ -543,7 +543,7 @@ impl Default for AlertEmailConfig {
         Self {
             recipients: String::new(),
             smtp_host: String::new(),
-            smtp_port: cog_core::alerts::SMTP_SUBMISSION_PORT,
+            smtp_port: cog_core::contract::alerts::SMTP_SUBMISSION_PORT,
             smtp_username: String::new(),
             smtp_password: String::new(),
             from_address: "alerts@cogneva.local".into(),

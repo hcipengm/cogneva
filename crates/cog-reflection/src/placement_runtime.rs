@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::{SFResult, ShutdownSignal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -34,7 +34,7 @@ pub struct GeneratorActor {
     self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
-    context_builder: Option<Arc<dyn cog_core::TaskContextBuilder>>,
+    context_builder: Option<Arc<dyn crate::actors::TaskContextBuilder>>,
 }
 
 /// 把计划交出来的定义摆到生成侧的上下文里：完成标准不只是判者的输入。
@@ -119,7 +119,10 @@ impl GeneratorActor {
 
     /// Override the prompt context builder (defaults to
     /// [`crate::actors::StandardTaskContextBuilder`]).
-    pub fn with_context_builder(mut self, builder: Arc<dyn cog_core::TaskContextBuilder>) -> Self {
+    pub fn with_context_builder(
+        mut self,
+        builder: Arc<dyn crate::actors::TaskContextBuilder>,
+    ) -> Self {
         self.context_builder = Some(builder);
         self
     }
@@ -134,17 +137,17 @@ impl GeneratorActor {
         context_board: Option<&serde_json::Value>,
     ) -> GeneratorOutput {
         let default_builder;
-        let builder: &dyn cog_core::TaskContextBuilder = match self.context_builder.as_ref() {
+        let builder: &dyn crate::actors::TaskContextBuilder = match self.context_builder.as_ref() {
             Some(b) => b.as_ref(),
             None => {
                 default_builder = crate::actors::StandardTaskContextBuilder;
                 &default_builder
             }
         };
-        let mut ctx = cog_core::TaskContextBuilder::build(
+        let mut ctx = crate::actors::TaskContextBuilder::build(
             builder,
-            cog_core::PgeRole::Generator,
-            &cog_core::TaskContextInput {
+            crate::actors::PgeRole::Generator,
+            &crate::actors::TaskContextInput {
                 task: Some(task),
                 attempt,
                 plan: Some(plan),

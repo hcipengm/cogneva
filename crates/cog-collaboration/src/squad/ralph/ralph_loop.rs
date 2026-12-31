@@ -2988,7 +2988,7 @@ mod tests {
 
     /// 失败分析提示词的两端读数（fed, dropped），取自全局观测面。
     async fn prompt_bytes() -> (f64, f64) {
-        use cog_core::observability::Observable;
+        use cog_core::contract::observability::Observable;
         let metrics = crate::observable::global_observable()
             .collect_metrics("D8")
             .await

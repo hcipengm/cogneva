@@ -2390,7 +2390,7 @@ mod tests {
     /// of round back into the one reading this family exists to break apart.
     #[tokio::test]
     async fn every_submission_outcome_is_counted_under_its_own_name() {
-        use cog_core::observability::Observable;
+        use cog_core::contract::observability::Observable;
 
         for (outcome, expected) in [
             (

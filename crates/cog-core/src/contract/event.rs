@@ -1,4 +1,4 @@
-use crate::resilience::{BackpressureConfig, BackpressureError};
+use crate::contract::resilience::{BackpressureConfig, BackpressureError};
 use crate::{AgentEvent, SFResult};
 use async_trait::async_trait;
 use std::future::Future;

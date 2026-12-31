@@ -912,7 +912,7 @@ fn convergence_alert_labels(namespace: &str, manifest_dir: &str, rev: &str) -> s
         "namespace": namespace,
         "manifest_dir": manifest_dir,
         "rev": rev12(rev),
-        cog_core::alerts::ALERT_FACE_LABEL: STACK_NOT_CONVERGED_FACE,
+        cog_core::contract::alerts::ALERT_FACE_LABEL: STACK_NOT_CONVERGED_FACE,
     })
 }
 
@@ -1071,7 +1071,7 @@ mod tests {
         let labels = convergence_alert_labels("cogneva", "/manifests", "0123456789abcdef");
         assert_eq!(
             labels
-                .get(cog_core::alerts::ALERT_FACE_LABEL)
+                .get(cog_core::contract::alerts::ALERT_FACE_LABEL)
                 .and_then(|v| v.as_str()),
             Some("落地≠生效"),
         );

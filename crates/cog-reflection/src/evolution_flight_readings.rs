@@ -58,7 +58,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
 
 use crate::evolution_queue_readings::{resolve_change_dir, DIR_LABEL};

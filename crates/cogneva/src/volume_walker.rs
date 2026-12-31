@@ -116,7 +116,7 @@ mod registry_gc {
     use std::sync::Arc;
     use std::time::SystemTime;
 
-    use cog_core::observability::RawMetric;
+    use cog_core::contract::observability::RawMetric;
 
     pub const UNREFERENCED_COUNT: &str =
         cog_core::claim_footprint::UNREFERENCED_MANIFEST_COUNT_METRIC;

@@ -3,7 +3,7 @@
 
 use crate::squad::classify;
 use async_trait::async_trait;
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1030,7 +1030,7 @@ impl Observable for CollaborationObservable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cog_core::observability::Observable;
+    use cog_core::contract::observability::Observable;
 
     fn metric(metrics: &[RawMetric], name: &str) -> Option<RawMetric> {
         metrics.iter().find(|m| m.name == name).cloned()

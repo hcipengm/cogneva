@@ -7,7 +7,7 @@
 //! text for an event that arrives without a rendered sentence — nothing
 //! evaluates them here, and the sentence the producer rendered wins (see
 //! [`AlertManager::summary_for`]).
-use cog_core::alerts::*;
+use cog_core::contract::alerts::*;
 
 /// Formats alert events and dispatches them to the configured channels.
 use lettre::message::Message;
@@ -428,7 +428,7 @@ pub async fn record_notification_center(
 mod tests {
     use super::*;
     use chrono::Utc;
-    use cog_core::alerts::AlertRuleBuilder;
+    use cog_core::contract::alerts::AlertRuleBuilder;
 
     /// A rule whose template is unfinished on purpose: if the payload ever goes
     /// back to reading it, the assertion below sees the placeholder.
@@ -682,7 +682,7 @@ mod tests {
         let manager = AlertManager::new(
             Vec::new(),
             vec![AlertChannel::Email {
-                smtp_config: cog_core::alerts::SmtpConfig {
+                smtp_config: cog_core::contract::alerts::SmtpConfig {
                     host: "smtp.example.invalid".into(),
                     port: 25,
                     username: None,

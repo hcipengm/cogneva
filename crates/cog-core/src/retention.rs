@@ -319,16 +319,16 @@ impl RetentionReadings {
 }
 
 #[async_trait::async_trait]
-impl crate::observability::Observable for RetentionReadings {
+impl crate::contract::observability::Observable for RetentionReadings {
     async fn collect_metrics(
         &self,
         _dimension: &str,
-    ) -> crate::SFResult<Vec<crate::observability::RawMetric>> {
+    ) -> crate::SFResult<Vec<crate::contract::observability::RawMetric>> {
         let states = self.states.lock().unwrap();
         let mut out = Vec::new();
         for (knob, state) in states.iter() {
             out.push(
-                crate::observability::RawMetric::new(TARGET_METRIC, state.target)
+                crate::contract::observability::RawMetric::new(TARGET_METRIC, state.target)
                     .with_label(KNOB_LABEL, knob.clone())
                     .with_label(UNIT_LABEL, state.unit)
                     .with_label(
@@ -341,8 +341,11 @@ impl crate::observability::Observable for RetentionReadings {
                     ),
             );
             out.push(
-                crate::observability::RawMetric::new(EVALUATIONS_METRIC, state.evaluations as f64)
-                    .with_label(KNOB_LABEL, knob.clone()),
+                crate::contract::observability::RawMetric::new(
+                    EVALUATIONS_METRIC,
+                    state.evaluations as f64,
+                )
+                .with_label(KNOB_LABEL, knob.clone()),
             );
         }
         Ok(out)
@@ -351,11 +354,11 @@ impl crate::observability::Observable for RetentionReadings {
     async fn collect_trace(
         &self,
         _task_id: &str,
-    ) -> crate::SFResult<Vec<crate::observability::TraceFragment>> {
+    ) -> crate::SFResult<Vec<crate::contract::observability::TraceFragment>> {
         Ok(Vec::new())
     }
 
-    fn available_dimensions(&self) -> Vec<crate::observability::DimensionSpec> {
+    fn available_dimensions(&self) -> Vec<crate::contract::observability::DimensionSpec> {
         Vec::new()
     }
 }
@@ -852,7 +855,7 @@ mod fits {
 #[cfg(test)]
 mod readings {
     use super::*;
-    use crate::observability::Observable;
+    use crate::contract::observability::Observable;
 
     /// 同一个输入两拍：目标不变是正确行为，变的是求值计数——「这一拍算过」只能
     /// 由它来答。输入的来源也从 seed 变成 derived，标签跟着走。

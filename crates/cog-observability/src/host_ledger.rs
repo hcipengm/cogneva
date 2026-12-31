@@ -49,7 +49,7 @@
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
 
 pub use cog_core::contract::observability::{

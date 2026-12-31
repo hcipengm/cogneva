@@ -15,7 +15,7 @@
 //!  legal state rather than a half-configured one. A row is identity and kind
 //!  only: it cannot carry a tool list, a persona or a turn ceiling.
 
-use crate::{storage::VectorBackend, AtomicTask, SFError, SFResult, Skill, SkillConfig};
+use crate::{contract::storage::VectorBackend, AtomicTask, SFError, SFResult, Skill, SkillConfig};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

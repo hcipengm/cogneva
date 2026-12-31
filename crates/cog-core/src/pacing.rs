@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use crate::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use crate::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use crate::SFResult;
 
 /// 当前这一拍的目标间隔或时限（秒）。

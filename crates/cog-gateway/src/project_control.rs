@@ -297,12 +297,12 @@ impl cog_core::Observable for Readings {
     async fn collect_metrics(
         &self,
         _dimension: &str,
-    ) -> cog_core::SFResult<Vec<cog_core::observability::RawMetric>> {
+    ) -> cog_core::SFResult<Vec<cog_core::contract::observability::RawMetric>> {
         // 零值也发：一格还没发生过是这一版部署的读数，缺一格则什么都不是。
         let mut readings = Vec::with_capacity(Blind::ALL.len() + 2 * COVERAGE_KINDS.len() + 1);
         for (blind, count) in self.blind_counts() {
             readings.push(
-                cog_core::observability::RawMetric::new(UNMEASURED_TOTAL, count as f64)
+                cog_core::contract::observability::RawMetric::new(UNMEASURED_TOTAL, count as f64)
                     .with_label(BLIND_LABEL, blind.label()),
             );
         }
@@ -312,15 +312,15 @@ impl cog_core::Observable for Readings {
         for (kind, cells) in COVERAGE_KINDS {
             let (coverable, covered) = cells(coverage);
             readings.push(
-                cog_core::observability::RawMetric::new(COVERABLE_ROWS, coverable as f64)
+                cog_core::contract::observability::RawMetric::new(COVERABLE_ROWS, coverable as f64)
                     .with_label(crate::LABEL_KIND, kind),
             );
             readings.push(
-                cog_core::observability::RawMetric::new(COVERED_ROWS, covered as f64)
+                cog_core::contract::observability::RawMetric::new(COVERED_ROWS, covered as f64)
                     .with_label(crate::LABEL_KIND, kind),
             );
         }
-        readings.push(cog_core::observability::RawMetric::new(
+        readings.push(cog_core::contract::observability::RawMetric::new(
             COVERAGE_MEASURED_UNIX,
             measured_at as f64,
         ));
@@ -330,12 +330,12 @@ impl cog_core::Observable for Readings {
     async fn collect_trace(
         &self,
         _task_id: &str,
-    ) -> cog_core::SFResult<Vec<cog_core::observability::TraceFragment>> {
+    ) -> cog_core::SFResult<Vec<cog_core::contract::observability::TraceFragment>> {
         Ok(Vec::new())
     }
 
     /// 进程级累计，哪个维度问都是同一个数。
-    fn available_dimensions(&self) -> Vec<cog_core::observability::DimensionSpec> {
+    fn available_dimensions(&self) -> Vec<cog_core::contract::observability::DimensionSpec> {
         Vec::new()
     }
 }
@@ -635,7 +635,7 @@ mod tests {
 
     /// 一格里那个值：按指标名取，带 `kind` 的再按 `kind` 取。
     fn cell(
-        published: &[cog_core::observability::RawMetric],
+        published: &[cog_core::contract::observability::RawMetric],
         name: &str,
         kind: Option<&str>,
     ) -> Option<f64> {

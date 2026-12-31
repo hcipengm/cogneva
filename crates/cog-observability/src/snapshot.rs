@@ -787,8 +787,8 @@ impl cog_core::Observable for TraceTierMigrator {
     async fn collect_metrics(
         &self,
         _dimension: &str,
-    ) -> cog_core::SFResult<Vec<cog_core::observability::RawMetric>> {
-        use cog_core::observability::RawMetric;
+    ) -> cog_core::SFResult<Vec<cog_core::contract::observability::RawMetric>> {
+        use cog_core::contract::observability::RawMetric;
 
         let mut out = Vec::new();
         if self.measured.load(Ordering::Relaxed) {
@@ -831,11 +831,11 @@ impl cog_core::Observable for TraceTierMigrator {
     async fn collect_trace(
         &self,
         _task_id: &str,
-    ) -> cog_core::SFResult<Vec<cog_core::observability::TraceFragment>> {
+    ) -> cog_core::SFResult<Vec<cog_core::contract::observability::TraceFragment>> {
         Ok(Vec::new())
     }
 
-    fn available_dimensions(&self) -> Vec<cog_core::observability::DimensionSpec> {
+    fn available_dimensions(&self) -> Vec<cog_core::contract::observability::DimensionSpec> {
         Vec::new()
     }
 }

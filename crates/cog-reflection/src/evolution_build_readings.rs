@@ -40,7 +40,7 @@ use std::time::Duration;
 
 use cog_core::MetricsBackend;
 
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::types::task::EvolutionIntent;
 use cog_core::SFResult;
 

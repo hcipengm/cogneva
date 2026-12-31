@@ -41,7 +41,7 @@ use crate::alerts::AlertManager;
 /// Declared in the shared contract: the reader that turns firing rows into work
 /// tells a configuration defect from an ordinary fault by this name, and the
 /// two crates do not share anything else.
-pub use cog_core::alerts::CONFIG_DECLARATION_RULE;
+pub use cog_core::contract::alerts::CONFIG_DECLARATION_RULE;
 
 /// What the check does to the alert row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,7 +274,7 @@ async fn act(
 /// [`CONFIG_DECLARATION_RULE`] it stays out of the configured set: the row says
 /// the configured set in this process is not the one on disk, so a rule inside
 /// that set cannot be the one raising or resolving it.
-pub use cog_core::alerts::CONFIG_RULES_NOT_LOADED_RULE as RULES_NOT_LOADED_RULE;
+pub use cog_core::contract::alerts::CONFIG_RULES_NOT_LOADED_RULE as RULES_NOT_LOADED_RULE;
 
 /// The phrase the governance face table uses for "the rules this process holds
 /// are the ones the ConfigMap declares".
@@ -597,7 +597,7 @@ const CONFIG_DELIVERY_FACE: &str = "落地≠生效";
 fn row_labels(source: &str) -> serde_json::Value {
     serde_json::json!({
         "source": source,
-        cog_core::alerts::ALERT_FACE_LABEL: CONFIG_DELIVERY_FACE,
+        cog_core::contract::alerts::ALERT_FACE_LABEL: CONFIG_DELIVERY_FACE,
     })
 }
 
@@ -833,7 +833,7 @@ mod tests {
         let labels = row_labels("/etc/cogneva/cogneva.json");
         assert_eq!(
             labels
-                .get(cog_core::alerts::ALERT_FACE_LABEL)
+                .get(cog_core::contract::alerts::ALERT_FACE_LABEL)
                 .and_then(|v| v.as_str()),
             Some(CONFIG_DELIVERY_FACE)
         );

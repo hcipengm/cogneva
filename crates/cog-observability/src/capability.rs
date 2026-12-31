@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use cog_core::observability::{DimensionSpec, Observable, RawMetric};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric};
 use cog_core::SFResult;
 
 /// The verdict of one capability: 0 ok, 1 red, 3 unmeasured.
@@ -512,7 +512,7 @@ impl Observable for CapabilityLedger {
     async fn collect_trace(
         &self,
         _task_id: &str,
-    ) -> SFResult<Vec<cog_core::observability::TraceFragment>> {
+    ) -> SFResult<Vec<cog_core::contract::observability::TraceFragment>> {
         Ok(Vec::new())
     }
 

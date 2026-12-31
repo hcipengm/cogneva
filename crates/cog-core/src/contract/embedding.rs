@@ -2,7 +2,7 @@
 //!实现位于 `cog-memory` (`FastEmbedProvider`)，此处仅定义 trait 和工具函数，
 //!符合 core = trait + struct/enum + SFError 的定位。
 
-use crate::{storage::SparseEmbedding, SFResult};
+use crate::{contract::storage::SparseEmbedding, SFResult};
 
 /// Abstraction for text embedding models.
 /// Implementations may be local (ONNX, fastembed) or remote (OpenAI, Ollama).

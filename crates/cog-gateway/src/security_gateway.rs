@@ -32,7 +32,7 @@ use cog_core::contract::platform_sign::{
     platform_signature, PlatformOutlet, SignRefusal, SignRequest, SIGN_PATH,
 };
 use cog_core::contract::transport::{Credential, Operation, Transport};
-use cog_core::usage_ledger::{
+use cog_core::contract::usage_ledger::{
     AnalyticsEvent, AnalyticsSink, LlmOrigin, LlmUsageLedger, LlmUsageRecord,
     MeteringOutcome as UsageOutcome, PaceEvidence, PaceUpstreamEvidence,
 };
@@ -5246,7 +5246,7 @@ fn pool_alert_labels(
         "evidenced_recovery_unix": evidenced_recovery_unix,
         "next_attempt_unix": next_attempt_unix,
         "quota_window_secs": quota_window_secs,
-        cog_core::alerts::ALERT_FACE_LABEL: POOL_ALERT_FACE,
+        cog_core::contract::alerts::ALERT_FACE_LABEL: POOL_ALERT_FACE,
     })
 }
 
@@ -8534,10 +8534,10 @@ async fn fire_price_alert(
         // 面跟着出价走：这一行要人改的是配置里的价目，与池断供同一拨人管。
         // 不带面的行在读数上算「没人接」，而它恰恰是那种没人看就永远不修的读数。
         labels: serde_json::json!({
-            cog_core::alerts::ALERT_FACE_LABEL: POOL_ALERT_FACE,
-            "source": cog_core::alerts::clamp_label_text(
+            cog_core::contract::alerts::ALERT_FACE_LABEL: POOL_ALERT_FACE,
+            "source": cog_core::contract::alerts::clamp_label_text(
                 source,
-                cog_core::alerts::ALERT_LABEL_VALUE_MAX_CHARS
+                cog_core::contract::alerts::ALERT_LABEL_VALUE_MAX_CHARS
             ),
         }),
     };
@@ -8558,10 +8558,10 @@ async fn resolve_price_alert(state: &AppState, rule: &str, source: &str) {
         severity: "warning".to_string(),
         message: String::new(),
         labels: serde_json::json!({
-            cog_core::alerts::ALERT_FACE_LABEL: POOL_ALERT_FACE,
-            "source": cog_core::alerts::clamp_label_text(
+            cog_core::contract::alerts::ALERT_FACE_LABEL: POOL_ALERT_FACE,
+            "source": cog_core::contract::alerts::clamp_label_text(
                 source,
-                cog_core::alerts::ALERT_LABEL_VALUE_MAX_CHARS
+                cog_core::contract::alerts::ALERT_LABEL_VALUE_MAX_CHARS
             ),
         }),
     };
@@ -14910,7 +14910,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
             3600,
         );
         let face = labels
-            .get(cog_core::alerts::ALERT_FACE_LABEL)
+            .get(cog_core::contract::alerts::ALERT_FACE_LABEL)
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         assert_eq!(
@@ -15317,7 +15317,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
             .last_labels()
             .expect("漂移这一条该开火，否则标签无从谈起");
         let face = labels
-            .get(cog_core::alerts::ALERT_FACE_LABEL)
+            .get(cog_core::contract::alerts::ALERT_FACE_LABEL)
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         assert_eq!(

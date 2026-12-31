@@ -18,7 +18,7 @@
 
 mod common;
 
-use cog_core::observability::Observable;
+use cog_core::contract::observability::Observable;
 use cog_core::types::task::EvolutionIntent;
 use cog_reflection::evolution_build_readings::{
     EvolutionBuildReadings, BUILD_LAST_SECONDS_METRIC, BUILD_OUTCOMES_TOTAL_METRIC,

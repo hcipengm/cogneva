@@ -301,7 +301,7 @@ impl CacheSlot for CommandSlot {
 /// through, so a series cannot arrive as a counter from one process and a gauge
 /// from another -- the type comes from whichever scrape Prometheus saw.
 pub async fn render(readings: &BuildCacheReadings) -> String {
-    use cog_core::observability::Observable;
+    use cog_core::contract::observability::Observable;
     match readings.collect_metrics("").await {
         Ok(metrics) => cog_core::observability_text::render_raw_metrics(&metrics),
         Err(e) => {

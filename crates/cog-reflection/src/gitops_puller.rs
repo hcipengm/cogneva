@@ -276,7 +276,7 @@ fn blindness_labels(cluster: &str, gate: &str, cause: &str, ticks: u32) -> serde
         "gate": gate,
         "cause": cause,
         "ticks": ticks,
-        cog_core::alerts::ALERT_FACE_LABEL: CANARY_GATE_BLIND_FACE,
+        cog_core::contract::alerts::ALERT_FACE_LABEL: CANARY_GATE_BLIND_FACE,
     })
 }
 
@@ -3143,7 +3143,7 @@ mod tests {
         let labels = blindness_labels("prod", "latency", "no_reading", 3);
         assert_eq!(
             labels
-                .get(cog_core::alerts::ALERT_FACE_LABEL)
+                .get(cog_core::contract::alerts::ALERT_FACE_LABEL)
                 .and_then(|v| v.as_str()),
             Some("CI/构建/部署"),
         );

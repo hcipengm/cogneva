@@ -1,4 +1,4 @@
-use crate::{storage::SparseEmbedding, SFResult};
+use crate::{contract::storage::SparseEmbedding, SFResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

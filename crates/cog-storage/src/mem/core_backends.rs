@@ -1219,7 +1219,7 @@ impl ObservabilityGateway for MemoryObservabilityGateway {
     async fn subscribe_events(
         &self,
         filter: EventFilter,
-    ) -> SFResult<cog_core::observability::AgentEventStream> {
+    ) -> SFResult<cog_core::contract::observability::AgentEventStream> {
         let rx = self.event_tx.subscribe();
         // 随闭包一起走的一份句柄：返回的流是 `'static` 的，借不到 `self`。
         let lag_metrics = self.metrics_backend.clone();

@@ -27,7 +27,7 @@ pub struct Config {
     pub providers: ProviderConfigs,
     pub dag_executor: DagExecutorConfig,
     pub gateway: GatewayConfig,
-    pub raw_logger: crate::storage::RawLoggerConfig,
+    pub raw_logger: crate::contract::storage::RawLoggerConfig,
     #[serde(default)]
     pub tier_migrator: TierMigratorConfig,
     #[serde(default)]
@@ -2064,7 +2064,7 @@ impl Default for Config {
             providers: ProviderConfigs::default(),
             dag_executor: DagExecutorConfig::default(),
             gateway: GatewayConfig::default(),
-            raw_logger: crate::storage::RawLoggerConfig::default(),
+            raw_logger: crate::contract::storage::RawLoggerConfig::default(),
             tier_migrator: TierMigratorConfig::default(),
             agent: AgentConfig {
                 registration_ttl_secs: AGENT_REGISTRATION_TTL_SECS,

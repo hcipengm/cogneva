@@ -4302,7 +4302,9 @@ mod metrics_exposition_tests {
     /// 都钉住：好观察者的读数必须在，坏的那个只影响自己。
     #[tokio::test]
     async fn a_panicking_observable_leaves_the_other_readings_on_the_page() {
-        use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+        use cog_core::contract::observability::{
+            DimensionSpec, Observable, RawMetric, TraceFragment,
+        };
 
         struct Stub {
             name: &'static str,
@@ -4390,7 +4392,9 @@ mod metrics_exposition_tests {
     /// 读数仍在页面上，且卡住的那个只影响自己。
     #[tokio::test(start_paused = true)]
     async fn a_hung_observable_leaves_the_other_readings_on_the_page() {
-        use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+        use cog_core::contract::observability::{
+            DimensionSpec, Observable, RawMetric, TraceFragment,
+        };
 
         struct Stub {
             name: &'static str,
@@ -4453,7 +4457,9 @@ mod metrics_exposition_tests {
     /// （串行时恰好是 1）。
     #[tokio::test]
     async fn the_observable_sweep_runs_them_side_by_side() {
-        use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+        use cog_core::contract::observability::{
+            DimensionSpec, Observable, RawMetric, TraceFragment,
+        };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct Slow {

@@ -2342,7 +2342,7 @@ fn declared_credential_loop_owner() -> bool {
 /// there was nothing to rotate, and a day later egress began answering 401 with
 /// nothing left to rotate the token back.
 pub fn spawn_gitee_token_refresher(
-    shutdown: cog_core::shutdown::ShutdownSignal,
+    shutdown: cog_core::contract::shutdown::ShutdownSignal,
     interval_secs: u64,
     refresh_threshold_secs: u64,
     metrics: Arc<dyn cog_core::MetricsBackend>,

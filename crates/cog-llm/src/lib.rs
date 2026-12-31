@@ -11,10 +11,10 @@ pub mod routing;
 pub mod stream;
 pub mod utils;
 
-pub use cog_core::event_stream::{
+pub use cog_core::contract::event::{
     EventStream, EventStreamProducer, ResultFuture, DEFAULT_STREAM_CAPACITY,
 };
-pub use cog_core::resilience::{
+pub use cog_core::contract::resilience::{
     BackpressureConfig, BackpressureError, DEFAULT_HIGH_WATERMARK, DEFAULT_LOW_WATERMARK,
 };
 

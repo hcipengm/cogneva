@@ -21,7 +21,7 @@ pub use policy::{GuardPolicy, GuardPolicyEngine, PolicyRule};
 pub use prompt_guard::{PromptGuard, PromptGuardConfig};
 pub use tool_guard::{ToolGuard, ToolGuardConfig};
 
-use cog_core::guardrail::{GuardAuditRecorder, GuardResult, Guardrail};
+use cog_core::contract::guardrail::{GuardAuditRecorder, GuardResult, Guardrail};
 use cog_core::{Message, ToolCall};
 
 use std::sync::Arc;
@@ -196,7 +196,7 @@ fn compose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cog_core::guardrail::CheckType;
+    use cog_core::contract::guardrail::CheckType;
     use cog_core::{Message, ToolCall};
 
     // ── PromptGuard ──

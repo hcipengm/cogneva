@@ -53,7 +53,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use cog_core::build_cache_readings::BuildCacheReadings;
 use cog_core::claim_footprint::{self, quantity_bytes, ClaimFootprint};
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::{ResourceEvent, ResourceEventKind, ResourceEventOutcome, SFResult, ShutdownSignal};
 use tracing::{debug, info, warn};
 

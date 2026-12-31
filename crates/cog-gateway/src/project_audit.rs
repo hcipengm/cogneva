@@ -76,18 +76,18 @@ pub const FAILURES_TOTAL: &str = "cogneva_project_audit_write_failures_total";
 pub const UNWIRED_TOTAL: &str = "cogneva_project_audit_unwired_total";
 
 /// 那一组计数的 Prometheus 文本。
-pub fn readings() -> Vec<cog_core::observability::RawMetric> {
+pub fn readings() -> Vec<cog_core::contract::observability::RawMetric> {
     let c = counters();
     vec![
-        cog_core::observability::RawMetric::new(
+        cog_core::contract::observability::RawMetric::new(
             WRITES_TOTAL,
             c.writes.load(Ordering::Relaxed) as f64,
         ),
-        cog_core::observability::RawMetric::new(
+        cog_core::contract::observability::RawMetric::new(
             FAILURES_TOTAL,
             c.failures.load(Ordering::Relaxed) as f64,
         ),
-        cog_core::observability::RawMetric::new(
+        cog_core::contract::observability::RawMetric::new(
             UNWIRED_TOTAL,
             c.unwired.load(Ordering::Relaxed) as f64,
         ),

@@ -66,7 +66,7 @@ pub fn tasks_interrupted_by_restart(tasks: &[cog_core::Task], agent_id: &str) ->
 /// Spawns the collaboration graph listener background task.
 pub fn spawn_collaboration_listener(
     state: Arc<crate::GatewayState>,
-    shutdown: cog_core::shutdown::ShutdownSignal,
+    shutdown: cog_core::contract::shutdown::ShutdownSignal,
 ) -> tokio::task::JoinHandle<()> {
     // The task below is the deployment gate, not the loop: it ends by starting
     // the loop, so a caller must not read its completion as the loop's fate.

@@ -23,8 +23,8 @@
 use std::collections::BTreeMap;
 
 use cog_core::contract::metric_help::metric_description;
+use cog_core::contract::storage::MetricType;
 use cog_core::metric_names::{MetricName, ALL};
-use cog_core::storage::MetricType;
 use tracing::{info, warn};
 
 use crate::readings::{ReadingSpec, READINGS};

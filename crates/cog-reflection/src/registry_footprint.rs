@@ -42,7 +42,7 @@ use async_trait::async_trait;
 use cog_core::claim_footprint::{
     CLAIM_LABEL, DEFAULT_SCAN_INTERVAL_SECS, INTERVAL_ENV, MIN_SCAN_INTERVAL_SECS,
 };
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::{SFError, SFResult, ShutdownSignal};
 use tracing::{info, warn};
 

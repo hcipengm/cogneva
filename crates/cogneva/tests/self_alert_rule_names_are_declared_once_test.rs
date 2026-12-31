@@ -32,18 +32,18 @@ const WHY: &str = "两个拼写都合法，写行的那一侧换了字之后，�
 fn wall() -> Wall<'static> {
     let declared = vec![
         Declared::new(
-            cog_core::alerts::EVAL_FAILURE_RULE,
-            cog_core::alerts::EVAL_FAILURE_RULE,
+            cog_core::contract::alerts::EVAL_FAILURE_RULE,
+            cog_core::contract::alerts::EVAL_FAILURE_RULE,
         )
         .owned_by(HOME),
         Declared::new(
-            cog_core::alerts::CONFIG_DECLARATION_RULE,
-            cog_core::alerts::CONFIG_DECLARATION_RULE,
+            cog_core::contract::alerts::CONFIG_DECLARATION_RULE,
+            cog_core::contract::alerts::CONFIG_DECLARATION_RULE,
         )
         .owned_by(HOME),
         Declared::new(
-            cog_core::alerts::CONFIG_RULES_NOT_LOADED_RULE,
-            cog_core::alerts::CONFIG_RULES_NOT_LOADED_RULE,
+            cog_core::contract::alerts::CONFIG_RULES_NOT_LOADED_RULE,
+            cog_core::contract::alerts::CONFIG_RULES_NOT_LOADED_RULE,
         )
         .owned_by(HOME),
     ];
@@ -75,7 +75,7 @@ fn the_reader_and_the_writers_meet_on_the_same_declaration() {
         "CONFIG_DECLARATION_RULE",
         "CONFIG_RULES_NOT_LOADED_RULE",
     ] {
-        let needle = format!("cog_core::alerts::{name}");
+        let needle = format!("cog_core::contract::alerts::{name}");
         assert!(
             code.contains(&needle),
             "signal_watcher 没有读 {needle}：读者的来源分类要么删了，要么在本地另抄了一个名字——\

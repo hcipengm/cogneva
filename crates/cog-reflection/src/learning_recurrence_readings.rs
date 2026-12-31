@@ -36,7 +36,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
 
 /// Where a learning's recurrence stood when a threshold was consulted on it, by

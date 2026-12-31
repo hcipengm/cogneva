@@ -5,7 +5,7 @@ use chrono::TimeZone;
 use prost::Message;
 use uuid::Uuid;
 
-use cog_core::raw_logger::{RawContext, RawMeta, RawPayload, RawRecord};
+use cog_core::contract::storage::{RawContext, RawMeta, RawPayload, RawRecord};
 use cog_core::{SFError, SFResult};
 
 use super::raw;
@@ -172,7 +172,7 @@ impl cog_core::RawRecordCodec for ProtoCodec {
     fn append_delimited(
         &self,
         buf: &mut Vec<u8>,
-        record: &cog_core::raw_logger::RawRecord,
+        record: &cog_core::contract::storage::RawRecord,
     ) -> cog_core::SFResult<()> {
         append_delimited(buf, record)
     }
@@ -180,11 +180,14 @@ impl cog_core::RawRecordCodec for ProtoCodec {
     fn decode_all_delimited(
         &self,
         bytes: &[u8],
-    ) -> cog_core::SFResult<Vec<cog_core::raw_logger::RawRecord>> {
+    ) -> cog_core::SFResult<Vec<cog_core::contract::storage::RawRecord>> {
         decode_all_delimited(bytes)
     }
 
-    fn decode_record(&self, bytes: &[u8]) -> cog_core::SFResult<cog_core::raw_logger::RawRecord> {
+    fn decode_record(
+        &self,
+        bytes: &[u8],
+    ) -> cog_core::SFResult<cog_core::contract::storage::RawRecord> {
         decode_record(bytes)
     }
 }

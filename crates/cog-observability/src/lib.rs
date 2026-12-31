@@ -238,9 +238,9 @@ impl Default for SnapshotConfig {
             storage_directory: cog_core::paths::data_path("snapshots"),
             hot_retention_days: cog_core::day::DAYS_PER_WEEK as u32,
             warm_retention_days: cog_core::day::DAYS_PER_QUARTER as u32,
-            compression_hot: cog_core::storage::COMPRESSION_LEVEL_DEFAULT,
-            compression_warm: cog_core::storage::COMPRESSION_LEVEL_WARM,
-            compression_cold: cog_core::storage::COMPRESSION_LEVEL_COLD,
+            compression_hot: cog_core::contract::storage::COMPRESSION_LEVEL_DEFAULT,
+            compression_warm: cog_core::contract::storage::COMPRESSION_LEVEL_WARM,
+            compression_cold: cog_core::contract::storage::COMPRESSION_LEVEL_COLD,
         }
     }
 }

@@ -19,7 +19,7 @@ pub trait AgentRuntime: Send + Sync {
     async fn run(
         &mut self,
         input: serde_json::Value,
-        llm: &dyn crate::llm::LlmClient,
+        llm: &dyn crate::contract::llm::LlmClient,
     ) -> crate::SFResult<serde_json::Value>;
 
     /// Return the agent identifier assigned to this runtime.
@@ -538,7 +538,7 @@ pub trait AgentManager: Send + Sync {
         &self,
         agent_id: &str,
         role: &str,
-        llm: std::sync::Arc<dyn crate::llm::LlmClient>,
+        llm: std::sync::Arc<dyn crate::contract::llm::LlmClient>,
         task_id: Option<&str>,
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>>;
 
@@ -547,7 +547,7 @@ pub trait AgentManager: Send + Sync {
         &self,
         agent_id: &str,
         role: &str,
-        llm: std::sync::Arc<dyn crate::llm::LlmClient>,
+        llm: std::sync::Arc<dyn crate::contract::llm::LlmClient>,
         task_id: Option<&str>,
         stated_directions: Vec<String>,
     ) -> crate::SFResult<std::sync::Arc<dyn crate::Agent>> {

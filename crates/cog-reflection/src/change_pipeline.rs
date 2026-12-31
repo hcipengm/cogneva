@@ -5173,7 +5173,7 @@ mod tests {
         budget: &crate::verification_budget::VerificationBudget,
         metric: &str,
     ) -> Option<f64> {
-        use cog_core::observability::Observable;
+        use cog_core::contract::observability::Observable;
         budget
             .collect_metrics("")
             .await
@@ -6481,7 +6481,7 @@ index 1111111..2222222 100644
             "no gate command may be asked for a change the base already refused"
         );
 
-        use cog_core::observability::Observable;
+        use cog_core::contract::observability::Observable;
         let readings = budget.collect_metrics("").await.unwrap();
         let cell = |name: &str| {
             readings

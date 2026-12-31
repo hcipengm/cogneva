@@ -108,7 +108,7 @@ fn built_in_plan_contract() -> serde_json::Value {
 /// 这四格一起出现、一起去（重试要么带着上一轮的判词与分数，要么什么都不带），
 /// 所以它们是一项输入而不是四项：分开传时每加一格都要再动一次签名，而签名宽到
 /// 某一步以后，读的人已经看不出哪些参数是一起的。这里的名字与
-/// `cog_core::TaskContextInput` 的字段一一对应，摆在一起就是它被填进去的样子。
+/// `crate::actors::TaskContextInput` 的字段一一对应，摆在一起就是它被填进去的样子。
 struct PreviousAttempt<'a> {
     feedback: Option<&'a str>,
     score: Option<u32>,
@@ -189,7 +189,7 @@ pub struct PlannerActor {
     self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
-    context_builder: Option<Arc<dyn cog_core::TaskContextBuilder>>,
+    context_builder: Option<Arc<dyn crate::actors::TaskContextBuilder>>,
     /// 还没被派生成任务的意图。planner 的那一次调用把它们一起读进来判——哪几条只是
     /// 回答、哪几条是活，都在这一次里定，不另买一次调用的 token。
     intent_reader: Option<Arc<dyn cog_core::IntentReader>>,
@@ -304,7 +304,10 @@ impl PlannerActor {
 
     /// Override the prompt context builder (defaults to
     /// [`crate::actors::StandardTaskContextBuilder`]).
-    pub fn with_context_builder(mut self, builder: Arc<dyn cog_core::TaskContextBuilder>) -> Self {
+    pub fn with_context_builder(
+        mut self,
+        builder: Arc<dyn crate::actors::TaskContextBuilder>,
+    ) -> Self {
         self.context_builder = Some(builder);
         self
     }
@@ -379,17 +382,17 @@ impl PlannerActor {
             .unwrap_or("");
 
         let default_builder;
-        let builder: &dyn cog_core::TaskContextBuilder = match self.context_builder.as_ref() {
+        let builder: &dyn crate::actors::TaskContextBuilder = match self.context_builder.as_ref() {
             Some(b) => b.as_ref(),
             None => {
                 default_builder = crate::actors::StandardTaskContextBuilder;
                 &default_builder
             }
         };
-        let mut ctx = cog_core::TaskContextBuilder::build(
+        let mut ctx = crate::actors::TaskContextBuilder::build(
             builder,
-            cog_core::PgeRole::Planner,
-            &cog_core::TaskContextInput {
+            crate::actors::PgeRole::Planner,
+            &crate::actors::TaskContextInput {
                 task: Some(task),
                 attempt,
                 generation: previous.generation,

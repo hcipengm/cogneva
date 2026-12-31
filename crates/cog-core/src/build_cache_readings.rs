@@ -124,8 +124,8 @@ use tracing::{info, warn};
 
 use crate::config::CacheCapSetting;
 use crate::contract::build_gate::dir_identity;
+use crate::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use crate::fs_size::{self, FileEntry};
-use crate::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use crate::{SFResult, ShutdownSignal};
 
 // The names, labels and depths this family travels under live beside the

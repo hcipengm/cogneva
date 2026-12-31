@@ -18,7 +18,7 @@
 use std::sync::OnceLock;
 
 use async_trait::async_trait;
-use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::SFResult;
 
 /// 非 `local-fs` 后端下，`base_path` 里还留着的对象数。

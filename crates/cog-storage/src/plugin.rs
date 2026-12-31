@@ -1124,7 +1124,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             info!("Raw logger disabled (NoopRawLogger)");
             Arc::new(crate::NoopRawLogger::new())
         } else {
-            let logger_config = cog_core::raw_logger::RawLoggerConfig {
+            let logger_config = cog_core::contract::storage::RawLoggerConfig {
                 enabled: true,
                 base_dir: raw_logger_config.base_dir.clone(),
                 max_buffer_size: raw_logger_config.max_buffer_size,

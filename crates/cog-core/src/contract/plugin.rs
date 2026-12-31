@@ -28,7 +28,7 @@ pub struct PluginManifest {
     /// Public-key signature for integrity verification.
     pub signature: String,
     /// Sandbox policy override (inherits system policy by default).
-    pub sandbox: Option<crate::sandbox::ResourceLimits>,
+    pub sandbox: Option<crate::contract::sandbox::ResourceLimits>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

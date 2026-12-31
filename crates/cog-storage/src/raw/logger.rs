@@ -9,7 +9,7 @@ use tokio::fs::{self, OpenOptions};
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::{mpsc, oneshot};
 
-use cog_core::raw_logger::{RawLoggerConfig, RawLoggerFormat, RawRecord};
+use cog_core::contract::storage::{RawLoggerConfig, RawLoggerFormat, RawRecord};
 use cog_core::{RawRecordCodec, SFError, SFResult};
 use std::sync::Arc;
 
@@ -42,7 +42,7 @@ impl NoopRawLogger {
 }
 
 #[async_trait]
-impl cog_core::raw_logger::RawLogger for NoopRawLogger {
+impl cog_core::contract::storage::RawLogger for NoopRawLogger {
     async fn write(&self, _record: RawRecord) -> SFResult<()> {
         Ok(())
     }
@@ -122,7 +122,7 @@ impl MemoryRawLogger {
 }
 
 #[async_trait]
-impl cog_core::raw_logger::RawLogger for MemoryRawLogger {
+impl cog_core::contract::storage::RawLogger for MemoryRawLogger {
     async fn write(&self, record: RawRecord) -> SFResult<()> {
         let mut records = self
             .records
@@ -312,7 +312,7 @@ impl FileRawLogger {
 }
 
 #[async_trait]
-impl cog_core::raw_logger::RawLogger for FileRawLogger {
+impl cog_core::contract::storage::RawLogger for FileRawLogger {
     async fn write(&self, record: RawRecord) -> SFResult<()> {
         self.tx
             .send(WorkerMsg::Record(Box::new(record)))
@@ -647,7 +647,7 @@ mod file_logger_tests {
 
     fn record(stream: &str, sequence: u64) -> RawRecord {
         RawRecord {
-            meta: cog_core::raw_logger::RawMeta {
+            meta: cog_core::contract::storage::RawMeta {
                 version: "1.0".into(),
                 stream: stream.into(),
                 recorded_at: Utc::now(),
@@ -656,8 +656,8 @@ mod file_logger_tests {
                 trace_id: format!("trace-{sequence}"),
                 span_id: None,
             },
-            context: cog_core::raw_logger::RawContext::default(),
-            payload: cog_core::raw_logger::RawPayload {
+            context: cog_core::contract::storage::RawContext::default(),
+            payload: cog_core::contract::storage::RawPayload {
                 direction: "inbound".into(),
                 transport: "test".into(),
                 format: None,

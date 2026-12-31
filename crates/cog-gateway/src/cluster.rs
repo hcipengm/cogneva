@@ -1015,7 +1015,7 @@ pub(crate) async fn probe_reads(
 /// 数据源，而那条事实由「序列缺席」表达。
 pub fn spawn_read_probe(
     metrics: Option<std::sync::Arc<dyn cog_core::MetricsBackend>>,
-    shutdown: cog_core::shutdown::ShutdownSignal,
+    shutdown: cog_core::contract::shutdown::ShutdownSignal,
 ) -> tokio::task::JoinHandle<()> {
     let stop = shutdown.clone();
     cog_core::loop_health::spawn(

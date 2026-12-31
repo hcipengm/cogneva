@@ -4,7 +4,9 @@
 // file-axis: one-axis — 触发: `start`：指标、告警桥与其它循环都在这一次插件启动里拉起
 
 use chrono::Utc;
-use cog_core::alerts::{AlertChannel, AlertEvent, AlertInstance, AlertSeverity, AlertState};
+use cog_core::contract::alerts::{
+    AlertChannel, AlertEvent, AlertInstance, AlertSeverity, AlertState,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -943,7 +945,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
                         .rules
                         .iter()
                         .map(|r| {
-                            cog_core::alerts::AlertRuleBuilder::new(
+                            cog_core::contract::alerts::AlertRuleBuilder::new(
                                 r.name.clone(),
                                 r.promql.clone(),
                             )
@@ -1398,7 +1400,7 @@ async fn publish_alert_channels(
 /// that is the caller's state to report rather than something to paper over:
 /// returning a manager here would make the bridge believe it has an outlet.
 fn alert_manager(
-    rules: Vec<cog_core::alerts::AlertRule>,
+    rules: Vec<cog_core::contract::alerts::AlertRule>,
     channels: &[AlertChannel],
     timeout_secs: u64,
     client: Option<Arc<dyn cog_core::HttpClient>>,
@@ -1776,9 +1778,12 @@ fn supervisor_face(rule_name: &str) -> Option<&'static str> {
 /// 默认更权威，而这里只是替那些没有规则库可申报的行补上。
 fn row_labels(inst: &AlertInstance) -> HashMap<String, String> {
     let mut labels = inst.labels.clone();
-    if !labels.contains_key(cog_core::alerts::ALERT_FACE_LABEL) {
+    if !labels.contains_key(cog_core::contract::alerts::ALERT_FACE_LABEL) {
         if let Some(face) = supervisor_face(&inst.rule_name) {
-            labels.insert(cog_core::alerts::ALERT_FACE_LABEL.into(), face.into());
+            labels.insert(
+                cog_core::contract::alerts::ALERT_FACE_LABEL.into(),
+                face.into(),
+            );
         }
     }
     labels
@@ -2286,7 +2291,7 @@ mod tests {
             assert_eq!(supervisor_face(rule), Some(face), "{rule} 的面");
             let row = row_labels(&inst(rule, &[], AlertState::Firing));
             assert_eq!(
-                row.get(cog_core::alerts::ALERT_FACE_LABEL)
+                row.get(cog_core::contract::alerts::ALERT_FACE_LABEL)
                     .map(String::as_str),
                 Some(face),
                 "{rule} 落库时没带面"
@@ -2296,12 +2301,12 @@ mod tests {
         // 规则库来的一行自带面（清单上申报的），映射这里不覆盖它。
         let declared = inst(
             "CognevaSomeRule",
-            &[(cog_core::alerts::ALERT_FACE_LABEL, "通信")],
+            &[(cog_core::contract::alerts::ALERT_FACE_LABEL, "通信")],
             AlertState::Firing,
         );
         assert_eq!(
             row_labels(&declared)
-                .get(cog_core::alerts::ALERT_FACE_LABEL)
+                .get(cog_core::contract::alerts::ALERT_FACE_LABEL)
                 .map(String::as_str),
             Some("通信")
         );

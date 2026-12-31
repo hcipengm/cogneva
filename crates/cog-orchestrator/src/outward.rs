@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use cog_core::contract::intent_events::IntentRow;
-use cog_core::observability::{DimensionSpec, Observable, RawMetric};
+use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric};
 use cog_core::{HttpClient, HttpRequest, OwnerLeaseBroker, SFResult, ShutdownSignal};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -615,7 +615,7 @@ impl Observable for OutwardCensus {
     async fn collect_trace(
         &self,
         _task_id: &str,
-    ) -> SFResult<Vec<cog_core::observability::TraceFragment>> {
+    ) -> SFResult<Vec<cog_core::contract::observability::TraceFragment>> {
         Ok(Vec::new())
     }
 

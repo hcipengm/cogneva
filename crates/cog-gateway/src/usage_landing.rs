@@ -20,7 +20,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cog_core::alerts::{ALERT_FACE_LABEL, ALERT_LABEL_VALUE_MAX_CHARS};
+use cog_core::contract::alerts::{ALERT_FACE_LABEL, ALERT_LABEL_VALUE_MAX_CHARS};
 use cog_core::PersistentAlertDraft;
 
 /// The rule a metering write outage fires under. One rule, one row: the

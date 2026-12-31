@@ -40,7 +40,7 @@ pub struct GitHubPlugin {
         Arc<dyn CodePlatformProvider>,
     )>,
     /// 本插件起的后台循环的停止信号（见 `new` 处的说明）。
-    shutdown: cog_core::shutdown::ShutdownSignal,
+    shutdown: cog_core::contract::shutdown::ShutdownSignal,
     loop_state: Mutex<Option<LoopState>>,
 }
 
@@ -93,7 +93,7 @@ fn spawn_polling_loop(
     shared: SharedLoop,
     interval_secs: u64,
     role: Option<Arc<dyn cog_core::OwnerLeaseBroker>>,
-    shutdown: cog_core::shutdown::ShutdownSignal,
+    shutdown: cog_core::contract::shutdown::ShutdownSignal,
 ) -> tokio::task::JoinHandle<()> {
     let interval = std::time::Duration::from_secs(interval_secs);
     let name = if platform == crate::GITEE_PLATFORM {
@@ -160,7 +160,7 @@ fn spawn_polling_loop(
 fn spawn_staged_drain(
     channel: Arc<crate::landing::MainChannel>,
     controller: Arc<crate::contribution::ContributionController>,
-    shutdown: cog_core::shutdown::ShutdownSignal,
+    shutdown: cog_core::contract::shutdown::ShutdownSignal,
 ) -> tokio::task::JoinHandle<()> {
     let stop = shutdown.clone();
     cog_core::loop_health::spawn(
@@ -211,7 +211,7 @@ fn spawn_landing_watch(
     reflection: Option<Arc<dyn cog_core::ReflectionEngine>>,
     orchestrator: Option<Arc<dyn cog_core::OrchestratorControl>>,
     interval_secs: u64,
-    shutdown: cog_core::shutdown::ShutdownSignal,
+    shutdown: cog_core::contract::shutdown::ShutdownSignal,
 ) -> tokio::task::JoinHandle<()> {
     let interval = std::time::Duration::from_secs(interval_secs);
     let stop = shutdown.clone();
@@ -269,7 +269,7 @@ impl GitHubPlugin {
             // against it: a loop that ended because this plugin is going down is
             // not a defect, and without the signal every clean shutdown would
             // read as one death per loop.
-            shutdown: cog_core::shutdown::ShutdownSignal::new(),
+            shutdown: cog_core::contract::shutdown::ShutdownSignal::new(),
             loop_state: Mutex::new(None),
         }
     }

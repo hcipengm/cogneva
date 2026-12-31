@@ -5,7 +5,9 @@ pub mod ledger;
 pub mod planner;
 pub mod prompt_skill;
 
-pub use context_builder::StandardTaskContextBuilder;
+pub use context_builder::{
+    PgeRole, StandardTaskContextBuilder, TaskContextBuilder, TaskContextInput,
+};
 pub use evaluator::EvaluatorActor;
 pub use generator::{GeneratorActor, PreviousAttempt};
 pub use planner::PlannerActor;

@@ -5390,7 +5390,7 @@ mod tests {
         async fn subscribe_events(
             &self,
             _filter: cog_core::EventFilter,
-        ) -> SFResult<cog_core::observability::AgentEventStream> {
+        ) -> SFResult<cog_core::contract::observability::AgentEventStream> {
             unimplemented!("the census path never reads")
         }
 
