@@ -4989,72 +4989,21 @@ fn merge_bundle_ref(
     }
 }
 
-/// 包与本二进制是不是同一代。
+/// 包与本二进制是不是结构兼容。
 ///
-/// 三条判据，方向不同：
-/// - **数据结构只能向前**：包里的 schema 版本比本二进制新就拒绝——装回去会缺列，
-///   而缺列在恢复日志里没有任何症状。包更旧是正常升级路径，放行并记一条。
-/// - **源码 rev 要包含包 rev**：不是字符串相等。空白机重装装的是公开仓库当前
-///   这一版，而包可能来自更早的一版，那正是正常的升级路径。恢复脚本在有仓库的
-///   宿主上用 `git merge-base --is-ancestor` 证明「包 rev 是本源 rev 的祖先」，
-///   并把两个 rev 一起交给这里核对。证明不了（源码比包旧、或宿主上没有历史）
-///   才拒绝，退路是人显式接受（`COGNEVA_RESTORE_ACCEPT_REV_MISMATCH=1`）。
-/// - **镜像引用不同只记不拦**：同一个 rev 可以有多个构建产物，把它当身份会拦住
-///   合法恢复。它是排障时的对照，不是判据。
+/// 判据只有 PostgreSQL schema 版本：包里的版本比本二进制新就拒绝——装回去会缺列，
+/// 而缺列在恢复日志里没有任何症状；包更旧是正常升级路径，放行并记一条。
+/// 源码 revision 与镜像引用只作审计：公开仓库历史可能重写或旧提交不可达，而恢复
+/// 输入只有公开仓库当前代码、备份包和带外凭证，不能让不可变历史成为手工前置条件。
 pub fn check_provenance(manifest: &BackupManifest) -> Result<(), Box<dyn std::error::Error>> {
-    let acceptance = RevAcceptance::from_env()?;
-    check_provenance_against(
-        manifest,
-        crate::build_info::GIT_REVISION,
-        current_schema_version(),
-        &acceptance,
-    )
+    check_provenance_against(manifest, current_schema_version())
 }
 
-/// 跨代恢复的接受依据。
-///
-/// 两种来源必须分开记：`ancestry` 是恢复脚本在**有仓库的地方**（宿主上的源码
-/// 检出）用 `git merge-base --is-ancestor` 算出来的，绑定了包 rev 与恢复镜像的
-/// rev；`explicit` 是人明确说「我知道，装吧」。二进制在 Pod 里没有历史可查，能做
-/// 的只有核对这份证明点名的两个 rev 与眼前的包、与自己一致——这至少保证证明不是
-/// 从另一次恢复上抄来的。
-#[derive(Debug, Default)]
-struct RevAcceptance {
-    explicit: bool,
-    ancestry_package: Option<String>,
-    ancestry_source: Option<String>,
-}
-
-impl RevAcceptance {
-    fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
-        Ok(Self {
-            explicit: env_bool(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH, false)?,
-            ancestry_package: std::env::var(cog_core::env::RESTORE_ANCESTRY_PACKAGE_REV)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
-            ancestry_source: std::env::var(cog_core::env::RESTORE_ANCESTRY_SOURCE_REV)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
-        })
-    }
-
-    /// 证明只对「它当时量的那两个 rev」有效：包 rev 必须正是 manifest 里那个，
-    /// 源 rev 必须正是本二进制自己。换成别的 rev 就退回「没有证明」。
-    fn proves_ancestry(&self, package_rev: &str, source_rev: &str) -> bool {
-        self.ancestry_package.as_deref() == Some(package_rev)
-            && self.ancestry_source.as_deref() == Some(source_rev)
-    }
-}
-
-/// 判据本体，代次由调用方给出：恢复入口给的是本二进制自己的值，测试给的是
+/// 判据本体，schema 版本由调用方给出：恢复入口给的是本二进制自己的值，测试给的是
 /// 写死的一组——否则「读不到迁移目录」的那台机器上这条判据会悄悄退化成空跑。
 fn check_provenance_against(
     manifest: &BackupManifest,
-    current_rev: &str,
     current_schema: i64,
-    acceptance: &RevAcceptance,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if manifest.schema_version > 0 && current_schema > 0 {
         if manifest.schema_version > current_schema {
@@ -5076,42 +5025,11 @@ fn check_provenance_against(
         tracing::info!("包或二进制没有声明 schema 版本（旧格式），不判代次");
     }
 
-    if manifest.revision.is_empty() {
-        if !acceptance.explicit {
-            return Err(
-                "包 manifest 没有源码 revision，无法核对代次；确认要继续请设 COGNEVA_RESTORE_ACCEPT_REV_MISMATCH=1 后重跑"
-                    .into(),
-            );
-        }
-        tracing::warn!("包 manifest 没有源码 revision；跨代恢复已被显式接受");
-    } else if manifest.revision != current_rev {
-        // 前进方向的恢复是常态：空白机装的是公开仓库当前这一版，而包可能来自
-        // 几天前。判据不是「rev 相等」，而是「包那一版被本源包含」——这个事实
-        // 只有仓库能回答，所以由恢复脚本在宿主上算好，二进制核对它点名的对象。
-        let ancestry = acceptance.proves_ancestry(&manifest.revision, current_rev);
-        if !ancestry && !acceptance.explicit {
-            return Err(format!(
-                "包来自源码 rev {}，本二进制是 {current_rev}；跨代恢复要么由恢复脚本\
-                 证明包 rev 是本源的一个祖先（用宿主上的源码检出跑 git merge-base，\
-                 脚本会自动带上证明），要么显式接受：设 COGNEVA_RESTORE_ACCEPT_REV_MISMATCH=1 后重跑",
-                manifest.revision
-            )
-            .into());
-        }
-        if ancestry {
-            tracing::info!(
-                package = %manifest.revision,
-                binary = current_rev,
-                "包 rev 是本二进制 rev 的祖先（恢复脚本在源码仓库里核实过），按前进方向安装"
-            );
-        } else {
-            tracing::warn!(
-                package = %manifest.revision,
-                binary = current_rev,
-                "跨代恢复已被显式接受"
-            );
-        }
-    }
+    tracing::info!(
+        package_revision = %manifest.revision,
+        binary_revision = crate::build_info::GIT_REVISION,
+        "package source revision recorded for audit; data compatibility follows schema version"
+    );
 
     if !manifest.image.is_empty() {
         tracing::info!(
@@ -9684,98 +9602,29 @@ mod tests {
     #[test]
     fn a_package_from_a_newer_schema_is_refused() {
         let mut manifest = manifest_with(Vec::new());
-        manifest.revision = "abc".into();
         manifest.schema_version = 43;
-        let err = check_provenance_against(&manifest, "abc", 42, &RevAcceptance::default())
-            .expect_err("更新的 schema 不能装");
+        let err = check_provenance_against(&manifest, 42).expect_err("更新的 schema 不能装");
         assert!(err.to_string().contains("schema"), "{err}");
     }
 
-    /// 包更旧是正常升级路径：迁移往前跑，不该拦。
+    /// 包更旧是正常升级路径：迁移往前跑，不该拦；revision 不在公开历史里也不影响
+    /// 结构兼容，只在审计日志里留名。
     #[test]
     fn an_older_schema_package_is_a_normal_upgrade() {
         let mut manifest = manifest_with(Vec::new());
-        manifest.revision = "abc".into();
+        manifest.revision = "0000000-not-in-public-history".into();
         manifest.schema_version = 41;
-        check_provenance_against(&manifest, "abc", 42, &RevAcceptance::default()).unwrap();
+        check_provenance_against(&manifest, 42).unwrap();
     }
 
-    /// 同一个 rev 的包直接放行：这是日常恢复，不该要任何额外声明。
+    /// 公开仓库重写历史后，旧包 revision 可能无法做祖先查询；schema 相同就是同一代
+    /// 数据结构，恢复必须自治通过，不能要求额外手工确认。
     #[test]
-    fn a_package_from_the_same_revision_is_accepted() {
+    fn a_package_whose_revision_is_not_in_public_history_is_accepted_on_schema_match() {
         let mut manifest = manifest_with(Vec::new());
-        manifest.revision = "abc".into();
+        manifest.revision = "90e46e9b6".into();
         manifest.schema_version = 42;
-        check_provenance_against(&manifest, "abc", 42, &RevAcceptance::default()).unwrap();
-    }
-
-    /// 跨代恢复默认拒绝，且错误里要说清怎么显式接受。
-    #[test]
-    fn a_package_from_another_revision_needs_an_explicit_accept() {
-        let mut manifest = manifest_with(Vec::new());
-        manifest.revision = "0000000-not-this-binary".into();
-        manifest.schema_version = 42;
-        let err = check_provenance_against(&manifest, "abc", 42, &RevAcceptance::default())
-            .expect_err("跨代默认要拦");
-        assert!(
-            err.to_string()
-                .contains(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH),
-            "错误里要点名那个开关：{err}"
-        );
-    }
-
-    #[test]
-    fn a_package_without_a_revision_needs_an_explicit_accept() {
-        let mut manifest = manifest_with(Vec::new());
-        manifest.revision = String::new();
-        manifest.schema_version = 42;
-        let err = check_provenance_against(&manifest, "abc", 42, &RevAcceptance::default())
-            .expect_err("缺少 rev 不能绕过代次核对");
-        assert!(
-            err.to_string()
-                .contains(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH),
-            "错误里要点名那个开关：{err}"
-        );
-        let accepted = RevAcceptance {
-            explicit: true,
-            ..RevAcceptance::default()
-        };
-        check_provenance_against(&manifest, "abc", 42, &accepted).unwrap();
-    }
-
-    /// 包比源码旧是正常的升级路径：脚本在宿主上证明了「包 rev 是本源的祖先」，
-    /// 二进制核对证明点名的两个 rev 就是眼前的这一对，放行，不要人再按一次开关。
-    #[test]
-    fn a_package_from_an_ancestor_revision_is_accepted_without_a_manual_accept() {
-        let mut manifest = manifest_with(Vec::new());
-        manifest.revision = "abc".into();
-        manifest.schema_version = 42;
-        let acceptance = RevAcceptance {
-            explicit: false,
-            ancestry_package: Some("abc".into()),
-            ancestry_source: Some("def".into()),
-        };
-        check_provenance_against(&manifest, "def", 42, &acceptance).unwrap();
-    }
-
-    /// 证明是从另一次恢复上抄来的（rev 与眼前的包或二进制对不上）时不算数。
-    #[test]
-    fn an_ancestry_proof_for_other_revisions_is_not_a_proof() {
-        let mut manifest = manifest_with(Vec::new());
-        manifest.revision = "abc".into();
-        manifest.schema_version = 42;
-        let stale_source = RevAcceptance {
-            explicit: false,
-            ancestry_package: Some("abc".into()),
-            ancestry_source: Some("011".into()),
-        };
-        assert!(check_provenance_against(&manifest, "def", 42, &stale_source).is_err());
-        let wrong_package = RevAcceptance {
-            explicit: false,
-            ancestry_package: Some("000".into()),
-            ancestry_source: Some("def".into()),
-        };
-        assert!(check_provenance_against(&manifest, "def", 42, &wrong_package).is_err());
+        check_provenance_against(&manifest, 42).unwrap();
     }
 
     /// 有损面每一条都要能回答「丢了什么、为什么可丢」；只有名字的条目等于把

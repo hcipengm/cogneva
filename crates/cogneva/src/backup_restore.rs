@@ -13,8 +13,8 @@ use cog_gateway::llm_admin::KubeClient;
 use serde_json::{json, Value};
 
 use crate::backup::{
-    check_provenance, check_segment_skew, git_command, lossless_restore_refusal,
-    run_restore_with_options, self_rebuilding_surface_plan, BackupManifest,
+    check_provenance, check_segment_skew, lossless_restore_refusal, run_restore_with_options,
+    self_rebuilding_surface_plan, BackupManifest,
 };
 
 // cap: fixed — polling cadence for Kubernetes convergence; no total-time cap is applied here.
@@ -59,7 +59,6 @@ async fn run_outer(
     check_segment_skew(&manifest).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
     self_rebuilding_surface_plan(&manifest)
         .map_err(|e| format!("可重建面没有可执行的重建路径: {e}"))?;
-    prove_ancestry(&manifest)?;
     check_provenance(&manifest)?;
 
     let client = KubeClient::in_cluster().map_err(|e| format!("恢复 Job 不在集群内: {e}"))?;
@@ -193,56 +192,6 @@ fn manifest_from_package(path: &Path) -> Result<BackupManifest, Box<dyn std::err
         }
     }
     Err("备份包里找不到 manifest.json".into())
-}
-
-fn prove_ancestry(manifest: &BackupManifest) -> Result<(), Box<dyn std::error::Error>> {
-    let current = crate::build_info::GIT_REVISION;
-    if manifest.revision.is_empty() || manifest.revision == current {
-        return Ok(());
-    }
-    let explicit = std::env::var(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH)
-        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
-        .unwrap_or(false);
-    let repo = std::env::var(cog_core::env::RESTORE_GIT_REMOTE_DIR)
-        .unwrap_or_else(|_| "/git-remote".to_string());
-    let known = git_command(Path::new(&repo))
-        .args(["cat-file", "-e", &format!("{current}^{{commit}}")])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    let ancestor = known
-        && git_command(Path::new(&repo))
-            .args(["merge-base", "--is-ancestor", &manifest.revision, current])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-    if ancestor {
-        std::env::set_var(
-            cog_core::env::RESTORE_ANCESTRY_PACKAGE_REV,
-            &manifest.revision,
-        );
-        std::env::set_var(cog_core::env::RESTORE_ANCESTRY_SOURCE_REV, current);
-        tracing::info!(
-            package = %manifest.revision,
-            source = current,
-            "package revision is an ancestor of the running binary"
-        );
-        return Ok(());
-    }
-    if explicit {
-        tracing::warn!(
-            package = %manifest.revision,
-            source = current,
-            "cannot prove ancestry; cross-version restore explicitly accepted"
-        );
-        return Ok(());
-    }
-    Err(format!(
-        "无法在 {repo} 中证明包 rev {} 是当前镜像 rev {current} 的祖先；\
-         确认要恢复请显式接受跨代恢复",
-        manifest.revision
-    )
-    .into())
 }
 
 async fn write_instance_fingerprint(

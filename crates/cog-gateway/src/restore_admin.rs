@@ -43,8 +43,6 @@ pub struct StartRequest {
     name: String,
     #[serde(default)]
     overwrite: bool,
-    #[serde(default)]
-    accept_rev_mismatch: bool,
 }
 
 fn package_dir() -> PathBuf {
@@ -311,7 +309,6 @@ fn restore_job(
     package: &str,
     job_name: &str,
     patroni: bool,
-    accept_rev_mismatch: bool,
     gateway_base: &str,
 ) -> Result<Value, String> {
     let mut spec = cronjob
@@ -388,7 +385,6 @@ fn restore_job(
                 | Some(cog_core::env::RESTORE_EXTRA_DATA_ROOTS)
                 | Some(cog_core::env::RESTORE_GIT_REMOTE_DIR)
                 | Some(cog_core::env::RESTORE_ORCHESTRATE)
-                | Some(cog_core::env::RESTORE_ACCEPT_REV_MISMATCH)
         ) && name != Some(RESTORE_DATABASE_URL_ENV)
     });
 
@@ -442,10 +438,6 @@ fn restore_job(
     env.push(json!({
         "name": cog_core::env::RESTORE_ORCHESTRATE,
         "value": "1"
-    }));
-    env.push(json!({
-        "name": cog_core::env::RESTORE_ACCEPT_REV_MISMATCH,
-        "value": if accept_rev_mismatch { "1" } else { "0" }
     }));
 
     let mounts = container
@@ -716,14 +708,7 @@ pub async fn start_handler(Json(request): Json<StartRequest>) -> Response {
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     );
     let gateway_base = std::env::var(cog_core::env::SECURITY_GATEWAY_BASE).unwrap_or_default();
-    let job = match restore_job(
-        &cronjob,
-        &request.name,
-        &job_name,
-        patroni,
-        request.accept_rev_mismatch,
-        &gateway_base,
-    ) {
+    let job = match restore_job(&cronjob, &request.name, &job_name, patroni, &gateway_base) {
         Ok(job) => job,
         Err(error) => {
             return error_response(
@@ -824,7 +809,6 @@ mod tests {
             &cronjob(),
             "cogneva-backup-1.tar.zst",
             "cogneva-restore-test",
-            false,
             false,
             "http://cogneva-security-gateway:8081",
         )

@@ -3808,12 +3808,10 @@ export async function uploadBackupRestorePackage(
 export async function startBackupRestore(
   name: string,
   overwrite: boolean,
-  acceptRevMismatch = false,
 ): Promise<{ job: string; package: string }> {
   return api.post<{ job: string; package: string }>('/api/v1/admin/backup/restore/start', {
     name,
     overwrite,
-    accept_rev_mismatch: acceptRevMismatch,
   });
 }
 
