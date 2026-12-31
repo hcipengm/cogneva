@@ -97,13 +97,12 @@ pub mod reading_cadence;
 pub mod retention;
 pub mod roles;
 pub mod secrets;
-pub mod sql;
 pub mod token_estimate;
 pub mod topology;
 pub mod types;
 pub mod vocabulary;
 
-pub use audit::{verify_chain, AuditEvent, AuditKind, AuditStream, ChainVerification};
+pub use audit::{AuditEvent, AuditKind, AuditStream};
 pub use bound::{Bound, BoundSource};
 pub use config::*;
 pub use contract::agent::*;
@@ -158,8 +157,6 @@ pub use contract::owner_lease;
 pub use contract::owner_lease::{OwnerLease, OwnerLeaseBroker, Ownership, RoleClaim, RoleHold};
 pub use contract::pge_stage::*;
 pub use contract::plugin::*;
-pub use contract::principle_bundle::*;
-pub use contract::principle_bundle_sealed::*;
 pub use contract::principle_ledger::*;
 pub use contract::project_audit::*;
 pub use contract::promotion::*;
@@ -186,12 +183,9 @@ pub use contract::tool::*;
 pub use contract::tool_call_event::*;
 pub use contract::usage_ledger::*;
 pub use contract::wiki::*;
-pub use day_key::{day_key, DAY_KEY_FORMAT};
+pub use day_key::DAY_KEY_FORMAT;
 pub use error::{SFError, SFResult};
-pub use secrets::{
-    redact_json_secrets, redact_secrets, ChainedSecretProvider, EnvSecretProvider,
-    FileSecretProvider, SecretProvider,
-};
+pub use secrets::SecretProvider;
 pub use token_estimate::estimate_tokens;
 pub use types::*;
 pub use vocabulary::fill_slots;

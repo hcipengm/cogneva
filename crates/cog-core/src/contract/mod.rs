@@ -65,8 +65,6 @@ pub mod owner_lease;
 pub mod pge_stage;
 pub mod platform_sign;
 pub mod plugin;
-pub mod principle_bundle;
-pub mod principle_bundle_sealed;
 pub mod principle_ledger;
 pub mod project_audit;
 pub mod promotion;

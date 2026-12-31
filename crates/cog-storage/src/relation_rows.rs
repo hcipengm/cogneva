@@ -6,10 +6,10 @@
 //! 里任一份被改动——比如加上 `WHERE` 只数某一分区——另外两条不会失败，面板上
 //! 只是有一条线的口径悄悄变了，而「这类日志比那一类多」这句话从此不成立。
 //!
-//! 这条语句本身不在这里写：它是 [`cog_core::sql::relation_rows_sql`]，行数与字节
+//! 这条语句本身不在这里写：它是 [`crate::sql::relation_rows_sql`]，行数与字节
 //! 两把尺子的唯一落点。本模块只把它跑起来，并把取不到数当成一条错误。
 
-use cog_core::sql::relation_rows_sql;
+use crate::sql::relation_rows_sql;
 use cog_core::{SFError, SFResult};
 use sqlx::PgPool;
 

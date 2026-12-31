@@ -14,7 +14,7 @@
 //! 字节这一把还多一处更容易分叉的地方：**表不存在时会发生什么**。`to_regclass($1)`
 //! 把不认识的名字读成 NULL，调用方拿到的是「没有这个数」，可以把名字写进错误；
 //! `$1::regclass` 在同一种情形下抛数据库自己的错。两边量的是同一张表，缺表这件事
-//! 说出来的话也只能有一种，所以拼法只有一份：`cog_core::sql` 里的
+//! 说出来的话也只能有一种，所以拼法只有一份：`cog_storage::sql` 里的
 //! `relation_rows_sql` 与 `RELATION_BYTES_SQL`。
 //!
 //! 年龄那一把同一族：任务事件归档、交换归档与用量账各发布一条「最新的东西排到多久
@@ -43,7 +43,7 @@ use common::routes::repo_root;
 use common::rust_production::{production_lines, production_sources, relative_name};
 
 /// 这两把尺子唯一允许被写成 SQL 的地方。
-const DECLARED_IN: &str = "crates/cog-core/src/sql.rs";
+const DECLARED_IN: &str = "crates/cog-storage/src/sql.rs";
 
 /// 登记在案的「同形不同物」：同一个形状，答的是另一件事。
 const REGISTERED_OTHER_QUESTIONS: &[(&str, &str)] = &[
@@ -158,7 +158,7 @@ fn a_relation_is_measured_with_one_statement_wherever_it_is_measured() {
         "关系大小与年龄被按另一套拼法量了一遍。每一份都能跑，所以没有任何东西会失败：\
          它们只是让面板上的某一条线换了量纲，于是「这张表比那张表长得快」不再成立，\
          而「它们不再量同一件事」本身没有读数。收拢的去处是 \
-         `cog_core::sql::relation_rows_sql`、`RELATION_BYTES_SQL` 与 \
+         `cog_storage::sql::relation_rows_sql`、`RELATION_BYTES_SQL` 与 \
          `relation_oldest_age_sql`。\n{}",
         findings.join("\n")
     );

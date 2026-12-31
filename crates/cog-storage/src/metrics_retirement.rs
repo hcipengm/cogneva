@@ -391,7 +391,7 @@ impl MetricsRetirement {
     async fn delete_by_name(&self, table: &str) -> SFResult<u64> {
         let sql = format!(
             "DELETE FROM {} WHERE name = ANY($1)",
-            cog_core::sql::quote_relation(table)
+            crate::sql::quote_relation(table)
         );
         Ok(sqlx::query(&sql)
             .bind(self.names())
@@ -410,7 +410,7 @@ impl MetricsRetirement {
                  ORDER BY id
                  LIMIT $2
              )",
-            table = cog_core::sql::quote_relation(&self.samples),
+            table = crate::sql::quote_relation(&self.samples),
         );
         Ok(sqlx::query(&sql)
             .bind(self.names())
@@ -431,7 +431,7 @@ impl MetricsRetirement {
             ShapeClock::ViaSums => format!(
                 "(SELECT _clock.updated_at FROM {sums} _clock \
                  WHERE _clock.name = {row}.name AND _clock.labels = {row}.labels)",
-                sums = cog_core::sql::quote_relation(&self.histogram_sums),
+                sums = crate::sql::quote_relation(&self.histogram_sums),
             ),
         }
     }
@@ -463,7 +463,7 @@ impl MetricsRetirement {
             .iter()
             .map(|(_, l)| (*l).to_string())
             .collect();
-        let table = cog_core::sql::quote_relation(table);
+        let table = crate::sql::quote_relation(table);
         let mine = self.clock_expr("t", clock);
         let sibling = self.clock_expr("s", clock);
         let legs = format!(
@@ -638,8 +638,8 @@ impl MetricsRetirement {
         clock: ShapeClock,
         batch_by: Option<&'static str>,
     ) -> String {
-        let table = cog_core::sql::quote_relation(table);
-        let roster = cog_core::sql::quote_relation(&self.samples);
+        let table = crate::sql::quote_relation(table);
+        let roster = crate::sql::quote_relation(&self.samples);
         let mine = self.clock_expr("t", clock);
         // `NOT IN` 的两边都先剔掉 NULL：子查询里一条不带该标签的名册行会让整个 `NOT
         // IN` 变成 NULL，那会把**每一条**候选都判成「不能删」——一个形状守卫最坏的
@@ -1246,7 +1246,7 @@ mod tests {
             // 而不是在被删的那张表里找——在被删的表里找的话，累加表那几次调用拿到
             // 的永远是一个空的名册。
             assert!(
-                sql.contains(&cog_core::sql::quote_relation(
+                sql.contains(&crate::sql::quote_relation(
                     crate::metrics_sample_cap::SAMPLES_TABLE
                 )),
                 "the roster is read from the sample log: {sql}"

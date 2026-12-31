@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use cog_core::PrincipleBundle;
+use crate::principle_bundle::PrincipleBundle;
 
 static CORPUS: OnceLock<Arc<PrincipleBundle>> = OnceLock::new();
 
@@ -15,7 +15,7 @@ pub fn corpus() -> Option<Arc<PrincipleBundle>> {
     CORPUS.get().cloned()
 }
 
-pub use cog_core::{paths_in, select_for_paths};
+pub use crate::principle_bundle::{paths_in, select_for_paths};
 
 /// 此刻能验包的钥匙：已签发或已轮换，且没被吊销；轮换带重叠期的，过了重叠期就不再验。
 pub fn candidate_keys(
@@ -159,7 +159,7 @@ pub async fn load_and_install() -> Result<Option<usize>, Box<dyn std::error::Err
     let Some(bytes) = backend.get(&key).await? else {
         return Err(format!("principle bundle {key} is not in the object store").into());
     };
-    let bundle = cog_core::contract::principle_bundle::parse_bundle(&bytes, &sha)
+    let bundle = crate::principle_bundle::parse_bundle(&bytes, &sha)
         .map_err(|e| format!("principle bundle refused: {e}"))?;
     let count = bundle.principles.len();
     declare_bundle(&bundle).await;
@@ -183,7 +183,7 @@ pub async fn bundle_lost_after_revocation(
         return Ok(None);
     };
     for public_key in candidates {
-        if cog_core::load_bundle(&bytes, public_key, &sha).is_ok() {
+        if crate::principle_bundle_sealed::load_bundle(&bytes, public_key, &sha).is_ok() {
             return Ok(None);
         }
     }
@@ -193,7 +193,7 @@ pub async fn bundle_lost_after_revocation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cog_core::BundledPrinciple;
+    use crate::principle_bundle::BundledPrinciple;
 
     fn item(slug: &str, themes: &[&str], gate: Option<&str>) -> BundledPrinciple {
         BundledPrinciple {
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn selection_matches_by_theme_or_gate_prefix_and_nothing_else() {
         let bundle = PrincipleBundle {
-            version: cog_core::BUNDLE_VERSION,
+            version: crate::principle_bundle::BUNDLE_VERSION,
             built_at: "2026-11-25T00:00:00Z".into(),
             principles: vec![
                 item("by-theme", &["cog-agent/src/context"], None),

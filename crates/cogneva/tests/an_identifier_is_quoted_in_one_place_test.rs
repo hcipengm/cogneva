@@ -16,7 +16,7 @@
 //! 维护、cog-observability 的交换归档）。从一个文件抄一行调用到另一个文件，得到的
 //! 是另一种语义，编译不报错、测试不报错。
 //!
-//! 所以拼法只有一份：`cog_core::sql::quote_relation`。本门管的是「树上不再长出
+//! 所以拼法只有一份：`cog_storage::sql::quote_relation`。本门管的是「树上不再长出
 //! 第二份」——普查 `crates/*/src` 的生产行，任何 `fn quote…` 定义都必须在这张
 //! 登记表上，且登记表里的每一行都必须真在树上（没有过期的登记）。
 //!
@@ -29,7 +29,7 @@
 //!
 //! - 不走函数、直接把 `format!("\"{}\"", name)` 写在语句旁边的拼法。本门按定义判，
 //!   不按语义判。
-//! - 拼法本身对不对（点号分段、引号翻倍）。那由 `cog_core::sql` 自己的单测覆盖。
+//! - 拼法本身对不对（点号分段、引号翻倍）。那由 `cog_storage::sql` 自己的单测覆盖。
 
 use crate::common;
 
@@ -41,7 +41,7 @@ use common::rust_production::{production_lines, production_sources, relative_nam
 /// 允许存在的 `quote…` 函数：文件、函数名、以及它为什么不是同一份拼法。
 const REGISTERED: &[(&str, &str, &str)] = &[
     (
-        "crates/cog-core/src/sql.rs",
+        "crates/cog-storage/src/sql.rs",
         "quote_relation",
         "把关系名写进 SQL 的那一份——树上唯一的拼法，别的 crate 引用它",
     ),
@@ -121,7 +121,7 @@ fn a_relation_name_is_quoted_in_one_place() {
         "树上的 `quote…` 函数必须与登记表一一对应。\n\
          没登记的：{unregistered:?}\n\
          登记了但树上没有的：{stale:?}\n\
-         把名字拼进 SQL 有唯一一份实现 `cog_core::sql::quote_relation`（点号分段、\
+         把名字拼进 SQL 有唯一一份实现 `cog_storage::sql::quote_relation`（点号分段、\
          段内引号翻倍）；新的一处要么改成引用它，要么在 `REGISTERED` 里加一行\
          说明为什么它不是同一份拼法。"
     );
@@ -129,7 +129,9 @@ fn a_relation_name_is_quoted_in_one_place() {
     assert_eq!(
         found
             .iter()
-            .filter(|(file, name)| file == "crates/cog-core/src/sql.rs" && name == "quote_relation")
+            .filter(|(file, name)| {
+                file == "crates/cog-storage/src/sql.rs" && name == "quote_relation"
+            })
             .count(),
         1,
         "唯一那份拼法不见了：{found:?}"
@@ -150,6 +152,6 @@ fn the_census_counts_a_second_definition_and_reads_nothing_out_of_prose() {
     assert_eq!(names, vec!["quote_relation", "quote_ident"]);
 
     // 注释里提到这个函数不是一处定义。
-    let prose = "// 这里以前有一份 fn quote_ident，已经收进 cog_core::sql\nlet a = 1;\n";
+    let prose = "// 这里以前有一份 fn quote_ident，已经收进 cog_storage::sql\nlet a = 1;\n";
     assert_eq!(quoters_in("c.rs", prose).len(), 0);
 }

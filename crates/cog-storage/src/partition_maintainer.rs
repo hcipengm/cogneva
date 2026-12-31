@@ -118,7 +118,7 @@ impl PartitionedTable {
     /// The predicate that keeps this table's key inside `[start, end)`.
     fn within(&self, start: &str, end: &str) -> String {
         self.key_kind
-            .range(&cog_core::sql::quote_relation(&self.key), start, end)
+            .range(&crate::sql::quote_relation(&self.key), start, end)
     }
 }
 
@@ -351,8 +351,8 @@ impl PartitionMaintainer {
     async fn ensure_default(&self, table: &PartitionedTable) -> SFResult<()> {
         let sql = format!(
             "CREATE TABLE IF NOT EXISTS {default} PARTITION OF {parent} DEFAULT",
-            default = cog_core::sql::quote_relation(&default_name(table)),
-            parent = cog_core::sql::quote_relation(&table.parent),
+            default = crate::sql::quote_relation(&default_name(table)),
+            parent = crate::sql::quote_relation(&table.parent),
         );
         sqlx::query(&sql)
             .execute(&self.pool)
@@ -421,8 +421,8 @@ impl PartitionMaintainer {
         let (start, end) = table.bounds(start, end);
         let sql = format!(
             "CREATE TABLE IF NOT EXISTS {name} PARTITION OF {parent} FOR VALUES FROM ({start}) TO ({end})",
-            name = cog_core::sql::quote_relation(name),
-            parent = cog_core::sql::quote_relation(&table.parent),
+            name = crate::sql::quote_relation(name),
+            parent = crate::sql::quote_relation(&table.parent),
         );
         sqlx::query(&sql)
             .execute(&self.pool)
@@ -453,29 +453,29 @@ impl PartitionMaintainer {
         for sql in [
             format!(
                 "ALTER TABLE {parent} DETACH PARTITION {default}",
-                parent = cog_core::sql::quote_relation(&table.parent),
-                default = cog_core::sql::quote_relation(&default),
+                parent = crate::sql::quote_relation(&table.parent),
+                default = crate::sql::quote_relation(&default),
             ),
             format!(
                 "CREATE TABLE IF NOT EXISTS {name} PARTITION OF {parent} FOR VALUES FROM ({start}) TO ({end})",
-                name = cog_core::sql::quote_relation(name),
-                parent = cog_core::sql::quote_relation(&table.parent),
+                name = crate::sql::quote_relation(name),
+                parent = crate::sql::quote_relation(&table.parent),
             ),
             // Re-inserting through the parent routes each row to the partition
             // that now covers it.
             format!(
                 "INSERT INTO {parent} SELECT * FROM {default} WHERE {within}",
-                parent = cog_core::sql::quote_relation(&table.parent),
-                default = cog_core::sql::quote_relation(&default),
+                parent = crate::sql::quote_relation(&table.parent),
+                default = crate::sql::quote_relation(&default),
             ),
             format!(
                 "DELETE FROM {default} WHERE {within}",
-                default = cog_core::sql::quote_relation(&default),
+                default = crate::sql::quote_relation(&default),
             ),
             format!(
                 "ALTER TABLE {parent} ATTACH PARTITION {default} DEFAULT",
-                parent = cog_core::sql::quote_relation(&table.parent),
-                default = cog_core::sql::quote_relation(&default),
+                parent = crate::sql::quote_relation(&table.parent),
+                default = crate::sql::quote_relation(&default),
             ),
         ] {
             sqlx::query(&sql)
@@ -543,7 +543,7 @@ impl PartitionMaintainer {
     /// between the two would be dropped with the partition, and the round
     /// would report a clean re-cut while deleting a row it never saw.
     async fn recut_if_empty(&self, name: &str) -> SFResult<bool> {
-        let table = cog_core::sql::quote_relation(name);
+        let table = crate::sql::quote_relation(name);
         let mut tx = self
             .pool
             .begin()
@@ -579,7 +579,7 @@ impl PartitionMaintainer {
         let (start, end) = table.bounds(start, end);
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM ONLY {default} WHERE {within})",
-            default = cog_core::sql::quote_relation(&default_name(table)),
+            default = crate::sql::quote_relation(&default_name(table)),
             within = table.within(&start, &end),
         );
         let row = sqlx::query_scalar::<_, bool>(&sql)
@@ -594,7 +594,7 @@ impl PartitionMaintainer {
     async fn report_default_backlog(&self, table: &PartitionedTable) -> SFResult<()> {
         let sql = format!(
             "SELECT count(*) FROM ONLY {default}",
-            default = cog_core::sql::quote_relation(&default_name(table)),
+            default = crate::sql::quote_relation(&default_name(table)),
         );
         let backlog: i64 = match sqlx::query_scalar(&sql).fetch_one(&self.pool).await {
             Ok(n) => n,

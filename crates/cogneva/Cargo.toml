@@ -135,6 +135,7 @@ async-trait = "0.1"
 thiserror = { workspace = true }
 tonic = { workspace = true }
 base64 = "0.22"
+ed25519-dalek = { version = "2.1" }
 rustls = { workspace = true }
 # 备份恢复子命令：包格式 tar.zst、Qdrant 快照走 REST multipart。
 reqwest = { workspace = true, features = ["multipart"] }
@@ -145,6 +146,7 @@ zstd = { workspace = true }
 # `cargo build` 会红。
 serde_yaml = "0.9"
 libc = "0.2"
+regex = "1.11"
 # 归档先落到一份临时文件再上传：整月字节不在内存里攒。
 tempfile = "3"
 

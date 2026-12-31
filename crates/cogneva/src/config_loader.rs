@@ -794,12 +794,12 @@ async fn resolve_secret_ref(reference: &str) -> cog_core::SFResult<Option<String
         cog_core::SFError::Validation(format!("malformed secret reference: secret://{reference}"))
     })?;
     match scheme {
-        "env" => cog_core::EnvSecretProvider.get(path).await,
+        "env" => crate::secrets::EnvSecretProvider.get(path).await,
         "file" => {
             // file 引用使用绝对路径：secret://file//var/run/secrets/x → /var/run/secrets/x
             let abs = format!("/{path}");
             let root = std::path::Path::new("/");
-            cog_core::FileSecretProvider::new(root)
+            crate::secrets::FileSecretProvider::new(root)
                 .get(abs.trim_start_matches('/'))
                 .await
         }

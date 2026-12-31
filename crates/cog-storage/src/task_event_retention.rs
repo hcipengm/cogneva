@@ -174,7 +174,7 @@ impl TaskEventRetention {
     async fn stream_count(&self) -> SFResult<i64> {
         sqlx::query(&format!(
             "SELECT count(DISTINCT task_id) AS n FROM {}",
-            cog_core::sql::quote_relation(&self.table)
+            crate::sql::quote_relation(&self.table)
         ))
         .fetch_one(&self.pool)
         .await
@@ -190,7 +190,7 @@ impl TaskEventRetention {
     /// comparing it to the retention go silent exactly while the archive is
     /// clean.
     async fn oldest_age_secs(&self) -> SFResult<i64> {
-        sqlx::query(&cog_core::sql::relation_oldest_age_sql(
+        sqlx::query(&crate::sql::relation_oldest_age_sql(
             &self.table,
             "created_at",
         ))

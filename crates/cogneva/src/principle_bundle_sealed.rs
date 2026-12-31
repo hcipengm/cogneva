@@ -62,9 +62,9 @@ pub fn load_bundle(
     envelope: &[u8],
     verifying_key_b64: &str,
     expected_sha256: &str,
-) -> Result<super::principle_bundle::PrincipleBundle, String> {
+) -> Result<crate::principle_bundle::PrincipleBundle, String> {
     let payload = open_sealed(envelope, verifying_key_b64)?;
-    super::principle_bundle::parse_bundle(&payload, expected_sha256)
+    crate::principle_bundle::parse_bundle(&payload, expected_sha256)
 }
 
 #[cfg(test)]
@@ -116,10 +116,10 @@ mod tests {
         use sha2::{Digest, Sha256};
         let key = SigningKey::from_bytes(&[7u8; 32]);
         let body = "数值不硬编码。".to_string();
-        let bundle = super::super::principle_bundle::PrincipleBundle {
-            version: super::super::principle_bundle::BUNDLE_VERSION,
+        let bundle = crate::principle_bundle::PrincipleBundle {
+            version: crate::principle_bundle::BUNDLE_VERSION,
             built_at: "2026-11-25T00:00:00Z".into(),
-            principles: vec![super::super::principle_bundle::BundledPrinciple {
+            principles: vec![crate::principle_bundle::BundledPrinciple {
                 slug: "s".into(),
                 source: "list-principles.sh".into(),
                 lead: "l".into(),

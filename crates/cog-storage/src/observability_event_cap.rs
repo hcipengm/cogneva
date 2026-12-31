@@ -856,7 +856,7 @@ pub async fn archive_batch(
     cutoff: chrono::DateTime<chrono::Utc>,
     batch: i64,
 ) -> SFResult<Option<ArchiveOutcome>> {
-    let table = cog_core::sql::quote_relation(table);
+    let table = crate::sql::quote_relation(table);
     // 一行的原始列：id、种类、四个归属列、正文、时刻。宽是这张表的形状；拆成结构体
     // 只是把同一条 SELECT 再抄一遍，所以这里就按那八列写。
     #[allow(clippy::type_complexity)]

@@ -944,7 +944,7 @@ pub async fn backup_postgres(
 
     for table in &tables {
         validate_table_name(table)?;
-        let rows: i64 = sqlx::query_scalar(&cog_core::sql::relation_rows_sql(table))
+        let rows: i64 = sqlx::query_scalar(&cog_storage::sql::relation_rows_sql(table))
             .fetch_one(&mut *tx)
             .await?;
         let path = out_dir.join(format!("public.{table}.csv"));
@@ -4646,7 +4646,7 @@ async fn existing_rows_for_package(
     let mut counts = Vec::new();
     for table in tables {
         // 关系行数的唯一一把尺子：与面板、备份读数读的是同一句 SQL。
-        let sql = cog_core::sql::relation_rows_sql(&table);
+        let sql = cog_storage::sql::relation_rows_sql(&table);
         match sqlx::query_scalar::<_, i64>(&sql).fetch_one(pool).await {
             Ok(rows) => counts.push((table, rows)),
             // 表在这个库不存在：包里的行不会覆盖任何东西。
@@ -4694,7 +4694,7 @@ async fn compare_restored_tables(
         // count(*) on a large table is not instantaneous; beat per table so the
         // compare phase does not read as stalled.
         cog_core::progress::beat(DATA_PROGRESS_TASK);
-        let rows: i64 = sqlx::query_scalar(&cog_core::sql::relation_rows_sql(&table.name))
+        let rows: i64 = sqlx::query_scalar(&cog_storage::sql::relation_rows_sql(&table.name))
             .fetch_one(pool)
             .await?;
         comparison.rows_restored += rows;

@@ -5,8 +5,81 @@
 
 use std::path::{Path, PathBuf};
 
-use cog_core::{verify_chain, AuditEvent, AuditKind, AuditStream, SFError, SFResult};
+use cog_core::{AuditEvent, AuditKind, AuditStream, SFError, SFResult};
 use tokio::io::AsyncWriteExt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChainVerification {
+    valid: bool,
+    records_checked: usize,
+    first_broken_seq: Option<u64>,
+}
+
+fn compute_hash(event: &AuditEvent) -> String {
+    let canonical = serde_json::json!({
+        "seq": event.seq,
+        "timestamp": event.timestamp,
+        "kind": event.kind,
+        "actor": event.actor,
+        "target": event.target,
+        "action": event.action,
+        "detail": event.detail,
+        "prev_hash": event.prev_hash,
+    });
+    blake3::hash(canonical.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+fn next_event(
+    prev: Option<&AuditEvent>,
+    kind: AuditKind,
+    actor: impl Into<String>,
+    target: impl Into<String>,
+    action: impl Into<String>,
+    detail: serde_json::Value,
+) -> AuditEvent {
+    let (seq, prev_hash) = match prev {
+        Some(event) => (event.seq + 1, event.hash.clone()),
+        None => (1, "genesis".to_string()),
+    };
+    let mut event = AuditEvent {
+        seq,
+        timestamp: chrono::Utc::now(),
+        kind,
+        actor: actor.into(),
+        target: target.into(),
+        action: action.into(),
+        detail,
+        prev_hash,
+        hash: String::new(),
+    };
+    event.hash = compute_hash(&event);
+    event
+}
+
+fn verify_chain(events: &[AuditEvent]) -> ChainVerification {
+    let mut prev_hash = "genesis".to_string();
+    for (idx, event) in events.iter().enumerate() {
+        let expected_seq = idx as u64 + 1;
+        if event.seq != expected_seq
+            || event.prev_hash != prev_hash
+            || event.hash != compute_hash(event)
+        {
+            return ChainVerification {
+                valid: false,
+                records_checked: (expected_seq - 1) as usize,
+                first_broken_seq: Some(event.seq),
+            };
+        }
+        prev_hash = event.hash.clone();
+    }
+    ChainVerification {
+        valid: true,
+        records_checked: events.len(),
+        first_broken_seq: None,
+    }
+}
 
 /// 追加式 JSONL 审计流。
 pub struct FileAuditStream {
@@ -40,6 +113,10 @@ impl FileAuditStream {
             tail: tokio::sync::RwLock::new(existing.into_iter().last()),
         })
     }
+
+    pub(crate) async fn verify(&self) -> SFResult<ChainVerification> {
+        Ok(verify_chain(&self.read_all().await?))
+    }
 }
 
 async fn read_jsonl(path: &Path) -> SFResult<Vec<AuditEvent>> {
@@ -71,7 +148,7 @@ impl AuditStream for FileAuditStream {
         detail: serde_json::Value,
     ) -> SFResult<AuditEvent> {
         let mut guard = self.tail.write().await;
-        let event = AuditEvent::next(guard.as_ref(), kind, actor, target, action, detail);
+        let event = next_event(guard.as_ref(), kind, actor, target, action, detail);
 
         let mut line = serde_json::to_string(&event).map_err(SFError::Serialization)?;
         line.push('\n');
@@ -227,5 +304,56 @@ mod tests {
             Ok(_) => panic!("corrupted chain should be rejected"),
             Err(e) => assert!(e.to_string().contains("corrupted")),
         }
+    }
+
+    fn sample_chain(n: u64) -> Vec<AuditEvent> {
+        let mut events = Vec::new();
+        for i in 0..n {
+            events.push(next_event(
+                events.last(),
+                AuditKind::ChangeOperation,
+                "system",
+                format!("change-{i}"),
+                "change.apply",
+                serde_json::json!({"i": i}),
+            ));
+        }
+        events
+    }
+
+    #[test]
+    fn chain_verifies_clean() {
+        let events = sample_chain(5);
+        let result = verify_chain(&events);
+        assert!(result.valid);
+        assert_eq!(result.records_checked, 5);
+    }
+
+    #[test]
+    fn tampered_detail_breaks_chain() {
+        let mut events = sample_chain(5);
+        events[2].detail = serde_json::json!({"forged": true});
+        let result = verify_chain(&events);
+        assert!(!result.valid);
+        assert_eq!(result.first_broken_seq, Some(3));
+    }
+
+    #[test]
+    fn deleted_record_breaks_chain() {
+        let mut events = sample_chain(5);
+        events.remove(2);
+        assert!(!verify_chain(&events).valid);
+    }
+
+    #[test]
+    fn reordered_records_break_chain() {
+        let mut events = sample_chain(5);
+        events.swap(1, 2);
+        assert!(!verify_chain(&events).valid);
+    }
+
+    #[test]
+    fn empty_chain_is_valid() {
+        assert!(verify_chain(&[]).valid);
     }
 }

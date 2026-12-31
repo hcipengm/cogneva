@@ -10,7 +10,8 @@
 //!
 //! 默认忽略，需要 `COGNEVA_TEST_DATABASE_URL` 指向一次性的库。
 
-use cog_core::{BundledPrinciple, PrincipleBundle, PrincipleLedgerStore};
+use cog_core::PrincipleLedgerStore;
+use cogneva::principle_bundle::{BundledPrinciple, PrincipleBundle};
 use cogneva::principle_corpus::{missing_from_bundle, readings_from_bundle};
 
 use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};

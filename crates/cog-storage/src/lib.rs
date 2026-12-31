@@ -65,6 +65,7 @@ pub mod partition_maintainer;
 pub mod relation_bytes;
 pub mod relation_rows;
 pub mod schema_ddl;
+pub mod sql;
 pub mod task_event_retention;
 
 // ─── Crate-level re-exports (backward-compatible with old `cog-db` usage) ───
@@ -184,7 +185,7 @@ pub use cog_core::DAY_KEY_FORMAT;
 /// formatting the date themselves, so a change of form cannot land on one side
 /// only.
 pub fn log_file_stem(day: chrono::NaiveDate) -> String {
-    cog_core::day_key(day)
+    day.format(cog_core::DAY_KEY_FORMAT).to_string()
 }
 
 /// 指标标签位上那两个词。各 crate 各声明一份是既有形状（编译器不比较），本 crate
