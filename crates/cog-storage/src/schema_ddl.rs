@@ -116,7 +116,7 @@ impl cog_core::SchemaRunner for PgSchemaRunner {
 ///
 /// Short enough that a replica still serving the table is never queued behind
 /// this statement for longer than a quarter second at a time.
-const LOCK_WAIT: &str = "250ms";
+pub(crate) const LOCK_WAIT: &str = "250ms";
 
 /// How long the last attempt may wait -- twenty times what the others get.
 ///
@@ -133,7 +133,7 @@ const LOCK_WAIT: &str = "250ms";
 /// reporting "no relation could be sampled" on roughly one run in four; five
 /// seconds gives it two hundred and fifty, and the same for the holder to let
 /// go.
-const FINAL_WAIT: &str = "5s";
+pub(crate) const FINAL_WAIT: &str = "5s";
 
 /// Attempts one schema may make before the store is told it is blocked.
 ///
@@ -150,7 +150,7 @@ const FINAL_WAIT: &str = "5s";
 /// that all landed inside the same poll would all hit the same lock.
 // cap: fixed — 尝试的总时长要跨过一个周期读者的循环：实测撞车的是一个十秒轮询的读者，全落在同一拍里的尝试会全撞同一把锁
 // keep: 删掉后总尝试时长跨不过一个十秒轮询的读者，全落在同一拍里撞同一把锁；由「实测撞车的是十秒轮询的读者」兜住
-const ATTEMPTS: u32 = 16;
+pub(crate) const ATTEMPTS: u32 = 16;
 
 /// How long the first replay waits before trying the schema again.
 ///
@@ -173,7 +173,7 @@ const PAUSE_GROWTH_MS: u64 = 50;
 
 /// The pause before attempt `n`, which grows so the attempts spread out
 /// instead of landing together in one reader's window.
-fn pause_before(attempt: u32) -> Duration {
+pub(crate) fn pause_before(attempt: u32) -> Duration {
     Duration::from_millis(FIRST_PAUSE_MS)
         .saturating_add(Duration::from_millis(PAUSE_GROWTH_MS) * (attempt - 1))
 }
@@ -188,7 +188,7 @@ fn pause_before(attempt: u32) -> Duration {
 // cap: fixed — 按这个间隔在 FINAL_WAIT 里有两百多次读数、在普通 LOCK_WAIT 里有十几次；更细就是用等待的时间去读目录
 // keep: 删掉这个界：按这个间隔在 FINAL_WAIT 里有两百多次读数、在普通 LOCK_WAIT 里有十几次；更细就是用等待的时间去读目录
 // not-a-bound: 按这个间隔在 FINAL_WAIT 里有两百多次读数、在普通 LOCK_WAIT 里有十几次；更细就是用等待的时间去读目录
-const LOCK_SAMPLE_MS: u64 = 20;
+pub(crate) const LOCK_SAMPLE_MS: u64 = 20;
 
 /// SQLSTATE `lock_not_available`, which is what a `lock_timeout` expiry raises.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
@@ -982,24 +982,28 @@ async fn apply_once(pool: &PgPool, schema: &str, tag: &str, wait: &str) -> Resul
     Ok(())
 }
 
-fn is_lock_wait_expiry(e: &sqlx::Error) -> bool {
+pub(crate) fn is_lock_wait_expiry(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some(LOCK_NOT_AVAILABLE))
 }
 
 /// Say what is holding the schema up, because the caller's alternative is a
 /// container that is killed on a startup probe and reports nothing at all.
-fn blocked(waited_on: &[String], cause: sqlx::Error) -> SFError {
+pub(crate) fn blocked_message(subject: &str, waited_on: &[String], cause: &sqlx::Error) -> String {
     let what = if waited_on.is_empty() {
         "no relation could be sampled while the last attempt waited".to_string()
     } else {
         waited_on.join(", ")
     };
-    SFError::Database(format!(
-        "schema did not get its locks in {ATTEMPTS} attempts of {LOCK_WAIT} \
+    format!(
+        "{subject} did not get its locks in {ATTEMPTS} attempts of {LOCK_WAIT} \
          (the last {FINAL_WAIT}; waiting on: {what}); a replica still serving these tables holds them \
          open, and the start is reported instead of being killed at a startup \
          probe with no reason. Last error: {cause}"
-    ))
+    )
+}
+
+fn blocked(waited_on: &[String], cause: sqlx::Error) -> SFError {
+    SFError::Database(blocked_message("schema", waited_on, &cause))
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! `Task` 的每一格都在事件流读模型里有落点。
 //!
 //! 存储终态里任务不再有物理投影表：定义、状态、设计文档都从
-//! `cogneva_event` 上的 `*_read` 视图折出来。这道门防的是 `Task` 加一格、
+//! `cogneva_event` 上的 `*_fold` 视图折出来。这道门防的是 `Task` 加一格、
 //! 读视图或 `ledger_sql` 没跟上：写进事件载荷的那一格读回来变成默认值，两侧都不报错。
 //!
 //! 判据读迁移里的两个视图定义与 `task_ledger.rs` 的读 SQL，不读已经不存在的表 DDL。
@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use cog_core::types::task::Task;
 
 enum Where {
-    /// 定义视图 `task_definition_read` 的一列。
+    /// 定义视图 `task_definition_fold` 的一列。
     Definition(&'static str),
     /// 一条转移事实（`task.transitioned`）携带、由读面折回来。
     Transition(&'static str),
@@ -108,16 +108,14 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
         "Task 的字段与登记表不等：新增的字段没登记，或登记了一个已经不存在的字段"
     );
 
-    let views = repo_file(
-        "crates/cog-storage/migrations/postgres/190_drop_task_lease_attempt_read_views.up.sql",
-    );
+    let views = repo_file("crates/cog-storage/migrations/postgres/190_task_read_folds.up.sql");
     let ledger = repo_file("crates/cog-storage/src/postgres/task_ledger.rs");
     assert!(
-        ledger.contains("task_ledger_fold"),
-        "ledger_sql must answer from the event-stream view"
+        ledger.contains("task_definition_fold") && ledger.contains("task_ledger_row"),
+        "ledger_sql must answer from the canonical event-stream folds"
     );
     let definition_view = views
-        .split("CREATE VIEW \"task_current_read\"")
+        .split("CREATE OR REPLACE VIEW \"task_transition_fold\"")
         .next()
         .expect("定义视图段");
     for (field, place) in PLACES {
@@ -126,11 +124,11 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                 assert!(
                     definition_view.contains(&format!("AS {column}"))
                         || definition_view.contains(&format!("AS\n    {column}")),
-                    "Task.{field} 登记在 task_definition_read.{column}，但视图里没有这一列"
+                    "Task.{field} 登记在 task_definition_fold.{column}，但视图里没有这一列"
                 );
                 assert!(
                     ledger.contains(&format!("t.{column}")),
-                    "Task.{field} 登记在 task_definition_read.{column}，但 ledger_sql 没有把它读出来"
+                    "Task.{field} 登记在 task_definition_fold.{column}，但 ledger_sql 没有把它读出来"
                 );
             }
             Transition(column) => {

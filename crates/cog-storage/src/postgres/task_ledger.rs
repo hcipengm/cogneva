@@ -89,10 +89,7 @@ pub(crate) struct LedgerRow {
     pub design_docs: String,
     pub created_at: DateTime<Utc>,
     pub priority: i32,
-    // db-column: task_ledger_fold.declared_duration_seconds — not-a-bound — 读视图复制的任务声明时长（输入，不是我们设的界）
-    // db-column: task_ledger_read.declared_duration_seconds — not-a-bound — 兼容读视图复制的任务声明时长（输入，不是我们设的界）
-    // db-column: task_ledger_cache.declared_duration_seconds — not-a-bound — 兼容读视图复制的任务声明时长（输入，不是我们设的界）
-    // db-column: task_definition_read.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
+    // db-column: task_definition_fold.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
     pub declared_duration_seconds: i64,
     pub blocked_by: Vec<String>,
     pub agent_id: Option<String>,
@@ -229,7 +226,7 @@ pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
 ),
 tr_heads(task_id, to_state, at, detail, result, error_cause, failure_payer, event_seq) AS (
     (SELECT task_id, to_state, at, detail, result, error_cause, failure_payer, event_seq
-       FROM task_transition_latest
+       FROM task_transition_head
       ORDER BY task_id, task_seq DESC, event_seq DESC
       LIMIT 1)
   UNION ALL
@@ -237,7 +234,7 @@ tr_heads(task_id, to_state, at, detail, result, error_cause, failure_payer, even
       FROM tr_heads h
       CROSS JOIN LATERAL (
         SELECT task_id, to_state, at, detail, result, error_cause, failure_payer, event_seq
-          FROM task_transition_latest
+          FROM task_transition_head
          WHERE task_id > h.task_id
          ORDER BY task_id, task_seq DESC, event_seq DESC
          LIMIT 1
@@ -247,7 +244,7 @@ tr_heads(task_id, to_state, at, detail, result, error_cause, failure_payer, even
 runs AS (
     SELECT DISTINCT ON (task_id)
            task_id, at AS started_at
-      FROM task_transition_latest
+      FROM task_transition_head
      WHERE to_state = 'running'
      ORDER BY task_id, task_seq DESC, event_seq DESC
 ),
@@ -265,7 +262,7 @@ SELECT
     th."result", th."error_cause", th."failure_payer"
 FROM def_heads dh
 JOIN LATERAL (
-    SELECT * FROM task_definition_read d0
+    SELECT * FROM task_definition_fold d0
      WHERE d0.task_id = dh.task_id AND d0.rev = dh.rev AND d0.at = dh.at
      LIMIT 1
 ) d ON TRUE
@@ -284,7 +281,7 @@ LEFT JOIN runs r ON r.task_id = dh.task_id
 /// Binds `$1` as the workspace and `$2` as the task id, like [`ledger_sql`].
 pub(crate) fn ledger_row_sql(outer: &str) -> String {
     ledger_sql_from_filtered(
-        "SELECT * FROM task_ledger_fold_row($2) WHERE workspace_id = $1",
+        "SELECT * FROM task_ledger_row($2) WHERE workspace_id = $1",
         outer,
     )
 }
@@ -293,7 +290,7 @@ pub(crate) fn ledger_row_sql(outer: &str) -> String {
 /// Binds `$1` as the workspace and `$2` as the task id array.
 pub(crate) fn ledger_rows_sql(outer: &str) -> String {
     ledger_sql_from_filtered(
-        "SELECT r.* FROM unnest($2::text[]) AS id CROSS JOIN LATERAL task_ledger_fold_row(id) r WHERE r.workspace_id = $1",
+        "SELECT r.* FROM unnest($2::text[]) AS id CROSS JOIN LATERAL task_ledger_row(id) r WHERE r.workspace_id = $1",
         outer,
     )
 }
@@ -375,7 +372,7 @@ SELECT t.workspace_id       AS workspace_id,
 pub(crate) const DEPENDENTS_SQL: &str = r#"
 SELECT x.task_id
   FROM (SELECT DISTINCT ON (task_id) task_id, workspace_id, blocked_by
-          FROM task_definition_read
+          FROM task_definition_fold
          WHERE blocked_by @> ARRAY[$2]
          ORDER BY task_id, rev DESC) x
  WHERE x.workspace_id = $1
@@ -471,8 +468,8 @@ pub(crate) async fn save_definition(
                    AND terminal = $22 AND now = $23 AND gap = $24
                    AND design_docs::jsonb = $25::jsonb
                ), FALSE)
-          FROM task_definition_read
-         WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_definition_read WHERE task_id = $1)
+          FROM task_definition_fold
+         WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_definition_fold WHERE task_id = $1)
         "#,
     )
     .bind(&task.id)
@@ -527,7 +524,7 @@ pub(crate) async fn save_definition(
     // 旧判据悄悄抹掉，历史里再也读不出为什么换。
     if rev > 0 {
         let previous_terminal: Option<String> = sqlx::query_scalar(
-            "SELECT terminal FROM task_definition_read \
+            "SELECT terminal FROM task_definition_fold \
               WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
         )
         .bind(&task.id)
@@ -615,7 +612,7 @@ pub(crate) async fn save_definition(
     if intent.is_none() {
         if let Some(parent) = task.parent_task_id.as_deref().filter(|id| !id.is_empty()) {
             intent = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT (input::jsonb)->>'intent_id' FROM task_definition_read \
+                "SELECT (input::jsonb)->>'intent_id' FROM task_definition_fold \
                   WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
             )
             .bind(parent)
@@ -733,14 +730,14 @@ fn handover_identities(input: &serde_json::Value) -> Vec<(String, String, String
     }
 }
 
-/// 从事件流读取定义账的行数：定义没有物理投影表可重建，`task_definition_read`
+/// 从事件流读取定义账的行数：定义没有物理投影表可重建，`task_definition_fold`
 /// 就是从唯一正本折出来的读模型。
 pub(crate) async fn rebuild_definitions(
     conn: &mut PgConnection,
     task_id: Option<&str>,
 ) -> Result<u64, SFError> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM task_definition_read \
+        "SELECT count(*) FROM task_definition_fold \
           WHERE ($1::text IS NULL OR task_id = $1)",
     )
     .bind(task_id)
@@ -777,7 +774,7 @@ pub(crate) async fn append_transition(
     move_: &Transition<'_>,
 ) -> Result<i64, SFError> {
     let seq: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM task_transition_read WHERE task_id = $1",
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM task_transition_fold WHERE task_id = $1",
     )
     .bind(move_.task_id)
     .fetch_one(&mut *conn)
@@ -880,7 +877,7 @@ pub(crate) async fn current_state(
     task_id: &str,
 ) -> Result<Option<TaskStatus>, SFError> {
     let row: Option<(String,)> = sqlx::query_as(
-        "SELECT to_state FROM task_transition_read WHERE task_id = $1 ORDER BY seq DESC LIMIT 1",
+        "SELECT to_state FROM task_transition_fold WHERE task_id = $1 ORDER BY seq DESC LIMIT 1",
     )
     .bind(task_id)
     .fetch_optional(&mut *conn)
@@ -943,7 +940,7 @@ pub(crate) async fn write_task_as(
 /// Count what the event-stream read model can see, for every task or for one.
 pub(crate) async fn rebuild(pool: &sqlx::PgPool, task_id: Option<&str>) -> Result<u64, SFError> {
     let done: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM task_current_read WHERE ($1::text IS NULL OR task_id = $1)",
+        "SELECT count(*) FROM task_current_fold WHERE ($1::text IS NULL OR task_id = $1)",
     )
     .bind(task_id)
     .fetch_one(pool)
@@ -1034,7 +1031,7 @@ mod watermark_tests {
                 "任务写入仍然直接写物理投影表：{needle}"
             );
         }
-        assert!(source.contains("FROM task_transition_read"));
+        assert!(source.contains("FROM task_transition_fold"));
     }
 
     /// 侧表的行来自输入的哪一种形状：数组全量、老单数一行、两边都没有就是零行。
@@ -1071,7 +1068,7 @@ mod watermark_tests {
     fn single_task_reads_fold_only_that_task_instead_of_the_whole_ledger() {
         let one = ledger_row_sql("");
         assert!(
-            one.contains("task_ledger_fold_row($2)"),
+            one.contains("task_ledger_row($2)"),
             "single-task read must use the per-task fold: {one}"
         );
         assert!(
@@ -1080,7 +1077,7 @@ mod watermark_tests {
         );
         let many = ledger_rows_sql("");
         assert!(many.contains("unnest($2::text[])"));
-        assert!(many.contains("task_ledger_fold_row(id)"));
+        assert!(many.contains("task_ledger_row(id)"));
         assert!(!many.contains("SELECT * FROM task_ledger_fold_v2 WHERE"));
     }
 }

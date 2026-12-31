@@ -23,13 +23,14 @@ const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
 
 async fn task_read_views_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT to_regprocedure('task_ledger_fold_row(text)') IS NOT NULL
-            AND to_regclass('task_leases') IS NULL
-            AND to_regclass('task_attempt_read') IS NULL
+        "SELECT to_regprocedure('task_ledger_row(text)') IS NOT NULL
+            AND to_regclass('task_definition_fold') IS NOT NULL
+            AND to_regclass('task_current_fold') IS NOT NULL
+            AND to_regclass('task_transition_fold') IS NOT NULL
             AND NOT EXISTS (
                 SELECT 1 FROM information_schema.columns
                  WHERE table_schema = current_schema()
-                   AND table_name = 'task_definition_read'
+                   AND table_name = 'task_definition_fold'
                    AND column_name = 'max_retries'
             )",
     )
@@ -94,7 +95,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             .await
             .map_err(|e| format!("check task read views: {e}"))?
         {
-            files.push("190_drop_task_lease_attempt_read_views.up.sql");
+            files.push("190_task_read_folds.up.sql");
         }
         for file in files {
             let sql =
@@ -145,7 +146,7 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         // 任务读模型现在只有 cogneva_event 上的六个只读 VIEW；用例里的
         // state backend 写完事件后直接从这些视图读回。
         "164_task_read_indexes.up.sql",
-        "190_drop_task_lease_attempt_read_views.up.sql",
+        "190_task_read_folds.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

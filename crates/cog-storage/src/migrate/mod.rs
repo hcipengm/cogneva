@@ -5,9 +5,10 @@
 //! determines ordering. The runner is idempotent and re-runnable.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use sqlx::{Executor, Row};
+use sqlx::{Executor, PgPool, Row};
 use tracing::{info, warn};
 
 /// Database driver supported by the migrator.
@@ -171,46 +172,159 @@ impl Migrator {
             return Ok(());
         }
 
-        let pool = sqlx::PgPool::connect(url)
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .after_release(|conn, _| {
+                Box::pin(async move {
+                    // A migration attempt that expired while waiting for a
+                    // lock may have left its transaction aborted and its
+                    // session settings armed. Clear both before the pooled
+                    // connection serves another caller.
+                    let rolled_back = sqlx::query("ROLLBACK").execute(&mut *conn).await.is_ok();
+                    let unlocked = sqlx::query("SELECT pg_advisory_unlock_all()")
+                        .execute(&mut *conn)
+                        .await
+                        .is_ok();
+                    let wait_cleared = sqlx::query("SET lock_timeout = '0'")
+                        .execute(&mut *conn)
+                        .await
+                        .is_ok();
+                    let name_cleared = sqlx::query("SET application_name = ''")
+                        .execute(&mut *conn)
+                        .await
+                        .is_ok();
+                    Ok(rolled_back && unlocked && wait_cleared && name_cleared)
+                })
+            })
+            .connect(url)
             .await
             .with_context(|| "connect to postgres failed")?;
 
-        // schema_migrations table for tracking applied versions
-        pool.execute(
-            r#"
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                version BIGINT PRIMARY KEY,
-                name    VARCHAR(255) NOT NULL,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
-            "#,
-        )
-        .await
-        .with_context(|| "create schema_migrations failed")?;
+        // Two replicas start together and both discover the same pending
+        // migration. Serialise the whole run on one session so only one of
+        // them performs DDL; the other waits, then re-reads schema_migrations
+        // and finds it applied.
+        let mut lock_conn = pool
+            .acquire()
+            .await
+            .with_context(|| "acquire postgres migration lock connection")?;
+        sqlx::query("SELECT pg_advisory_lock(hashtext('cogneva_migrations'))")
+            .execute(&mut *lock_conn)
+            .await
+            .with_context(|| "take the postgres migration lock")?;
 
-        for m in migrations {
-            let row = sqlx::query("SELECT 1 FROM schema_migrations WHERE version = $1")
-                .bind(m.version)
-                .fetch_optional(&pool)
-                .await?;
-            if row.is_some() {
-                continue;
-            }
-            let sql = std::fs::read_to_string(&m.path)
-                .with_context(|| format!("read migration {}", m.path.display()))?;
-            info!("applying postgres migration {}: {}", m.version, m.name);
-            pool.execute(sql.as_str())
-                .await
-                .with_context(|| format!("apply migration {}", m.version))?;
-            sqlx::query(
-                "INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        let outcome = async {
+            pool.execute(
+                r#"
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version BIGINT PRIMARY KEY,
+                    name    VARCHAR(255) NOT NULL,
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                "#,
             )
-            .bind(m.version)
-            .bind(&m.name)
-            .execute(&pool)
-            .await?;
+            .await
+            .with_context(|| "create schema_migrations failed")?;
+
+            for m in &migrations {
+                let row = sqlx::query("SELECT 1 FROM schema_migrations WHERE version = $1")
+                    .bind(m.version)
+                    .fetch_optional(&pool)
+                    .await?;
+                if row.is_some() {
+                    continue;
+                }
+                let sql = std::fs::read_to_string(&m.path)
+                    .with_context(|| format!("read migration {}", m.path.display()))?;
+                // A script without its own transaction control is wrapped so an
+                // attempt that hits the lock timeout gives back every statement
+                // it already ran. Without that, a timeout halfway through a
+                // multi-statement migration would leave a partial schema that no
+                // replay could distinguish.
+                let statement = if has_top_level_transaction_control(&sql) {
+                    sql
+                } else {
+                    format!("BEGIN;\n{sql}\nCOMMIT;")
+                };
+                info!("applying postgres migration {}: {}", m.version, m.name);
+                let subject = format!("migration {} ({})", m.version, m.name);
+                let mut attempt = 0;
+                loop {
+                    attempt += 1;
+                    let final_attempt = attempt == crate::schema_ddl::ATTEMPTS;
+                    let wait = if final_attempt {
+                        crate::schema_ddl::FINAL_WAIT
+                    } else {
+                        crate::schema_ddl::LOCK_WAIT
+                    };
+                    // Session-level rather than SET LOCAL: migration files
+                    // carry their own BEGIN/COMMIT blocks, so a SET LOCAL before
+                    // the file would end at the first COMMIT while later blocks
+                    // ran unbounded. The pool's after_release resets both
+                    // settings before the connection is reused.
+                    let batch = format!(
+                        "SET application_name = '{MIGRATION_APP_NAME}';\n\
+                         SET lock_timeout = '{wait}';\n{statement}"
+                    );
+                    let mut waited_on: Vec<String> = Vec::new();
+                    let attempt_result = if final_attempt {
+                        let attempt_future = sqlx::raw_sql(&batch).execute(&pool);
+                        tokio::pin!(attempt_future);
+                        let mut ticker = tokio::time::interval(Duration::from_millis(
+                            crate::schema_ddl::LOCK_SAMPLE_MS,
+                        ));
+                        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        loop {
+                            tokio::select! {
+                                outcome = &mut attempt_future => break outcome.map(|_| ()),
+                                _ = ticker.tick() => {
+                                    for waited in migration_unheld_locks(pool.clone()).await {
+                                        if !waited_on.contains(&waited) {
+                                            waited_on.push(waited);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        sqlx::raw_sql(&batch).execute(&pool).await.map(|_| ())
+                    };
+                    match attempt_result {
+                        Ok(()) => break,
+                        Err(error)
+                            if crate::schema_ddl::is_lock_wait_expiry(&error) && !final_attempt =>
+                        {
+                            warn!(
+                                migration = m.version,
+                                attempt,
+                                error = %error,
+                                "migration did not get its locks; giving them back and retrying"
+                            );
+                            tokio::time::sleep(crate::schema_ddl::pause_before(attempt)).await;
+                        }
+                        Err(error) if crate::schema_ddl::is_lock_wait_expiry(&error) => {
+                            return Err(anyhow!(crate::schema_ddl::blocked_message(
+                                &subject, &waited_on, &error
+                            )));
+                        }
+                        Err(error) => return Err(anyhow!("{subject} failed: {error}")),
+                    }
+                }
+                sqlx::query(
+                    "INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                )
+                .bind(m.version)
+                .bind(&m.name)
+                .execute(&pool)
+                .await?;
+            }
+            Ok(())
         }
-        Ok(())
+        .await;
+
+        let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('cogneva_migrations'))")
+            .execute(&mut *lock_conn)
+            .await;
+        outcome
     }
 
     async fn run_mysql(&self, url: &str, dry_run: bool) -> Result<()> {
@@ -325,6 +439,124 @@ pub struct MigrationStatus {
     pub version: i64,
     pub name: String,
     pub applied: bool,
+}
+
+/// Whether the script opens or closes a transaction at the top level.
+///
+/// Transaction keywords inside line comments, block comments, string literals
+/// and dollar-quoted bodies (PL/pgSQL `BEGIN ... END` blocks) are ignored so
+/// the runner only wraps scripts that have no transaction of their own.
+fn has_top_level_transaction_control(script: &str) -> bool {
+    let bytes = script.as_bytes();
+    let mut index = 0;
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, words: &mut Vec<String>| {
+        if !word.is_empty() {
+            words.push(std::mem::take(word).to_ascii_uppercase());
+        }
+    };
+    while index < bytes.len() {
+        let rest = &script[index..];
+        if rest.starts_with("--") {
+            flush(&mut word, &mut words);
+            index += rest.find('\n').unwrap_or(rest.len());
+            continue;
+        }
+        if rest.starts_with("/*") {
+            flush(&mut word, &mut words);
+            index += rest.find("*/").map(|end| end + 2).unwrap_or(rest.len());
+            continue;
+        }
+        if bytes[index] == b'\'' {
+            flush(&mut word, &mut words);
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'\'' {
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if bytes[index] == b'$' {
+            if let Some(tag_end) = rest[1..].find('$').map(|position| position + 1) {
+                let tag = &rest[..=tag_end];
+                if tag[1..tag.len() - 1]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                {
+                    flush(&mut word, &mut words);
+                    let body_start = index + tag.len();
+                    if let Some(close) = script[body_start..].find(tag) {
+                        index = body_start + close + tag.len();
+                    } else {
+                        index = bytes.len();
+                    }
+                    continue;
+                }
+            }
+        }
+        let byte = bytes[index];
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            word.push(byte as char);
+        } else {
+            flush(&mut word, &mut words);
+        }
+        index += 1;
+    }
+    flush(&mut word, &mut words);
+    words
+        .iter()
+        .any(|word| matches!(word.as_str(), "BEGIN" | "START" | "COMMIT" | "ROLLBACK"))
+}
+
+/// The session name the runner gives its attempts, so the final lock wait
+/// can name the relation and the blocking session without guessing which
+/// pooled connection is running the migration.
+const MIGRATION_APP_NAME: &str = "cog_migrate";
+
+async fn migration_unheld_locks(pool: PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        r#"
+        SELECT format(
+                   '%s%s',
+                   COALESCE(c.relname, 'unknown relation'),
+                   COALESCE(
+                       ' blocked by ' || (
+                           SELECT string_agg(
+                                      format(
+                                          'pid %s %s/%s/%s: %s',
+                                          a.pid,
+                                          COALESCE(a.application_name, '?'),
+                                          COALESCE(a.state, '?'),
+                                          COALESCE(a.wait_event_type || ':' || a.wait_event, '?'),
+                                          left(regexp_replace(COALESCE(a.query, ''), '\s+', ' ', 'g'), 100)
+                                      ),
+                                      '; '
+                                  )
+                             FROM pg_stat_activity a
+                            WHERE a.pid = ANY(pg_blocking_pids(l.pid))
+                       ),
+                       ''
+                   )
+               )
+          FROM pg_locks l
+          JOIN pg_stat_activity w ON w.pid = l.pid
+          LEFT JOIN pg_class c ON c.oid = l.relation
+         WHERE w.application_name = $1 AND NOT l.granted
+         LIMIT 5
+        "#,
+    )
+    .bind(MIGRATION_APP_NAME)
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default()
 }
 
 /// Detect driver from a URL. Returns Postgres for `postgres://` /

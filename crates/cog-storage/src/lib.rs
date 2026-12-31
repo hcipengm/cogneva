@@ -190,7 +190,7 @@ pub const LABEL_CLASS: &str = "class";
 
 /// 从事件流读取任务定义账的行数。
 ///
-/// 定义没有物理投影表可重建；`task_definition_read` 就是直接从
+/// 定义没有物理投影表可重建；`task_definition_fold` 就是直接从
 /// `cogneva_event` 折出来的只读模型。不给 `task_id` 就是整本。
 pub async fn rebuild_task_definitions(
     pool: &sqlx::PgPool,

@@ -7,7 +7,7 @@
 use crate::common::routes::repo_root;
 
 const INDEXES: &str = "crates/cog-storage/migrations/postgres/164_task_read_indexes";
-const FINAL: &str = "crates/cog-storage/migrations/postgres/190_drop_task_lease_attempt_read_views";
+const FINAL: &str = "crates/cog-storage/migrations/postgres/190_task_read_folds";
 
 #[test]
 fn the_indexes_match_the_events_and_views_the_readings_ask_for() {
@@ -32,18 +32,13 @@ fn the_indexes_match_the_events_and_views_the_readings_ask_for() {
     assert!(up.contains("ON cogneva_event"));
     assert!(up.contains("kind IN ('task_defined', 'task.defined')"));
     assert!(up.contains("kind IN ('task_transition', 'task.transitioned')"));
-    for retired in [
-        "idx_cogneva_event_task_attempt_latest",
-        "idx_cogneva_event_task_lease_latest",
-    ] {
-        assert!(
-            final_views.contains(&format!("DROP INDEX IF EXISTS \"{retired}\";")),
-            "终态迁移没有删除退场索引 {retired}"
-        );
-    }
-    assert!(final_views.contains("CREATE VIEW \"task_definition_read\" AS"));
+    assert!(final_views.contains("CREATE OR REPLACE VIEW \"task_definition_fold\" AS"));
     assert!(final_views.contains("ORDER BY task_id, COALESCE(task_rev, 1) DESC, at DESC"));
     assert!(final_views.contains("ORDER BY task_id, seq DESC, at DESC"));
+    assert!(
+        !final_views.contains("DROP "),
+        "190 只新增读面；旧索引与旧视图等旧镜像退出后再删"
+    );
 }
 
 #[test]

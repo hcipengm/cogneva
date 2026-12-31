@@ -221,7 +221,7 @@ async fn the_duration_a_baseline_inherits_is_the_time_the_task_worked() {
 async fn clear_census_for(pool: &PgPool, workspace: &str) {
     sqlx::query(
         "DELETE FROM cog_observability_metrics WHERE task_id IN \
-         (SELECT task_id FROM task_definition_read WHERE workspace_id = $1)",
+         (SELECT task_id FROM task_definition_fold WHERE workspace_id = $1)",
     )
     .bind(workspace)
     .execute(pool)

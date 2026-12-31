@@ -1,14 +1,14 @@
 //! N127: Task 存储终态没有物理投影表。
 //!
-//! 升级路径与全新安装都必须落到同一个终态：六张旧表不存在，五个只读 VIEW 存在，
-//! `payload_task_id` 生成列被回填后删除。启动 schema 不再建旧表；迁移先建读视图、
-//! 回填流上缺的历史事实，最后把六张表全部 drop。
+//! 升级路径与全新安装都必须落到同一个终态：六张旧表不存在，只读 VIEW 从
+//! `cogneva_event` 折出定义与转移，`payload_task_id` 生成列被回填后删除。
+//! 190 只新增新读面（`*_fold` 与 `task_ledger_row`），旧视图留给滚动中的旧镜像；
+//! 真正的删除必须等旧镜像退出后再由后续迁移完成，不能在同一滚动窗口里做。
 
 use cog_storage::postgres::state_backend::ddl;
 
 const VIEWS: &str = include_str!("../migrations/postgres/165_task_read_views.up.sql");
-const FINAL: &str =
-    include_str!("../migrations/postgres/190_drop_task_lease_attempt_read_views.up.sql");
+const FINAL: &str = include_str!("../migrations/postgres/190_task_read_folds.up.sql");
 const BACKFILL: &str = include_str!("../migrations/postgres/166_backfill_task_stream.up.sql");
 const DROP: &str = include_str!("../migrations/postgres/167_drop_task_projection_tables.up.sql");
 const CLEANUP: &str =
@@ -25,7 +25,15 @@ const OLD_TABLES: [&str; 6] = [
     "task_design_docs",
 ];
 
-const READ_VIEWS: [&str; 5] = [
+const CANONICAL_VIEWS: [&str; 5] = [
+    "task_definition_fold",
+    "task_current_fold",
+    "task_transition_fold",
+    "task_change_identity_fold",
+    "task_design_docs_fold",
+];
+
+const LEGACY_VIEWS: [&str; 5] = [
     "task_definition_read",
     "task_current_read",
     "task_transition_read",
@@ -45,8 +53,8 @@ fn the_startup_schema_no_longer_creates_task_projection_tables() {
 }
 
 #[test]
-fn the_final_migration_keeps_five_read_views_and_drops_the_retired_ones() {
-    for view in READ_VIEWS {
+fn the_final_migration_adds_canonical_views_without_touching_legacy_readers() {
+    for view in LEGACY_VIEWS {
         assert!(
             VIEWS.contains(&format!("CREATE OR REPLACE VIEW {view} AS")),
             "读视图迁移缺少 {view}"
@@ -69,22 +77,32 @@ fn the_final_migration_keeps_five_read_views_and_drops_the_retired_ones() {
     // 回填必须发生在 drop 之前，否则旧表里未进流的历史会丢。
     assert!(BACKFILL.contains("INSERT INTO cogneva_event"));
     assert!(BACKFILL.contains("legacy-task-table-backfill"));
-    for view in READ_VIEWS {
+    for view in CANONICAL_VIEWS {
         assert!(
-            FINAL.contains(&format!("CREATE VIEW \"{view}\" AS")),
-            "终态迁移缺少读视图 {view}"
+            FINAL.contains(&format!("CREATE OR REPLACE VIEW \"{view}\" AS")),
+            "190 缺少规范读视图 {view}"
         );
     }
-    for retired in ["task_leases", "task_attempt_read", "task_definition_keys"] {
+    assert!(
+        FINAL.contains("CREATE OR REPLACE FUNCTION \"task_ledger_row\"(p_task_id TEXT)"),
+        "190 缺少单任务账本折叠函数"
+    );
+    assert!(
+        !FINAL.contains("DROP VIEW")
+            && !FINAL.contains("DROP FUNCTION")
+            && !FINAL.contains("DROP TABLE"),
+        "190 必须是纯新增：删旧对象会在滚动窗口等待旧镜像的读锁，应该留给旧镜像退出后的迁移"
+    );
+    for legacy in LEGACY_VIEWS {
         assert!(
-            FINAL.contains(&format!("DROP VIEW IF EXISTS \"{retired}\";")),
-            "终态迁移没有删除退场视图 {retired}"
+            !FINAL.contains(legacy),
+            "190 仍引用旧读视图 {legacy}，新代码会在滚动完成前继续依赖它"
         );
     }
     for column in ["owner_unit", "bound_by_handover_id", "max_retries"] {
         assert!(
             !FINAL.contains(column),
-            "终态 task_definition_read 不应再含退场列 {column}"
+            "规范 task_definition_fold 不应再含退场列 {column}"
         );
     }
 }

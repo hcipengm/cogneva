@@ -1,4 +1,4 @@
-//! 任务当前态不再有可丢的物理投影表：`task_current_read` 每次从事件流折叠，
+//! 任务当前态不再有可丢的物理投影表：`task_current_fold` 每次从事件流折叠，
 //! 终态任务也留在读视图里。重建命令只是确认读视图可读并回答其中行数。
 //!
 //! 默认忽略，需要 `COGNEVA_TEST_DATABASE_URL` 指向一个可丢的库。
@@ -43,7 +43,7 @@ async fn the_current_read_model_folds_the_stream_and_keeps_terminal_tasks() {
     assert!(live_count >= 2, "读视图要能数出刚写下的两条任务");
 
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT task_id, state FROM task_current_read WHERE workspace_id = $1 ORDER BY task_id",
+        "SELECT task_id, state FROM task_current_fold WHERE workspace_id = $1 ORDER BY task_id",
     )
     .bind(WORKSPACE)
     .fetch_all(&pool)
@@ -64,7 +64,7 @@ async fn the_current_read_model_folds_the_stream_and_keeps_terminal_tasks() {
         .await
         .expect("rewrite unchanged task");
     let transitions: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM task_transition_read WHERE task_id = 'live-1'")
+        sqlx::query_scalar("SELECT count(*) FROM task_transition_fold WHERE task_id = 'live-1'")
             .fetch_one(&pool)
             .await
             .expect("count transitions");

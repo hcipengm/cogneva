@@ -1,5 +1,5 @@
 //! 定义账是事件流上的只读视图：`task.defined`（与旧 `task_defined`）事件直接折出
-//! `task_definition_read`，不再落一张需要重建的物理投影表。
+//! `task_definition_fold`，不再落一张需要重建的物理投影表。
 //!
 //! 判三件事：一版定义一条事件；定义视图带回关键格；设计文档与交接身份由同一读模型
 //! 从载荷里的 `Task` 摊开。默认忽略，需要 `COGNEVA_TEST_DATABASE_URL`。
@@ -61,7 +61,7 @@ async fn a_task_definition_reads_from_the_event_stream() {
 
     let row: (String, i64, String, String, String, String, Option<String>) = sqlx::query_as(
         "SELECT task_id, rev, workspace_id, kind, input, terminal, event_id \
-           FROM task_definition_read",
+           FROM task_definition_fold",
     )
     .fetch_one(&pool)
     .await
@@ -79,7 +79,7 @@ async fn a_task_definition_reads_from_the_event_stream() {
     assert_eq!(row.6.as_deref(), Some("goal-1"));
 
     let docs: (String, String, String) = sqlx::query_as(
-        "SELECT doc_path, source_rev, sha256 FROM task_design_docs_read \
+        "SELECT doc_path, source_rev, sha256 FROM task_design_docs_fold \
           WHERE task_id = 'probe-def-1' AND rev = 1",
     )
     .fetch_one(&pool)
@@ -95,7 +95,7 @@ async fn a_task_definition_reads_from_the_event_stream() {
     );
 
     let identities: Vec<(i32, String, String, String)> = sqlx::query_as(
-        "SELECT ordinal, kind, scope, literal FROM task_change_identity_read \
+        "SELECT ordinal, kind, scope, literal FROM task_change_identity_fold \
           WHERE task_id = 'probe-def-1' AND rev = 1 ORDER BY ordinal",
     )
     .fetch_all(&pool)
@@ -127,7 +127,7 @@ async fn a_task_definition_reads_from_the_event_stream() {
     .await
     .expect("the legacy definition event is written");
     let legacy_kind: String = sqlx::query_scalar(
-        "SELECT kind FROM task_definition_read WHERE task_id = 'legacy-def' AND rev = 1",
+        "SELECT kind FROM task_definition_fold WHERE task_id = 'legacy-def' AND rev = 1",
     )
     .fetch_one(&pool)
     .await

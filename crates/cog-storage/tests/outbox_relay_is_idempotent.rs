@@ -73,7 +73,7 @@ async fn a_relayed_definition_lands_once_and_the_cursor_tracks_it() {
     .await
     .expect("count events");
     let definitions: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM task_definition_read WHERE task_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM task_definition_fold WHERE task_id = $1")
             .bind(task_id)
             .fetch_one(&pool)
             .await

@@ -761,7 +761,7 @@ impl LlmUsageStore {
              latest_def AS (
                  SELECT DISTINCT ON (d.task_id)
                         d.task_id, NULLIF(d.submitted_by, '') AS submitted_by
-                   FROM task_definition_read d
+                   FROM task_definition_fold d
                   WHERE d.task_id IN (SELECT DISTINCT task_id FROM calls WHERE task_id IS NOT NULL)
                   ORDER BY d.task_id, d.rev DESC
              )
@@ -924,7 +924,7 @@ impl LlmUsageStore {
              ),
              latest_def AS (
                  SELECT DISTINCT ON (d.task_id) d.task_id, d.workspace_id
-                   FROM task_definition_read d
+                   FROM task_definition_fold d
                   WHERE d.task_id IN (
                         SELECT DISTINCT task_id FROM calls WHERE task_id IS NOT NULL
                   )
@@ -1308,7 +1308,7 @@ impl LlmUsageStore {
                FROM cogneva_event e \
               WHERE e.kind = 'llm_call' AND e.at >= $1 AND e.at < $2 \
                 AND (e.task_id IS NULL \
-                     OR NOT EXISTS (SELECT 1 FROM task_definition_read d \
+                     OR NOT EXISTS (SELECT 1 FROM task_definition_fold d \
                                      WHERE d.task_id = e.task_id))",
         )
         .bind(since)
@@ -1325,7 +1325,7 @@ impl LlmUsageStore {
     ) -> anyhow::Result<Option<cog_core::TaskAttribution>> {
         let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT NULLIF(submitted_by, '') AS submitter, NULLIF(workspace_id, '') AS workspace_id \
-               FROM task_definition_read WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
+               FROM task_definition_fold WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
         )
         .bind(task_id)
         .fetch_optional(&self.pool)
@@ -1345,7 +1345,7 @@ impl LlmUsageStore {
     ) -> anyhow::Result<Vec<(String, u64)>> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT workspace, COUNT(*)::BIGINT AS refusals FROM ( \
-                 SELECT (SELECT d.workspace_id FROM task_definition_read d \
+                 SELECT (SELECT d.workspace_id FROM task_definition_fold d \
                           WHERE d.task_id = e.task_id \
                           ORDER BY d.rev DESC LIMIT 1) AS workspace \
                    FROM cogneva_event e \
@@ -1423,7 +1423,7 @@ impl LlmUsageStore {
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT person, COUNT(*)::BIGINT AS refusals FROM ( \
                  SELECT COALESCE(NULLIF(e.owner_name, ''), \
-                                 (SELECT NULLIF(d.submitted_by, '') FROM task_definition_read d \
+                                 (SELECT NULLIF(d.submitted_by, '') FROM task_definition_fold d \
                                    WHERE d.task_id = e.task_id \
                                    ORDER BY d.rev DESC LIMIT 1)) AS person \
                    FROM cogneva_event e \

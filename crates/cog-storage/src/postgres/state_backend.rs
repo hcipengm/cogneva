@@ -44,7 +44,7 @@ fn legacy_event_envelope_body(
 /// The rows the venue board folds, read in one statement.
 ///
 /// The statement is the thing that has to hold for the board's read to be a
-/// lookup: `idx_task_definition_read_venue` answers its predicate, and the label is few
+/// lookup: `idx_cogneva_event_task_definition_read_venue` answers its predicate, and the label is few
 /// rows in a large ledger, so the read must reach them through that index
 /// rather than by folding every task's revisions. A test explains this
 /// function against a table shaped like the live one and goes red when the plan
@@ -297,7 +297,7 @@ impl PostgresStateBackend {
 
     /// Count the rows the event-stream read model can see.
     ///
-    /// There is no physical task projection to rebuild any more: `task_current_read`
+    /// There is no physical task projection to rebuild any more: `task_current_fold`
     /// folds definitions and transitions directly from `cogneva_event`.
     pub async fn rebuild_task_projection(&self, task_id: Option<&str>) -> SFResult<u64> {
         task_ledger::rebuild(&self.pool, task_id).await
@@ -443,7 +443,7 @@ impl PostgresStateBackend {
             return Ok(std::collections::HashMap::new());
         }
         let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT DISTINCT ON (task_id) task_id, to_state FROM task_transition_read \
+            "SELECT DISTINCT ON (task_id) task_id, to_state FROM task_transition_fold \
              WHERE task_id = ANY($1) ORDER BY task_id, seq DESC",
         )
         .bind(ids)
@@ -998,7 +998,7 @@ impl StateBackend for PostgresStateBackend {
         let rows: Vec<(String,)> = self
             .retry(|| async {
                 sqlx::query_as(
-                    "SELECT DISTINCT task_id FROM task_definition_read WHERE workspace_id = $1 \
+                    "SELECT DISTINCT task_id FROM task_definition_fold WHERE workspace_id = $1 \
                      ORDER BY task_id",
                 )
                 .bind(workspace_id)
@@ -1120,11 +1120,11 @@ impl StateBackend for PostgresStateBackend {
                 sqlx::query_as(
                     r#"
 SELECT t.to_state, COUNT(*)::bigint
-  FROM (SELECT DISTINCT ON (task_id) task_id FROM task_definition_read
+  FROM (SELECT DISTINCT ON (task_id) task_id FROM task_definition_fold
          WHERE workspace_id = $1
          ORDER BY task_id, rev DESC) d
   JOIN LATERAL (
-        SELECT to_state FROM task_transition_read
+        SELECT to_state FROM task_transition_fold
          WHERE task_id = d.task_id
          ORDER BY seq DESC LIMIT 1
        ) t ON TRUE
@@ -1314,7 +1314,7 @@ SELECT t.to_state, COUNT(*)::bigint
         // 空，表现是「没有样本」而不是报错——所以两处必须一起改。
         //
         // 工时的两端是「最后一次开跑的转移」（`running` 那条 transition 的 at）
-        // 与「完成那条迁移」（`task_transition_read.at`），不是创建与最新更新：创建到开工之间的
+        // 与「完成那条迁移」（`task_transition_fold.at`），不是创建与最新更新：创建到开工之间的
         // 那段是**排队时间**，不是工期。这条差别不是小数点上的：现网
         // 五条 change_ledger 样本创建于 10-18、10-25 才被拾取，按创建量是 7.7 天，
         // 按开工量是 7 分钟——前者排出来的甘特条，会让 2354 条待办每一行都画成
@@ -1356,12 +1356,12 @@ SELECT t.to_state, COUNT(*)::bigint
                                EXTRACT(EPOCH FROM (r.state_at - r.started_at)) AS dur
                           FROM (
                                 SELECT c.task_id
-                                  FROM task_current_read c
+                                  FROM task_current_fold c
                                  WHERE c.workspace_id = $1
                                    AND c.state = $3
                                    AND c.updated_at > NOW() - INTERVAL '30 days'
                           ) ids
-                          CROSS JOIN LATERAL task_ledger_fold_row(ids.task_id) r
+                          CROSS JOIN LATERAL task_ledger_row(ids.task_id) r
                          WHERE r.workspace_id = $1
                     ),
                     joined AS (
@@ -1445,7 +1445,7 @@ SELECT t.to_state, COUNT(*)::bigint
                     r#"
                     SELECT last.to_state AS status, COUNT(*)::bigint
                       FROM (SELECT DISTINCT ON (task_id) task_id, to_state
-                              FROM task_transition_read
+                              FROM task_transition_fold
                              ORDER BY task_id, seq DESC) last
                      GROUP BY last.to_state
                     "#,

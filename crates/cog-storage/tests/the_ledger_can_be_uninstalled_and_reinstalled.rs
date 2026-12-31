@@ -1,5 +1,5 @@
-//! 任务读模型可以卸载再装回来：五个 `*_read` 视图和折叠函数退场后读不到任务，
-//! 重新套上终态迁移后同一批事件立刻又能读回。
+//! 任务读模型可以卸载再装回来：五个规范 `*_fold` 视图和单任务折叠函数退场后读不到任务，
+//! 重新套上 190 后同一批事件立刻又能读回。
 //!
 //! 默认忽略，需要 `COGNEVA_TEST_DATABASE_URL`。
 
@@ -10,21 +10,21 @@ use sqlx::PgPool;
 use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};
 
 const VIEWS: [&str; 5] = [
-    "task_definition_read",
-    "task_current_read",
-    "task_transition_read",
-    "task_change_identity_read",
-    "task_design_docs_read",
+    "task_definition_fold",
+    "task_current_fold",
+    "task_transition_fold",
+    "task_change_identity_fold",
+    "task_design_docs_fold",
 ];
 
 const UNINSTALL: &str = r#"
-DROP VIEW IF EXISTS task_current_read CASCADE;
-DROP VIEW IF EXISTS task_change_identity_read CASCADE;
-DROP VIEW IF EXISTS task_design_docs_read CASCADE;
-DROP VIEW IF EXISTS task_transition_latest CASCADE;
-DROP VIEW IF EXISTS task_transition_read CASCADE;
-DROP VIEW IF EXISTS task_definition_read CASCADE;
-DROP FUNCTION IF EXISTS task_ledger_fold_row(TEXT);
+DROP VIEW IF EXISTS task_current_fold CASCADE;
+DROP VIEW IF EXISTS task_change_identity_fold CASCADE;
+DROP VIEW IF EXISTS task_design_docs_fold CASCADE;
+DROP VIEW IF EXISTS task_transition_head CASCADE;
+DROP VIEW IF EXISTS task_transition_fold CASCADE;
+DROP VIEW IF EXISTS task_definition_fold CASCADE;
+DROP FUNCTION IF EXISTS task_ledger_row(TEXT);
 "#;
 
 async fn exists(pool: &PgPool, name: &str) -> bool {
@@ -84,14 +84,11 @@ async fn uninstalling_and_reinstalling_the_read_views_round_trips_a_task() {
     }
 
     sqlx::raw_sql(include_str!(
-        "../migrations/postgres/190_drop_task_lease_attempt_read_views.up.sql"
+        "../migrations/postgres/190_task_read_folds.up.sql"
     ))
     .execute(&pool)
     .await
     .expect("reinstall the read views");
-    for retired in ["task_leases", "task_attempt_read", "task_definition_keys"] {
-        assert!(!exists(&pool, retired).await, "{retired} must stay retired");
-    }
     let read_back = backend
         .dag_get_task("ws-reinstall", "t-survives-uninstall")
         .await

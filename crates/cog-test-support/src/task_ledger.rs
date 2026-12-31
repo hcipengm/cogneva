@@ -50,7 +50,7 @@ pub async fn clear_task_ledger_for(pool: &PgPool, workspace: &str) -> Result<(),
         pool,
         &format!(
             "kind IN ({TASK_KINDS_SQL}) AND task_id IN \
-             (SELECT task_id FROM task_definition_read WHERE workspace_id = $1)"
+             (SELECT task_id FROM task_definition_fold WHERE workspace_id = $1)"
         ),
         Some(workspace),
     )

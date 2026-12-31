@@ -89,7 +89,7 @@ async fn writes_reject_the_input_copy_and_the_canonical_field_round_trips() {
         .expect("write the canonical task");
 
     let input: String = sqlx::query_scalar(
-        "SELECT input FROM task_definition_read \
+        "SELECT input FROM task_definition_fold \
           WHERE task_id = 'design-docs-canonical' ORDER BY rev DESC LIMIT 1",
     )
     .fetch_one(&pool)
@@ -98,7 +98,7 @@ async fn writes_reject_the_input_copy_and_the_canonical_field_round_trips() {
     assert!(!input.contains("design_docs"), "{input}");
 
     let read: Vec<String> = sqlx::query_scalar(
-        "SELECT doc_path FROM task_design_docs_read \
+        "SELECT doc_path FROM task_design_docs_fold \
           WHERE task_id = 'design-docs-canonical' ORDER BY ordinal",
     )
     .fetch_all(&pool)
@@ -206,7 +206,7 @@ async fn migration_folds_history_without_losing_a_reference() {
     assert_eq!(by_id("migrated-canonical"), vec!["internal-docs/c.md"]);
 
     let folded: Vec<String> = sqlx::query_scalar(
-        "SELECT doc_path FROM task_design_docs_read \
+        "SELECT doc_path FROM task_design_docs_fold \
           WHERE task_id = 'migrated-both' ORDER BY ordinal",
     )
     .fetch_all(&pool)
@@ -301,7 +301,7 @@ async fn relay_folds_an_offline_definition_before_appending() {
     );
 
     let read: Vec<String> = sqlx::query_scalar(
-        "SELECT doc_path FROM task_design_docs_read \
+        "SELECT doc_path FROM task_design_docs_fold \
           WHERE task_id = $1 ORDER BY ordinal",
     )
     .bind(task_id)

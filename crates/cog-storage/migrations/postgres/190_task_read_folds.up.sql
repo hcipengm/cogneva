@@ -1,47 +1,16 @@
--- 190: Retire the task lease, attempt and retry read surfaces. Task facts are
--- the event stream; the remaining task views fold only definitions and
--- transitions from cogneva_event.
+-- 190: Add the canonical task read folds over cogneva_event.
 --
--- The old views exposed a second task state (leases, attempts, retry budget,
--- error codes, owner/unit handover columns). No writer produces those fields
--- any more, so keeping the views would preserve drift and dead read paths.
+-- Task facts have one source of truth: cogneva_event. This migration adds the
+-- lease-free read surface under new names so a rolling deploy is safe: the
+-- previous image still reads the old views, and this image never reads them.
+-- The old views are dropped by a later migration only after no image built
+-- against them can still be live or rolled back to. Dropping or replacing
+-- them here would wait on every old replica's AccessShare lock and stall the
+-- new pod's startup -- exactly what migration 190 did before this change.
 
 BEGIN;
 
-DROP VIEW IF EXISTS "task_ledger_read";
-DROP VIEW IF EXISTS "task_ledger_cache";
-DROP VIEW IF EXISTS "task_ledger_fold";
-DROP VIEW IF EXISTS "task_ledger_fold_v2";
-
-DROP FUNCTION IF EXISTS "task_ledger_read_row"(TEXT);
-DROP FUNCTION IF EXISTS "task_ledger_fold_row"(TEXT);
-DROP FUNCTION IF EXISTS "task_ledger_cache_row"(TEXT);
-DROP FUNCTION IF EXISTS "task_ledger_cache_recompute"(TEXT);
-DROP FUNCTION IF EXISTS "task_ledger_cache_sync"();
-DROP FUNCTION IF EXISTS "rebuild_task_ledger_cache"();
-DROP TRIGGER IF EXISTS "cogneva_event_task_ledger_cache_sync" ON "cogneva_event";
-
-DROP TRIGGER IF EXISTS "cogneva_event_task_definition_head_sync" ON "cogneva_event";
-DROP FUNCTION IF EXISTS "task_definition_head_sync"();
-DROP TABLE IF EXISTS "task_definition_head";
-
-DROP VIEW IF EXISTS "task_current_read";
-DROP VIEW IF EXISTS "task_change_identity_read";
-DROP VIEW IF EXISTS "task_design_docs_read";
-DROP VIEW IF EXISTS "task_transition_latest";
-DROP VIEW IF EXISTS "task_transition_read";
-DROP VIEW IF EXISTS "task_definition_keys";
-DROP VIEW IF EXISTS "task_attempt_read";
-DROP VIEW IF EXISTS "task_leases";
-DROP VIEW IF EXISTS "task_definition_read";
-
-DROP TABLE IF EXISTS "task_ledger_cache";
-DROP TABLE IF EXISTS "task_projection_migration_audit";
-
-DROP INDEX IF EXISTS "idx_cogneva_event_task_attempt_latest";
-DROP INDEX IF EXISTS "idx_cogneva_event_task_lease_latest";
-
-CREATE VIEW "task_definition_read" AS
+CREATE OR REPLACE VIEW "task_definition_fold" AS
 SELECT
     e.task_id AS task_id,
     COALESCE(e.task_rev, 1) AS rev,
@@ -137,7 +106,7 @@ CROSS JOIN LATERAL (SELECT e.attributes::jsonb AS body OFFSET 0) a
 WHERE e.kind IN ('task_defined', 'task.defined')
   AND e.task_id IS NOT NULL;
 
-CREATE VIEW "task_transition_read" AS
+CREATE OR REPLACE VIEW "task_transition_fold" AS
 WITH raw AS (
     SELECT
         e.task_id AS task_id,
@@ -184,7 +153,7 @@ SELECT
     NULLIF(p->>'failure_payer', '') AS failure_payer
 FROM dedup;
 
-CREATE VIEW "task_transition_latest" AS
+CREATE OR REPLACE VIEW "task_transition_head" AS
 SELECT task_id,
        COALESCE(NULLIF(attributes::jsonb ->> 'seq', '')::bigint,
                 NULLIF(substring(idempotency_key, '([0-9]+)$'), '')::bigint,
@@ -199,7 +168,7 @@ SELECT task_id,
   FROM cogneva_event
  WHERE kind IN ('task_transition', 'task.transitioned') AND task_id IS NOT NULL;
 
-CREATE VIEW "task_current_read" AS
+CREATE OR REPLACE VIEW "task_current_fold" AS
 WITH latest_def AS (
     SELECT DISTINCT ON (task_id)
            task_id,
@@ -217,7 +186,7 @@ latest_tr AS (
            to_state AS state,
            seq,
            at
-    FROM task_transition_read
+    FROM task_transition_fold
     ORDER BY task_id, seq DESC, at DESC
 )
 SELECT
@@ -230,7 +199,7 @@ SELECT
 FROM latest_def d
 LEFT JOIN latest_tr t ON t.task_id = d.task_id;
 
-CREATE VIEW "task_change_identity_read" AS
+CREATE OR REPLACE VIEW "task_change_identity_fold" AS
 SELECT
     d.task_id,
     d.rev,
@@ -238,7 +207,7 @@ SELECT
     COALESCE(x.value->>'kind', '') AS kind,
     COALESCE(x.value->>'scope', '') AS scope,
     COALESCE(x.value->>'literal', '') AS literal
-FROM task_definition_read d
+FROM task_definition_fold d
 CROSS JOIN LATERAL jsonb_array_elements(
     CASE
         WHEN jsonb_typeof(NULLIF(d.input, '')::jsonb) = 'object'
@@ -254,7 +223,7 @@ CROSS JOIN LATERAL jsonb_array_elements(
 ) WITH ORDINALITY AS x(value, ordinality)
 WHERE x.value IS NOT NULL AND coalesce(x.value->>'kind', '') <> '';
 
-CREATE VIEW "task_design_docs_read" AS
+CREATE OR REPLACE VIEW "task_design_docs_fold" AS
 SELECT
     d.task_id,
     d.rev,
@@ -262,7 +231,7 @@ SELECT
     x.value->>'doc_path' AS doc_path,
     x.value->>'source_rev' AS source_rev,
     x.value->>'sha256' AS sha256
-FROM task_definition_read d
+FROM task_definition_fold d
 CROSS JOIN LATERAL jsonb_array_elements(
     CASE
         WHEN jsonb_typeof(NULLIF(d.design_docs, '')::jsonb) = 'array'
@@ -272,7 +241,7 @@ CROSS JOIN LATERAL jsonb_array_elements(
 ) WITH ORDINALITY AS x(value, ordinality)
 WHERE x.value IS NOT NULL;
 
-CREATE FUNCTION "task_ledger_fold_row"(p_task_id TEXT)
+CREATE OR REPLACE FUNCTION "task_ledger_row"(p_task_id TEXT)
 RETURNS TABLE (
     workspace_id TEXT, task_id TEXT, kind TEXT, input TEXT, terminal TEXT,
     now TEXT, gap TEXT, design_docs TEXT, created_at TIMESTAMPTZ,
@@ -295,14 +264,14 @@ def_heads(task_id, rev, at) AS (
 ),
 tr AS (
     SELECT task_id, to_state, at, detail, result, error_cause, failure_payer
-      FROM task_transition_latest
+      FROM task_transition_head
      WHERE task_id = p_task_id
      ORDER BY task_seq DESC, event_seq DESC
      LIMIT 1
 ),
 runs AS (
     SELECT at AS started_at
-      FROM task_transition_latest
+      FROM task_transition_head
      WHERE task_id = p_task_id AND to_state = 'running'
      ORDER BY task_seq DESC, event_seq DESC
      LIMIT 1
@@ -320,7 +289,7 @@ SELECT
     t."result", t."error_cause", t."failure_payer"
 FROM def_heads dh
 JOIN LATERAL (
-    SELECT * FROM task_definition_read d0
+    SELECT * FROM task_definition_fold d0
      WHERE d0.task_id = dh.task_id AND d0.rev = dh.rev AND d0.at = dh.at
      LIMIT 1
 ) d ON TRUE

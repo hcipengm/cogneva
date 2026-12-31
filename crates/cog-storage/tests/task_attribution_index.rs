@@ -13,7 +13,7 @@ use cog_test_support::{database_url, drop_schema, own_schema, schema_pool_with};
 
 const ATTRIBUTION_LOOKUP: &str = "SELECT NULLIF(submitted_by, '') AS person,
                                          NULLIF(workspace_id, '')   AS workspace_id
-                                    FROM task_definition_read
+                                    FROM task_definition_fold
                                    WHERE task_id = $1
                                    ORDER BY rev DESC
                                    LIMIT 1";

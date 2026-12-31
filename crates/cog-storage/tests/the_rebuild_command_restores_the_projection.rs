@@ -1,5 +1,5 @@
 //! `cog-migrate --rebuild-task-projection` 现在只确认事件流读模型可读，并报告
-//! `task_current_read` 的行数：任务当前态没有物理投影表可重建，终态任务也在视图里。
+//! `task_current_fold` 的行数：任务当前态没有物理投影表可重建，终态任务也在视图里。
 //!
 //! 走真二进制：参数到连接串到输出都是命令的一部分。
 //! 默认忽略，需要 `COGNEVA_TEST_DATABASE_URL`。
@@ -74,17 +74,17 @@ async fn the_command_reports_the_current_read_model_size() {
 
     let out = run_rebuild(&["--task-id", "t-cli-one"]);
     assert!(
-        out.contains("task_current_read rows after rebuild: 1"),
+        out.contains("task_current_fold rows after rebuild: 1"),
         "窄范围读一件任务时报告 1 行：{out}"
     );
 
     let out = run_rebuild(&[]);
     let reported: u64 = out
         .lines()
-        .find_map(|line| line.strip_prefix("task_current_read rows after rebuild: "))
+        .find_map(|line| line.strip_prefix("task_current_fold rows after rebuild: "))
         .and_then(|n| n.trim().parse().ok())
         .unwrap_or_else(|| panic!("the printed count must be a number: {out}"));
-    let actual: i64 = sqlx::query_scalar("SELECT count(*) FROM task_current_read")
+    let actual: i64 = sqlx::query_scalar("SELECT count(*) FROM task_current_fold")
         .fetch_one(&pool)
         .await
         .expect("count the read model");
@@ -94,7 +94,7 @@ async fn the_command_reports_the_current_read_model_size() {
     );
 
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT task_id FROM task_current_read WHERE workspace_id = $1 ORDER BY task_id",
+        "SELECT task_id FROM task_current_fold WHERE workspace_id = $1 ORDER BY task_id",
     )
     .bind(WORKSPACE)
     .fetch_all(&pool)

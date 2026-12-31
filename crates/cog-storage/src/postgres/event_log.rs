@@ -426,7 +426,7 @@ impl cog_core::EventStore for EventLogStore {
 
     async fn task_is_running(&self, task_id: &str) -> SFResult<bool> {
         let state: Option<String> =
-            sqlx::query_scalar("SELECT state FROM task_current_read WHERE task_id = $1")
+            sqlx::query_scalar("SELECT state FROM task_current_fold WHERE task_id = $1")
                 .bind(task_id)
                 .fetch_optional(&self.pool)
                 .await
@@ -694,7 +694,7 @@ impl cog_core::FactStream for EventLogStore {
 
     async fn task_exists(&self, task_id: &str) -> SFResult<bool> {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM task_current_read WHERE task_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM task_current_fold WHERE task_id = $1)",
         )
         .bind(task_id)
         .fetch_one(&self.pool)

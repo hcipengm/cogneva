@@ -50,7 +50,7 @@ async fn a_task_transition_leaves_one_event() {
     assert_eq!(rows, 1, "一次转移留下了 {rows} 条事件，重放没有幂等");
 
     let read: (Option<String>, String, Option<String>) = sqlx::query_as(
-        "SELECT from_state, to_state, detail FROM task_transition_read \
+        "SELECT from_state, to_state, detail FROM task_transition_fold \
           WHERE task_id = $1 AND seq = 1",
     )
     .bind(task)

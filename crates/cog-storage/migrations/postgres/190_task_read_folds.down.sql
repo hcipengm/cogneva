@@ -1,0 +1,2 @@
+-- 190 down: the canonical folds are additive; their compatibility readers are
+-- dropped by the later retirement migration, so nothing is recreated here.

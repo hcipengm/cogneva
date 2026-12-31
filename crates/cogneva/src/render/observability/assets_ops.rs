@@ -18,18 +18,17 @@ pub(super) const FILES: &[ObservabilityFile] = &[
 #   deploy/observability/ops/swap-image.sh [版本号] [--prev <基镜像tag>] [--web] [--no-deploy]
 #   [--check-only] [--list-workloads]
 #   版本号缺省取 Cargo.toml workspace version（镜像版本与代码版本单一同源）。
-#   --check-only：只跑启动前校验（registry 的 :local vs 线上运行镜像），
-#   不构建、不 apply——校验本身要能在不动线上时被单独读一次。
+#   --check-only：只读出现状（registry 的 :local vs 线上运行镜像），
+#   不构建、不 apply——读数本身要能在不动线上时被单独看一次。
 #   --list-workloads：只印出这一趟会滚哪些工作负载（kind/名字/容器），不构建、
 #   不碰集群。这一份是从交付树读出来的，所以它能被单独读一次、也能被单独测。
 #
 # 版本与标签不变式：
-#   - deploy yaml pin 的是集群内 registry 浮动签 localhost:30500/cogneva:local；
-#     每次换版必须在 apply/滚动之前把新镜像（不可变版本 tag + :local）推进
-#     registry，否则任何人 kubectl apply 一下 yaml（或 GitOps 拉取端 apply）
-#     就会让线上拉回 registry 里 :local 指向的旧镜像（2026-08-06 透传 404
-#     事故根因；ctr tag 出的节点本地引用名 kubelet 不一定采信，故权威只放
-#     registry）。播种失败直接中止——此刻线上未动，安全失败。
+#   - 换版先推不可变版本 tag，并用它渲染/apply/滚动；线上验证实际 digest 与
+#     目标一致后，才把 registry 与节点本地 :local 晋级到该版本。验证失败时
+#     :local 不前进，线上仍可回退到上一版，重跑可继续收敛（2026-08-06 透传
+#     404 事故根因是 apply 引用了 registry 里尚未播种的浮动签，故播种失败
+#     直接中止——此刻线上未动，安全失败）。
 #   - 叠层基镜像永远取"线上 Ready Pod 实际运行镜像"对应的不可变版本 tag，
 #     绝不基于 :local 叠层——:local 一旦与运行版本脱节，叠层会把错误镜像
 #     当基底自我放大（2026-09-04 :local 指向一个多月前老镜像的事故根因）。
@@ -140,7 +139,7 @@ VERSION_ID="$(bash "$REPO_ROOT/deploy/scripts/version-id.sh")"
 
 # 输出线上 Ready 主 Pod 的 <name> <imageID>（完整 repo@sha256:manifest 引用），没有则空
 running_pod_info() {
-  kubectl -n "$NS" get pods -l app.kubernetes.io/name=cogneva -o json | python3 -c '
+  kubectl -n "$NS" get pods -l app.kubernetes.io/component=gateway,app.kubernetes.io/name=cogneva -o json | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 for p in d.get("items",[]):
@@ -211,47 +210,59 @@ print(json.load(sys.stdin)["config"]["digest"].rsplit(":",1)[-1])
 '
 }
 
-# 启动前校验：registry 里的浮动 :local 与线上运行镜像一致；脱节直接拒绝
-# （apply/滚动会把线上打回旧版）。
+# 已绑定的 PVC 的 spec（storageClassName/volumeName/容量等）不可变，整份 apply
+# 会被 apiserver 拒绝；卷声明归安装面管理，换版只负责把不存在的建出来。
+apply_claim_if_absent() {
+  local file="$1" name
+  [ -f "$file" ] || return 0
+  name="$(kubectl create --dry-run=client -o json -f "$file" | python3 -c '
+import json,sys
+print(json.load(sys.stdin)["metadata"]["name"])
+')"
+  if kubectl -n "$NS" get pvc "$name" >/dev/null 2>&1; then
+    echo "    PVC $name 已存在：保留现有卷声明，不整份 apply"
+  else
+    kubectl apply -f "$file"
+  fi
+}
+
+# 启动前读数：registry 里的浮动 :local 与线上运行镜像的现状。
 #
-# 判据面是 registry 那一份，不是节点本地 tag：跑本镜像的工作负载 pin localhost:30500/cogneva:local
-# 且 imagePullPolicy: Always，kubelet 每次启动都从 registry 拉。节点本地 :local 只作
-# 暖缓存/离线回退，与运行镜像不一致不影响运行时；拿它当判据的方向是误报脱节——
-# 运行面已经对齐也照样拒绝换版，而印出的止血命令修的是那个不参与运行的面。
-verify_the_pin_matches_running() {
-  local running_ref running_id registry_id node_id running_tag
-  running_ref="$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=cogneva -o json | python3 -c '
+# 只报告、不阻断。换版用不可变版本 tag 渲染与滚动，:local 只在线上 digest
+# 验证通过后才晋级；阻断在旧的 :local 偏差上会让上一趟失败留下的集群无法
+# 重跑，而那正是最需要它收敛的时候。节点本地 :local 只作暖缓存/离线回退，
+# 与运行镜像不同也不影响运行时。
+report_local_pin_state() {
+  local running_ref running_id registry_id node_id
+  running_ref="$(kubectl -n "$NS" get pods     -l app.kubernetes.io/component=gateway,app.kubernetes.io/name=cogneva -o json | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 for p in d.get("items",[]):
+    if p["metadata"].get("deletionTimestamp"):
+        continue
     for cs in p.get("status",{}).get("containerStatuses",[]):
         if cs.get("name")=="cogneva" and cs.get("ready"):
             print(cs.get("imageID",""))
             sys.exit(0)
 ')"
-  [ -n "$running_ref" ] || { echo "线上没有 Ready 的 cogneva Pod" >&2; return 1; }
-  running_id="$(resolve_config_digest "$running_ref")"
-  [ -n "$running_id" ] || { echo "运行镜像 $running_ref 折算 config digest 失败" >&2; return 1; }
-  registry_id="$(registry_config_digest local || true)"
-  [ -n "$registry_id" ] || {
-    echo "registry 里读不到 localhost:30500/cogneva:local（registry 没起或没播种？）" >&2
-    return 1; }
-  if [ "$running_id" != "$registry_id" ]; then
-    # 运行版本 tag：优先用调用方给的 --prev（同一件事的显式说法），否则现场解析
-    running_tag="${PREV_TAG:-$(resolve_running_tag 2>/dev/null || true)}"
-    echo ":local 与线上运行镜像脱节！" >&2
-    echo "  运行中: ${running_id:0:12}（版本 tag: ${running_tag:-未知}）" >&2
-    echo "  registry :local: ${registry_id:0:12}" >&2
-    echo "跑本镜像的工作负载 pin 的是 localhost:30500/cogneva:local 且 imagePullPolicy: Always——" >&2
-    echo "此刻任何 apply/rollout 都会把线上打回旧版。" >&2
-    echo "止血后重跑本脚本：" >&2
-    echo "  buildah push --tls-verify=false ${IMAGE}:${running_tag:-<运行版本tag>} localhost:30500/cogneva:local" >&2
-    return 1
+  if [ -n "$running_ref" ]; then
+    running_id="$(resolve_config_digest "$running_ref" || true)"
+    registry_id="$(registry_config_digest local || true)"
+    if [ -n "$running_id" ] && [ -n "$registry_id" ]; then
+      if [ "$running_id" != "$registry_id" ]; then
+        echo "==> 注意：registry :local（${registry_id:0:12}）与运行镜像（${running_id:0:12}）不同；本趟用不可变 tag 滚动，收敛后再晋级 :local" >&2
+      else
+        echo "==> registry :local 与运行镜像一致（${registry_id:0:12}）"
+      fi
+    elif [ -z "$registry_id" ]; then
+      echo "==> 注意：registry 里读不到 localhost:30500/cogneva:local（registry 没起或还没播种）" >&2
+    else
+      echo "==> 注意：运行镜像 $running_ref 折算 config digest 失败" >&2
+    fi
+  else
+    echo "==> 注意：线上没有 Ready 的 gateway Pod；本趟仍会按目标不可变 tag 收敛" >&2
   fi
-  echo "==> registry :local 与运行镜像一致（${registry_id:0:12}）"
 
-  # 节点本地 tag 只是暖缓存/离线回退：不同步是换版末尾 import + tag 自己会修的事。
-  # 它一旦被当成判据，就会拒绝一个运行面已经对齐的换版，故这里只告警不阻断。
   node_id="$("${K3S_CMD[@]}" crictl inspecti "${IMAGE}:local" 2>/dev/null | python3 -c '
 import json,sys
 try:
@@ -259,20 +270,20 @@ try:
 except Exception:
     pass
 ' || true)"
-  if [ -n "$node_id" ] && [ "$node_id" != "$running_id" ]; then
-    echo "==> 注意：节点本地 ${IMAGE}:local（${node_id:0:12}）与运行镜像不同；它只作暖缓存/离线回退，本趟末尾的 import + tag 会同步" >&2
+  if [ -n "$node_id" ] && [ -n "${running_id:-}" ] && [ "$node_id" != "$running_id" ]; then
+    echo "==> 注意：节点本地 ${IMAGE}:local（${node_id:0:12}）与运行镜像不同；它只作暖缓存/离线回退，本趟末尾会同步" >&2
   fi
 }
 
 if [ "$CHECK_ONLY" = 1 ]; then
-  verify_the_pin_matches_running
-  echo "==> 启动前校验通过（未构建、未 apply）"
+  report_local_pin_state
+  echo "==> 现状读数完成（未构建、未 apply）"
   exit 0
 fi
 
 if [ "$DO_DEPLOY" = 1 ]; then
   [ -n "$PREV_TAG" ] || PREV_TAG="$(resolve_running_tag)"
-  verify_the_pin_matches_running
+  report_local_pin_state
 else
   [ -n "$PREV_TAG" ] || { echo "--no-deploy 模式必须显式 --prev <基镜像tag>" >&2; exit 1; }
 fi
@@ -391,31 +402,24 @@ buildah commit "$CTR" "${IMAGE}:${NEW_TAG}"
 buildah rm "$CTR" >/dev/null
 trap - EXIT
 
-echo "==> 同步重打 :local（宿主侧）"
-buildah tag "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
-
 TAR="/tmp/cogneva-${NEW_TAG}.tar"
 echo "==> 导出并导入 k3s（tar 已存在会报 modifying existing images，先删）"
 rm -f "$TAR"
 buildah push "${IMAGE}:${NEW_TAG}" "docker-archive:${TAR}:${IMAGE}:${NEW_TAG}"
 "${K3S_CMD[@]}" ctr -n k8s.io images import "$TAR"
 rm -f "$TAR"
-# 节点本地 :local 同步到新版本（暖缓存/离线回退；运行时权威是集群内 registry）
-"${K3S_CMD[@]}" ctr -n k8s.io images tag --force "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
 
 if [ "$DO_DEPLOY" = 1 ]; then
-  # Registry 播种必须先于 apply：静态清单 pin 的是 localhost:30500/cogneva:local，
-  # 不先前移浮动签，apply 会让线上拉回 registry 里的旧镜像。版本 tag 一并推送
-  # （按版本引用/追溯）。任一失败立即中止——此时尚未 apply/滚动，线上不受影响。
-  echo "==> 播种集群内 registry（${NEW_TAG} + :local）"
+  # Registry 只先播种不可变版本 tag：apply 与滚动都引用它，不碰浮动签 :local。
+  # :local 只在线上验证实际运行 digest 一致后才晋级，失败时它仍指向上一个稳定版。
+  echo "==> 播种集群内 registry（${NEW_TAG}）"
   kubectl -n "$NS" wait --for=condition=Available deployment/cogneva-registry --timeout="${REGISTRY_WAIT_SECS}s"
   buildah push --tls-verify=false "${IMAGE}:${NEW_TAG}" "localhost:30500/cogneva:${NEW_TAG}"
-  buildah push --tls-verify=false "${IMAGE}:local" "localhost:30500/cogneva:local"
-  echo "    registry 已更新（localhost:30500）"
+  echo "    registry 已写入不可变 tag（localhost:30500/cogneva:${NEW_TAG}）"
 
   # 结构性变更随版本滚动（幂等 apply）。清单由当前树现场渲染到临时目录——
-  # 渲染器是唯一正本，仓里不再保留静态清单副本。目标 rev 的清单 pin 集群内
-  # registry 的浮动签 :local，该浮动签已在上方前移到新版本，不会打回旧版。
+  # 渲染器是唯一正本，仓里不再保留静态清单副本。目标 rev 的清单 pin 本次
+  # 不可变版本 tag（不是 :local），所以滚动与回退彼此独立。
   echo "==> 现场渲染本次交付清单"
   rendered_out="$(mktemp -d)"
   trap 'rm -rf "$rendered_out"' EXIT
@@ -426,7 +430,7 @@ if [ "$DO_DEPLOY" = 1 ]; then
   fi
   [ -n "$ready_servers" ] && [ "$ready_servers" != 0 ] || ready_servers=3
   COGNEVA_BIN="$REPO_ROOT/target/release/cogneva" \
-  COGNEVA_IMAGE="localhost:30500/cogneva:local" \
+  COGNEVA_IMAGE="localhost:30500/cogneva:${NEW_TAG}" \
   COGNEVA_READY_SERVERS="$ready_servers" \
     bash "$REPO_ROOT/deploy/scripts/render-deploy.sh" --out "$rendered_out" >/dev/null
   manifest_dir="$rendered_out/$target_profile"
@@ -469,7 +473,7 @@ if [ "$DO_DEPLOY" = 1 ]; then
   fi
   kubectl apply -f "$manifest_dir/30-service-cogneva-sandbox-executor-pods.yaml"
   # 集群内镜像仓库（金丝雀 overlay 秒级分发通道），随换版幂等落地存量集群
-  kubectl apply -f "$manifest_dir/20-persistentvolumeclaim-cogneva-registry-pvc.yaml"
+  apply_claim_if_absent "$manifest_dir/20-persistentvolumeclaim-cogneva-registry-pvc.yaml"
   kubectl apply -f "$manifest_dir/30-service-cogneva-registry.yaml"
   kubectl apply -f "$manifest_dir/41-deployment-cogneva-registry.yaml"
 
@@ -505,12 +509,7 @@ if [ "$DO_DEPLOY" = 1 ]; then
   # want 侧从 registry 取 NEW_TAG 的 manifest 折算 config digest；Pod imageID
   # 是 manifest digest，两侧统一经 resolve_config_digest 折算再比（同
   # verify_local_matches_running 的 digest 种类对齐）。
-  want_id="$(curl -sf \
-    -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-    "http://localhost:30500/v2/cogneva/manifests/${NEW_TAG}" | python3 -c '
-import json,sys
-print(json.load(sys.stdin)["config"]["digest"].rsplit(":",1)[-1])
-')"
+  want_id="$(registry_config_digest "$NEW_TAG" || true)"
   [ -n "$want_id" ] || { echo "registry 查询 localhost:30500/cogneva:${NEW_TAG} manifest 失败" >&2; exit 1; }
   # 核对的是命名空间里**每一个**跑着本镜像的 Ready 常驻容器，不是四个
   # component 标签：DaemonSet 与边车跑的是同一个二进制，按标签点名的四个看不见
@@ -578,9 +577,23 @@ for p in d.get("items",[]):
     exit 1
   fi
   echo "==> 换镜像面的容器均运行 localhost:30500/cogneva:${NEW_TAG}（${want_id:0:12}，rev ${GIT_REVISION}）"
+
+  echo "==> 晋级 :local（registry + 节点暖缓存）"
+  buildah tag "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
+  buildah push --tls-verify=false "${IMAGE}:${NEW_TAG}" "localhost:30500/cogneva:local"
+  "${K3S_CMD[@]}" ctr -n k8s.io images tag --force "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
+  promoted_id="$(registry_config_digest local || true)"
+  [ "$promoted_id" = "$want_id" ] || {
+    echo "registry :local 晋级后 digest 不符（期望 ${want_id:0:12}，实际 ${promoted_id:0:12}）" >&2
+    exit 1
+  }
+else
+  # --no-deploy 只构建与导入，不碰 registry 浮动签；节点本地 tag 仅作暖缓存。
+  buildah tag "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
+  "${K3S_CMD[@]}" ctr -n k8s.io images tag --force "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
 fi
 
-echo "==> 完成：${IMAGE}:${NEW_TAG}（节点与 registry 的 :local 均已同步，rev ${GIT_REVISION}）"
+echo "==> 完成：${IMAGE}:${NEW_TAG}（rev ${GIT_REVISION}）"
 "#,
     },
     ObservabilityFile {
