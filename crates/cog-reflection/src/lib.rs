@@ -37,15 +37,13 @@ pub const REFLECTION_NAMESPACE: &str = "reflection";
 pub const SELF_REVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600);
 
 // 整份替换一份文件的规则与网关、主线共用一份实现，见 `cog_core::atomic_write`。
-use cog_core::atomic_write;
 pub mod auto_promoter;
 pub mod baseline_port;
-pub mod capacity_vector;
-pub mod cell_reuse;
-use cog_core::build_cache_readings;
 pub mod build_gate;
 pub mod build_rss_peak;
 pub mod buildah_store;
+pub mod capacity_vector;
+pub mod cell_reuse;
 pub mod change_execution;
 pub mod change_pipeline;
 pub mod change_rework;

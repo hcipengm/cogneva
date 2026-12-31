@@ -94,7 +94,7 @@ pub struct ReflectionPlugin {
     /// The shared build cache's readings, published in init and measured from
     /// start(). Only the deployment that runs builds has a cache of its own, so
     /// every other one holds None here.
-    build_cache: Option<Arc<crate::build_cache_readings::BuildCacheReadings>>,
+    build_cache: Option<Arc<cog_core::build_cache_readings::BuildCacheReadings>>,
     /// The in-cluster registry store's footprint, published in init and measured
     /// from start() by the process that pushes to it. A deployment with an
     /// external registry, or one that runs no deployer, holds None here.
@@ -1228,7 +1228,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 // reporting zero for it would read as an empty cache. The scan
                 // loop is armed in start(), with the rest of the loops.
                 let cache_interval = self_evolution.workspaces.cache_scan_interval_secs;
-                let readings = crate::build_cache_readings::BuildCacheReadings::new(
+                let readings = cog_core::build_cache_readings::BuildCacheReadings::new(
                     self_evolution.workspaces.target_dir.clone(),
                 );
                 // An `auto` cap is the deployment declining to name the number:
@@ -1627,7 +1627,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 let seed = std::time::Duration::from_secs(readings.scan_interval_secs());
                 let scan_pacer =
                     std::sync::Arc::new(self.pacing.pacer(CACHE_SCAN_PACING, seed, seed, 20.0));
-                drop(crate::build_cache_readings::spawn_build_cache_watch(
+                drop(cog_core::build_cache_readings::spawn_build_cache_watch(
                     readings.clone(),
                     shutdown,
                     Some(scan_pacer),

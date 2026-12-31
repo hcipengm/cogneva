@@ -409,10 +409,10 @@ impl Window {
     /// 写回磁盘。整份替换走 `cog_core::atomic_write`：读的一方永远看不到半个文件，
     /// 而临时名、权限与目录 fsync 只有那一份实现——抄一遍就等于让两处各自漂。
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        crate::atomic_write::write_bytes(
+        cog_core::atomic_write::write_bytes(
             path,
             self.to_json().as_bytes(),
-            crate::atomic_write::Durability::SameKernel,
+            cog_core::atomic_write::Durability::SameKernel,
         )
         .map_err(|e| std::io::Error::other(e.to_string()))
     }

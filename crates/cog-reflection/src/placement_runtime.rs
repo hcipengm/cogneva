@@ -97,10 +97,10 @@ impl PlacementRuntimeState {
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = serde_json::to_string(self).map_err(std::io::Error::other)?;
-        crate::atomic_write::write_bytes(
+        cog_core::atomic_write::write_bytes(
             path,
             text.as_bytes(),
-            crate::atomic_write::Durability::SurvivesPowerLoss,
+            cog_core::atomic_write::Durability::SurvivesPowerLoss,
         )
         .map_err(|e| std::io::Error::other(e.to_string()))
     }

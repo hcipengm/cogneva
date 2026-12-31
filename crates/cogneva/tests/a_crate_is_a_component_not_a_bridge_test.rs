@@ -249,3 +249,294 @@ fn a_crate_of_reexports_is_reported_and_a_crate_with_an_item_is_not() {
         "a crate with a `fn` of its own has to count as owning something"
     );
 }
+
+fn is_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Every module path `cog-core` exposes, read out of its own `pub mod` tree.
+fn core_module_paths(root: &Path) -> BTreeSet<String> {
+    fn walk(root: &Path, file: &Path, prefix: &str, out: &mut BTreeSet<String>) {
+        let raw = read(file);
+        let text = production_text(&raw);
+        for line in text.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("pub mod ") else {
+                continue;
+            };
+            let Some(name) = rest.strip_suffix(';') else {
+                continue;
+            };
+            let name = name.trim();
+            if !is_ident(name) {
+                continue;
+            }
+            let path = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}::{name}")
+            };
+            out.insert(path.clone());
+            let base = root.join("crates/cog-core/src");
+            let dir = path.replace("::", "/");
+            for candidate in [
+                base.join(format!("{dir}.rs")),
+                base.join(&dir).join("mod.rs"),
+            ] {
+                if candidate.is_file() {
+                    walk(root, &candidate, &path, out);
+                    break;
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(root, &root.join("crates/cog-core/src/lib.rs"), "", &mut out);
+    out
+}
+
+/// The `use` statements in a file, as `(is_pub, tree)`.
+///
+/// The text has already been lexed: comments, string literals and `#[cfg(test)]`
+/// halves are gone, so a `use` line is code and only code.
+fn use_statements(code: &str) -> Vec<(bool, String)> {
+    let prefix = |line: &str| -> Option<(bool, &str)> {
+        if let Some(rest) = line.strip_prefix("pub use ") {
+            return Some((true, rest));
+        }
+        if let Some(rest) = line.strip_prefix("use ") {
+            return Some((false, rest));
+        }
+        if let Some(rest) = line.strip_prefix("pub(") {
+            if let Some(at) = rest.find(") use ") {
+                return Some((true, &rest[at + ") use ".len()..]));
+            }
+        }
+        None
+    };
+    let mut out = Vec::new();
+    let mut acc = String::new();
+    let mut public = false;
+    for line in code.lines() {
+        let line = line.trim();
+        if acc.is_empty() {
+            let Some((is_pub, rest)) = prefix(line) else {
+                continue;
+            };
+            public = is_pub;
+            acc.push_str(rest);
+        } else {
+            acc.push(' ');
+            acc.push_str(line);
+        }
+        if let Some(end) = acc.find(';') {
+            out.push((public, acc[..end].trim().to_owned()));
+            acc.clear();
+        }
+    }
+    out
+}
+
+fn split_top_level_commas(body: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (at, ch) in body.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&body[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&body[start..]);
+    out
+}
+
+/// Expand one use tree into `(full path, local name)` pairs.
+fn flatten_use_tree(tree: &str) -> Vec<(String, String)> {
+    let tree = tree.trim();
+    if let Some(open) = tree.find('{') {
+        let mut depth = 0usize;
+        let mut close = None;
+        for (at, ch) in tree[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            return Vec::new();
+        };
+        let prefix = tree[..open].trim().trim_end_matches("::");
+        let mut out = Vec::new();
+        for part in split_top_level_commas(&tree[open + 1..close]) {
+            for (path, name) in flatten_use_tree(part.trim()) {
+                if path == "self" {
+                    let local = if name == "self" {
+                        prefix.rsplit("::").next().unwrap_or(prefix).to_owned()
+                    } else {
+                        name
+                    };
+                    out.push((prefix.to_owned(), local));
+                    continue;
+                }
+                let full = if prefix.is_empty() {
+                    path
+                } else {
+                    format!("{prefix}::{path}")
+                };
+                out.push((full, name));
+            }
+        }
+        return out;
+    }
+    let (body, alias) = match tree.rsplit_once(" as ") {
+        Some((body, alias)) => (body.trim(), Some(alias.trim())),
+        None => (tree, None),
+    };
+    let path = body.trim().trim_start_matches("::").to_owned();
+    if path.is_empty() {
+        return Vec::new();
+    }
+    let name = if path.ends_with("::*") || path == "*" {
+        "*".to_owned()
+    } else {
+        alias
+            .unwrap_or_else(|| path.rsplit("::").next().unwrap_or_default())
+            .to_owned()
+    };
+    vec![(path, name)]
+}
+
+/// Roundabout references a component file makes to `cog_core`: a public
+/// re-export of core's surface, or a `use` alias that makes a core module look
+/// like a local module.
+fn cog_core_reference_offences(rel: &str, code: &str, modules: &BTreeSet<String>) -> Vec<String> {
+    let statements = use_statements(code);
+    let mut imported_from_core: BTreeSet<String> = BTreeSet::new();
+    for (_, tree) in &statements {
+        for (path, name) in flatten_use_tree(tree) {
+            if path == "cog_core" || path.starts_with("cog_core::") {
+                if name != "*" {
+                    imported_from_core.insert(name);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (public, tree) in &statements {
+        for (path, name) in flatten_use_tree(tree) {
+            let is_core = path == "cog_core" || path.starts_with("cog_core::");
+            if is_core {
+                if *public {
+                    out.push(format!("{rel}: `pub use {path};` re-exports cog_core"));
+                } else if let Some(rest) = path.strip_prefix("cog_core::") {
+                    if modules.contains(rest) {
+                        out.push(format!(
+                            "{rel}: `use cog_core::{rest};` aliases a core module"
+                        ));
+                    }
+                }
+                continue;
+            }
+            if !*public {
+                continue;
+            }
+            let leaf = path.rsplit("::").next().unwrap_or(&path);
+            let local_alias = path == leaf || path == format!("self::{leaf}");
+            if local_alias
+                && (imported_from_core.contains(leaf) || imported_from_core.contains(&name))
+            {
+                out.push(format!(
+                    "{rel}: `pub use {path};` re-exports a name imported from cog_core"
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// A component reaches `cog_core` by its own path, never by aliasing a module
+/// into its namespace or re-exporting core's surface as its own.
+#[test]
+fn no_component_reexports_or_aliases_cog_core() {
+    let root = repo_root();
+    let modules = core_module_paths(&root);
+    assert!(
+        modules.len() >= 20,
+        "read {} module paths out of `cog-core`: the scan did not reach the crate and every \
+         rule below would be measuring an empty set",
+        modules.len()
+    );
+    let mut offenders = Vec::new();
+    for path in production_sources(&root) {
+        let rel = relative_name(&root, &path);
+        let parts: Vec<&str> = rel.split('/').collect();
+        let (Some("crates"), Some(dir)) = (parts.first().copied(), parts.get(1).copied()) else {
+            continue;
+        };
+        if dir == "cog-core" {
+            continue;
+        }
+        let raw = read(path.as_path());
+        let code = blank(&production_text(&raw), Dialect::Rust);
+        offenders.extend(cog_core_reference_offences(&rel, &code, &modules));
+    }
+    assert!(
+        offenders.is_empty(),
+        "components are reaching cog_core through a second name:\n  {}\n\
+         A component depends on cog_core directly and names it at the call site. `pub use \
+         cog_core::...` turns the component into a bridge for core's surface; `use \
+         cog_core::<module>;` makes a core module look like the component's own (`crate::\
+         <module>`), so a reader follows a path that is not where the code lives. Import the \
+         item you need, or spell `cog_core::<module>::...` at the call site.",
+        offenders.join("\n  ")
+    );
+}
+
+#[test]
+fn the_cog_core_reexport_scan_separates_direct_uses_from_roundabout_ones() {
+    let modules: BTreeSet<String> = ["contract", "metric_names", "build_cache_readings"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let bad = [
+        "pub use cog_core::error::*;",
+        "use cog_core::Foo;\npub use Foo;",
+        "use cog_core::metric_names;",
+        "use cog_core::build_cache_readings as readings;",
+        "use cog_core::{contract, SFError};",
+    ];
+    for code in bad {
+        assert!(
+            !cog_core_reference_offences("x.rs", code, &modules).is_empty(),
+            "a roundabout reference was not reported: {code}"
+        );
+    }
+    let good = [
+        "use cog_core::SFError;",
+        "use cog_core::metric_names::KUMA;",
+        "use cog_core::contract::eval_case_job::{QueuedCase, Isolation};",
+        "pub fn route() {}",
+    ];
+    for code in good {
+        assert!(
+            cog_core_reference_offences("x.rs", code, &modules).is_empty(),
+            "a direct use of a cog_core item was reported: {code}"
+        );
+    }
+}

@@ -62,10 +62,10 @@ impl DecisionStatsSnapshot {
         &self,
         stats: &HashMap<(DecisionCategory, DecisionGroupKey), DecisionStatistics>,
     ) -> SFResult<()> {
-        crate::atomic_write::write_json_async(
+        cog_core::atomic_write::write_json_async(
             &self.path,
             &SnapshotFile::from_map(stats),
-            crate::atomic_write::Durability::SameKernel,
+            cog_core::atomic_write::Durability::SameKernel,
         )
         .await
     }

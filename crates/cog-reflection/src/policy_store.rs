@@ -73,16 +73,16 @@ pub struct PolicyStore {
     dir: PathBuf,
 }
 
-/// 原子写：见 [`crate::atomic_write`]。版本文件与 ACTIVE 都走这里。
+/// 原子写：见 [`cog_core::atomic_write`]。版本文件与 ACTIVE 都走这里。
 ///
 /// 只 rename 不 fsync 目录时，掉电后目录项可能丢，于是「版本文件已经落盘」只是
 /// 进程视角，恢复时可能读到 ACTIVE 指向一个不存在的版本。文件先持久化，再写
 /// ACTIVE，顺序也不能反——所以这一处要 [`Durability::SurvivesPowerLoss`]。
 async fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> SFResult<()> {
-    crate::atomic_write::write_bytes_async(
+    cog_core::atomic_write::write_bytes_async(
         path,
         contents.as_ref(),
-        crate::atomic_write::Durability::SurvivesPowerLoss,
+        cog_core::atomic_write::Durability::SurvivesPowerLoss,
     )
     .await
 }

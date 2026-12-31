@@ -8515,11 +8515,10 @@ impl MainlineDeployer {
         let Some(metrics) = &self.metrics else {
             return;
         };
-        use cog_core::metric_names;
         let no_labels = std::collections::HashMap::new();
         let _ = metrics
             .record_counter(
-                metric_names::REGISTRY_MAINTENANCE_RUNS_TOTAL,
+                cog_core::metric_names::REGISTRY_MAINTENANCE_RUNS_TOTAL,
                 1.0,
                 no_labels.clone(),
             )
@@ -8527,7 +8526,7 @@ impl MainlineDeployer {
         if pruned > 0.0 {
             let _ = metrics
                 .record_counter(
-                    metric_names::REGISTRY_PRUNED_TAGS_TOTAL,
+                    cog_core::metric_names::REGISTRY_PRUNED_TAGS_TOTAL,
                     pruned,
                     no_labels.clone(),
                 )
@@ -8536,7 +8535,7 @@ impl MainlineDeployer {
         if failures > 0.0 {
             let _ = metrics
                 .record_counter(
-                    metric_names::REGISTRY_PRUNE_FAILURES_TOTAL,
+                    cog_core::metric_names::REGISTRY_PRUNE_FAILURES_TOTAL,
                     failures,
                     no_labels.clone(),
                 )
@@ -8545,7 +8544,7 @@ impl MainlineDeployer {
         if let Some(completed) = completed_at {
             let _ = metrics
                 .record_gauge(
-                    metric_names::REGISTRY_MAINTENANCE_READING_UNIX,
+                    cog_core::metric_names::REGISTRY_MAINTENANCE_READING_UNIX,
                     completed as f64,
                     no_labels,
                 )
@@ -8597,14 +8596,17 @@ impl MainlineDeployer {
         let Some(metrics) = &self.metrics else {
             return;
         };
-        use cog_core::metric_names;
         let mut labels = std::collections::HashMap::new();
         labels.insert(
             crate::LABEL_OUTCOME.to_string(),
             outcome.as_str().to_string(),
         );
         let _ = metrics
-            .record_counter(metric_names::BUILDAH_STORE_ROUNDS_TOTAL, 1.0, labels)
+            .record_counter(
+                cog_core::metric_names::BUILDAH_STORE_ROUNDS_TOTAL,
+                1.0,
+                labels,
+            )
             .await;
         let Some(reading) = reading else {
             return;
@@ -8612,14 +8614,14 @@ impl MainlineDeployer {
         let no_labels = std::collections::HashMap::new();
         let _ = metrics
             .record_gauge(
-                metric_names::BUILDAH_STORE_KEPT_IMAGES,
+                cog_core::metric_names::BUILDAH_STORE_KEPT_IMAGES,
                 reading.plan.kept as f64,
                 no_labels.clone(),
             )
             .await;
         let _ = metrics
             .record_gauge(
-                metric_names::BUILDAH_STORE_LIVE_IMAGES,
+                cog_core::metric_names::BUILDAH_STORE_LIVE_IMAGES,
                 reading.live as f64,
                 no_labels.clone(),
             )
@@ -8627,7 +8629,7 @@ impl MainlineDeployer {
         if reading.result.removed > 0.0 {
             let _ = metrics
                 .record_counter(
-                    metric_names::BUILDAH_STORE_PRUNED_IMAGES_TOTAL,
+                    cog_core::metric_names::BUILDAH_STORE_PRUNED_IMAGES_TOTAL,
                     reading.result.removed,
                     no_labels.clone(),
                 )
@@ -8637,7 +8639,7 @@ impl MainlineDeployer {
             if layers > 0 {
                 let _ = metrics
                     .record_counter(
-                        metric_names::BUILDAH_STORE_PRUNED_LAYERS_TOTAL,
+                        cog_core::metric_names::BUILDAH_STORE_PRUNED_LAYERS_TOTAL,
                         layers as f64,
                         no_labels.clone(),
                     )
@@ -8646,7 +8648,7 @@ impl MainlineDeployer {
             if bytes > 0 {
                 let _ = metrics
                     .record_counter(
-                        metric_names::BUILDAH_STORE_FREED_BYTES_TOTAL,
+                        cog_core::metric_names::BUILDAH_STORE_FREED_BYTES_TOTAL,
                         bytes as f64,
                         no_labels.clone(),
                     )
@@ -8655,7 +8657,7 @@ impl MainlineDeployer {
         }
         let _ = metrics
             .record_gauge(
-                metric_names::BUILDAH_STORE_READING_UNIX,
+                cog_core::metric_names::BUILDAH_STORE_READING_UNIX,
                 reading.completed_at as f64,
                 no_labels,
             )
@@ -10246,20 +10248,19 @@ impl MainlineDeployer {
         let Some(metrics) = &self.metrics else {
             return;
         };
-        use cog_core::metric_names;
         // 问过就算一次，与答案无关。答案那一条在没跳过时写的是 0，而存储把采样累加，
         // 补一个 0 不会让已渲染的值动——「这一轮问过」在答案那条上读不出来，所以
         // 「问没问」必须自己有一条计数，否则「一直没跳过」与「守卫没了」是同一格。
         let _ = metrics
             .record_counter(
-                metric_names::MAINLINE_SUPERSESSION_CHECKS_TOTAL,
+                cog_core::metric_names::MAINLINE_SUPERSESSION_CHECKS_TOTAL,
                 1.0,
                 std::collections::HashMap::new(),
             )
             .await;
         let _ = metrics
             .record_counter(
-                metric_names::MAINLINE_SUPERSEDED_ROLLOUT_TOTAL,
+                cog_core::metric_names::MAINLINE_SUPERSEDED_ROLLOUT_TOTAL,
                 if skipped { 1.0 } else { 0.0 },
                 std::collections::HashMap::new(),
             )
@@ -12589,7 +12590,7 @@ pub async fn run_undeliver_cli() -> Result<(), Box<dyn std::error::Error>> {
 /// This loop's name in the liveness census.
 pub const MAINLINE_DEPLOYER_LOOP: &str = "mainline_deployer";
 
-/// The one `reason` value [`metric_names::MAINLINE_REVS_SKIPPED_TOTAL`] carries
+/// The one `reason` value [`cog_core::metric_names::MAINLINE_REVS_SKIPPED_TOTAL`] carries
 /// today.
 pub const REVS_SKIPPED_SUPERSEDED_BEFORE_TICK: &str = "superseded_before_tick";
 

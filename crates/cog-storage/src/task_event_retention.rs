@@ -26,7 +26,6 @@ use std::time::Duration;
 use sqlx::{PgPool, Row};
 use tracing::warn;
 
-use cog_core::metric_names;
 use cog_core::{MetricsBackend, SFError, SFResult, ShutdownSignal};
 
 /// The table this loop measures.
@@ -210,10 +209,16 @@ impl TaskEventRetention {
         let Some(ref mb) = self.metrics else { return };
         let labels = self.labels();
         let pairs = vec![
-            (metric_names::TASK_EVENTS_ROWS, outcome.held as f64),
-            (metric_names::TASK_EVENTS_TASKS, outcome.tasks as f64),
             (
-                metric_names::TASK_EVENTS_OLDEST_AGE_SECONDS,
+                cog_core::metric_names::TASK_EVENTS_ROWS,
+                outcome.held as f64,
+            ),
+            (
+                cog_core::metric_names::TASK_EVENTS_TASKS,
+                outcome.tasks as f64,
+            ),
+            (
+                cog_core::metric_names::TASK_EVENTS_OLDEST_AGE_SECONDS,
                 outcome.oldest_age_secs as f64,
             ),
         ];
@@ -226,7 +231,7 @@ impl TaskEventRetention {
         let Some(ref mb) = self.metrics else { return };
         self.emit(
             mb,
-            metric_names::TASK_EVENTS_SWEEP_FAILED,
+            cog_core::metric_names::TASK_EVENTS_SWEEP_FAILED,
             if failed { 1.0 } else { 0.0 },
             self.labels(),
         )
