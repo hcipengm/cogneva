@@ -357,7 +357,7 @@ pick_cn_alpine_mirror() {
 # 容器 registry 镜像端点表（CN）：每行 "<registry> <endpoint>"。docker.io /
 # registry.k8s.io / quay.io 的镜像站地址只在这里定义（公开镜像站地址约定 fixed）。
 meta_bootstrap_registry_endpoints() {
-    for h in docker.m.daocloud.io docker.1ms.run docker.1panel.live hub.rat.dev; do
+    for h in docker.m.daocloud.io docker.1panel.live; do
         echo "docker.io https://$h"
     done
     for h in k8s-gcr.m.daocloud.io m.daocloud.io/registry.k8s.io; do

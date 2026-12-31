@@ -3178,8 +3178,7 @@ async fn seed_cluster_registry(namespace: &str) -> Result<()> {
     info!("集群内 registry 已播种基镜像 {remote}");
     // This wait asks "has this machine got round to it yet", not "is the
     // registry broken": the registry Pod may not even have its image pulled yet.
-    // The wait ends when the object says it is whole, or when the platform
-    // declares it stalled.
+    // The wait ends when the object says it is whole or disappears.
     if let Err(e) = wait_workload_ready(
         namespace,
         "deployment",
@@ -4026,17 +4025,48 @@ fn rendered_image_refs(dir: &Path) -> Result<std::collections::BTreeSet<String>>
         if path.extension().and_then(|e| e.to_str()) != Some("yaml") {
             continue;
         }
-        for line in std::fs::read_to_string(&path)?.lines() {
-            let Some(rest) = line.trim_start().strip_prefix("image:") else {
-                continue;
-            };
-            let raw = rest.trim().trim_matches('"').trim_matches('\'');
-            if !raw.is_empty() {
-                refs.insert(raw.to_string());
-            }
-        }
+        let text = std::fs::read_to_string(&path)?;
+        let found = image_refs_in_yaml(&text)
+            .with_context(|| format!("解析渲染清单 {} 失败", path.display()))?;
+        refs.extend(found);
     }
     Ok(refs)
+}
+
+/// 一份清单文本里的全部容器镜像引用。
+///
+/// 不按行找 `image:`：YAML 里镜像既可能是映射字段，也可能是
+/// `- image: ...` 这样的列表项。漏掉列表项会让该镜像绕过国内镜像站，
+/// 直到数十分钟后卡在公网拉取上才发现。
+fn image_refs_in_yaml(text: &str) -> Result<std::collections::BTreeSet<String>> {
+    let mut refs = std::collections::BTreeSet::new();
+    for doc in serde_yaml::Deserializer::from_str(text) {
+        let value = serde_yaml::Value::deserialize(doc)
+            .with_context(|| "渲染清单里有读不出来的 YAML 文档")?;
+        collect_image_refs(&value, &mut refs);
+    }
+    Ok(refs)
+}
+
+fn collect_image_refs(value: &serde_yaml::Value, refs: &mut std::collections::BTreeSet<String>) {
+    match value {
+        serde_yaml::Value::Mapping(mapping) => {
+            for (key, item) in mapping {
+                if key.as_str() == Some("image") {
+                    if let Some(image) = item.as_str() {
+                        refs.insert(image.to_string());
+                    }
+                }
+                collect_image_refs(item, refs);
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                collect_image_refs(item, refs);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// CN 模式公开镜像替换表：按探活选定的 docker 镜像站生成前缀，
@@ -4076,14 +4106,13 @@ const READY_DECLARED: Duration = Duration::from_secs(180);
 
 /// 等一个 Deployment / DaemonSet 就绪，收尾只认**平台自己写的证据**。
 ///
-/// 每拍读两样：这一代模板被控制器处理到哪一步、副本数与就绪数；以及平台写在
-/// `Progressing` 条件上的原因。收尾只有两种——对象自己说齐了；或者控制器在它自己的
-/// `progressDeadlineSeconds` 内看不到任何推进，写下 `ProgressDeadlineExceeded`。
+/// 收尾只有两种——对象自己说齐了；或者对象已经不存在。控制器的
+/// `ProgressDeadlineExceeded` 不是失败判据：空白机首拉镜像、镜像播种前等待边车镜像
+/// 都可能超过它的窗口，那个词只说明控制器一段时间没看到推进，不说明组件坏了。
 ///
 /// 没有任何一道钟在这里收尾。空白机上首拉镜像、把镜像页写回盘都可能比任何一道钟长，
 /// 而那段时长与「这个组件坏了」是两件事：按钟收尾会把一次本来会自己好的装机判成失败，
 /// 而引导器一旦把「部署完成」交出去，使用者看到的是一个打不开也不能自愈的系统。
-/// 真正停住的东西不会漏掉：控制器的进度死线是它自己量的，推进一次就重新起算。
 struct WorkloadSettle<'a> {
     namespace: &'a str,
     /// `deployment` 或 `daemonset`：词表只有这两条，读法按它选。
@@ -4093,21 +4122,14 @@ struct WorkloadSettle<'a> {
 
 /// 工作负载读数的前两格：模板代数、控制器已经处理到的代数。两种读法都从这两格开始。
 const WORKLOAD_READOUT_HEAD: &str = "jsonpath={.metadata.generation}|{.status.observedGeneration}|";
-/// 读数的最后一格：平台写在 `Progressing` 条件上的原因（`ProgressDeadlineExceeded`
-/// 就是从这里读到的）。
-const WORKLOAD_READOUT_TAIL: &str = "{.status.conditions[?(@.type==\"Progressing\")].reason}";
 
 impl cog_core::declared_wall::SettleProbe for WorkloadSettle<'_> {
     type State = String;
 
     async fn step(&mut self) -> Result<cog_core::declared_wall::Step<String>, String> {
         use cog_core::declared_wall::Step;
-        // 读法与 `cog-reflection` 那一侧同形：代数、观测到的代数、副本数、以及平台
-        // 写的原因。竖线占位保证缺字段（omitempty 的 updatedReplicas 等）不顶掉后面
-        // 字段的位置。
-        // 两种工作负载共用的头与尾各写一次：头是「这一代被处理到哪一步」，尾是平台写在
-        // `Progressing` 上的原因。抄第二遍的那一刻，改一处不会让另一处跟着改，而两处读
-        // 的是同一个判据。
+        // 读这一代模板、控制器处理到的代数、期望与实际副本数。竖线占位保证缺字段
+        // （omitempty 的 updatedReplicas 等）不顶掉后面字段的位置。
         let middle = if self.kind == "daemonset" {
             "{.status.desiredNumberScheduled}|{.status.numberReady}|\
              {.status.updatedNumberScheduled}|"
@@ -4115,7 +4137,7 @@ impl cog_core::declared_wall::SettleProbe for WorkloadSettle<'_> {
             "{.spec.replicas}|{.status.updatedReplicas}|{.status.readyReplicas}|\
              {.status.unavailableReplicas}|"
         };
-        let query = format!("{}{middle}{}", WORKLOAD_READOUT_HEAD, WORKLOAD_READOUT_TAIL);
+        let query = format!("{WORKLOAD_READOUT_HEAD}{middle}");
         let out = Command::new("kubectl")
             .args([
                 "-n",
@@ -4152,19 +4174,6 @@ impl cog_core::declared_wall::SettleProbe for WorkloadSettle<'_> {
         let readout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if workload_settled(self.kind, &readout) {
             return Ok(Step::Done(readout));
-        }
-        // 判词只属于**当前这一代**：`apply` 之后的第一眼往往早于控制器，那一段读数
-        // 里可能还带着上一代的 `ProgressDeadlineExceeded`，认了它就会把刚下发的一代
-        // 在第一次采样上判成坏的。代数追上了再说平台这一句话。
-        let (generation, observed) = cog_core::declared_wall::readout_generation(&readout);
-        if cog_core::declared_wall::platform_declares_stall(generation, observed, &readout) {
-            return Ok(Step::Failed(format!(
-                "{} {} was declared stalled by the platform ({}): its controller saw no progress \
-                 for its own progress deadline (last: {readout})",
-                self.kind,
-                self.name,
-                cog_core::declared_wall::PROGRESS_DEADLINE_EXCEEDED
-            )));
         }
         Ok(Step::Moving(readout))
     }
@@ -5123,19 +5132,43 @@ mod install_claim_tests {
 /// 几十分钟后的镜像拉取超时上，与替换表毫无关联，排查时根本不会往这儿看。
 #[cfg(test)]
 mod cn_image_tests {
-    use super::{cn_image_map, is_in_cluster_image};
+    use super::{cn_image_map, image_refs_in_yaml, is_in_cluster_image};
+
+    #[test]
+    fn image_refs_include_sequence_item_containers() {
+        let refs = image_refs_in_yaml(
+            r#"apiVersion: apps/v1
+kind: Deployment
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: init
+        image: quay.io/example/init:1
+      containers:
+      - name: crawl4ai
+        image: docker.io/unclecode/crawl4ai:0.7.4
+"#,
+        )
+        .unwrap();
+        assert!(refs.contains("quay.io/example/init:1"));
+        assert!(refs.contains("docker.io/unclecode/crawl4ai:0.7.4"));
+    }
+
     /// 端到端：**真正会被 apply 的**渲染产物里，每个公开镜像都要能被替换表认出来。
     #[test]
     fn rendered_manifests_reference_no_uncovered_public_image() {
         use super::rendered_image_refs;
         let root = crate::checkout::rendered_root();
         let mut checked = 0;
+        let mut all_refs = std::collections::BTreeSet::new();
         for dir in std::fs::read_dir(&root).unwrap() {
             let path = dir.unwrap().path();
             if !path.is_dir() {
                 continue;
             }
             let refs = rendered_image_refs(&path).unwrap();
+            all_refs.extend(refs.iter().cloned());
             let map = cn_image_map(&refs, "MIRROR", "QUAY");
             let covered: Vec<String> = map.into_iter().map(|(from, _)| from).collect();
             for reference in &refs {
@@ -5150,6 +5183,10 @@ mod cn_image_tests {
                 );
             }
         }
+        assert!(
+            all_refs.contains("docker.io/unclecode/crawl4ai:0.7.4"),
+            "渲染产物里的 crawl4ai 镜像未被识别；列表项 image 扫描再次漏项"
+        );
         assert!(
             checked >= 5,
             "只扫到 {checked} 条公开镜像引用，扫描路径疑似失效"

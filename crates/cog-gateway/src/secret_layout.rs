@@ -58,6 +58,7 @@ pub(crate) const INTERNAL_SECRET_KEYS: &[&str] = &[
     "git-identity-state",
     "git-identity-note",
     "git-ssh-public-key",
+    "instance-fingerprint",
 ];
 
 /// 键属于哪个对象；未声明的键返回 `None`，由调用点当成错误处理。
@@ -224,11 +225,13 @@ mod tests {
             "contribution-config": "{}",
             "gitee-token": "tok",
             "git-ssh-public-key": "ssh-ed25519 AAAA",
+            "instance-fingerprint": "fingerprint",
         }))
         .unwrap();
         let names: Vec<&str> = groups.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, vec![SECRET_NAME_INTERNAL, SECRET_NAME_OOB]);
         assert!(groups[0].1.get("contribution-config").is_some());
+        assert!(groups[0].1.get("instance-fingerprint").is_some());
         assert!(groups[1].1.get("gitee-token").is_some());
         assert!(groups[1].1.get("git-ssh-public-key").is_none());
     }
