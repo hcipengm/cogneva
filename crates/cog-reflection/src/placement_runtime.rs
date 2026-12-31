@@ -1568,12 +1568,65 @@ mod tests {
         );
         assert_eq!(facts.units.len(), 1);
         assert_eq!(facts.units[0].id, "Deployment/gw");
+        assert_eq!(facts.units[0].replicas, 2);
+        assert_eq!(facts.units[0].total_demand, None);
+        assert_eq!(facts.units[0].capacity_per_replica, None);
         assert_eq!(facts.units[0].demand.get("cpu_millicores"), Some(&200));
         assert_eq!(facts.units[0].demand["memory_bytes"], 200 * 1024 * 1024);
         assert!(facts
             .readings
             .iter()
             .any(|r| r.kind == ReadingKind::Capacity && r.value == Some(4000)));
+    }
+
+    #[test]
+    fn lane_reading_becomes_solver_demand_and_capacity() {
+        let lanes = BTreeMap::from([(
+            "gw".to_string(),
+            QueueReading {
+                answered: 2,
+                holding: 3,
+                waiting: 1,
+                slots: 8,
+                lanes_per_replica: Some(4),
+            },
+        )]);
+        let facts = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&usage()),
+            &lanes,
+        );
+        assert_eq!(facts.units[0].total_demand, Some(4));
+        assert_eq!(facts.units[0].capacity_per_replica, Some(4));
+    }
+
+    #[test]
+    fn an_unanswered_lane_does_not_become_zero_demand() {
+        let lanes = BTreeMap::from([(
+            "gw".to_string(),
+            QueueReading {
+                answered: 0,
+                holding: 0,
+                waiting: 0,
+                slots: 0,
+                lanes_per_replica: None,
+            },
+        )]);
+        let facts = collect_facts(
+            &nodes(),
+            &pods(),
+            &replicasets(),
+            &workloads(),
+            &json!({"items": []}),
+            Some(&usage()),
+            &lanes,
+        );
+        assert_eq!(facts.units[0].total_demand, None);
+        assert_eq!(facts.units[0].capacity_per_replica, None);
     }
 
     #[test]

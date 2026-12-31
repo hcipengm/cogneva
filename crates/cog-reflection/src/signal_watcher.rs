@@ -1161,7 +1161,7 @@ async fn submit_intent(
     let project = signal_project_key(&detail);
     let face = alert_face(&detail);
     let acceptance = signal_acceptance(&detail, project.as_deref());
-    let mut input = serde_json::json!({
+    let input = serde_json::json!({
         "goal": goal,
         (cog_core::INPUT_TASK_KIND): task_kind,
         (cog_core::INPUT_SIGNAL): detail,
