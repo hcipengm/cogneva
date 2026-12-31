@@ -493,21 +493,6 @@ pub(crate) async fn save_definition(
         chrono::DateTime::from_timestamp_micros(t.timestamp_micros()).unwrap_or(t)
     }
     lifted.created_at = micros(lifted.created_at);
-    // Transition and attempt facts live only on their own events. The Task
-    // snapshot in task.defined is a definition, not a state copy: carrying a
-    // stale `status: running` (or result/error/lease/retry fields) here would
-    // give the same question two answers that drift as soon as the task moves.
-    lifted.status = TaskStatus::Pending;
-    lifted.result = None;
-    lifted.error = None;
-    lifted.error_cause = None;
-    lifted.failure_payer = None;
-    lifted.retry_count = 0;
-    lifted.retry_not_before = None;
-    lifted.started_at = None;
-    lifted.lease_owner = None;
-    lifted.lease_expires_at = None;
-    lifted.updated_at = lifted.created_at;
     if let Some(meta) = lifted.action_planner_meta.as_mut() {
         if let Some(ts) = meta.timestamp {
             meta.timestamp = Some(micros(ts));

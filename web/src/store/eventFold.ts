@@ -134,11 +134,10 @@ export function foldFact(state: TaskFoldState, fact: FactEnvelope): TaskFoldStat
       if (known !== undefined && rev <= known) return state;
       const row = normalizeTaskRow(attrs.task, taskId);
       if (!row) return state;
-      // 定义只带定义格；状态、结局、租约、重试和最近时刻只由各自的
-      // transition/attempted/leased 事实携带。旧事件的定义快照里可能留着
-      // 写入那一刻的 running，不能拿它覆盖当前行。
+      // 定义只带定义格；运行时状态只由 transition/attempted/leased 事实携带，
+      // 旧事件快照里夹带的 running 不能覆盖当前行。
       const current = state.rows[taskId];
-      const definitionRuntime = {
+      const runtime = current ?? {
         status: 'pending',
         result: null,
         error: null,
@@ -150,22 +149,20 @@ export function foldFact(state: TaskFoldState, fact: FactEnvelope): TaskFoldStat
         lease_expires_at: null,
         updated_at: fact.at,
       };
-      const merged: TaskRow = current
-        ? {
-            ...row,
-            status: current.status,
-            result: current.result,
-            error: current.error,
-            error_cause: current.error_cause,
-            retry_count: current.retry_count,
-            retry_not_before: current.retry_not_before,
-            started_at: current.started_at,
-            lease_owner: current.lease_owner,
-            lease_expires_at: current.lease_expires_at,
-            updated_at: current.updated_at,
-            ...(current.cells ? { cells: current.cells } : {}),
-          }
-        : { ...row, ...definitionRuntime };
+      const merged: TaskRow = {
+        ...row,
+        status: runtime.status,
+        result: runtime.result,
+        error: runtime.error,
+        error_cause: runtime.error_cause,
+        retry_count: runtime.retry_count,
+        retry_not_before: runtime.retry_not_before,
+        started_at: runtime.started_at,
+        lease_owner: runtime.lease_owner,
+        lease_expires_at: runtime.lease_expires_at,
+        updated_at: runtime.updated_at,
+        ...(current?.cells ? { cells: current.cells } : {}),
+      };
       return advance({
         rows: { ...state.rows, [taskId]: merged },
         revs: { ...state.revs, [taskId]: rev },

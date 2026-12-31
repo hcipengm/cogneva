@@ -1,4 +1,4 @@
-//! 待办的五格住在任务定义里：`task.defined` 的载荷带整条 `Task`，三格是它的
+//! 待办的五格住在任务定义里：`task.defined` 的载荷带定义快照，三格是它的
 //! 一等字段（`terminal`／`now`／`gap`）。
 //!
 //! 这里没有第二条 `item_defined`：带内只有任务这一族正本，同一件事记两处，
@@ -74,11 +74,11 @@ pub fn state_from_transition(to: Option<&str>, gap: &str) -> LedgerState {
     LedgerState::from_outcome(to == Some("completed"), gap)
 }
 
-/// 从一条任务定义事件的载荷里读五格。载荷形状与
+/// 从一条任务定义事件的载荷里读三格。载荷形状与
 /// `EventPayload::TaskDefined` 的信封一致：`{rev, workspace_id, task: {...}}`。
 ///
-/// 三格只读任务的一等字段。状态不读存下来的那一格：由任务 `status + gap` 现算，
-/// 只有「完成且差距为空」才是 `已落`。没有三格、也不是待办的任务答 `None`。
+/// 定义事实只带定义格；状态不在定义里，由调用方读最后一条转移现算。
+/// 没有三格、也不是待办的任务答 `None`。
 pub fn task_cells_of_attributes(attributes: &str) -> Result<Option<TaskCells>, SFError> {
     let value: serde_json::Value = serde_json::from_str(attributes)
         .map_err(|e| SFError::Database(format!("task_defined payload: {e}")))?;
@@ -97,15 +97,13 @@ pub fn task_cells_of_attributes(attributes: &str) -> Result<Option<TaskCells>, S
     if terminal.is_empty() && now.is_empty() && gap.is_empty() {
         return Ok(None);
     }
-    let mut item = TaskCells {
+    Ok(Some(TaskCells {
         id: text("id"),
         terminal,
         now,
         gap,
         state: LedgerState::Open,
-    };
-    item.state = LedgerState::from_outcome(text("status") == "completed", &item.gap);
-    Ok(Some(item))
+    }))
 }
 
 #[cfg(test)]
@@ -147,7 +145,7 @@ mod tests {
         assert_eq!(item.state, LedgerState::Open);
     }
 
-    /// 三格在任务的一等字段上时直接读它，不用再解析输入。
+    /// 三格在任务的一等字段上时直接读它，不用再解析输入；定义不决定状态。
     #[test]
     fn the_five_cells_read_from_the_task_fields() {
         let attributes = serde_json::json!({
@@ -158,7 +156,6 @@ mod tests {
                 "terminal": "到终态",
                 "now": "此刻",
                 "gap": "",
-                "status": "completed",
             },
         })
         .to_string();
@@ -168,17 +165,17 @@ mod tests {
         assert_eq!(item.id, "L1");
         assert_eq!(item.terminal, "到终态");
         assert!(item.gap_is_empty());
-        assert_eq!(item.state, LedgerState::Reached);
+        assert_eq!(item.state, LedgerState::Open);
     }
 
-    /// 完成却还写着差距：仍读未落——一次运行报告成功不等于那件事在树上成立。
+    /// 旧定义快照里夹带的 completed 不读：状态只由最后一条转移决定。
     #[test]
-    fn a_completed_task_that_still_carries_a_gap_is_not_reached() {
+    fn a_legacy_definition_status_does_not_decide_the_state() {
         let attributes = serde_json::json!({
             "rev": 1,
             "workspace_id": "ws-1",
             "task": { "id": "L1", "terminal": "到终态", "now": "此刻",
-                      "gap": "缺的是：接线", "status": "completed" },
+                      "gap": "", "status": "completed" },
         })
         .to_string();
         let item = task_cells_of_attributes(&attributes)

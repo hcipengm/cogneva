@@ -75,30 +75,23 @@ async fn failure_payer_lives_only_in_the_transition_payload() {
         "task.defined must not carry failure_payer: {defined}"
     );
     let snapshot = defined.get("task").expect("task.defined carries a task");
-    assert_eq!(
-        snapshot.get("status").and_then(|v| v.as_str()),
-        Some("pending"),
-        "task.defined must not carry a stale running/failed status: {defined}"
-    );
     for field in [
+        "status",
         "result",
         "error",
         "error_cause",
+        "retry_count",
         "retry_not_before",
         "started_at",
         "lease_owner",
         "lease_expires_at",
+        "updated_at",
     ] {
         assert!(
             snapshot.get(field).is_none(),
-            "task.defined must not carry {field}: {defined}"
+            "task.defined must not carry runtime field {field}: {defined}"
         );
     }
-    assert_eq!(
-        snapshot.get("retry_count").and_then(|v| v.as_u64()),
-        Some(0),
-        "task.defined must not carry a retry count: {defined}"
-    );
     assert_eq!(
         transitioned.get("failure_payer").and_then(|v| v.as_str()),
         Some(payer.name()),

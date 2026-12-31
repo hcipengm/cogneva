@@ -1,6 +1,7 @@
 use crate::contract::llm::UpstreamFailure;
 use crate::contract::outcome::FailureCause;
 use chrono::{DateTime, Utc};
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -1455,12 +1456,47 @@ pub struct TaskLeasedFact {
 }
 
 /// 一版任务定义（`task.defined` 的载荷）：整条 `Task` 与它的版本。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// 线上只写定义格：状态、结局、错误、租约、重试和时刻各有自己的事实
+/// （`task.transitioned` / `task.attempted` / `task.leased`），定义事件里
+/// 不再带一份会在任务推进后变旧的副本。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct TaskDefinedFact {
     pub rev: i64,
     #[serde(skip)]
     pub workspace_id: String,
     pub task: Box<Task>,
+}
+
+impl Serialize for TaskDefinedFact {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let mut task = serde_json::to_value(&self.task).map_err(serde::ser::Error::custom)?;
+        if let Some(object) = task.as_object_mut() {
+            object.retain(|key, _| {
+                !matches!(
+                    key.as_str(),
+                    "status"
+                        | "result"
+                        | "error"
+                        | "error_cause"
+                        | "failure_payer"
+                        | "retry_count"
+                        | "retry_not_before"
+                        | "started_at"
+                        | "lease_owner"
+                        | "lease_expires_at"
+                        | "updated_at"
+                )
+            });
+        }
+        let mut state = serializer.serialize_struct("TaskDefinedFact", 2)?;
+        state.serialize_field("rev", &self.rev)?;
+        state.serialize_field("task", &task)?;
+        state.end()
+    }
 }
 
 /// 一次任务尝试事实（`task.attempted` 的载荷）。
