@@ -301,37 +301,10 @@ tr_heads(task_id, to_state, at, not_before, failure_payer, event_seq) AS (
       ) n
      WHERE h.task_id IS NOT NULL
 ),
-attempt_facts AS (
-    SELECT e.task_id, (e.attr_attempt_no)::integer AS attempt_no,
-           e.seq AS event_seq, e.event_id,
-           e.attr_started_at AS started_at,
-           e.attr_agent_id AS agent_id,
-           e.attr_result AS result,
-           e.attr_error_code AS error_code,
-           e.attr_error_text AS error_text
-      FROM cogneva_event e
-     WHERE e.kind = 'task.attempted' AND e.task_id IS NOT NULL
-),
-attempt_rows AS (
-    SELECT task_id, attempt_no,
-           (array_agg(NULLIF(started_at, '')::timestamptz ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(started_at, '') IS NOT NULL))[1] AS started_at,
-           (array_agg(NULLIF(agent_id, '') ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(agent_id, '') IS NOT NULL))[1] AS agent_id,
-           (array_agg(NULLIF(result, '') ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(result, '') IS NOT NULL))[1] AS result,
-           (array_agg(NULLIF(error_code, '') ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(error_code, '') IS NOT NULL))[1] AS error_code,
-           (array_agg(NULLIF(error_text, '') ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(error_text, '') IS NOT NULL))[1] AS error_text
-      FROM attempt_facts
-     WHERE task_id IS NOT NULL AND attempt_no IS NOT NULL
-     GROUP BY task_id, attempt_no
-),
 attempts AS (
     SELECT DISTINCT ON (task_id)
            task_id, attempt_no, started_at, agent_id, result, error_code, error_text
-      FROM attempt_rows
+      FROM task_attempt_read
      ORDER BY task_id, attempt_no DESC
 ),
 task_ledger_fold AS (
@@ -355,12 +328,10 @@ JOIN LATERAL (
 JOIN tr_heads th ON th.task_id = dh.task_id
 LEFT JOIN attempts a ON a.task_id = dh.task_id
 LEFT JOIN LATERAL (
-    SELECT NULLIF(le.attr_owner, '') AS "lease_owner",
-           NULLIF(le.attr_expires_at, '')::timestamptz AS "lease_expires_at"
-      FROM cogneva_event le
-     WHERE le.task_id = dh.task_id AND th."to_state" = 'running'
-       AND le.kind IN ('task', 'task.leased') AND le.step = 'leased'
-     ORDER BY le.seq DESC, le.at DESC, le.event_id DESC
+    SELECT tl."lease_owner", tl."lease_expires_at"
+      FROM task_leases tl
+     WHERE tl.task_id = dh.task_id AND th."to_state" = 'running'
+     ORDER BY tl.seq DESC, tl.at DESC, tl.event_id DESC
      LIMIT 1
 ) l ON TRUE
 ),
@@ -1069,9 +1040,7 @@ pub(crate) async fn open_attempt(
 ) -> Result<i32, SFError> {
     let role = owner.and_then(|owner| cog_core::role_of_seat(task_id, owner));
     let max: i32 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX((attr_attempt_no)::integer), 0) \
-           FROM cogneva_event \
-          WHERE kind = 'task.attempted' AND task_id = $1",
+        "SELECT COALESCE(MAX(attempt_no), 0) FROM task_attempt_read WHERE task_id = $1",
     )
     .bind(task_id)
     .fetch_one(&mut *conn)
@@ -1109,41 +1078,6 @@ async fn append_attempt_fact(
     super::event_log::append_on(conn, &fields).await
 }
 
-/// Latest attempt row for one task, folded inline from `task.attempted`.
-const LATEST_ATTEMPT_SQL: &str = r#"
-WITH attempt_facts AS (
-    SELECT (attr_attempt_no)::integer AS attempt_no,
-           seq AS event_seq, event_id,
-           attr_started_at AS started_at,
-           attr_owner AS owner,
-           attr_role AS role,
-           attr_person AS person,
-           attr_ended_at AS ended_at
-      FROM cogneva_event
-     WHERE kind = 'task.attempted' AND task_id = $1
-),
-folded AS (
-    SELECT attempt_no,
-           (array_agg(NULLIF(started_at, '')::timestamptz ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(started_at, '') IS NOT NULL))[1] AS started_at,
-           (array_agg(NULLIF(owner, '') ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(owner, '') IS NOT NULL))[1] AS owner,
-           (array_agg(NULLIF(role, '') ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(role, '') IS NOT NULL))[1] AS role,
-           (array_agg(NULLIF(person, '') ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(person, '') IS NOT NULL))[1] AS person,
-           (array_agg(NULLIF(ended_at, '')::timestamptz ORDER BY event_seq DESC, event_id DESC)
-            FILTER (WHERE NULLIF(ended_at, '') IS NOT NULL))[1] AS ended_at
-      FROM attempt_facts
-     WHERE attempt_no IS NOT NULL
-     GROUP BY attempt_no
-)
-SELECT attempt_no, started_at, owner, role, person, ended_at
-  FROM folded
- ORDER BY attempt_no DESC
-  LIMIT 1
-"#;
-
 /// Close the attempt that is still open, if there is one.
 ///
 /// 结束事实与开始事实同一条流、同一个尝试号；`outcome` 是任务转入的状态，
@@ -1165,11 +1099,15 @@ pub(crate) async fn close_attempt(
         Option<String>,
         Option<DateTime<Utc>>,
     );
-    let latest: Option<Row> = sqlx::query_as(LATEST_ATTEMPT_SQL)
-        .bind(task_id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
+    let latest: Option<Row> = sqlx::query_as(
+        "SELECT attempt_no, started_at, owner, role, person, ended_at \
+           FROM task_attempt_read WHERE task_id = $1 \
+          ORDER BY attempt_no DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| SFError::Database(e.to_string()))?;
     let Some((attempt_no, started_at, owner, role, person, ended_at)) = latest else {
         return Ok(());
     };
@@ -1218,11 +1156,15 @@ pub(crate) async fn record_failed_attempt(
         Option<String>,
         Option<DateTime<Utc>>,
     );
-    let latest: Option<Row> = sqlx::query_as(LATEST_ATTEMPT_SQL)
-        .bind(task_id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
+    let latest: Option<Row> = sqlx::query_as(
+        "SELECT attempt_no, started_at, owner, role, person, ended_at \
+           FROM task_attempt_read WHERE task_id = $1 \
+          ORDER BY attempt_no DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| SFError::Database(e.to_string()))?;
     let now = chrono::Utc::now();
     let (attempt_no, started_at, owner, role, person) = match latest {
         Some((no, started, owner, role, person, None)) => (no, started, owner, role, person),
@@ -1454,7 +1396,7 @@ mod watermark_tests {
             );
         }
         assert!(source.contains("FROM task_transition_read"));
-        assert!(source.contains("FROM cogneva_event"));
+        assert!(source.contains("FROM task_attempt_read"));
     }
 
     /// 侧表的行来自输入的哪一种形状：数组全量、老单数一行、两边都没有就是零行。

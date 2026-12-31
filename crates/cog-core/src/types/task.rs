@@ -1502,7 +1502,7 @@ impl Serialize for TaskDefinedFact {
 /// 一次任务尝试事实（`task.attempted` 的载荷）。
 ///
 /// 尝试有开始和结束两个时点：`phase` 取 `started` / `ended`，两个事实按
-/// `attempt_no` 折成一行读面。结束事实带上结局与错误，
+/// `attempt_no` 折成 `task_attempt_read` 的一行。结束事实带上结局与错误，
 /// 不把开始那一行原地改写——事件只追加。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskAttemptedFact {

@@ -19,7 +19,6 @@ const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
 // cap: fixed — 测试夹具专用的会话咨询锁键，只用于在同一测试库里串行重放迁移；编号本身是约定，换它等于换一把锁
 const MIGRATION_LOCK: i64 = 97_168_001;
 const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
-const RETIRED_VIEWS_MIGRATION: &str = "190_drop_retired_task_read_views.up.sql";
 
 async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
@@ -30,22 +29,6 @@ async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error
                 WHERE n.nspname = current_schema()
                   AND c.relname = 'task_ledger_cache'
                   AND c.relkind = 'v'
-            )",
-    )
-    .fetch_one(conn)
-    .await
-}
-
-async fn task_views_are_current(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT to_regclass('task_definition_read') IS NOT NULL
-            AND to_regclass('task_attempt_read') IS NULL
-            AND to_regclass('task_leases') IS NULL
-            AND NOT EXISTS (
-                SELECT 1 FROM information_schema.columns
-                 WHERE table_schema = current_schema()
-                   AND table_name = 'task_definition_read'
-                   AND column_name IN ('owner_unit', 'bound_by_handover_id')
             )",
     )
     .fetch_one(conn)
@@ -105,19 +88,14 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             files.push("154_change_scope_reads_its_old_spelling.up.sql");
         }
         files.push("164_task_read_indexes.up.sql");
-        let views_current = task_views_are_current(conn)
+        files.push("165_task_read_views.up.sql");
+        files.push("187_task_ledger_fold_row.up.sql");
+        if !ledger_cache_ready(conn)
             .await
-            .map_err(|e| format!("check task views: {e}"))?;
-        if !views_current {
-            files.push("165_task_read_views.up.sql");
-            files.push("187_task_ledger_fold_row.up.sql");
-            if !ledger_cache_ready(conn)
-                .await
-                .map_err(|e| format!("check task_ledger_cache: {e}"))?
-            {
-                files.push("181_drop_task_ledger_cache.up.sql");
-                files.push("182_ledger_read_set_based_view.up.sql");
-            }
+            .map_err(|e| format!("check task_ledger_cache: {e}"))?
+        {
+            files.push("181_drop_task_ledger_cache.up.sql");
+            files.push("182_ledger_read_set_based_view.up.sql");
         }
         for file in files {
             let sql =
@@ -126,18 +104,6 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| format!("apply {file}: {e}"))?;
-        }
-        if !task_views_are_current(conn)
-            .await
-            .map_err(|e| format!("check task views: {e}"))?
-            || !has_column(conn, "attr_attempt_no").await
-        {
-            let sql = std::fs::read_to_string(dir.join(RETIRED_VIEWS_MIGRATION))
-                .unwrap_or_else(|e| panic!("{RETIRED_VIEWS_MIGRATION}: {e}"));
-            sqlx::raw_sql(&sql)
-                .execute(&mut *conn)
-                .await
-                .map_err(|e| format!("apply {RETIRED_VIEWS_MIGRATION}: {e}"))?;
         }
         let has_triage_table: bool =
             sqlx::query_scalar("SELECT to_regclass('cogneva_intent_triage') IS NOT NULL")
@@ -204,18 +170,6 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("apply {file}: {e}"))?;
         }
-    }
-    if !task_views_are_current(conn)
-        .await
-        .map_err(|e| format!("check task views: {e}"))?
-        || !has_column(conn, "attr_attempt_no").await
-    {
-        let sql = std::fs::read_to_string(dir.join(RETIRED_VIEWS_MIGRATION))
-            .unwrap_or_else(|e| panic!("{RETIRED_VIEWS_MIGRATION}: {e}"));
-        sqlx::raw_sql(&sql)
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| format!("apply {RETIRED_VIEWS_MIGRATION}: {e}"))?;
     }
     let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
         .unwrap_or_else(|e| panic!("{INTENT_TRIAGE_MIGRATION}: {e}"));

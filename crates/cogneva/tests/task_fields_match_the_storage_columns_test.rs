@@ -17,8 +17,8 @@ enum Where {
     Current(&'static str),
     /// 一条转移事实（`task.transitioned`）携带、由读面折回来。
     Transition(&'static str),
-    /// 事件流折叠行（`task_ledger_fold_row`）从 `task.attempted` / `task.leased` 现算的一列。
-    Fold(&'static str),
+    /// 尝试视图 `task_attempt_read` 的一列。
+    Attempt(&'static str),
     /// 由别的列现算，不另存；理由写在这里。
     Derived(&'static str),
 }
@@ -35,9 +35,9 @@ const PLACES: &[(&str, Where)] = &[
     ("now", Definition("now")),
     ("gap", Definition("gap")),
     ("design_docs", Definition("design_docs")),
-    ("result", Fold("attempt_result")),
-    ("error", Fold("error_text")),
-    ("error_cause", Fold("error_code")),
+    ("result", Attempt("result")),
+    ("error", Current("error_text")),
+    ("error_cause", Current("error_code")),
     ("failure_payer", Transition("task.transitioned")),
     ("blocked_by", Definition("blocked_by")),
     (
@@ -49,16 +49,16 @@ const PLACES: &[(&str, Where)] = &[
     ("updated_at", Transition("task.transitioned")),
     ("agent_id", Definition("agent_id")),
     ("workspace_id", Definition("workspace_id")),
-    ("retry_count", Fold("retry_count")),
+    ("retry_count", Current("retry_count")),
     ("max_retries", Definition("max_retries")),
-    ("retry_not_before", Fold("not_before")),
-    ("started_at", Fold("started_at")),
+    ("retry_not_before", Current("retry_not_before")),
+    ("started_at", Current("started_at")),
     (
         "declared_duration_seconds",
         Definition("declared_duration_seconds"),
     ),
-    ("lease_owner", Fold("lease_owner")),
-    ("lease_expires_at", Fold("lease_expires_at")),
+    ("lease_owner", Current("lease_owner")),
+    ("lease_expires_at", Current("lease_expires_at")),
     ("action_planner_meta", Definition("planner_verified")),
     ("event_id", Definition("event_id")),
     ("parent_task_id", Definition("parent_task_id")),
@@ -117,30 +117,32 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
         "Task 的字段与登记表不等：新增的字段没登记，或登记了一个已经不存在的字段"
     );
 
-    let views =
-        repo_file("crates/cog-storage/migrations/postgres/190_drop_retired_task_read_views.up.sql");
+    let views = repo_file("crates/cog-storage/migrations/postgres/165_task_read_views.up.sql");
     let ledger = repo_file("crates/cog-storage/src/postgres/task_ledger.rs");
     assert!(
         ledger.contains("task_ledger_fold"),
         "ledger_sql must answer from the event-stream view"
     );
     let definition_view = views
-        .split("CREATE OR REPLACE VIEW task_definition_read")
-        .nth(1)
-        .and_then(|rest| {
-            rest.split("CREATE OR REPLACE VIEW task_definition_keys")
-                .next()
-        })
+        .split("CREATE OR REPLACE VIEW task_current_read")
+        .next()
         .expect("定义视图段");
     let current_view = views
         .split("CREATE OR REPLACE VIEW task_current_read")
         .nth(1)
-        .and_then(|rest| rest.split("CREATE OR REPLACE FUNCTION").next())
+        .and_then(|rest| {
+            rest.split("CREATE OR REPLACE VIEW task_change_identity_read")
+                .next()
+        })
         .expect("当前态视图段");
-    let fold_function = views
-        .split("CREATE OR REPLACE FUNCTION task_ledger_fold_row")
+    let attempt_view = views
+        .split("CREATE OR REPLACE VIEW task_attempt_read")
         .nth(1)
-        .expect("折叠函数段");
+        .and_then(|rest| {
+            rest.split("CREATE OR REPLACE VIEW task_current_read")
+                .next()
+        })
+        .expect("尝试视图段");
 
     for (field, place) in PLACES {
         match place {
@@ -179,14 +181,19 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                     assert!(ledger.contains("t.failure_payer"));
                 }
             }
-            Fold(column) => {
+            Attempt(column) => {
                 assert!(
-                    fold_function.contains(column),
-                    "Task.{field} 登记在折叠行 {column}，但 190 的折叠函数没有这一列"
+                    attempt_view.contains(&format!("AS {column}")) || attempt_view.contains(column),
+                    "Task.{field} 登记在 task_attempt_read.{column}，但视图里没有这一列"
                 );
+                let cache_column = match *column {
+                    "result" => "attempt_result",
+                    "agent_id" => "attempt_agent",
+                    other => other,
+                };
                 assert!(
-                    ledger.contains(&format!("t.{column}")),
-                    "Task.{field} 登记在折叠行 {column}，但 ledger_sql 没有读它"
+                    ledger.contains(&format!("t.{cache_column}")),
+                    "Task.{field} 登记在 task_attempt_read.{column}，但 ledger_sql 没有读它"
                 );
             }
             Derived(why) => {
