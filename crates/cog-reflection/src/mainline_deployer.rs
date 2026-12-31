@@ -4983,42 +4983,60 @@ impl MainlineDeployer {
             return None;
         }
 
-        // 候选 = bare 当前 main 的后代；等于 main 的不算推进，不是后代的不动。
-        let mut ahead: Vec<(CodePlatform, String)> = Vec::new();
-        for (platform, rev) in heads {
-            if rev == current {
-                continue;
-            }
-            if self.is_ancestor(current, &rev).await {
-                ahead.push((platform, rev));
-            } else {
-                warn!(
-                    platform = platform.slug(),
-                    rev = %rev12(&rev),
-                    "upstream main is not a descendant of the bare main; ignoring it"
-                );
-            }
-        }
-
+        // 先在所有可达 head 中找一个包含其余所有 head 的候选。bare 当前的
+        // main 不参加这一步：远端重整后，新 head 本来就不再包含旧 main；只要
+        // 各平台对新的共同历史一致，它仍然是唯一正本。两个 head 互不为祖先
+        // 则一个都不取——替分叉猜一个方向，等于用一次分叉决定集群跑谁的代码。
         let mut best: Option<(CodePlatform, String)> = None;
         let mut diverged = false;
-        for (platform, rev) in ahead {
+        for (platform, rev) in heads {
             let Some((bp, brev)) = best.take() else {
                 best = Some((platform, rev));
                 continue;
             };
-            if self.is_ancestor(&brev, &rev).await {
-                best = Some((platform, rev));
-            } else if self.is_ancestor(&rev, &brev).await {
+            if brev == rev {
                 best = Some((bp, brev));
-            } else {
-                diverged = true;
-                warn!(
-                    a = %format!("{}={}", bp.slug(), rev12(&brev)),
-                    b = %format!("{}={}", platform.slug(), rev12(&rev)),
-                    "upstream mains diverged; refusing to advance the bare main"
-                );
-                best = Some((bp, brev));
+                continue;
+            }
+            match self.is_ancestor_checked(&brev, &rev).await {
+                Some(true) => best = Some((platform, rev)),
+                Some(false) => match self.is_ancestor_checked(&rev, &brev).await {
+                    Some(true) => best = Some((bp, brev)),
+                    Some(false) => {
+                        diverged = true;
+                        warn!(
+                            a = %format!("{}={}", bp.slug(), rev12(&brev)),
+                            b = %format!("{}={}", platform.slug(), rev12(&rev)),
+                            "upstream mains diverged; refusing to advance the bare main"
+                        );
+                        best = Some((bp, brev));
+                        break;
+                    }
+                    None => {
+                        warn!(
+                            a = %rev12(&brev),
+                            b = %rev12(&rev),
+                            "could not decide whether upstream heads share an ancestor; holding the bare main"
+                        );
+                        self.set_upstream_note(&upstream_note_with(
+                            "unreadable",
+                            &unreachable_platforms,
+                        ));
+                        return None;
+                    }
+                },
+                None => {
+                    warn!(
+                        a = %rev12(&brev),
+                        b = %rev12(&rev),
+                        "could not decide whether upstream heads share an ancestor; holding the bare main"
+                    );
+                    self.set_upstream_note(&upstream_note_with(
+                        "unreadable",
+                        &unreachable_platforms,
+                    ));
+                    return None;
+                }
             }
         }
         if diverged {
@@ -5026,12 +5044,40 @@ impl MainlineDeployer {
             return None;
         }
         let Some((platform, rev)) = best else {
+            return None;
+        };
+        if rev == current {
             self.set_upstream_note(&upstream_note_with(
                 &format!("up-to-date({})", rev12(current)),
                 &unreachable_platforms,
             ));
             return None;
+        }
+        let fast_forward = match self.is_ancestor_checked(current, &rev).await {
+            Some(value) => value,
+            None => {
+                warn!(
+                    current = %rev12(current),
+                    rev = %rev12(&rev),
+                    "could not decide whether the new upstream head descends from the bare main; holding it"
+                );
+                self.set_upstream_note(&upstream_note_with("unreadable", &unreachable_platforms));
+                return None;
+            }
         };
+        if !fast_forward && !unreachable.is_empty() {
+            warn!(
+                current = %rev12(current),
+                rev = %rev12(&rev),
+                upstreams = %unreachable.join("; "),
+                "upstream rewrote the bare main, but not every configured upstream answered; holding it until all mirrors agree"
+            );
+            self.set_upstream_note(&upstream_note_with(
+                "rewrite-unconfirmed",
+                &unreachable_platforms,
+            ));
+            return None;
+        }
 
         // compare-and-swap：期间有别的写者动过 main 就让这次失败，下轮重来，
         // 不去覆盖别人的结果。
@@ -5052,14 +5098,20 @@ impl MainlineDeployer {
             .await
         {
             Ok(_) => {
+                let action = if fast_forward {
+                    "advanced"
+                } else {
+                    "rewritten"
+                };
                 info!(
                     platform = platform.slug(),
                     rev = %rev12(&rev),
                     from = %rev12(current),
-                    "upstream main advanced the bare main"
+                    action,
+                    "upstream main moved the bare main"
                 );
                 self.set_upstream_note(&upstream_note_with(
-                    &format!("advanced({}={})", platform.slug(), rev12(&rev)),
+                    &format!("{action}({}={})", platform.slug(), rev12(&rev)),
                     &unreachable_platforms,
                 ));
                 Some(rev)
@@ -17353,6 +17405,12 @@ exit 0
         real_git(src, &["push", &dir, &format!("{rev}:refs/heads/main")]).await;
     }
 
+    async fn rewrite_commit(work: &Path) -> String {
+        real_git(work, &["checkout", "--orphan", "rewrite"]).await;
+        real_git(work, &["commit", "-m", "rewrite"]).await;
+        real_git_stdout(work, &["rev-parse", "HEAD"]).await
+    }
+
     fn upstream_config(root: &Path, bare: &Path) -> MainlineDeployerConfig {
         MainlineDeployerConfig {
             upstreams: vec![
@@ -17479,6 +17537,98 @@ exit 0
         real_git(&fork, &["commit", "-m", "fork"]).await;
         let rev_c = real_git_stdout(&fork, &["rev-parse", "HEAD"]).await;
         make_upstream_mirror(root, "gitee", "owner/repo.git", &fork, &rev_c).await;
+
+        let deployer =
+            MainlineDeployer::new(upstream_config(root, &bare), test_workspaces(root, &bare));
+        assert_eq!(deployer.refresh_upstream(&rev_a).await, None);
+        assert_eq!(deployer.bare_main_rev().await.unwrap(), rev_a);
+        assert_eq!(deployer.upstream_note(), "diverged");
+    }
+
+    /// 远端重整后，两端共享的新主线不再包含旧 bare main；两端都确认时，
+    /// bare 必须跟到新的唯一正本，而不是永久忽略它。
+    #[tokio::test]
+    async fn a_shared_rewritten_upstream_main_moves_the_bare() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, _) = setup_repos(root).await;
+        real_git(
+            root,
+            &[
+                "--git-dir",
+                bare.to_str().unwrap(),
+                "update-ref",
+                "refs/heads/main",
+                &rev_a,
+            ],
+        )
+        .await;
+        let rewritten = rewrite_commit(&work).await;
+        make_upstream_mirror(root, "github", "owner/repo.git", &work, &rewritten).await;
+        make_upstream_mirror(root, "gitee", "owner/repo.git", &work, &rewritten).await;
+
+        let deployer =
+            MainlineDeployer::new(upstream_config(root, &bare), test_workspaces(root, &bare));
+        assert_eq!(
+            deployer.refresh_upstream(&rev_a).await.as_deref(),
+            Some(rewritten.as_str())
+        );
+        assert_eq!(deployer.bare_main_rev().await.unwrap(), rewritten);
+        assert!(deployer.upstream_note().contains("rewritten"));
+    }
+
+    /// 只看到一端说历史被改写还不够：另一配置上游失联时，它可能只是单边
+    /// 强推。等所有镜像都确认后下一轮再动，不拿一次缺证据换掉旧主线。
+    #[tokio::test]
+    async fn a_rewrite_waits_until_every_configured_upstream_confirms() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, _) = setup_repos(root).await;
+        real_git(
+            root,
+            &[
+                "--git-dir",
+                bare.to_str().unwrap(),
+                "update-ref",
+                "refs/heads/main",
+                &rev_a,
+            ],
+        )
+        .await;
+        let rewritten = rewrite_commit(&work).await;
+        make_upstream_mirror(root, "github", "owner/repo.git", &work, &rewritten).await;
+
+        let deployer =
+            MainlineDeployer::new(upstream_config(root, &bare), test_workspaces(root, &bare));
+        assert_eq!(deployer.refresh_upstream(&rev_a).await, None);
+        assert_eq!(deployer.bare_main_rev().await.unwrap(), rev_a);
+        assert!(deployer.upstream_note().contains("rewrite-unconfirmed"));
+        assert!(deployer.upstream_note().contains("gitee"));
+    }
+
+    /// 一端已经改写、另一端还停在旧 main，是两端分叉而不是可确认的重整。
+    #[tokio::test]
+    async fn a_rewrite_that_only_one_platform_has_is_divergence() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, _) = setup_repos(root).await;
+        real_git(
+            root,
+            &[
+                "--git-dir",
+                bare.to_str().unwrap(),
+                "update-ref",
+                "refs/heads/main",
+                &rev_a,
+            ],
+        )
+        .await;
+        let rewritten = rewrite_commit(&work).await;
+        make_upstream_mirror(root, "github", "owner/repo.git", &work, &rewritten).await;
+        make_upstream_mirror(root, "gitee", "owner/repo.git", &work, &rev_a).await;
 
         let deployer =
             MainlineDeployer::new(upstream_config(root, &bare), test_workspaces(root, &bare));
