@@ -1143,15 +1143,14 @@ mod tests {
     #[test]
     fn a_pickup_reads_only_the_dependencies_it_checks() {
         let src = include_str!("work.rs");
-        for marker in ["Action::Start { task, team } =>"] {
-            let body = src.split(marker).nth(1).expect("动作的正文");
-            let body = body.split("Action::").next().unwrap_or(body);
-            assert!(
-                body.contains("dependency_state_of"),
-                "{marker} 没有按依赖取行"
-            );
-            assert!(!body.contains("dag_get_all_tasks"), "{marker} 仍然读整张图");
-        }
+        let marker = "Action::Start { task, team } =>";
+        let body = src.split(marker).nth(1).expect("动作的正文");
+        let body = body.split("Action::").next().unwrap_or(body);
+        assert!(
+            body.contains("dependency_state_of"),
+            "{marker} 没有按依赖取行"
+        );
+        assert!(!body.contains("dag_get_all_tasks"), "{marker} 仍然读整张图");
     }
 
     #[test]

@@ -424,10 +424,8 @@ fn cog_core_reference_offences(rel: &str, code: &str, modules: &BTreeSet<String>
     let mut imported_from_core: BTreeSet<String> = BTreeSet::new();
     for (_, tree) in &statements {
         for (path, name) in flatten_use_tree(tree) {
-            if path == "cog_core" || path.starts_with("cog_core::") {
-                if name != "*" {
-                    imported_from_core.insert(name);
-                }
+            if (path == "cog_core" || path.starts_with("cog_core::")) && name != "*" {
+                imported_from_core.insert(name);
             }
         }
     }
