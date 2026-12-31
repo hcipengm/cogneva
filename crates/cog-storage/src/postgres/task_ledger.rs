@@ -416,6 +416,16 @@ pub(crate) async fn save_definition(
     workspace_id: &str,
     task: &Task,
 ) -> Result<i64, SFError> {
+    if task
+        .input
+        .as_object()
+        .is_some_and(|input| input.contains_key("design_docs"))
+    {
+        return Err(SFError::Validation(format!(
+            "task {} copies design_docs into input; design_docs is a first-class Task field",
+            task.id
+        )));
+    }
     let mut lifted = task.clone();
     // Postgres timestamptz 只有微秒精度：事件里的时间戳由 JSON 文本转回去时会
     // 四舍五入到微秒，而 Rust 绑定会把纳秒截掉。先把定义里的时间戳对齐到微秒，
@@ -645,7 +655,27 @@ pub(crate) async fn apply_definition_envelope(
     if normalized.kind == "task_defined" {
         normalized.kind = "task.defined".to_string();
     }
-    let fact: cog_core::types::task::TaskDefinedFact = serde_json::from_str(&fields.attributes)?;
+    let mut fact: cog_core::types::task::TaskDefinedFact =
+        serde_json::from_str(&fields.attributes)?;
+    let copied_docs = fact
+        .task
+        .input
+        .as_object_mut()
+        .and_then(|input| input.remove("design_docs"));
+    if let Some(copy) = copied_docs {
+        let docs: Vec<cog_core::DesignDocRef> = serde_json::from_value(copy).map_err(|e| {
+            SFError::Validation(format!(
+                "task {} has a malformed input.design_docs copy: {e}",
+                fact.task.id
+            ))
+        })?;
+        fact.task.design_docs.extend(docs);
+        fact.task.design_docs.sort_by(|a, b| {
+            (&a.doc_path, &a.source_rev, &a.sha256).cmp(&(&b.doc_path, &b.source_rev, &b.sha256))
+        });
+        fact.task.design_docs.dedup();
+        normalized.attributes = serde_json::to_string(&fact)?;
+    }
     let workspace = fields
         .workspace
         .as_deref()

@@ -164,10 +164,9 @@ fn request_half(task: &cog_core::Task) -> serde_json::Value {
         fields.remove(cog_core::INPUT_PRINCIPLES);
         fields.remove(cog_core::INPUT_PLANNER_PRINCIPLES);
         // The Task's first-class fields are the one holder of these values when
-        // they are present; an old input copy would send the same bytes twice.
-        if !task.design_docs.is_empty() {
-            fields.remove("design_docs");
-        }
+        // they are present; any input copy is never rendered, even when the
+        // first-class field is empty.
+        fields.remove("design_docs");
         for (key, value) in [
             ("terminal", &task.terminal),
             ("now", &task.now),
@@ -573,6 +572,35 @@ mod tests {
             "removing the goal must not take anything else with it: {}",
             input["task"]["input"]
         );
+    }
+
+    /// 设计文档只从 `Task.design_docs` 渲染；输入里的旧副本既不顶替正本，
+    /// 也不会在正本为空时漏到模型请求里。
+    #[test]
+    fn design_docs_render_only_from_the_task_field() {
+        let mut task = task_with_goal("read the cited design");
+        task.design_docs.push(cog_core::DesignDocRef {
+            doc_path: "internal-docs/canonical.md".into(),
+            source_rev: "rev-1".into(),
+            sha256: "a".repeat(64),
+        });
+        task.input["design_docs"] = serde_json::json!([{
+            "doc_path": "internal-docs/copy.md",
+            "source_rev": "rev-1",
+            "sha256": "b".repeat(64),
+        }]);
+
+        let input = actor_input(&task, serde_json::json!({}), serde_json::json!({}));
+        assert_eq!(
+            input["task"]["design_docs"][0]["doc_path"],
+            serde_json::json!("internal-docs/canonical.md")
+        );
+        assert!(input["task"]["input"].get("design_docs").is_none());
+
+        task.design_docs.clear();
+        let input = actor_input(&task, serde_json::json!({}), serde_json::json!({}));
+        assert!(input["task"].get("design_docs").is_none());
+        assert!(input["task"]["input"].get("design_docs").is_none());
     }
 
     /// 两份 goal 不同时不是重复，是两个值，都得留着。

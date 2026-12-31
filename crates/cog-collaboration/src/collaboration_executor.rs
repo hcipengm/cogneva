@@ -1181,13 +1181,10 @@ impl CollaborationExecutor {
         if !context.is_object() {
             context = serde_json::json!({});
         }
-        // The planner reads the task's cited documents and existing cells from
-        // the task layer; carrying them here keeps a re-hosted task from
-        // dropping them before the prompt is assembled.
-        if !task.design_docs.is_empty() {
-            let mut docs = task.design_docs.clone();
-            docs.sort_by(|a, b| a.doc_path.cmp(&b.doc_path));
-            context["design_docs"] = serde_json::json!(docs);
+        // Design references live on Task and reach actors through request_half.
+        // They are not copied back into the request context.
+        if let Some(fields) = context.as_object_mut() {
+            fields.remove("design_docs");
         }
         for (key, value) in [
             ("terminal", &task.terminal),
@@ -2021,6 +2018,35 @@ mod tests {
             rehosted.is_self_evolution(),
             "the marker must reach the rehosted task, or the actors' \
              self-evolution path silently stops firing"
+        );
+    }
+
+    /// `goal_context` 是请求上下文，不是第二条任务定义；设计文档副本到这里为止。
+    #[test]
+    fn goal_context_does_not_carry_a_design_docs_copy() {
+        let mut task = Task::new(
+            "gw-docs",
+            TaskType::DagNode,
+            serde_json::json!({
+                "goal": "read the canonical docs",
+                "design_docs": [{
+                    "doc_path": "internal-docs/stale.md",
+                    "source_rev": "rev-1",
+                    "sha256": "a".repeat(64),
+                }],
+            }),
+        );
+        task.design_docs.push(cog_core::DesignDocRef {
+            doc_path: "internal-docs/canonical.md".into(),
+            source_rev: "rev-1".into(),
+            sha256: "b".repeat(64),
+        });
+
+        let context = CollaborationExecutor::goal_context(&task);
+        assert!(context.get("design_docs").is_none());
+        assert_eq!(
+            context["goal"],
+            serde_json::json!("read the canonical docs")
         );
     }
 

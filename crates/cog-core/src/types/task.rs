@@ -1175,6 +1175,16 @@ impl Task {
         if self.id.trim().is_empty() {
             return Err("a submitted task has no id".into());
         }
+        if self
+            .input
+            .as_object()
+            .is_some_and(|input| input.contains_key("design_docs"))
+        {
+            return Err(format!(
+                "task {} copies design_docs into input; design_docs is a first-class Task field",
+                self.id
+            ));
+        }
         let now = Utc::now();
         self.status = TaskStatus::Pending;
         self.result = None;
@@ -1519,6 +1529,33 @@ mod tests {
             } }),
         );
         assert!(task.cells().is_none());
+    }
+
+    /// 设计文档引用只有 `Task.design_docs` 一个位置；提交时把副本收掉，
+    /// 不让它重新长回输入载荷里。
+    #[test]
+    fn a_submitted_task_keeps_design_docs_out_of_input() {
+        let mut with_copy = Task::new(
+            "L1",
+            TaskType::DagNode,
+            serde_json::json!({ "design_docs": [] }),
+        );
+        with_copy.design_docs.push(DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "rev".into(),
+            sha256: "a".repeat(64),
+        });
+        let error = with_copy
+            .seal_for_submission()
+            .expect_err("a second design_docs copy must be refused");
+        assert!(error.contains("first-class Task field"), "{error}");
+
+        let canonical = Task::new(
+            "L2",
+            TaskType::DagNode,
+            serde_json::json!({ "goal": "keep the task field" }),
+        );
+        assert!(canonical.seal_for_submission().is_ok());
     }
 
     /// 「谁提的」读同一个键；缺失与空串都读作没有身份。

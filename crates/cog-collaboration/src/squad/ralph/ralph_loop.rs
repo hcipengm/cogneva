@@ -20,17 +20,10 @@ use std::sync::Arc;
 
 /// 固定批次里所有任务引用的设计文档，按身份去重并稳定排序。判据审与完成判
 /// 读同一份文档集合，不因某条任务没写引用就少给另一条。
-fn batch_design_docs(tasks: &[Task], request: &serde_json::Value) -> Vec<cog_core::DesignDocRef> {
+fn batch_design_docs(tasks: &[Task]) -> Vec<cog_core::DesignDocRef> {
     let mut docs: Vec<cog_core::DesignDocRef> = tasks
         .iter()
         .flat_map(|task| task.design_docs.iter().cloned())
-        .chain(
-            request
-                .get("design_docs")
-                .cloned()
-                .and_then(|value| serde_json::from_value::<Vec<cog_core::DesignDocRef>>(value).ok())
-                .unwrap_or_default(),
-        )
         .collect();
     docs.sort_by(|a, b| {
         (&a.doc_path, &a.source_rev, &a.sha256).cmp(&(&b.doc_path, &b.source_rev, &b.sha256))
@@ -913,7 +906,7 @@ impl RalphLoop {
         // 一个请求的两轮在请求内部就不一样了，上游缓存连那截从不变的部分也
         // 存不住。请求与尝试分开，两半才各自成立。
         let request = context.clone();
-        let planned_design_docs = batch_design_docs(&pinned.tasks, &request);
+        let planned_design_docs = batch_design_docs(&pinned.tasks);
 
         // **计划只做一次**：循环里的两拍是「生成」与「判定」。每轮重跑 planner
         // 会让终态每轮被重写，判词追着一个移动的目标——那样永远收敛不了，而且
@@ -2215,6 +2208,41 @@ mod tests {
         assert!(planner_agent.seen().is_empty());
         assert!(generator_agent.seen().is_empty());
         assert!(evaluator_agent.seen().is_empty());
+    }
+
+    #[test]
+    fn the_batch_reads_design_docs_only_from_the_task_field() {
+        let mut task = runnable_task("t-docs");
+        task.design_docs = vec![
+            cog_core::DesignDocRef {
+                doc_path: "docs/shared.md".into(),
+                source_rev: "rev-1".into(),
+                sha256: "s".repeat(64),
+            },
+            cog_core::DesignDocRef {
+                doc_path: "docs/b.md".into(),
+                source_rev: "rev-1".into(),
+                sha256: "b".repeat(64),
+            },
+            cog_core::DesignDocRef {
+                doc_path: "docs/b.md".into(),
+                source_rev: "rev-1".into(),
+                sha256: "b".repeat(64),
+            },
+        ];
+        task.input["design_docs"] = serde_json::json!([{
+            "doc_path": "docs/stale-copy.md",
+            "source_rev": "rev-1",
+            "sha256": "c".repeat(64),
+        }]);
+
+        let docs = batch_design_docs(&[task]);
+        assert_eq!(
+            docs.iter()
+                .map(|doc| doc.doc_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["docs/b.md", "docs/shared.md"]
+        );
     }
 
     #[tokio::test]

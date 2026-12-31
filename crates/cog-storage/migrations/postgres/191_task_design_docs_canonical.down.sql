@@ -1,0 +1,3 @@
+-- 191 down: historical task definitions have already been folded into the
+-- canonical first-class field; restoring an input copy would recreate the
+-- drift this migration removes.
