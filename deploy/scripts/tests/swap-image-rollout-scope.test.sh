@@ -33,6 +33,10 @@ require_line() {
 
 require_line 'workloads="$(platform_image_workloads "$manifest_dir")"' \
   "滚动集取本次实际渲染的 profile（多节点不会漏掉 k3s-multi 工作负载）"
+require_line 'kubectl apply -f "$manifest_dir/41-deployment-cogneva-evolution.yaml"' \
+  "换版同步 evolution 渲染模板（站点 volume-walker 镜像输入不漂移）"
+require_line 'patch deployment evolution-standby' \
+  "换版同步 standby Pod 模板但不覆盖协调器拥有的副本数"
 require_line 'kubectl -n "$NS" get pods,replicasets -o json' \
   "校验按 Pod 的真实归属（ownerReferences）匹配工作负载"
 require_line 'replicaset_owner.get' \

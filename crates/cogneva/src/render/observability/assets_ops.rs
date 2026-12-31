@@ -509,6 +509,16 @@ if [ "$DO_DEPLOY" = 1 ]; then
   kubectl apply -f "$manifest_dir/17-rolebinding-cogneva-gitops-puller.yaml"
   kubectl apply -f "$manifest_dir/10-configmap-cogneva-evolution-config.yaml"
   kubectl apply -f "$manifest_dir/41-deployment-cogneva.yaml"
+  # evolution 自己就是 registry site controller 的宿主；其渲染输入里的当前镜像
+  # 会传给 volume-walker，漏 apply 会让站点缓存被旧版控制器拉回旧镜像。
+  kubectl apply -f "$manifest_dir/41-deployment-cogneva-evolution.yaml"
+  standby_manifest="$manifest_dir/41-deployment-evolution-standby.yaml"
+  if [ -f "$standby_manifest" ] && kubectl -n "$NS" get deployment evolution-standby >/dev/null 2>&1; then
+    # standby 的 replicas 归外部协调器管，只同步 Pod 模板，不覆盖当前副本状态。
+    standby_patch="$(kubectl create --dry-run=client -o json -f "$standby_manifest" \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"spec": {"template": d["spec"]["template"]}}))')"
+    kubectl -n "$NS" patch deployment evolution-standby --type=strategic -p "$standby_patch" >/dev/null
+  fi
   # 主配置（sandbox_executor_url 等 system 段）随版本幂等 apply；
   # 下方 set image 触发的滚动会让新 Pod 启动时读到新值。
   #
