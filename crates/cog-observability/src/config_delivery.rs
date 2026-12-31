@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use cog_core::config_sections::{self, DocumentDelivery};
+use cog_core::config_sections::DocumentDelivery;
 use cog_core::{AlertEvent, AlertInstance, AlertState};
 use tracing::{info, warn};
 
@@ -68,13 +68,13 @@ pub fn decide(first: &DocumentDelivery, later: &DocumentDelivery, source: &str) 
         // from the environment, so it is logged rather than alerted; the
         // loader's own fallback to defaults is loud in the same log.
         DocumentDelivery::Absent => {
-            DeliveryAction::Silent(config_sections::describe_delivery(source, first))
+            DeliveryAction::Silent(cog_core::config_sections::describe_delivery(source, first))
         }
         // Something is there and cannot be used: the process is running on
         // defaults with a document mounted, which is never what the deployment
         // asked for.
         DocumentDelivery::Unusable(_) => {
-            DeliveryAction::Fire(config_sections::describe_delivery(source, first))
+            DeliveryAction::Fire(cog_core::config_sections::describe_delivery(source, first))
         }
         DocumentDelivery::Differs(_) => match later {
             // The file has moved on since this process read it. The process is
@@ -83,11 +83,11 @@ pub fn decide(first: &DocumentDelivery, later: &DocumentDelivery, source: &str) 
             DocumentDelivery::Matches => DeliveryAction::Silent(format!(
                 "{}: the file has since been replaced, so this process is a rollout behind rather \
                  than stuck",
-                config_sections::describe_delivery(source, first)
+                cog_core::config_sections::describe_delivery(source, first)
             )),
             // Still not this revision's document. This is the delivery that did
             // not happen, and it is silent everywhere else.
-            _ => DeliveryAction::Fire(config_sections::describe_delivery(source, first)),
+            _ => DeliveryAction::Fire(cog_core::config_sections::describe_delivery(source, first)),
         },
     }
 }
@@ -250,7 +250,7 @@ async fn act(
             info!(
                 source = %source,
                 "{}",
-                config_sections::describe_delivery(source, seen)
+                cog_core::config_sections::describe_delivery(source, seen)
             );
             set_row(
                 store,
@@ -584,7 +584,10 @@ fn judge(path: &std::path::Path) -> DocumentDelivery {
             return DocumentDelivery::Unusable(format!("{}: {e}", path.display()));
         }
     };
-    config_sections::judge_delivery(delivered.as_deref(), crate::config::DECLARED_CONFIG_JSON)
+    cog_core::config_sections::judge_delivery(
+        delivered.as_deref(),
+        crate::config::DECLARED_CONFIG_JSON,
+    )
 }
 
 /// 这两条自我告警归哪个面：配置声明在盘上、进程读到的却是别的（或缺的）东西，
@@ -886,7 +889,7 @@ mod tests {
             Vec::<&'static str>::new()
         );
         assert_eq!(
-            config_sections::judge_delivery(
+            cog_core::config_sections::judge_delivery(
                 Some(crate::config::DECLARED_CONFIG_JSON),
                 crate::config::DECLARED_CONFIG_JSON
             ),

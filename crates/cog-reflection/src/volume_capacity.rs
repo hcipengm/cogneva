@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cog_core::build_cache_readings::BuildCacheReadings;
-use cog_core::claim_footprint::{self, quantity_bytes, ClaimFootprint};
+use cog_core::claim_footprint::{quantity_bytes, ClaimFootprint};
 use cog_core::contract::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::{ResourceEvent, ResourceEventKind, ResourceEventOutcome, SFResult, ShutdownSignal};
 use tracing::{debug, info, warn};
@@ -941,17 +941,19 @@ impl ClaimTarget {
 /// still a process whose volume is measured, and the one it declared is the one
 /// this loop may raise.
 pub fn targets_from_env() -> Vec<ClaimTarget> {
-    let mounts = match std::env::var(claim_footprint::MOUNTS_ENV) {
-        Ok(raw) if !raw.trim().is_empty() => match claim_footprint::parse_claim_paths(&raw) {
-            Ok(m) => m,
-            Err(e) => {
-                warn!(error = %e, "volume capacity: mount declaration unreadable; no claim is acted on");
-                Vec::new()
+    let mounts = match std::env::var(cog_core::claim_footprint::MOUNTS_ENV) {
+        Ok(raw) if !raw.trim().is_empty() => {
+            match cog_core::claim_footprint::parse_claim_paths(&raw) {
+                Ok(m) => m,
+                Err(e) => {
+                    warn!(error = %e, "volume capacity: mount declaration unreadable; no claim is acted on");
+                    Vec::new()
+                }
             }
-        },
+        }
         _ => Vec::new(),
     };
-    if let Some(claim) = std::env::var(claim_footprint::CLAIM_ENV)
+    if let Some(claim) = std::env::var(cog_core::claim_footprint::CLAIM_ENV)
         .ok()
         .filter(|c| !c.trim().is_empty())
     {
@@ -966,12 +968,12 @@ pub fn targets_from_env() -> Vec<ClaimTarget> {
             );
         }
     }
-    let all = claim_footprint::current_mounts();
+    let all = cog_core::claim_footprint::current_mounts();
     mounts
         .into_iter()
         .map(|m| {
             let dir = PathBuf::from(&m.path);
-            let exclude = claim_footprint::nested_mounts_under(&dir, &all);
+            let exclude = cog_core::claim_footprint::nested_mounts_under(&dir, &all);
             ClaimTarget {
                 claim: m.claim,
                 occupancy: Occupancy::Walked { dir, exclude },
@@ -1032,7 +1034,7 @@ pub fn published_occupancy(
         };
         let (head, values) = line.split_at(split);
         let Some(labels) = head
-            .strip_prefix(claim_footprint::USED_METRIC)
+            .strip_prefix(cog_core::claim_footprint::USED_METRIC)
             .and_then(|rest| rest.strip_prefix('{'))
             .and_then(|rest| rest.strip_suffix('}'))
         else {
@@ -1045,7 +1047,7 @@ pub fn published_occupancy(
                 continue;
             };
             let v = v.trim().trim_matches('"');
-            if k.trim() == claim_footprint::CLAIM_LABEL {
+            if k.trim() == cog_core::claim_footprint::CLAIM_LABEL {
                 claim = Some(v);
             } else if k.trim() == NAMESPACE_LABEL {
                 owner = Some(v);
