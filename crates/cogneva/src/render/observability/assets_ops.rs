@@ -57,6 +57,14 @@ DO_DEPLOY=1
 CHECK_ONLY=0
 LIST_WORKLOADS=0
 
+# k3s 的 containerd/crictl 套接字属 root；宿主以普通用户执行时，k3s 调用
+# 要经过提权前缀。COGNEVA_SUDO 可换前缀（置空直连，供 root 与测试使用）。
+K3S_CMD=(k3s)
+if [ "$(id -u)" -ne 0 ] && [ -n "${COGNEVA_SUDO-sudo -n}" ]; then
+  read -r -a K3S_SUDO <<<"${COGNEVA_SUDO-sudo -n}"
+  K3S_CMD=("${K3S_SUDO[@]}" k3s)
+fi
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --prev) PREV_TAG="$2"; shift 2 ;;
@@ -152,7 +160,7 @@ resolve_running_tag() {
     echo "找不到 Ready 的 cogneva Pod（集群未部署？用 --no-deploy 并显式 --prev）" >&2
     return 1; }
   pod="${info%% *}"; image_id="${info##* }"
-  inspect="$(k3s crictl inspecti "$image_id" 2>/dev/null)" || {
+  inspect="$("${K3S_CMD[@]}" crictl inspecti "$image_id" 2>/dev/null)" || {
     echo "集群 containerd 查不到 Pod $pod 的运行镜像 ${image_id}" >&2; return 1; }
   tag="$(printf '%s' "$inspect" | python3 -c '
 import json,sys
@@ -244,7 +252,7 @@ for p in d.get("items",[]):
 
   # 节点本地 tag 只是暖缓存/离线回退：不同步是换版末尾 import + tag 自己会修的事。
   # 它一旦被当成判据，就会拒绝一个运行面已经对齐的换版，故这里只告警不阻断。
-  node_id="$(k3s crictl inspecti "${IMAGE}:local" 2>/dev/null | python3 -c '
+  node_id="$("${K3S_CMD[@]}" crictl inspecti "${IMAGE}:local" 2>/dev/null | python3 -c '
 import json,sys
 try:
     print(json.load(sys.stdin)["status"]["id"].rsplit(":",1)[-1])
@@ -272,7 +280,7 @@ fi
 # 叠层在宿主 buildah 存储发生，基镜像版本 tag 必须在宿主侧存在
 buildah images -q "${IMAGE}:${PREV_TAG}" | grep -q . || {
   echo "宿主 buildah 存储缺基镜像 ${IMAGE}:${PREV_TAG}。" >&2
-  echo "可从集群导回: k3s ctr -n k8s.io images export /tmp/prev.tar ${IMAGE}:${PREV_TAG} \\" >&2
+  echo "可从集群导回: ${K3S_CMD[*]} ctr -n k8s.io images export /tmp/prev.tar ${IMAGE}:${PREV_TAG} \\" >&2
   echo "             && buildah pull docker-archive:/tmp/prev.tar" >&2
   exit 1; }
 echo "==> 基镜像 ${IMAGE}:${PREV_TAG} → 新版本 ${IMAGE}:${NEW_TAG}（rev ${GIT_REVISION}）"
@@ -390,10 +398,10 @@ TAR="/tmp/cogneva-${NEW_TAG}.tar"
 echo "==> 导出并导入 k3s（tar 已存在会报 modifying existing images，先删）"
 rm -f "$TAR"
 buildah push "${IMAGE}:${NEW_TAG}" "docker-archive:${TAR}:${IMAGE}:${NEW_TAG}"
-k3s ctr -n k8s.io images import "$TAR"
+"${K3S_CMD[@]}" ctr -n k8s.io images import "$TAR"
 rm -f "$TAR"
 # 节点本地 :local 同步到新版本（暖缓存/离线回退；运行时权威是集群内 registry）
-k3s ctr -n k8s.io images tag --force "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
+"${K3S_CMD[@]}" ctr -n k8s.io images tag --force "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
 
 if [ "$DO_DEPLOY" = 1 ]; then
   # Registry 播种必须先于 apply：静态清单 pin 的是 localhost:30500/cogneva:local，

@@ -106,6 +106,13 @@ case " \$* " in
 esac
 EOF
 
+cat > "${stub}/sudo" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${work}/sudo.log"
+[ "\${1:-}" = "-n" ] && shift
+exec "\$@"
+EOF
+
 cat > "${stub}/curl" <<EOF
 #!/usr/bin/env bash
 # 桩：只实现 registry manifest 读（URL 末段是 tag）
@@ -115,7 +122,7 @@ case "\$url" in
   *) echo "stub curl 未实现: \$*" >&2; exit 22 ;;
 esac
 EOF
-chmod +x "${stub}/kubectl" "${stub}/k3s" "${stub}/curl"
+chmod +x "${stub}/kubectl" "${stub}/k3s" "${stub}/sudo" "${stub}/curl"
 
 # 桩自证：取证里的字段路径就是脚本解析的字段路径
 registry_manifest "$RUN_MANIFEST" "$RUN_CONFIG"   # 运行镜像自己的 manifest（按 digest 取）
@@ -138,7 +145,7 @@ PY
 
 run_check() { # $1=stdout 文件 $2=stderr 文件；返回脚本退出码
   local rc=0
-  PATH="${stub}:${PATH}" bash "$script" --check-only >"$1" 2>"$2" || rc=$?
+  PATH="${stub}:${PATH}" COGNEVA_SUDO="" bash "$script" --check-only >"$1" 2>"$2" || rc=$?
   printf '%s' "$rc"
 }
 
@@ -195,6 +202,17 @@ check "stderr 报 registry :local digest（${STALE_CONFIG:0:12}）" \
   "$(contains "${work}/c.err" "${STALE_CONFIG:0:12}" && echo 0 || echo 1)"
 check "stdout 不报校验通过" \
   "$(contains "${work}/c.out" "校验通过" && echo 1 || echo 0)"
+
+echo "--- 场景 D：普通用户调用 k3s 前经过 COGNEVA_SUDO 前缀"
+registry_manifest local "$RUN_CONFIG"
+node_local "$STALE_CONFIG"
+: > "${work}/sudo.log"
+rc=0
+PATH="${stub}:${PATH}" COGNEVA_SUDO="${stub}/sudo -n" \
+  bash "$script" --check-only >"${work}/d.out" 2>"${work}/d.err" || rc=$?
+check "退出码 0（实际 ${rc}）" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+check "k3s 调用走 COGNEVA_SUDO 前缀" \
+  "$(contains "${work}/sudo.log" "k3s crictl inspecti" && echo 0 || echo 1)"
 
 if [ "$fails" -ne 0 ]; then
   # 失败要把两侧读数一并带出来：只有"哪条判据红了"读不出脚本当时说了什么
