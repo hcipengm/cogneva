@@ -96,7 +96,7 @@ async fn run_outer(
         return Err(format!(
             "没有发现带 {}={} 的 Deployment；恢复拒绝猜测写者集合",
             cog_core::topology::RESTORE_QUIESCE_LABEL,
-            cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE
+            cog_core::topology::K8S_LABEL_VALUE_TRUE
         )
         .into());
     }
@@ -240,7 +240,7 @@ fn restore_writer_selector() -> String {
     percent_encode(&format!(
         "{}={}",
         cog_core::topology::RESTORE_QUIESCE_LABEL,
-        cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE
+        cog_core::topology::K8S_LABEL_VALUE_TRUE
     ))
 }
 

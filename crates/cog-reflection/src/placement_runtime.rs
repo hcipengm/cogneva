@@ -1143,8 +1143,11 @@ impl PlacementRuntimeReadings {
                     .unwrap_or(&allocation.unit_id);
                 metrics.push(
                     RawMetric::new(UNIT_REPLICAS_METRIC, allocation.replicas as f64)
-                        .with_label("unit", allocation.unit_id.clone())
-                        .with_label("workload", workload.to_string()),
+                        .with_label(cog_core::retention::UNIT_LABEL, allocation.unit_id.clone())
+                        .with_label(
+                            crate::workload_resources::WORKLOAD_LABEL,
+                            workload.to_string(),
+                        ),
                 );
             }
         }

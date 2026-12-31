@@ -673,7 +673,7 @@ fn claim_from_value(v: &serde_json::Value) -> Result<LiveClaim, String> {
     let database_volume = v
         .pointer(&format!("/metadata/labels/{label_key}"))
         .and_then(|s| s.as_str())
-        .is_some_and(|s| s == cog_core::topology::DATABASE_VOLUME_LABEL_VALUE);
+        .is_some_and(|s| s == cog_core::topology::K8S_LABEL_VALUE_TRUE);
     Ok(LiveClaim {
         name,
         database_volume,

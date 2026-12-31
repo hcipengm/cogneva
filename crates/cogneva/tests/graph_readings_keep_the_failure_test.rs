@@ -205,7 +205,7 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         SIGNAL_WATCHER,
-        "async fn submit_intent",
+        "async fn submit_task_attempt",
         "get_task_checked",
         "读不到在手的行被读成「库里没有」，同一 id 每拍重投一次、每拍报重复",
     ),

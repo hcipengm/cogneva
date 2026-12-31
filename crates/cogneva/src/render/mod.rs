@@ -50,7 +50,7 @@ pub(crate) fn labels_with_managed_by(_name: &str, component: &str) -> Value {
 
 pub(crate) fn mark_restore_quiesce(doc: &mut Value) {
     doc["metadata"]["labels"][cog_core::topology::RESTORE_QUIESCE_LABEL] =
-        json!(cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE);
+        json!(cog_core::topology::K8S_LABEL_VALUE_TRUE);
 }
 
 use std::collections::BTreeMap;
@@ -1021,7 +1021,7 @@ mod tests {
                 doc.pointer("/metadata/labels")
                     .and_then(|labels| labels.get(cog_core::topology::RESTORE_QUIESCE_LABEL))
                     .and_then(Value::as_str)
-                    == Some(cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE)
+                    == Some(cog_core::topology::K8S_LABEL_VALUE_TRUE)
             })
             .filter_map(|doc| doc["metadata"]["name"].as_str().map(str::to_owned))
             .collect();
@@ -1041,7 +1041,7 @@ mod tests {
                 doc.pointer("/metadata/labels")
                     .and_then(|labels| labels.get(cog_core::topology::RESTORE_QUIESCE_LABEL))
                     .and_then(Value::as_str)
-                    == Some(cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE)
+                    == Some(cog_core::topology::K8S_LABEL_VALUE_TRUE)
             })
             .filter_map(|doc| doc["metadata"]["name"].as_str().map(str::to_owned))
             .collect();

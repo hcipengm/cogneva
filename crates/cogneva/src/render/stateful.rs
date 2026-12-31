@@ -706,7 +706,7 @@ fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> 
             s("labels"),
             mapping(vec![(
                 cog_core::topology::LABEL_DATABASE_VOLUME,
-                s(cog_core::topology::DATABASE_VOLUME_LABEL_VALUE),
+                s(cog_core::topology::K8S_LABEL_VALUE_TRUE),
             )]),
         );
     }

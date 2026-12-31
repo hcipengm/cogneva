@@ -102,16 +102,12 @@ pub const LABEL_COMPONENT: &str = "app.kubernetes.io/component";
 pub const RESTORE_QUIESCE_LABEL: &str = "cogneva.io/restore-quiesce";
 /// The boolean label value shared by fixed Kubernetes labels.
 pub const K8S_LABEL_VALUE_TRUE: &str = "true";
-/// [`RESTORE_QUIESCE_LABEL`] 的唯一取值。
-pub const RESTORE_QUIESCE_LABEL_VALUE: &str = K8S_LABEL_VALUE_TRUE;
 
 /// 数据库卷 claim 上的固定标签。
 ///
 /// Patroni 每个实例一张 claim（`data-patroni-0/1`），名字随实例序号与迁移变；
 /// 读数按这个标签找库的卷，不写死名字。值是 `"true"`。
 pub const LABEL_DATABASE_VOLUME: &str = "cogneva.io/database-volume";
-/// [`LABEL_DATABASE_VOLUME`] 的唯一取值。
-pub const DATABASE_VOLUME_LABEL_VALUE: &str = K8S_LABEL_VALUE_TRUE;
 /// Additional fixed Kubernetes label keys carried by the rendered objects.
 ///
 /// The names are declared here so the renderer and the readers that select

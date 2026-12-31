@@ -75,14 +75,6 @@ const NOT_EVENT_KINDS: &[(&str, &str)] = &[
     ),
     ("crates/cogneva/src/work.rs", "unit_work"),
     // 信号类型：watcher 内部的分派词。
-    (
-        "crates/cog-reflection/src/signal_watcher.rs",
-        "config_defect",
-    ),
-    (
-        "crates/cog-reflection/src/signal_watcher.rs",
-        "rule_evaluation",
-    ),
     ("crates/cog-reflection/src/signal_watcher.rs", "self_audit"),
 ];
 

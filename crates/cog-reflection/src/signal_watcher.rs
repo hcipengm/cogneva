@@ -55,7 +55,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info, warn};
 
-use cog_core::{OrchestratorControl, Task, TaskStatus, TaskType};
+use cog_core::{
+    OrchestratorControl, Task, TaskStatus, TaskType, EVOLUTION_MODE_GENERATE_CHANGE,
+    INPUT_EVOLUTION_MODE,
+};
 
 use crate::signal_readings::{SignalOutcome, SignalWatcherReadings};
 
@@ -1189,8 +1192,7 @@ async fn submit_task_attempt(
     writer: Option<&Arc<dyn cog_core::EventStore>>,
 ) -> IntentOutcome {
     if !task.is_chat_intent_batch() {
-        task.input[cog_core::INPUT_EVOLUTION_MODE] =
-            serde_json::json!(cog_core::EVOLUTION_MODE_GENERATE_CHANGE);
+        task.input[INPUT_EVOLUTION_MODE] = serde_json::json!(EVOLUTION_MODE_GENERATE_CHANGE);
     }
     let task_id = task.id.clone();
     // Submitting without this read is what the idempotence exists to prevent:
