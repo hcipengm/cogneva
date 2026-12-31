@@ -79,7 +79,7 @@ case " \$* " in
     ref="\${@: -1}"
     case "\$ref" in
       *":local") cat "${work}/node-local.json" ;;
-      *) cat "${work}/running-inspecti.json" ;;
+      *) echo "no such image: \$ref" >&2; exit 1 ;;
     esac ;;
   *) echo "stub k3s 未实现: \$*" >&2; exit 1 ;;
 esac
@@ -96,14 +96,31 @@ cat > "${stub}/curl" <<JSON
 #!/usr/bin/env bash
 url="\${@: -1}"
 case "\$url" in
+  */v2/cogneva/tags/list) cat "${work}/tags.json" ;;
   */v2/cogneva/manifests/*) cat "${work}/registry-\${url##*/}.json" ;;
   *) echo "stub curl 未实现: \$*" >&2; exit 22 ;;
 esac
 JSON
-chmod +x "${stub}/kubectl" "${stub}/k3s" "${stub}/sudo" "${stub}/curl"
+cat > "${stub}/buildah" <<JSON
+#!/usr/bin/env bash
+case " \$* " in
+  *" images -q "*) echo "stub-image-id" ;;
+  *) echo "stub buildah 未实现: \$*" >&2; exit 1 ;;
+esac
+JSON
+cat > "${stub}/cargo" <<'EOF'
+#!/usr/bin/env bash
+echo "stop before compiling in preflight test" >&2
+exit 99
+EOF
+chmod +x "${stub}/kubectl" "${stub}/k3s" "${stub}/sudo" "${stub}/curl" "${stub}/buildah" "${stub}/cargo"
 
 registry_manifest "$RUN_MANIFEST" "$RUN_CONFIG"
 registry_manifest local "$RUN_CONFIG"
+registry_manifest "$RUN_VERSION_TAG" "$RUN_CONFIG"
+cat > "${work}/tags.json" <<JSON
+{"name":"cogneva","tags":["local","${RUN_VERSION_TAG}"]}
+JSON
 
 run_check() {
   local rc=0
@@ -160,8 +177,17 @@ check "退出码 0（实际 ${rc}）" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 check "k3s 调用走 COGNEVA_SUDO 前缀" \
   "$(contains "${work}/sudo.log" "k3s crictl inspecti" && echo 0 || echo 1)"
 
+echo "--- 场景 E：Pod 在别的站点节点，本机 containerd 查不到，从 registry digest 反查基镜像 tag"
+rc=0
+PATH="${stub}:${PATH}" COGNEVA_SUDO="" \
+  bash "$script" 9.9.9 >"${work}/e.out" 2>"${work}/e.err" || rc=$?
+check "未把本机查不到当成镜像不存在（实际退出码 ${rc}）" \
+  "$([ "$rc" -eq 99 ] && echo 0 || echo 1)"
+check "多站反查得到运行镜像的不可变 tag（${RUN_VERSION_TAG}）" \
+  "$(contains "${work}/e.out" "基镜像 localhost/cogneva:${RUN_VERSION_TAG} → 新版本 localhost/cogneva:9.9.9" && echo 0 || echo 1)"
+
 if [ "$fails" -ne 0 ]; then
-  for f in a.out a.err b.out b.err c.out c.err; do
+  for f in a.out a.err b.out b.err c.out c.err d.out d.err e.out e.err; do
     echo "--- ${f} ---"
     cat "${work}/${f}" 2>/dev/null || echo "(未产生)"
   done

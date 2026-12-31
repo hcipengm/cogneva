@@ -158,15 +158,16 @@ for p in d.get("items",[]):
 # 线上 Ready Pod 实际运行镜像对应的不可变版本 tag（非 local）。
 # imageID 是 repo@sha256:manifest 引用：crictl 不认裸 digest，完整引用才能查。
 resolve_running_tag() {
-  local info pod image_id inspect tag
+  local info pod image_id inspect tag host name want tags candidate got
   info="$(running_pod_info)"
   [ -n "$info" ] || {
     echo "找不到 Ready 的 cogneva Pod（集群未部署？用 --no-deploy 并显式 --prev）" >&2
     return 1; }
   pod="${info%% *}"; image_id="${info##* }"
-  inspect="$("${K3S_CMD[@]}" crictl inspecti "$image_id" 2>/dev/null)" || {
-    echo "集群 containerd 查不到 Pod $pod 的运行镜像 ${image_id}" >&2; return 1; }
-  tag="$(printf '%s' "$inspect" | python3 -c '
+  # 本机 containerd 有这张镜像时可直接读 repo tag；Pod 落在别的站点节点时本机
+  # 必然查不到，不能再把它当成「镜像不存在」。共享 registry 才是多站共同读数。
+  if inspect="$("${K3S_CMD[@]}" crictl inspecti "$image_id" 2>/dev/null)"; then
+    tag="$(printf '%s' "$inspect" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 for t in d.get("status",{}).get("repoTags") or []:
@@ -177,10 +178,49 @@ for t in d.get("status",{}).get("repoTags") or []:
             if v != "local":
                 print(v); sys.exit(0)
 ')"
-  [ -n "$tag" ] || {
-    echo "Pod $pod 运行镜像只有 :local 标签、无不可变版本 tag；请显式 --prev" >&2
+    if [ -n "$tag" ]; then
+      printf '%s' "$tag"
+      return 0
+    fi
+  fi
+
+  case "$image_id" in
+    *@sha256:*) ;;
+    *) echo "Pod $pod 的运行镜像不是 digest 引用（${image_id}），本机 containerd 也读不到不可变 tag；请显式 --prev" >&2; return 1 ;;
+  esac
+  host="${image_id%%/*}"
+  name="${image_id#*/}"; name="${name%@sha256:*}"
+  [ "$host" = "localhost" ] && host="localhost:30500"
+  want="$(resolve_config_digest "$image_id")" || {
+    echo "Pod $pod 的运行镜像 ${image_id} 在本机 containerd 查不到，registry 也无法解析其 digest" >&2
     return 1; }
-  printf '%s' "$tag"
+  tags="$(curl -sf --max-time 15 "http://${host}/v2/${name}/tags/list" | python3 -c '
+import json, re, sys
+tags = json.load(sys.stdin).get("tags") or []
+def rank(tag):
+    if tag == "local":
+        return (9, tag)
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:[-+].*)?", tag):
+        return (0, tag)
+    if tag.startswith("main-"):
+        return (1, tag)
+    return (2, tag)
+for tag in sorted(tags, key=rank):
+    print(tag)
+')" || {
+    echo "Pod $pod 的运行镜像 ${image_id} 在本机 containerd 查不到，registry 也无法列出 tag" >&2
+    return 1; }
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    [ "$candidate" != local ] || continue
+    got="$(registry_tag_digest "$host" "$candidate" || true)"
+    if [ -n "$got" ] && [ "$got" = "$want" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done <<<"$tags"
+  echo "Pod $pod 的运行镜像 ${image_id} 在本机 containerd 查不到，registry 里也没有与其 digest 一致的不可变 tag；请显式 --prev" >&2
+  return 1
 }
 
 # Pod imageID 是 registry 拉取侧的 manifest digest（repo@sha256:...），而
