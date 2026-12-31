@@ -260,10 +260,6 @@ pub const WS_PORT: &str = "COGNEVA_WS_PORT";
 // Platform environment names used by the workload shapes; declared once here.
 // Other crates read these constants rather than repeating the literal.
 pub const ENV_ADMIN_PASSWORD: &str = "COGNEVA_ADMIN_PASSWORD";
-/// Base64 ed25519 verifying key for sealed principle writebacks.
-pub const PRINCIPLE_VERIFY_KEY_B64: &str = "COGNEVA_PRINCIPLE_VERIFY_KEY_B64";
-/// Expected key id for sealed principle writebacks.
-pub const PRINCIPLE_KEY_ID: &str = "COGNEVA_PRINCIPLE_KEY_ID";
 pub const ENV_AGENT_GROUP: &str = "COGNEVA_AGENT_GROUP";
 pub const ENV_ALERTMANAGER_EMAIL_SMTP_PASSWORD: &str = "COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD";
 pub const ENV_CLAIM_STORE_METRICS_URL: &str = "COGNEVA_CLAIM_STORE_METRICS_URL";

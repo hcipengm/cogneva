@@ -5,8 +5,6 @@
 
 use chrono::{DateTime, Utc};
 
-/// 这条事实说的是什么：一条消息。
-pub const MESSAGE_SUBJECT_KIND: &str = "message";
 /// 一条消息被发出。
 pub const MESSAGE_SENT: &str = "message_sent";
 

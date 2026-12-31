@@ -173,15 +173,6 @@ pub struct AgentSummary {
     pub last_heartbeat: DateTime<Utc>,
 }
 
-/// Summarized view of a squad within a crew.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct SquadSummary {
-    pub squad_id: String,
-    pub status: SquadStatus,
-    pub agent_count: usize,
-    pub completed_agent_count: usize,
-}
-
 /// Full state of a squad.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SquadState {

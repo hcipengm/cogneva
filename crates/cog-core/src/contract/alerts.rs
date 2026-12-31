@@ -192,9 +192,6 @@ pub enum AlertChannel {
     },
 }
 
-/// Legacy alias for `AlertChannel`.
-pub type NotificationChannel = AlertChannel;
-
 /// Alert event produced by evaluation.
 #[derive(Debug, Clone)]
 pub enum AlertEvent {
