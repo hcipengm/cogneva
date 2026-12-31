@@ -6361,7 +6361,7 @@ pub mod builtins {
                             .unwrap_or(usize::MAX)
                     };
                     let fits = |end: usize| reply_chars(end) <= page_budget_chars;
-                    let end = if let Some(text) = whole_text {
+                    let end = if let Ok(text) = whole_text {
                         let mut limit_end = requested_end;
                         while limit_end > offset && !text.is_char_boundary(limit_end) {
                             limit_end -= 1;
