@@ -97,7 +97,7 @@ cd "$REPO_ROOT"
 # 集群内 registry 引用 localhost:30500/cogneva，两者都认。清单里一个都认不出来时
 # 读出的集合是空的，于是这一趟判不了——而不是悄悄换掉另一批工作负载。
 platform_image_workloads() {
-  bash "$REPO_ROOT/deploy/scripts/platform-image-workloads.sh"
+  bash "$REPO_ROOT/deploy/scripts/platform-image-workloads.sh" "$@"
 }
 
 if [ "$LIST_WORKLOADS" = 1 ]; then
@@ -190,15 +190,33 @@ resolve_config_digest() {
   local iid="$1"
   case "$iid" in
     *@sha256:*)
-      local host name manifest
+      local host name manifest attempt digest
       host="${iid%%/*}"
       name="${iid#*/}"; name="${name%@sha256:*}"
       manifest="${iid##*@}"
-      curl -sf -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-        "http://${host}/v2/${name}/manifests/${manifest}" | python3 -c '
+      # containerd 偶发把节点本地引用归一成 localhost:30500，旧的写法则会把
+      # localhost 当成 80 端口；统一落到集群内 registry 端点。
+      [ "$host" = "localhost" ] && host="localhost:30500"
+      for attempt in 1 2 3; do
+        if digest="$(curl -sf --max-time 10 \
+          -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+          "http://${host}/v2/${name}/manifests/${manifest}" | python3 -c '
 import json,sys
-print(json.load(sys.stdin)["config"]["digest"].rsplit(":",1)[-1])
-'
+try:
+    config = json.load(sys.stdin).get("config") or {}
+    digest = config.get("digest")
+    if not digest:
+        sys.exit(1)
+    print(digest.rsplit(":", 1)[-1])
+except Exception:
+    sys.exit(1)
+')" && [ -n "$digest" ]; then
+          printf '%s' "$digest"
+          return 0
+        fi
+        [ "$attempt" = 3 ] || sleep 1
+      done
+      return 1
       ;;
     sha256:*) printf '%s' "${iid#sha256:}" ;;
     *) printf '%s' "$iid" ;;
@@ -496,7 +514,10 @@ if [ "$DO_DEPLOY" = 1 ]; then
   # 工作负载按拓扑约定 pin 集群内 registry 引用（localhost:30500），且
   # imagePullPolicy: Always——必须用 registry 引用滚动，写节点本地
   # localhost/cogneva:<tag> 会让 kubelet 去 https://localhost 拉取直接失败。
-  workloads="$(platform_image_workloads)" || {
+  # 工作负载集合必须来自本次实际渲染的 profile：多节点集群渲染 k3s-multi
+  # （含 edge / 联邦 standby / patroni 侧车），单节点渲染 k3s-single。默认
+  # 读 k3s-single 会让多站换版永远漏滚这些工作负载，校验又把它们读成旧镜像。
+  workloads="$(platform_image_workloads "$manifest_dir")" || {
     echo "换镜像面的工作负载读不出来（理由见上），拒绝在判不了该滚谁时动集群" >&2
     exit 1
   }
@@ -521,69 +542,106 @@ if [ "$DO_DEPLOY" = 1 ]; then
   # verify_local_matches_running 的 digest 种类对齐）。
   want_id="$(registry_config_digest "$NEW_TAG" || true)"
   [ -n "$want_id" ] || { echo "registry 查询 localhost:30500/cogneva:${NEW_TAG} manifest 失败" >&2; exit 1; }
-  # 核对的是命名空间里**每一个**跑着本镜像的 Ready 常驻容器，不是四个
-  # component 标签：DaemonSet 与边车跑的是同一个二进制，按标签点名的四个看不见
-  # 它们，于是「四部署均运行」与「其余那些没查」在读数上分不开。同版本号重跑时
-  # tag 字符串没变，set image 不触发滚动，所以这里读的是容器实际在跑的 digest。
+  # 核对的是本次交付清单里的常驻容器（workloads），不是命名空间里所有跑着
+  # 本镜像的 Pod：同命名空间还跑着多站站点 registry、遗留 restore Pod 等，
+  # 它们不在这一趟交付树的权限面内，读成「没更新」会让一次换版永远无法收敛。
+  # 按工作负载自己的 selector 匹配 Pod，因此不会漏掉 DaemonSet / 边车；同版本
+  # 号重跑时 tag 字符串没变，set image 不触发滚动，所以读的是容器实际 digest。
   #
   # 排掉两种 Pod：正在删除的（滚动收尾阶段旧 Pod 仍 Ready，读它会得到一份
   # 已经过期的旧镜像读数），以及 Job 起的（CronJob 每次起 Pod 按浮动签拉，
   # 它跑旧镜像不代表工作负载没换，把它算进来会触发一次没有理由的全量重启）。
-  # stdout 仍只留结果（空 = 全部已更新），逐行读数走 stderr。
+  # stdout 只留过期工作负载清单（空 = 全部已更新），逐行读数走 stderr。
   running_image_digests() {
-    kubectl -n "$NS" get pods -o json 2>/dev/null | python3 -c '
+    local wanted="$1"
+    kubectl -n "$NS" get pods,deployments,daemonsets,statefulsets -o json 2>/dev/null | python3 -c '
 import json,sys
-REPOS=("localhost:30500/cogneva","localhost/cogneva")
-def repo_of(image):
-    image=image.split("@")[0]
-    last=image.rsplit("/",1)[-1]
-    return image.rsplit(":",1)[0] if ":" in last else image
-def job_owned(pod):
-    return any(ref.get("kind")=="Job" for ref in pod["metadata"].get("ownerReferences") or [])
-d=json.load(sys.stdin)
-for p in d.get("items",[]):
-    if p["metadata"].get("deletionTimestamp") or job_owned(p):
+wanted = {}
+for line in sys.argv[1].splitlines():
+    parts = line.split("\t")
+    if len(parts) >= 3:
+        wanted.setdefault((parts[0], parts[1]), set()).add(parts[2])
+items = json.load(sys.stdin).get("items", [])
+selectors = {}
+for obj in items:
+    kind = obj.get("kind")
+    if kind not in ("Deployment", "DaemonSet", "StatefulSet"):
         continue
-    for cs in p.get("status",{}).get("containerStatuses",[]) or []:
-        if cs.get("ready") and repo_of(cs.get("image","")) in REPOS:
-            print("%s\t%s\t%s" % (p["metadata"]["name"], cs.get("name"), cs.get("imageID","")))
-'
+    key = (kind, obj["metadata"]["name"])
+    if key in wanted:
+        selectors[key] = ((obj.get("spec") or {}).get("selector") or {}).get("matchLabels") or {}
+for pod in items:
+    if pod.get("kind") != "Pod":
+        continue
+    md = pod["metadata"]
+    if md.get("deletionTimestamp"):
+        continue
+    if any(ref.get("kind") == "Job" for ref in md.get("ownerReferences") or []):
+        continue
+    labels = md.get("labels") or {}
+    matched = [key for key, sel in selectors.items()
+               if sel and all(labels.get(field) == value for field, value in sel.items())]
+    if not matched:
+        continue
+    key = max(matched, key=lambda k: len(selectors[k]))
+    for cs in (pod.get("status") or {}).get("containerStatuses") or []:
+        if cs.get("name") in wanted[key] and cs.get("ready"):
+            print("%s\t%s\t%s\t%s\t%s" % (key[0], key[1], md["name"], cs.get("name"), cs.get("imageID", "")))
+' "$wanted"
   }
   stale_containers() {
-    local pod container iid rid stale=""
-    while IFS=$'\t' read -r pod container iid; do
+    local wanted="$1" kind name pod container iid rid key stale=""
+    local -A seen=()
+    while IFS=$'\t' read -r kind name pod container iid; do
       [ -n "$pod" ] || continue
-      if [ -z "$iid" ]; then
-        rid="MISSING"
-      else
-        rid="$(resolve_config_digest "$iid")"
-        [ -n "$rid" ] || rid="UNRESOLVED"
-      fi
+      [ -n "$iid" ] || { echo "容器 ${pod}/${container} 没有 imageID，无法核对" >&2; return 1; }
+      rid="$(resolve_config_digest "$iid")" || {
+        echo "容器 ${pod}/${container} 的运行镜像 ${iid} 折算 digest 失败" >&2
+        return 1
+      }
+      [ -n "$rid" ] || {
+        echo "容器 ${pod}/${container} 的运行镜像 ${iid} 解不出 config digest" >&2
+        return 1
+      }
       printf '    %-30s %-18s %s\n' "$pod" "$container" "${rid:0:12}" >&2
-      [ "$rid" = "$want_id" ] || stale="${stale:+$stale }${pod}/${container}"
-    done < <(running_image_digests)
+      if [ "$rid" != "$want_id" ]; then
+        key="${kind}/${name}"
+        if [ -z "${seen[$key]:-}" ]; then
+          seen[$key]=1
+          stale="${stale}${kind}"$'\t'"${name}"$'\n'
+        fi
+      fi
+    done < <(running_image_digests "$wanted")
     printf '%s' "$stale"
   }
-  stale="$(stale_containers)"
+  stale="$(stale_containers "$workloads")" || {
+    echo "换版后镜像核对失败：读不到 digest 不能被当成旧镜像" >&2
+    exit 1
+  }
   if [ -n "$stale" ]; then
     # 同版本号重跑（tag 字符串没变）时 set image 不触发滚动，Pod 仍跑旧镜像
-    # ID；强制重建让 :<tag> 解析到新 ID。重建面与滚动面是同一份从树里读出
-    # 来的集合——写死四个名字时，DaemonSet 上那份旧镜像永远不会被这条兜底救到。
-    echo "==> 以下容器仍跑旧镜像（同版本重跑未触发滚动），强制重启：${stale}"
+    # ID；只重启真正过期的工作负载，让 :<tag> 解析到新 ID。全量重启会把本来
+    # 已经收敛的 DaemonSet/状态集再滚一遍，把一次换版拖到超时。
+    stale_display="$(printf '%s' "$stale" | awk -F'\t' '{printf "%s%s/%s", sep, $1, $2; sep=" "}')"
+    echo "==> 以下工作负载仍跑旧镜像（同版本重跑未触发滚动），重启：${stale_display}"
     while IFS=$'\t' read -r workload_kind workload_name; do
       [ -n "$workload_kind" ] || continue
       kubectl -n "$NS" rollout restart \
         "$(printf '%s' "$workload_kind" | tr 'A-Z' 'a-z')/${workload_name}"
-    done < <(printf '%s\n' "$workloads" | cut -f1,2 | sort -u)
+    done <<<"$stale"
     while IFS=$'\t' read -r workload_kind workload_name; do
       [ -n "$workload_kind" ] || continue
       kubectl rollout status -n "$NS" \
         "$(printf '%s' "$workload_kind" | tr 'A-Z' 'a-z')/${workload_name}" --timeout="${ROLLOUT_WAIT_SECS}s"
-    done < <(printf '%s\n' "$workloads" | cut -f1,2 | sort -u)
-    stale="$(stale_containers)"
+    done <<<"$stale"
+    stale="$(stale_containers "$workloads")" || {
+      echo "换版后镜像复核失败：读不到 digest 不能被当成旧镜像" >&2
+      exit 1
+    }
   fi
   if [ -n "$stale" ]; then
-    echo "滚动后仍有容器镜像不符（期望 ${want_id:0:12}）：${stale}" >&2
+    stale_display="$(printf '%s' "$stale" | awk -F'\t' '{printf "%s%s/%s", sep, $1, $2; sep=" "}')"
+    echo "滚动后仍有容器镜像不符（期望 ${want_id:0:12}）：${stale_display}" >&2
     exit 1
   fi
   echo "==> 换镜像面的容器均运行 localhost:30500/cogneva:${NEW_TAG}（${want_id:0:12}，rev ${GIT_REVISION}）"
