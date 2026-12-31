@@ -10427,14 +10427,12 @@ impl MainlineDeployer {
     }
 
     async fn build_binary(&self, rev: &str) -> SFResult<()> {
-        // 宽度取构建闸这一拍量出来的份额：它已经把「宿主核数 ÷ 一个构建要多少核」
-        // 算成每道构建该拿多少，主线构建与验证构建读同一份，才不会一个按旧声明、
-        // 一个按实测各开各的。没有闸（没装、或还没量到宿主）时才落回声明的种子。
-        let jobs = crate::build_gate::cargo_jobs()
-            .unwrap_or(self.cfg.cargo_build_jobs as u64)
-            .to_string();
+        // 宽度只取构建闸这一拍量出来的份额：它已经把「宿主核数 ÷ 一个构建要多少核」
+        // 算成每道构建该拿多少，主线构建与验证构建读同一份。闸还没量到宿主时不写
+        // 声明种子，让 cargo 自己按本机默认，等下一拍实测再覆盖。
+        let measured_jobs = crate::build_gate::cargo_jobs();
         let version_id = self.git_version_id(rev).await?;
-        let _cmdline = format!("cargo build --release --bin cogneva (jobs={jobs})");
+        let _cmdline = format!("cargo build --release --bin cogneva (jobs={measured_jobs:?})");
         // CARGO_HOME 换 PVC 后，镜像 /usr/local/cargo/config.toml 里的 sparse
         // 镜像配置（受限网络构建注入）不会自动继承；缺失会直连 crates.io，
         // 家庭网络上索引拉取极慢。一次性把镜像内配置带到 PVC。
@@ -10447,7 +10445,6 @@ impl MainlineDeployer {
             cog_core::paths::APP_BINARY_NAME,
         ])
         .current_dir(self.workdir())
-        .env("CARGO_BUILD_JOBS", &jobs)
         .env("CARGO_HOME", CARGO_HOME_PVC)
         // 拷贝配置依赖镜像里存在 config.toml：基础镜像一换、受限网络注入被
         // 摘掉，上面整段就静默跳过，cargo 退回默认 git 索引直连 crates.io，
@@ -10465,6 +10462,9 @@ impl MainlineDeployer {
         // at the moment it runs.
         .env(cog_core::env::VERSION_ID, &version_id)
         .kill_on_drop(true);
+        if let Some(jobs) = measured_jobs {
+            cmd.env("CARGO_BUILD_JOBS", jobs.to_string());
+        }
         // 这段构建没有按秒的界。判据是它还在不在动：输出是拍，CPU 时间在涨也是拍
         // ——「沉默的编译」只有后一个证据。判据与演进部署器、执行器的看门狗共用
         // 同一条 `cog_core::declared_wall::stall`，所以三处不会各写一份、也不会漂移。
@@ -17300,7 +17300,6 @@ exit 0
             kubectl_host_path: String::new(),
             state_dir: root.join("state").to_string_lossy().into_owned(),
             observability_stack: crate::config::ObservabilityStackConfig::default(),
-            cargo_build_jobs: 2,
             soak_secs: 1,
             restart_threshold: 1,
             failure_cooldown_secs: 60,

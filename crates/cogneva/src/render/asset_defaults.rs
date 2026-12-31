@@ -5,7 +5,6 @@ pub fn evolution_config_json(stem: &str) -> Option<&'static str> {
     match stem {
         "single" => Some(
             r#"{
-  "CARGO_BUILD_JOBS": "3",
   "COGNEVA_BUILD_GATE_ENABLED": "true",
   "COGNEVA_BUILD_GATE_LOCK_DIR": "/var/lib/cogneva-build-gate",
   "COGNEVA_BUILD_GATE_WAIT_SECS": "1800",
@@ -40,7 +39,6 @@ pub fn evolution_config_json(stem: &str) -> Option<&'static str> {
         ),
         "multi" => Some(
             r#"{
-  "CARGO_BUILD_JOBS": "3",
   "COGNEVA_BUILD_GATE_ENABLED": "true",
   "COGNEVA_BUILD_GATE_LOCK_DIR": "/var/lib/cogneva-build-gate",
   "COGNEVA_BUILD_GATE_WAIT_SECS": "1800",
@@ -75,7 +73,6 @@ pub fn evolution_config_json(stem: &str) -> Option<&'static str> {
         ),
         "standard" => Some(
             r#"{
-  "CARGO_BUILD_JOBS": "3",
   "COGNEVA_BUILD_GATE_ENABLED": "true",
   "COGNEVA_BUILD_GATE_LOCK_DIR": "/var/lib/cogneva-build-gate",
   "COGNEVA_BUILD_GATE_WAIT_SECS": "1800",

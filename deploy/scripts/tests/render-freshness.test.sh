@@ -246,9 +246,13 @@ def find(kind, name):
 
 
 evolution_config = find("ConfigMap", "cogneva-evolution-config")["data"]
-if evolution_config.get("CARGO_BUILD_JOBS") != "3":
+if "CARGO_BUILD_JOBS" in evolution_config:
     raise SystemExit(
-        f"renderer evolution config did not reach the ConfigMap: {evolution_config.get('CARGO_BUILD_JOBS')!r}"
+        "evolution config must not declare build parallelism; it is measured per node"
+    )
+if evolution_config.get("COGNEVA_BUILD_GATE_ENABLED") != "true":
+    raise SystemExit(
+        f"renderer evolution config did not reach the ConfigMap: {evolution_config.get('COGNEVA_BUILD_GATE_ENABLED')!r}"
     )
 gateway = find("Deployment", "cogneva")
 image_in_manifest = gateway["spec"]["template"]["spec"]["containers"][0]["image"]

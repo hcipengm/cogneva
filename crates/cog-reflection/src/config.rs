@@ -851,8 +851,6 @@ pub struct MainlineDeployerConfig {
     pub kubectl_host_path: String,
     /// 状态/锁文件目录（sandbox PVC 上，跨重启持久）。
     pub state_dir: String,
-    /// cargo build --jobs 值（4C/7.5G 节点禁并发构建，默认 2）。
-    pub cargo_build_jobs: u32,
     /// 四部署全部滚完后的 soak 观察窗（秒）。
     pub soak_secs: u64,
     /// Pod 重启次数超过该值判病。
@@ -918,16 +916,6 @@ pub struct MainlineDeployerConfig {
 // keep: 删掉后抓取端不知道自己该连哪个口，读数在部署里对不上；由「node exporter 约定端口 9100」兜住
 const REGISTRY_WALKER_PORT: u16 = 9100;
 
-/// 构建 Job 起几个 cargo 作业：这台构建机能同时跑几个线程就几个。
-///
-/// 构建是 CPU 密集的，作业数超过核数只会在同一台机器上互相抢；写死成 2 是
-/// 在替这台没量过的机器拍一个数。
-fn default_cargo_build_jobs() -> u32 {
-    std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
-        .unwrap_or(1)
-}
-
 /// 新部署起来后被重启几次算「没起来」。
 // cap: fixed — 由启动期的探针节奏定：一次重启是滚动的常态，两次就是没起来
 // keep: 删掉后一次正常滚动重启就被读成没起来，主线被误停；由「一次是常态、两次是没起来」兜住
@@ -959,7 +947,6 @@ impl Default for MainlineDeployerConfig {
             kubectl_bin: "kubectl".into(),
             kubectl_host_path: String::new(),
             state_dir: cog_core::paths::app_path_str("sandbox/mainline"),
-            cargo_build_jobs: default_cargo_build_jobs(),
             soak_secs: (2 * cog_core::day::SECONDS_PER_MINUTE) as u64,
             restart_threshold: MAINLINE_RESTART_THRESHOLD,
             failure_cooldown_secs: cog_core::day::SECONDS_PER_HOUR as u64,
@@ -1195,9 +1182,6 @@ impl MainlineDeployerConfig {
         }
         if let Some(v) = get("COGNEVA_MAINLINE_DEPLOYER_STATE_DIR") {
             self.state_dir = v;
-        }
-        if let Some(v) = knob("COGNEVA_MAINLINE_DEPLOYER_CARGO_BUILD_JOBS", &get)? {
-            self.cargo_build_jobs = v;
         }
         if let Some(v) = knob("COGNEVA_MAINLINE_DEPLOYER_SOAK_SECS", &get)? {
             self.soak_secs = v;
@@ -1795,7 +1779,6 @@ mod tests {
                 "COGNEVA_MAINLINE_DEPLOYER_LOCAL_REGISTRY",
                 "localhost:30500",
             ),
-            ("COGNEVA_MAINLINE_DEPLOYER_CARGO_BUILD_JOBS", "1"),
             ("COGNEVA_MAINLINE_DEPLOYER_HEARTBEAT_LOG_SECS", "120"),
         ]
         .into_iter()
@@ -1807,7 +1790,6 @@ mod tests {
         assert!(cfg.enabled);
         assert_eq!(cfg.poll_interval_secs, 30);
         assert_eq!(cfg.registry, "reg.local:5000");
-        assert_eq!(cfg.cargo_build_jobs, 1);
         assert_eq!(cfg.heartbeat_log_secs, 120);
 
         let bad: HashMap<&str, &str> = [("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "nope")]
