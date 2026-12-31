@@ -1,6 +1,6 @@
 //! kind 词表的两套写法：旧行上的细词，与聚合词＋`step`。
 //!
-//! 19 个细词里有很多是同一件事的几步（任务的定义、转移、租约、回收；员工发号、
+//! 19 个细词里有很多是同一件事的几步（任务的定义、转移、判词、判据修订；员工发号、
 //! 离场、注册、心跳）。历史不改写：已经落库的那些行仍写细词。此后新写的事实写
 //! 聚合词（`task`／`employee`），用 `step` 说是哪一步。
 //!
@@ -47,9 +47,7 @@ pub const KIND_FAMILIES: &[KindFamily] = &[
             "task",
             "task.defined",
             "task.transitioned",
-            "task.attempted",
             "task.completion_reviewed",
-            "task.leased",
             "task.terminal_revised",
         ],
     },
@@ -198,21 +196,9 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         why: "",
     },
     EventClassRow {
-        kind: "task.attempted",
-        writer: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
-        reader: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
-        why: "",
-    },
-    EventClassRow {
         kind: "task.completion_reviewed",
         writer: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
         reader: Some("crates/cog-storage/src/postgres/state_backend.rs"),
-        why: "",
-    },
-    EventClassRow {
-        kind: "task.leased",
-        writer: Some("crates/cog-storage/src/postgres/state_backend.rs"),
-        reader: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
         why: "",
     },
     EventClassRow {
@@ -397,9 +383,7 @@ mod tests {
                     "task",
                     "task.defined",
                     "task.transitioned",
-                    "task.attempted",
                     "task.completion_reviewed",
-                    "task.leased",
                     "task.terminal_revised",
                 ]
                 .as_slice()

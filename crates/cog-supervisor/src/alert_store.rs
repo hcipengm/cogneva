@@ -159,19 +159,6 @@ impl AlertStore {
                     resolved: false,
                 })
             }
-            SupervisorEvent::TaskDeadLetter { task_id, agent_id, crew_id, retry_count, timestamp } => {
-                Some(Alert {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    severity: AlertSeverity::Critical,
-                    event_type: "task_dead_letter".to_string(),
-                    message: format!("Task sent to DLQ after {retry_count} retries"),
-                    agent_id: agent_id.clone(),
-                    task_id: Some(task_id.clone()),
-                    crew_id: crew_id.clone(),
-                    timestamp: *timestamp,
-                    resolved: false,
-                })
-            }
             SupervisorEvent::SquadRespawnRequested { crew_id, reason, timestamp, .. } => {
                 Some(Alert {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -308,13 +295,6 @@ mod tests {
                 metric: "cpu".into(),
                 threshold: 1.0,
                 current: 2.0,
-                timestamp: now,
-            },
-            SupervisorEvent::TaskDeadLetter {
-                task_id: "t".into(),
-                agent_id: None,
-                crew_id: None,
-                retry_count: 1,
                 timestamp: now,
             },
             SupervisorEvent::SquadRespawnRequested {

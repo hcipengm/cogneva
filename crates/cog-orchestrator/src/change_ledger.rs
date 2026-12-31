@@ -6706,12 +6706,6 @@ mod tests {
             self.tasks.lock().unwrap().insert(task.id.clone(), task);
             Ok(())
         }
-        async fn crew_can_retry(&self, _task_ids: &[String]) -> bool {
-            false
-        }
-        async fn crew_retry_all(&self, _task_ids: &[String]) -> usize {
-            0
-        }
         async fn get_ready_tasks(&self) -> Vec<Task> {
             Vec::new()
         }
@@ -6735,15 +6729,6 @@ mod tests {
             }
             Ok(self.get_task(task_id).await)
         }
-        async fn push_to_dlq(&self, _task_id: &str, _error: String) -> SFResult<bool> {
-            Ok(false)
-        }
-        async fn retry_task(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
-        async fn dlq_len(&self) -> SFResult<usize> {
-            Ok(0)
-        }
         async fn start_task(&self, _task_id: &str) -> SFResult<()> {
             Ok(())
         }
@@ -6759,17 +6744,9 @@ mod tests {
             _task_id: &str,
             _error: String,
             _cause: Option<UpstreamFailure>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
-            Ok((false, Vec::new(), false))
-        }
-        async fn fail_task_after(
-            &self,
-            _task_id: &str,
-            _error: String,
-            _cause: Option<UpstreamFailure>,
-            _retry_after_secs: Option<u64>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
-            Ok((false, Vec::new(), false))
+            _payer: Option<cog_core::contract::outcome::FailureCause>,
+        ) -> SFResult<Vec<String>> {
+            Ok(Vec::new())
         }
         async fn cancel_task(&self, _task_id: &str) -> SFResult<Vec<String>> {
             Ok(Vec::new())
@@ -6805,9 +6782,6 @@ mod tests {
         async fn get_task(&self, task_id: &str) -> Option<Task> {
             self.tasks.lock().unwrap().get(task_id).cloned()
         }
-        async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
-            Ok(())
-        }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<Task>> {
             None
         }
@@ -6822,9 +6796,6 @@ mod tests {
         }
         async fn all_completed(&self) -> bool {
             false
-        }
-        async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
-            Ok(false)
         }
     }
 

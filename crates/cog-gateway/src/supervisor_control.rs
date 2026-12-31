@@ -7,8 +7,6 @@ use std::sync::Mutex;
 #[derive(Debug, Clone, Serialize)]
 pub struct QueueStats {
     pub pending_handoffs: usize,
-    pub retry_count: usize,
-    pub dlq_count: usize,
     /// Ready tasks — the denominator of the supervisor's load ratio. Read
     /// straight from the orchestrator; without it a reader sees the pending
     /// handoffs but not what they are being measured against.
@@ -233,8 +231,6 @@ mod tests {
         cache.observe(&scale(4, "ratio 1.5"));
         let stats = QueueStats {
             pending_handoffs: 12,
-            retry_count: 1,
-            dlq_count: 0,
             ready_tasks: 3,
             cycle: cache.cycle(),
             scale_recommendation: cache.scale_recommendation(),

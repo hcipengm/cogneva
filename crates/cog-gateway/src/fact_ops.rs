@@ -96,48 +96,6 @@ fn validate_task_definition(
     }
 }
 
-fn validate_task_attempt(
-    attributes: &serde_json::Value,
-    _task_id: Option<&str>,
-) -> Result<(), OpError> {
-    let phase = attributes
-        .get("phase")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let attempt_no = attributes
-        .get("attempt_no")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    if (phase != "started" && phase != "ended") || attempt_no < 1 {
-        return Err(OpError::new(
-            "invalid_task_attempt",
-            "task.attempted needs phase started/ended and attempt_no >= 1",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_task_lease(
-    attributes: &serde_json::Value,
-    _task_id: Option<&str>,
-) -> Result<(), OpError> {
-    let owner = attributes
-        .get("owner")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let expires = attributes
-        .get("expires_at")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if owner.trim().is_empty() || expires.trim().is_empty() {
-        return Err(OpError::new(
-            "invalid_task_lease",
-            "task.leased needs owner and expires_at",
-        ));
-    }
-    Ok(())
-}
-
 fn validate_task_completion_review(
     attributes: &serde_json::Value,
     _task_id: Option<&str>,
@@ -233,27 +191,6 @@ pub const WRITE_POLICIES: &[WritePolicy] = &[
         client_writable: false,
         validator: "task_definition_identity",
         validate: validate_task_definition,
-    },
-    WritePolicy {
-        kind: "task.attempted",
-        step: "started|ended",
-        client_writable: false,
-        validator: "task_attempt_phase",
-        validate: validate_task_attempt,
-    },
-    WritePolicy {
-        kind: "task.leased",
-        step: "leased",
-        client_writable: false,
-        validator: "task_lease_owner_expiry",
-        validate: validate_task_lease,
-    },
-    WritePolicy {
-        kind: "task",
-        step: "leased",
-        client_writable: false,
-        validator: "task_lease_owner_expiry",
-        validate: validate_task_lease,
     },
     WritePolicy {
         kind: "task.transitioned",
@@ -576,7 +513,7 @@ pub fn validate_append_payload(
         || kind == "task_transition"
         || kind == "task"
     {
-        let step_is_task = kind != "task" || matches!(step, "leased" | "terminal_revised");
+        let step_is_task = kind != "task" || step == "terminal_revised";
         if !step_is_task {
             return Ok(());
         }
@@ -1079,17 +1016,6 @@ mod tests {
                 .unwrap_err()
                 .code,
             "invalid_task_definition"
-        );
-        let mut bad_attempt = request("task.attempted", Some("ws-a"), None);
-        bad_attempt.task_id = Some("t-1".into());
-        bad_attempt.step = "started".into();
-        bad_attempt.attributes = serde_json::json!({"phase": "started", "attempt_no": 0});
-        assert_eq!(
-            append_fact(&stream, admin, bad_attempt)
-                .await
-                .unwrap_err()
-                .code,
-            "invalid_task_attempt"
         );
     }
 

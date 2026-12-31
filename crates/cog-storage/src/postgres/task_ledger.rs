@@ -1,5 +1,5 @@
-//! The task ledger: definition revisions, state transitions, attempts, and the
-//! projection the dispatcher reads.
+//! The task ledger: definition revisions, state transitions, and the read model
+//! over the event stream.
 //!
 //! A task used to be one jsonb document rewritten in place under a
 //! compare-and-set on its status column. Three failures came out of that shape
@@ -17,61 +17,15 @@
 //!     `task->>'event_id'` returned zero rows without an error and was read as
 //!     "nothing was completed today".
 //!
-//! So: every state change is a row that is never updated, the definition is
-//! versioned rather than overwritten, each execution is its own row, and the
-//! row the dispatcher reads is a projection that only holds tasks that can
-//! still move.
-//!
-//! # What a rebuild can and cannot restore
-//!
-//! [`project_sql`] is the whole projection, and the write path and the rebuild
-//! command run the same statement -- a projection whose rebuild is written
-//! twice is a projection whose rebuild is wrong once. Everything it produces is
-//! derived from the ledger except the lease: `lease_owner` and
-//! `lease_expires_at` are presence, not history, and a rebuild leaves them
-//! NULL. That reads as "no evidence this is running", which is the conservative
-//! answer and the one the reclaim path already handles (it falls back to
-//! `started_at` plus the lease length for exactly this case).
+//! So: every state change is a row that is never updated, and the definition is
+//! versioned rather than overwritten. The read views fold the event stream
+//! directly; there is no attempt or lease projection.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
 
 use cog_core::contract::outcome::FailureCause;
 use cog_core::{SFError, Task, TaskStatus, TaskType, UpstreamFailure};
-
-/// The spelling an upstream failure takes in the attempt's `error_code`, and
-/// the spelling back.
-///
-/// Written out rather than derived from the enum's `Debug`, because this string
-/// is a reading: a caller groups failures by it and must not have the grouping
-/// move when a variant is renamed for readability. The two directions live in
-/// one place for the same reason -- a write and a read that spell a code
-/// differently do not fail, they quietly lose the cause.
-pub(crate) fn cause_code(cause: Option<UpstreamFailure>) -> Option<&'static str> {
-    cause.map(|c| match c {
-        UpstreamFailure::RateLimited => "rate_limited",
-        UpstreamFailure::QuotaExhausted => "quota_exhausted",
-        UpstreamFailure::Auth => "auth",
-        UpstreamFailure::ServerError => "server_error",
-        UpstreamFailure::BadRequest => "bad_request",
-        UpstreamFailure::Transport => "transport",
-    })
-}
-
-/// The cause a stored code names. A code this build does not write reads as
-/// `None` rather than as a guess: the failure still says what it says, and
-/// inventing a cause would credit it to an environment nobody measured.
-pub(crate) fn cause_from_code(code: Option<&str>) -> Option<UpstreamFailure> {
-    Some(match code? {
-        "rate_limited" => UpstreamFailure::RateLimited,
-        "quota_exhausted" => UpstreamFailure::QuotaExhausted,
-        "auth" => UpstreamFailure::Auth,
-        "server_error" => UpstreamFailure::ServerError,
-        "bad_request" => UpstreamFailure::BadRequest,
-        "transport" => UpstreamFailure::Transport,
-        _ => return None,
-    })
-}
 
 /// Turn the column back into the enum it came from.
 ///
@@ -135,7 +89,6 @@ pub(crate) struct LedgerRow {
     pub design_docs: String,
     pub created_at: DateTime<Utc>,
     pub priority: i32,
-    pub max_retries: i32,
     // db-column: task_ledger_fold.declared_duration_seconds — not-a-bound — 读视图复制的任务声明时长（输入，不是我们设的界）
     // db-column: task_ledger_read.declared_duration_seconds — not-a-bound — 兼容读视图复制的任务声明时长（输入，不是我们设的界）
     // db-column: task_ledger_cache.declared_duration_seconds — not-a-bound — 兼容读视图复制的任务声明时长（输入，不是我们设的界）
@@ -157,15 +110,10 @@ pub(crate) struct LedgerRow {
     pub planner_at: Option<DateTime<Utc>>,
     pub to_state: String,
     pub state_at: DateTime<Utc>,
-    pub not_before: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
-    pub lease_owner: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
-    pub retry_count: i32,
-    pub error_code: Option<String>,
     pub error_text: Option<String>,
-    pub attempt_agent: Option<String>,
-    pub attempt_result: Option<String>,
+    pub result: Option<String>,
+    pub error_cause: Option<String>,
     pub failure_payer: Option<String>,
     pub blocks: Vec<String>,
 }
@@ -185,7 +133,7 @@ impl LedgerRow {
         })?;
         let input: serde_json::Value = serde_json::from_str(&self.input)?;
         let design_docs: Vec<cog_core::DesignDocRef> = serde_json::from_str(&self.design_docs)?;
-        let result = match self.attempt_result.as_deref() {
+        let result = match self.result.as_deref() {
             Some(text) => Some(serde_json::from_str(text)?),
             None => None,
         };
@@ -214,10 +162,10 @@ impl LedgerRow {
             design_docs,
             result,
             error: self.error_text,
-            // The cause is read from its code, never guessed from the text:
-            // `error` is prose the upstream wrote, and a machine grouping
-            // failures by what it says would be reading a description.
-            error_cause: cause_from_code(self.error_code.as_deref()),
+            error_cause: self
+                .error_cause
+                .as_deref()
+                .and_then(UpstreamFailure::from_name),
             failure_payer: self
                 .failure_payer
                 .as_deref()
@@ -227,15 +175,10 @@ impl LedgerRow {
             priority: self.priority,
             created_at: self.created_at,
             updated_at: self.state_at,
-            agent_id: self.attempt_agent.or(self.agent_id),
+            agent_id: self.agent_id,
             workspace_id: Some(self.workspace_id),
-            retry_count: self.retry_count.max(0) as u32,
-            max_retries: self.max_retries.max(0) as u32,
-            retry_not_before: self.not_before,
             started_at: self.started_at,
             declared_duration_seconds: self.declared_duration_seconds.max(0) as u64,
-            lease_owner: self.lease_owner,
-            lease_expires_at: self.lease_expires_at,
             action_planner_meta,
             event_id: self.event_id,
             parent_task_id: self.parent_task_id,
@@ -284,16 +227,16 @@ pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
       ) n
      WHERE h.task_id IS NOT NULL
 ),
-tr_heads(task_id, to_state, at, not_before, failure_payer, event_seq) AS (
-    (SELECT task_id, to_state, at, not_before, failure_payer, event_seq
+tr_heads(task_id, to_state, at, detail, result, error_cause, failure_payer, event_seq) AS (
+    (SELECT task_id, to_state, at, detail, result, error_cause, failure_payer, event_seq
        FROM task_transition_latest
       ORDER BY task_id, task_seq DESC, event_seq DESC
       LIMIT 1)
   UNION ALL
-    SELECT n.task_id, n.to_state, n.at, n.not_before, n.failure_payer, n.event_seq
+    SELECT n.task_id, n.to_state, n.at, n.detail, n.result, n.error_cause, n.failure_payer, n.event_seq
       FROM tr_heads h
       CROSS JOIN LATERAL (
-        SELECT task_id, to_state, at, not_before, failure_payer, event_seq
+        SELECT task_id, to_state, at, detail, result, error_cause, failure_payer, event_seq
           FROM task_transition_latest
          WHERE task_id > h.task_id
          ORDER BY task_id, task_seq DESC, event_seq DESC
@@ -301,39 +244,33 @@ tr_heads(task_id, to_state, at, not_before, failure_payer, event_seq) AS (
       ) n
      WHERE h.task_id IS NOT NULL
 ),
-attempts AS (
+runs AS (
     SELECT DISTINCT ON (task_id)
-           task_id, attempt_no, started_at, agent_id, result, error_code, error_text
-      FROM task_attempt_read
-     ORDER BY task_id, attempt_no DESC
+           task_id, at AS started_at
+      FROM task_transition_latest
+     WHERE to_state = 'running'
+     ORDER BY task_id, task_seq DESC, event_seq DESC
 ),
 task_ledger_fold AS (
 SELECT
     d."workspace_id", d."task_id", d."kind", d."input", d."terminal", d."now", d."gap",
-    d."design_docs", d."created_at", d."priority", d."max_retries", d."declared_duration_seconds",
+    d."design_docs", d."created_at", d."priority", d."declared_duration_seconds",
     d."blocked_by", d."agent_id", d."event_id", d."parent_task_id", d."sink_task_id", d."face_id",
     d."venue", d."submitted_by", d."planner_verified",
     d."planner_version", d."planner_note", d."planner_source", d."planner_confidence", d."planner_at",
-    th."to_state", th."at" AS "state_at", th."not_before",
-    a."started_at", l."lease_owner", l."lease_expires_at",
-    GREATEST(COALESCE(a."attempt_no", 0) - 1, 0) AS "retry_count",
-    a."error_code", a."error_text", a."agent_id" AS "attempt_agent",
-    a."result" AS "attempt_result", th."failure_payer"
+    COALESCE(th."to_state", 'pending') AS "to_state",
+    COALESCE(th."at", d."at") AS "state_at",
+    r."started_at",
+    CASE WHEN COALESCE(th."to_state", 'pending') IN ('failed', 'cancelled') THEN th."detail" ELSE NULL END AS "error_text",
+    th."result", th."error_cause", th."failure_payer"
 FROM def_heads dh
 JOIN LATERAL (
     SELECT * FROM task_definition_read d0
      WHERE d0.task_id = dh.task_id AND d0.rev = dh.rev AND d0.at = dh.at
      LIMIT 1
 ) d ON TRUE
-JOIN tr_heads th ON th.task_id = dh.task_id
-LEFT JOIN attempts a ON a.task_id = dh.task_id
-LEFT JOIN LATERAL (
-    SELECT tl."lease_owner", tl."lease_expires_at"
-      FROM task_leases tl
-     WHERE tl.task_id = dh.task_id AND th."to_state" = 'running'
-     ORDER BY tl.seq DESC, tl.at DESC, tl.event_id DESC
-     LIMIT 1
-) l ON TRUE
+LEFT JOIN tr_heads th ON th.task_id = dh.task_id
+LEFT JOIN runs r ON r.task_id = dh.task_id
 ),
 "#;
     ledger_sql_with_ctes(
@@ -400,7 +337,6 @@ SELECT t.workspace_id       AS workspace_id,
        t.design_docs        AS design_docs,
        t.created_at         AS created_at,
        t.priority           AS priority,
-       t.max_retries        AS max_retries,
        t.declared_duration_seconds    AS declared_duration_seconds,
        t.blocked_by         AS blocked_by,
        t.agent_id           AS agent_id,
@@ -418,15 +354,10 @@ SELECT t.workspace_id       AS workspace_id,
        t.planner_at         AS planner_at,
        t.to_state           AS to_state,
        t.state_at           AS state_at,
-       t.not_before         AS not_before,
        t.started_at         AS started_at,
-       t.lease_owner        AS lease_owner,
-       t.lease_expires_at   AS lease_expires_at,
-       t.retry_count        AS retry_count,
-       t.error_code         AS error_code,
        t.error_text         AS error_text,
-       t.attempt_agent      AS attempt_agent,
-       t.attempt_result     AS attempt_result,
+       t.result             AS result,
+       t.error_cause        AS error_cause,
        t.failure_payer      AS failure_payer,
        COALESCE(b.blocks, '{{}}'::text[]) AS blocks
   FROM filtered t
@@ -511,24 +442,24 @@ pub(crate) async fn save_definition(
                COALESCE(bool_or(
                    workspace_id = $2
                    AND kind = $3 AND NULLIF(input, '')::jsonb = $4::jsonb AND created_at = $5
-                   AND priority = $6 AND max_retries = $7
-                   AND declared_duration_seconds = $8
-                   AND blocked_by = $9
-                   AND agent_id IS NOT DISTINCT FROM $10
-                   AND event_id IS NOT DISTINCT FROM $11
-                   AND parent_task_id IS NOT DISTINCT FROM $12
-                   AND sink_task_id IS NOT DISTINCT FROM $13
-                   AND face_id IS NOT DISTINCT FROM $14
-                   AND venue IS NOT DISTINCT FROM $15
-                   AND submitted_by IS NOT DISTINCT FROM $16
-                   AND planner_verified IS NOT DISTINCT FROM $17
-                   AND planner_source IS NOT DISTINCT FROM $18
-                   AND planner_version IS NOT DISTINCT FROM $19
-                   AND planner_note IS NOT DISTINCT FROM $20
-                   AND planner_confidence IS NOT DISTINCT FROM $21
-                   AND planner_at IS NOT DISTINCT FROM $22
-                   AND terminal = $23 AND now = $24 AND gap = $25
-                   AND design_docs::jsonb = $26::jsonb
+                   AND priority = $6
+                   AND declared_duration_seconds = $7
+                   AND blocked_by = $8
+                   AND agent_id IS NOT DISTINCT FROM $9
+                   AND event_id IS NOT DISTINCT FROM $10
+                   AND parent_task_id IS NOT DISTINCT FROM $11
+                   AND sink_task_id IS NOT DISTINCT FROM $12
+                   AND face_id IS NOT DISTINCT FROM $13
+                   AND venue IS NOT DISTINCT FROM $14
+                   AND submitted_by IS NOT DISTINCT FROM $15
+                   AND planner_verified IS NOT DISTINCT FROM $16
+                   AND planner_source IS NOT DISTINCT FROM $17
+                   AND planner_version IS NOT DISTINCT FROM $18
+                   AND planner_note IS NOT DISTINCT FROM $19
+                   AND planner_confidence IS NOT DISTINCT FROM $20
+                   AND planner_at IS NOT DISTINCT FROM $21
+                   AND terminal = $22 AND now = $23 AND gap = $24
+                   AND design_docs::jsonb = $25::jsonb
                ), FALSE)
           FROM task_definition_read
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_definition_read WHERE task_id = $1)
@@ -540,7 +471,6 @@ pub(crate) async fn save_definition(
     .bind(&input)
     .bind(task.created_at)
     .bind(task.priority)
-    .bind(task.max_retries as i32)
     .bind(task.declared_duration_seconds as i64)
     .bind(&task.blocked_by)
     .bind(&task.agent_id)
@@ -802,7 +732,8 @@ pub(crate) struct Transition<'a> {
     pub actor: &'a str,
     pub cause: &'a str,
     pub detail: Option<&'a str>,
-    pub not_before: Option<DateTime<Utc>>,
+    pub result: Option<&'a serde_json::Value>,
+    pub error_cause: Option<UpstreamFailure>,
     pub failure_payer: Option<FailureCause>,
 }
 
@@ -839,7 +770,8 @@ pub(crate) async fn append_transition(
             cause: move_.cause.to_string(),
             seq,
             detail: move_.detail.map(str::to_string),
-            not_before: move_.not_before,
+            result: move_.result.cloned(),
+            error_cause: move_.error_cause,
             failure_payer: move_.failure_payer,
         });
     // 唯一写口在事务路径上的形态：同一条 SQL、同一份信封检查，只是不另开连接。
@@ -912,106 +844,6 @@ fn transition_event_id(task_id: &str, seq: i64) -> String {
     hex.chars().take(26).collect()
 }
 
-/// 一条尝试事实的 id：由任务、尝试序号与 phase 哈希出 26 位。
-fn attempt_event_id(task_id: &str, attempt_no: i32, phase: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest =
-        Sha256::digest(format!("task.attempted:{task_id}:{attempt_no}:{phase}").as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02X}")).collect();
-    hex.chars().take(26).collect()
-}
-
-/// 一条任务最近一次被谁租下、租到什么时候——从流上读。
-///
-/// 当前行 `task_current` 也记着这两格，但那是投影；删掉它，这个读法仍答得出来。
-/// 回收不另立事件，所以这里答的是「最后一次有人接下它」，不是「租约还有效」。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LeaseReading {
-    pub event_id: String,
-    pub owner: String,
-    pub expires_at: DateTime<Utc>,
-    pub at: DateTime<Utc>,
-}
-
-pub async fn lease_from_stream(
-    pool: &sqlx::PgPool,
-    task_id: &str,
-) -> Result<Option<LeaseReading>, cog_core::SFError> {
-    let row: Option<(String, String, DateTime<Utc>, String)> = sqlx::query_as(
-        "SELECT event_id, task_id, at, attributes FROM cogneva_event \
-          WHERE kind IN ('task', 'task.leased') AND step = 'leased' AND task_id = $1 \
-          ORDER BY seq DESC LIMIT 1",
-    )
-    .bind(task_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| cog_core::SFError::Database(format!("read lease of {task_id}: {e}")))?;
-    let Some((event_id, _subject, at, attributes)) = row else {
-        return Ok(None);
-    };
-    let value: serde_json::Value = serde_json::from_str(&attributes)
-        .map_err(|e| cog_core::SFError::Database(format!("task leased payload: {e}")))?;
-    let owner = value
-        .get("owner")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let expires_at = value
-        .get("expires_at")
-        .and_then(|v| v.as_str())
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.with_timezone(&Utc))
-        .unwrap_or(at);
-    Ok(Some(LeaseReading {
-        event_id,
-        owner,
-        expires_at,
-        at,
-    }))
-}
-
-/// 一条租约事件的 id：由任务、持有者与到期时刻哈希出 26 位。
-///
-/// 续租是同一持有者把到期时刻往后挪，因而也要成为一条新的 `task.leased`
-/// 事实；把到期时刻放进 id 才不会与上一次租约撞主键。
-pub(crate) fn lease_event_id(task_id: &str, owner: &str, expires_at: DateTime<Utc>) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(
-        format!(
-            "task.leased:{task_id}:{owner}:{}",
-            expires_at.timestamp_millis()
-        )
-        .as_bytes(),
-    );
-    let hex: String = digest.iter().map(|b| format!("{b:02X}")).collect();
-    hex.chars().take(26).collect()
-}
-
-/// 记下一条租约事实（接活或续租）。同一持有者同一到期时刻重放不会写第二条。
-pub(crate) async fn record_lease_event(
-    conn: &mut PgConnection,
-    task_id: &str,
-    owner: &str,
-    expires_at: DateTime<Utc>,
-    actor: &str,
-) -> Result<(), SFError> {
-    if owner.trim().is_empty() {
-        return Ok(());
-    }
-    let payload = cog_core::EventPayload::TaskLeased(cog_core::types::task::TaskLeasedFact {
-        task_id: task_id.to_string(),
-        owner: owner.to_string(),
-        expires_at,
-        actor: actor.to_string(),
-    });
-    let fields = payload.envelope(
-        &lease_event_id(task_id, owner, expires_at),
-        "storage",
-        chrono::Utc::now(),
-    );
-    super::event_log::append_on(conn, &fields).await
-}
-
 /// The state the last transition left the task in, if the task has one.
 pub(crate) async fn current_state(
     conn: &mut PgConnection,
@@ -1027,185 +859,8 @@ pub(crate) async fn current_state(
     Ok(row.and_then(|(s,)| TaskStatus::parse(&s)))
 }
 
-/// Open the attempt a move into `running` starts.
-///
-/// 尝试也落在事件流上：`task.attempted` 的 `started` 事实带尝试号、开始时刻、
-/// 座位持有者、职务与工号；结束事实由 [`close_attempt`] / [`record_failed_attempt`]
-/// 追加，读视图按 `(task_id, attempt_no)` 把两条事实折成一行。
-pub(crate) async fn open_attempt(
-    conn: &mut PgConnection,
-    task_id: &str,
-    owner: Option<&str>,
-    person: Option<&str>,
-) -> Result<i32, SFError> {
-    let role = owner.and_then(|owner| cog_core::role_of_seat(task_id, owner));
-    let max: i32 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(attempt_no), 0) FROM task_attempt_read WHERE task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(|e| SFError::Database(e.to_string()))?;
-    let attempt_no = max + 1;
-    let now = chrono::Utc::now();
-    let fact = cog_core::types::task::TaskAttemptedFact {
-        phase: "started".into(),
-        attempt_no,
-        started_at: Some(now),
-        ended_at: None,
-        owner: owner.map(str::to_string),
-        agent_id: None,
-        outcome: None,
-        error_code: None,
-        error_text: None,
-        result: None,
-        role: role.map(str::to_string),
-        person: person.map(str::to_string),
-        task_id: task_id.to_string(),
-    };
-    append_attempt_fact(conn, &fact, now).await?;
-    Ok(attempt_no)
-}
-
-async fn append_attempt_fact(
-    conn: &mut PgConnection,
-    fact: &cog_core::types::task::TaskAttemptedFact,
-    at: DateTime<Utc>,
-) -> Result<(), SFError> {
-    let event_id = attempt_event_id(&fact.task_id, fact.attempt_no, &fact.phase);
-    let payload = cog_core::EventPayload::TaskAttempted(fact.clone());
-    let fields = payload.envelope(&event_id, "storage", at);
-    super::event_log::append_on(conn, &fields).await
-}
-
-/// Close the attempt that is still open, if there is one.
-///
-/// 结束事实与开始事实同一条流、同一个尝试号；`outcome` 是任务转入的状态，
-/// 结果正文按 JSON 文本落进载荷，读面不必回查转移表。
-pub(crate) async fn close_attempt(
-    conn: &mut PgConnection,
-    task_id: &str,
-    outcome: TaskStatus,
-    error_code: Option<&str>,
-    error_text: Option<&str>,
-    result: Option<&serde_json::Value>,
-    agent_id: Option<&str>,
-) -> Result<(), SFError> {
-    type Row = (
-        i32,
-        Option<DateTime<Utc>>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<DateTime<Utc>>,
-    );
-    let latest: Option<Row> = sqlx::query_as(
-        "SELECT attempt_no, started_at, owner, role, person, ended_at \
-           FROM task_attempt_read WHERE task_id = $1 \
-          ORDER BY attempt_no DESC LIMIT 1",
-    )
-    .bind(task_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|e| SFError::Database(e.to_string()))?;
-    let Some((attempt_no, started_at, owner, role, person, ended_at)) = latest else {
-        return Ok(());
-    };
-    if ended_at.is_some() {
-        return Ok(());
-    }
-    let now = chrono::Utc::now();
-    let result = match result {
-        Some(value) => Some(serde_json::to_string(value)?),
-        None => None,
-    };
-    let fact = cog_core::types::task::TaskAttemptedFact {
-        phase: "ended".into(),
-        attempt_no,
-        started_at,
-        ended_at: Some(now),
-        owner,
-        agent_id: agent_id.map(str::to_string),
-        outcome: Some(outcome.as_str().to_string()),
-        error_code: error_code.map(str::to_string),
-        error_text: error_text.map(str::to_string),
-        result,
-        role,
-        person,
-        task_id: task_id.to_string(),
-    };
-    append_attempt_fact(conn, &fact, now).await
-}
-
-/// Record a failure as a closed attempt without starting the next one.
-///
-/// Used by the retry path: an open attempt ends with the error; when no
-/// attempt was open, the failure is still a fact about the task, so a closed
-/// attempt of its own is appended rather than disappearing.
-pub(crate) async fn record_failed_attempt(
-    conn: &mut PgConnection,
-    task_id: &str,
-    error_code: Option<&str>,
-    error_text: &str,
-) -> Result<(), SFError> {
-    type Row = (
-        i32,
-        Option<DateTime<Utc>>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<DateTime<Utc>>,
-    );
-    let latest: Option<Row> = sqlx::query_as(
-        "SELECT attempt_no, started_at, owner, role, person, ended_at \
-           FROM task_attempt_read WHERE task_id = $1 \
-          ORDER BY attempt_no DESC LIMIT 1",
-    )
-    .bind(task_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|e| SFError::Database(e.to_string()))?;
-    let now = chrono::Utc::now();
-    let (attempt_no, started_at, owner, role, person) = match latest {
-        Some((no, started, owner, role, person, None)) => (no, started, owner, role, person),
-        Some((no, ..)) => (no + 1, Some(now), None, None, None),
-        None => (1, Some(now), None, None, None),
-    };
-    let fact = cog_core::types::task::TaskAttemptedFact {
-        phase: "ended".into(),
-        attempt_no,
-        started_at,
-        ended_at: Some(now),
-        owner,
-        agent_id: None,
-        outcome: Some(TaskStatus::Failed.as_str().to_string()),
-        error_code: error_code.map(str::to_string),
-        error_text: Some(error_text.to_string()),
-        result: None,
-        role,
-        person,
-        task_id: task_id.to_string(),
-    };
-    append_attempt_fact(conn, &fact, now).await
-}
-
-/// 读视图已经取代物理投影：`task_current_read` 直接从事件流折叠。
-pub(crate) async fn project(conn: &mut PgConnection, task_id: Option<&str>) -> Result<(), SFError> {
-    let _ = (conn, task_id);
-    Ok(())
-}
-
-/// 增量投影退场：当前状态由 `task_current_read` 从事件流折叠。
-pub(crate) async fn project_incremental(
-    conn: &mut PgConnection,
-    task_id: &str,
-) -> Result<(), SFError> {
-    let _ = (conn, task_id);
-    Ok(())
-}
-
 /// Write one whole task: its definition, its state if that moved, and its
-/// projection row.
+/// transition.
 ///
 /// The one place that spells "a task was written", shared by the state backend
 /// and the governance store. Two copies would be two answers to what a write
@@ -1235,24 +890,6 @@ pub(crate) async fn write_task_as(
 
     let current = current_state(tx, &task.id).await?;
     if current != Some(task.status) {
-        match (current, task.status) {
-            (_, TaskStatus::Running) => {
-                open_attempt(tx, &task.id, task.lease_owner.as_deref(), None).await?;
-            }
-            (Some(TaskStatus::Running), landed) => {
-                close_attempt(
-                    tx,
-                    &task.id,
-                    landed,
-                    None,
-                    task.error.as_deref(),
-                    task.result.as_ref(),
-                    task.agent_id.as_deref(),
-                )
-                .await?;
-            }
-            _ => {}
-        }
         append_transition(
             tx,
             &Transition {
@@ -1262,54 +899,26 @@ pub(crate) async fn write_task_as(
                 actor,
                 cause,
                 detail,
-                not_before: task.retry_not_before,
+                result: task.result.as_ref(),
+                error_cause: task.error_cause,
                 failure_payer: task.failure_payer,
             },
         )
         .await?;
     }
 
-    if task.status == TaskStatus::Running {
-        if let Some(owner) = task.lease_owner.as_deref() {
-            record_lease_event(
-                tx,
-                &task.id,
-                owner,
-                task.lease_expires_at.unwrap_or_else(chrono::Utc::now),
-                "store",
-            )
-            .await?;
-        }
-    }
-
-    project(tx, Some(&task.id)).await?;
     Ok(())
 }
 
-/// Rebuild the projection from the ledger, for every task or for one.
-///
-/// This is the command the projection's claim of being rebuildable rests on.
-/// It runs the same statements the write path runs, so a rebuild cannot drift
-/// from what the writes mean.
+/// Count what the event-stream read model can see, for every task or for one.
 pub(crate) async fn rebuild(pool: &sqlx::PgPool, task_id: Option<&str>) -> Result<u64, SFError> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e: sqlx::Error| SFError::Database(e.to_string()))?;
-    // 先投影再撤回：两半合起来才是「投影恰好是账本上还活着的那批任务」。
-    // 只跑前半条，一个已经走到终态、却被某个旧写入留了行的任务会在重建之后
-    // 继续待在派发要锁的那张表里。
-    project(&mut tx, task_id).await?;
     let done: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM task_current_read WHERE ($1::text IS NULL OR task_id = $1)",
     )
     .bind(task_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(pool)
     .await
     .map_err(|e: sqlx::Error| SFError::Database(e.to_string()))?;
-    tx.commit()
-        .await
-        .map_err(|e: sqlx::Error| SFError::Database(e.to_string()))?;
     Ok(done as u64)
 }
 
@@ -1396,7 +1005,6 @@ mod watermark_tests {
             );
         }
         assert!(source.contains("FROM task_transition_read"));
-        assert!(source.contains("FROM task_attempt_read"));
     }
 
     /// 侧表的行来自输入的哪一种形状：数组全量、老单数一行、两边都没有就是零行。

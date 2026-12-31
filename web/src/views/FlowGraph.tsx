@@ -235,7 +235,7 @@ function GoalFlow({
               >
                 <title>
                   {`${node.task.id}\n类型 ${node.task.task_type}\n状态 ${node.status}（快照 ${node.task.status}）` +
-                    `\n执行者 ${node.task.agent_id ?? '未认领'} · 重试 ${node.task.retry_count}/${node.task.max_retries}` +
+                    `\n执行者 ${node.task.agent_id ?? '未认领'}` +
                     (node.task.blocked_by.length ? `\n等 ${node.task.blocked_by.join('、')}` : '') +
                     (node.task.error ? `\n错误 ${node.task.error}` : '')}
                 </title>

@@ -386,7 +386,7 @@ fn every_declared_event_is_constructed_somewhere() {
         ("AgentEvent", "SelfReview"),
         ("AgentEvent", "ToolExecutionUpdate"),
         ("AssistantMessageEvent", "TextDelta"),
-        ("TaskEvent", "TaskRetried"),
+        ("TaskEvent", "TaskCancelled"),
         ("StreamEvent", "Usage"),
     ] {
         assert!(

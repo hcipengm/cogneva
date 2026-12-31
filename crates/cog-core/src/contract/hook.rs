@@ -15,7 +15,6 @@ pub enum HookTrigger {
     OnCrewComplete,
     OnRalphPass,
     OnRalphUnrecoverable,
-    OnSquadRetry,
     /// A tool is about to run. This is the one trigger that can decide: a hook
     /// on it may refuse the call ([`HookAction::Block`]) or replace its
     /// arguments ([`HookAction::Rewrite`]).

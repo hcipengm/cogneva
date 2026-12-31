@@ -1,6 +1,6 @@
 //! `Task` 的每一格都在事件流读模型里有落点。
 //!
-//! 存储终态里任务不再有物理投影表：定义、状态、尝试、设计文档分别从
+//! 存储终态里任务不再有物理投影表：定义、状态、设计文档都从
 //! `cogneva_event` 上的 `*_read` 视图折出来。这道门防的是 `Task` 加一格、
 //! 读视图或 `ledger_sql` 没跟上：写进事件载荷的那一格读回来变成默认值，两侧都不报错。
 //!
@@ -13,32 +13,28 @@ use cog_core::types::task::Task;
 enum Where {
     /// 定义视图 `task_definition_read` 的一列。
     Definition(&'static str),
-    /// 当前态视图 `task_current_read` 的一列。
-    Current(&'static str),
     /// 一条转移事实（`task.transitioned`）携带、由读面折回来。
     Transition(&'static str),
-    /// 尝试视图 `task_attempt_read` 的一列。
-    Attempt(&'static str),
     /// 由别的列现算，不另存；理由写在这里。
     Derived(&'static str),
 }
 
 use Where::*;
 
-/// `Task` 的 36 格与它们在事件流读模型里的落点。键是 `Task` 的字段名。
+/// `Task` 的 28 格与它们在事件流读模型里的落点。键是 `Task` 的字段名。
 const PLACES: &[(&str, Where)] = &[
     ("id", Definition("task_id")),
     ("task_type", Definition("kind")),
-    ("status", Current("state")),
+    ("status", Transition("to_state")),
     ("input", Definition("input")),
     ("terminal", Definition("terminal")),
     ("now", Definition("now")),
     ("gap", Definition("gap")),
     ("design_docs", Definition("design_docs")),
-    ("result", Attempt("result")),
-    ("error", Current("error_text")),
-    ("error_cause", Current("error_code")),
-    ("failure_payer", Transition("task.transitioned")),
+    ("result", Transition("result")),
+    ("error", Transition("error_text")),
+    ("error_cause", Transition("error_cause")),
+    ("failure_payer", Transition("failure_payer")),
     ("blocked_by", Definition("blocked_by")),
     (
         "blocks",
@@ -46,19 +42,14 @@ const PLACES: &[(&str, Where)] = &[
     ),
     ("priority", Definition("priority")),
     ("created_at", Definition("created_at")),
-    ("updated_at", Transition("task.transitioned")),
+    ("updated_at", Transition("state_at")),
     ("agent_id", Definition("agent_id")),
     ("workspace_id", Definition("workspace_id")),
-    ("retry_count", Current("retry_count")),
-    ("max_retries", Definition("max_retries")),
-    ("retry_not_before", Current("retry_not_before")),
-    ("started_at", Current("started_at")),
+    ("started_at", Transition("started_at")),
     (
         "declared_duration_seconds",
         Definition("declared_duration_seconds"),
     ),
-    ("lease_owner", Current("lease_owner")),
-    ("lease_expires_at", Current("lease_expires_at")),
     ("action_planner_meta", Definition("planner_verified")),
     ("event_id", Definition("event_id")),
     ("parent_task_id", Definition("parent_task_id")),
@@ -108,7 +99,7 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
     let fields = task_fields();
     assert_eq!(
         fields.len(),
-        33,
+        28,
         "Task 的字段数变了：加一格就要在 PLACES 里登记它落在哪里"
     );
     let registered: BTreeSet<String> = PLACES.iter().map(|(name, _)| name.to_string()).collect();
@@ -117,33 +108,18 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
         "Task 的字段与登记表不等：新增的字段没登记，或登记了一个已经不存在的字段"
     );
 
-    let views = repo_file("crates/cog-storage/migrations/postgres/165_task_read_views.up.sql");
+    let views = repo_file(
+        "crates/cog-storage/migrations/postgres/190_drop_task_lease_attempt_read_views.up.sql",
+    );
     let ledger = repo_file("crates/cog-storage/src/postgres/task_ledger.rs");
     assert!(
         ledger.contains("task_ledger_fold"),
         "ledger_sql must answer from the event-stream view"
     );
     let definition_view = views
-        .split("CREATE OR REPLACE VIEW task_current_read")
+        .split("CREATE VIEW \"task_current_read\"")
         .next()
         .expect("定义视图段");
-    let current_view = views
-        .split("CREATE OR REPLACE VIEW task_current_read")
-        .nth(1)
-        .and_then(|rest| {
-            rest.split("CREATE OR REPLACE VIEW task_change_identity_read")
-                .next()
-        })
-        .expect("当前态视图段");
-    let attempt_view = views
-        .split("CREATE OR REPLACE VIEW task_attempt_read")
-        .nth(1)
-        .and_then(|rest| {
-            rest.split("CREATE OR REPLACE VIEW task_current_read")
-                .next()
-        })
-        .expect("尝试视图段");
-
     for (field, place) in PLACES {
         match place {
             Definition(column) => {
@@ -157,43 +133,14 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                     "Task.{field} 登记在 task_definition_read.{column}，但 ledger_sql 没有把它读出来"
                 );
             }
-            Current(column) => {
+            Transition(column) => {
                 assert!(
-                    current_view.contains(&format!("AS {column}")),
-                    "Task.{field} 登记在 task_current_read.{column}，但视图里没有这一列"
+                    views.contains(column),
+                    "Task.{field} 登记在转移事实列 {column}，但 190 的读视图里没有它"
                 );
-                let cache_column = match *column {
-                    "state" => "to_state",
-                    "retry_not_before" => "not_before",
-                    other => other,
-                };
                 assert!(
-                    ledger.contains(&format!("t.{cache_column}")),
-                    "Task.{field} 登记在 task_current_read.{column}，但 ledger_sql 没有读它"
-                );
-            }
-            Transition(kind) => {
-                assert!(
-                    cog_core::KINDS.contains(kind),
-                    "Task.{field} 登记在转移事实 {kind} 里，但 KINDS 里没有这个词"
-                );
-                if *field == "failure_payer" {
-                    assert!(ledger.contains("t.failure_payer"));
-                }
-            }
-            Attempt(column) => {
-                assert!(
-                    attempt_view.contains(&format!("AS {column}")) || attempt_view.contains(column),
-                    "Task.{field} 登记在 task_attempt_read.{column}，但视图里没有这一列"
-                );
-                let cache_column = match *column {
-                    "result" => "attempt_result",
-                    "agent_id" => "attempt_agent",
-                    other => other,
-                };
-                assert!(
-                    ledger.contains(&format!("t.{cache_column}")),
-                    "Task.{field} 登记在 task_attempt_read.{column}，但 ledger_sql 没有读它"
+                    ledger.contains(&format!("t.{column}")),
+                    "Task.{field} 登记在转移事实列 {column}，但 ledger_sql 没有读它"
                 );
             }
             Derived(why) => {

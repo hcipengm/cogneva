@@ -738,12 +738,6 @@ mod tests {
         async fn add_task(&self, _task: Task) -> SFResult<()> {
             unimplemented!()
         }
-        async fn crew_can_retry(&self, _task_ids: &[String]) -> bool {
-            false
-        }
-        async fn crew_retry_all(&self, _task_ids: &[String]) -> usize {
-            0
-        }
         async fn get_ready_tasks(&self) -> Vec<Task> {
             vec![]
         }
@@ -755,15 +749,6 @@ mod tests {
                 return Err(SFError::Database("mock graph cannot be read".into()));
             }
             Ok(self.get_all_tasks().await)
-        }
-        async fn push_to_dlq(&self, _task_id: &str, _error: String) -> SFResult<bool> {
-            unimplemented!()
-        }
-        async fn retry_task(&self, _task_id: &str) -> SFResult<()> {
-            unimplemented!()
-        }
-        async fn dlq_len(&self) -> SFResult<usize> {
-            unimplemented!()
         }
         async fn start_task(&self, _task_id: &str) -> SFResult<()> {
             unimplemented!()
@@ -780,16 +765,8 @@ mod tests {
             _task_id: &str,
             _error: String,
             _cause: Option<cog_core::UpstreamFailure>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
-            unimplemented!()
-        }
-        async fn fail_task_after(
-            &self,
-            _task_id: &str,
-            _error: String,
-            _cause: Option<cog_core::UpstreamFailure>,
-            _retry_after_secs: Option<u64>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
+            _payer: Option<cog_core::contract::outcome::FailureCause>,
+        ) -> SFResult<Vec<String>> {
             unimplemented!()
         }
         async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
@@ -821,9 +798,6 @@ mod tests {
             }
             Ok(self.get_task(task_id).await)
         }
-        async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
-            unimplemented!()
-        }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<Task>> {
             None
         }
@@ -840,9 +814,6 @@ mod tests {
         }
         async fn all_completed(&self) -> bool {
             false
-        }
-        async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
-            unimplemented!()
         }
     }
 

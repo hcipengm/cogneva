@@ -843,9 +843,8 @@ pub trait StateBackend: Send + Sync {
     //   同事务内判定依赖全部就绪的 Pending 下游并返回其 id（不翻转状态——
     //   Scheduled 的单一含义是"已发布到 ready 流"，翻转由发布方
     //   schedule_task 完成，否则下游会卡在 Scheduled 永远不被发布）
-    // - dag_fail_task：retry_count < max_retries 时 retry_count+1、回
-    //   Pending、记 error，返回 (true, [])；否则 Failed 并递归级联取消
-    //   全部非终态下游，返回 (false, cancelled_ids)
+    // - dag_fail_task：Running → Failed，并递归级联取消全部非终态下游，
+    //   返回 cancelled_ids；失败不进旧派发层重试，补救从新意图开始
     // - dag_cancel_task：根任务无条件 Cancelled（终态则 TaskFailed），
     //   递归级联取消全部非终态下游，返回下游被取消 id（不含根）
     // - dag_transition_task：单任务 CAS——当前状态不在 expected 里则
@@ -925,31 +924,6 @@ pub trait StateBackend: Send + Sync {
         let _ = workspace_id;
         let _ = task_id;
         Err(SFError::NotImplemented("dag_transition_task".into()))
-    }
-
-    /// 接活：把一条还在等人接的行交给 `updated` 里写的那个人，原子地。
-    ///
-    /// 与 [`Self::dag_transition_task`] 的差别只有一道守卫，而那道守卫就是「接活
-    /// 只能成功一次」：写入只在**这一行此刻没有人持有时**落地。判据读的是存储里
-    /// 那一行自己的认领与租约，不是调用方读到的快照——两个消费者同时读到「待接」
-    /// 时，只有一个的写会落下来，另一个拿到 [`SFError::Conflict`]，于是同一条活
-    /// 不会被两个人同时认走。
-    ///
-    /// 状态门槛仍是调用方给的 `expected`：一条已经跑完或已被取消的行不在任何
-    /// 一份 `expected` 里，因为接活不是复活。
-    ///
-    /// 默认实现返回 `NotImplemented`，与同一族的另外两个迁移方法一致：没有存储的
-    /// 后端不该悄悄把认领做成一次无条件覆盖。
-    async fn dag_claim_task(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-        _expected: &[crate::TaskStatus],
-        _updated: &crate::Task,
-    ) -> SFResult<()> {
-        let _ = workspace_id;
-        let _ = task_id;
-        Err(SFError::NotImplemented("dag_claim_task".into()))
     }
 
     /// Remove a task from the DAG state.
@@ -1165,23 +1139,8 @@ pub trait StateBackend: Send + Sync {
         Err(SFError::NotImplemented("dag_complete_task".into()))
     }
 
-    /// Atomically fail a task.
-    /// `retry_count < max_retries`: bump retry_count, back to `Pending` with
-    /// `retry_not_before = now + retry_delay`, returns `(true, [])`. Otherwise
-    /// `Failed` + recursive cascade-cancel of all non-terminal downstream
-    /// tasks, returns `(false, cancelled)`.
-    /// `cause` 与 `error` 一起落到任务记录上：文本给人读，类型给判定读。
-    ///
-    /// `max_retries` 由调用方按失败原因算出，不是任务类型的固定配额：确定性
-    /// 失败传 0。退避同理由调用方按任务类型与已尝试次数算出后传进来，实现侧
-    /// 只负责让它随任务落库——判定重试的进程与之后重新投递它的进程可能不是
-    /// 同一个，退避留在内存里就会丢。
-    ///
-    /// 参数到 8 个是形状问题，不是没收拾：失败这一格由四样互不相同的量描述
-    /// （给人读的文本、上游的类型、谁付账、重试配额与退避），把它们合成一个
-    /// 结构体要同时改三处实现和三个调用点，那是另一件事；在那之前，这里
-    /// 借这条 `allow` 记下「是同一个契约被摊平了」，而不是掩盖某个参数没人要。
-    #[allow(clippy::too_many_arguments)]
+    /// Atomically fail a running task and cascade-cancel all non-terminal
+    /// downstream tasks. Returns the cancelled downstream ids.
     async fn dag_fail_task(
         &self,
         workspace_id: &str,
@@ -1189,9 +1148,7 @@ pub trait StateBackend: Send + Sync {
         _error: String,
         _cause: Option<UpstreamFailure>,
         _payer: Option<FailureCause>,
-        _max_retries: u32,
-        _retry_delay: std::time::Duration,
-    ) -> SFResult<(bool, Vec<String>)> {
+    ) -> SFResult<Vec<String>> {
         let _ = workspace_id;
         let _ = task_id;
         Err(SFError::NotImplemented("dag_fail_task".into()))
@@ -1209,29 +1166,6 @@ pub trait StateBackend: Send + Sync {
         let _ = workspace_id;
         let _ = task_id;
         Err(SFError::NotImplemented("dag_cancel_task".into()))
-    }
-
-    /// Append one retry attempt to the task's shared retry history.
-    async fn dag_append_retry(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-        _attempt: &crate::RetryAttempt,
-    ) -> SFResult<()> {
-        let _ = workspace_id;
-        let _ = task_id;
-        Err(SFError::NotImplemented("dag_append_retry".into()))
-    }
-
-    /// Get the shared retry history for a task.
-    async fn dag_get_retry_history(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-    ) -> SFResult<Vec<crate::RetryAttempt>> {
-        let _ = workspace_id;
-        let _ = task_id;
-        Err(SFError::NotImplemented("dag_get_retry_history".into()))
     }
 
     /// Clear all DAG state for a workspace.

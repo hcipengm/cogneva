@@ -1701,8 +1701,8 @@ impl EmployeeLease {
         // 曾经写 `chat`（「这一轮在说」当作角色），于是名册上同一个人上线一次是
         // `chat`、别处读到的又是别的词，两次读数对不上，而且「名册上的角色」这
         // 一格从此有两种量——人的身份与这一轮在干什么。现在角色只有一个来源：
-        // 这一段活里的职务分工写在任职与账行上（`task_attempt.role`），人自己的
-        // 名册行只答「是谁」，`EMPLOYEE_ROLE` 就是「一个员工」。
+        // 这一段活里的职务分工写在任职与账行上，人自己的名册行只答「是谁」，
+        // `EMPLOYEE_ROLE` 就是「一个员工」。
         let registration = cog_core::AgentRegistration::new(
             employee.id.clone(),
             cog_agent::identity::agent_instance(),
@@ -2050,7 +2050,6 @@ enum ControlPlaneOp {
     DispatchGoal,
     ListTasks,
     GetTask,
-    RetryTask,
     CancelTask,
 }
 
@@ -2059,7 +2058,6 @@ const CONTROL_PLANE: &[ControlPlaneOp] = &[
     ControlPlaneOp::DispatchGoal,
     ControlPlaneOp::ListTasks,
     ControlPlaneOp::GetTask,
-    ControlPlaneOp::RetryTask,
     ControlPlaneOp::CancelTask,
 ];
 
@@ -2069,7 +2067,6 @@ impl ControlPlaneOp {
             ControlPlaneOp::DispatchGoal => "dispatch_goal",
             ControlPlaneOp::ListTasks => "list_tasks",
             ControlPlaneOp::GetTask => "get_task",
-            ControlPlaneOp::RetryTask => "retry_task",
             ControlPlaneOp::CancelTask => "cancel_task",
         }
     }
@@ -2086,7 +2083,6 @@ impl ControlPlaneOp {
                  卡在哪」之前先读它，不要凭印象回答。"
             }
             ControlPlaneOp::GetTask => "读一条任务的全文，含它的输入与结果载荷。",
-            ControlPlaneOp::RetryTask => "重新跑一条失败或卡住的任务。",
             ControlPlaneOp::CancelTask => {
                 "撤回一条任务，并说明理由。理由会落在这条行上——没有理由的取消在读面上\
                  与「不知道谁为什么把它停了」没有分别。"
@@ -2162,7 +2158,7 @@ impl ControlPlaneOp {
                     }
                 }
             }),
-            ControlPlaneOp::GetTask | ControlPlaneOp::RetryTask => serde_json::json!({
+            ControlPlaneOp::GetTask => serde_json::json!({
                 "type": "object",
                 "properties": {
                     "task_id": { "type": "string", "description": "任务号" }
@@ -2208,7 +2204,6 @@ impl ControlPlaneOp {
             ),
             ControlPlaneOp::ListTasks => list_handler(orchestrator),
             ControlPlaneOp::GetTask => get_handler(orchestrator),
-            ControlPlaneOp::RetryTask => retry_handler(orchestrator),
             ControlPlaneOp::CancelTask => cancel_handler(orchestrator),
         };
         Tool {
@@ -4001,20 +3996,6 @@ fn get_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
     })
 }
 
-fn retry_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
-    native(move |args| {
-        let orchestrator = orchestrator.clone();
-        async move {
-            let id = require_str(&args, "task_id")?.to_string();
-            orchestrator
-                .retry_task(&id)
-                .await
-                .map_err(|e| SFError::Agent(format!("{id} 没能重试：{e}")))?;
-            Ok(serde_json::json!({ "task_id": id, "status": "retried" }))
-        }
-    })
-}
-
 fn cancel_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
     native(move |args| {
         let orchestrator = orchestrator.clone();
@@ -4038,8 +4019,8 @@ fn cancel_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
 /// 里给，否则一次列 20 行就把上下文占满了。
 fn task_summary(task: &cog_core::Task) -> serde_json::Value {
     // 待办的状态由任务行的结局现算（[`TaskCells::at_outcome`]），不抄进任务行：
-    // 同一个结局只在 `status` 一处写，任务重试一次，读出来的状态跟着变，没有
-    // 第二份要同步。差距那一格原样带回——它写的是「世界上还缺什么」。
+    // 同一个结局只在 `status` 一处写，没有第二份要同步。差距那一格原样带回——
+    // 它写的是「世界上还缺什么」。
     let cells = task
         .cells()
         .and_then(|item| serde_json::to_value(item).ok());
@@ -4050,14 +4031,8 @@ fn task_summary(task: &cog_core::Task) -> serde_json::Value {
         "event_id": task.event_id,
         "parent_task_id": task.parent_task_id,
         "agent_id": task.agent_id,
-        "retry_count": task.retry_count,
         "updated_at": task.updated_at,
         "error": task.error,
-        // 谁在跑、租约何时过期：状态是 Running 时这两格是唯一能读出「孤儿」的
-        // 证据。结果与 input 不在这里给——一次列 20 行会把上下文占满，
-        // 要读那两格走 `get_task`。
-        "lease_owner": task.lease_owner,
-        "lease_expires_at": task.lease_expires_at,
     });
     if let (Some(item), Some(object)) = (cells, summary.as_object_mut()) {
         object.insert("cells".to_string(), item);
@@ -4279,13 +4254,7 @@ mod tests {
         let names: Vec<&str> = CONTROL_PLANE.iter().map(|op| op.name()).collect();
         assert_eq!(
             names,
-            vec![
-                "dispatch_goal",
-                "list_tasks",
-                "get_task",
-                "retry_task",
-                "cancel_task"
-            ],
+            vec!["dispatch_goal", "list_tasks", "get_task", "cancel_task"],
             "工具集是闭集：加一项就要在这里说清楚它是读还是派活"
         );
         for name in &names {
@@ -4343,13 +4312,8 @@ mod tests {
                 updated_at: now,
                 agent_id: None,
                 workspace_id: None,
-                retry_count: 0,
-                max_retries: 1,
-                retry_not_before: None,
                 started_at: None,
                 declared_duration_seconds: 30,
-                lease_owner: None,
-                lease_expires_at: None,
                 action_planner_meta: None,
                 event_id: Some("goal-1".into()),
                 parent_task_id: None,
@@ -5826,8 +5790,8 @@ mod tests {
     /// 角色格曾经写 `chat`——那是「这一轮正在说话」这个状态，被读成名册上的角色。
     /// 于是同一个工号上线一次是 `chat`、别处读到的是另一个词，两次读数对不上；而且
     /// 名册这一格从此同时装两种量：人的身份与这一轮在干什么。定稿模型里角色是这一段
-    /// 活里的职务分工，写在任职与账行（`task_attempt.role`）上；人自己的名册行只答
-    /// 「是谁」。所以对话员工登记成 `EMPLOYEE_ROLE`，而且名册角色的闭集里不再有
+    /// 活里的职务分工，写在任职与账行上；人自己的名册行只答「是谁」。所以对话员工
+    /// 登记成 `EMPLOYEE_ROLE`，而且名册角色的闭集里不再有
     /// `chat` 与 `probe`——前者是状态，后者只在测试夹具里出现过。
     #[tokio::test]
     async fn a_conversation_registers_as_a_person_not_as_a_purpose_label() {

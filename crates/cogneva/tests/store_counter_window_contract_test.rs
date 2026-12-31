@@ -96,8 +96,6 @@ const STILL_RATED_OVER_A_LONG_WINDOW: &[&str] = &[
     "policy_evolution_rounds_all_failed",
     "knowledge_retrieval_backend_errored",
     // One hour.
-    "dag_task_stalled_after_ready",
-    "dag_task_reclaimed_despite_backlog",
     "registry_maintenance_round_incomplete",
     "buildah_store_round_incomplete",
     "mainline_ci_verdict_failed",

@@ -59,7 +59,7 @@ pub fn role_of_seat<'a>(task_id: &str, agent_id: &'a str) -> Option<&'a str> {
     (!role.is_empty()).then_some(role)
 }
 
-/// 一条任命：哪个员工在哪个任务节点上、以什么职务、租约到什么时候。
+/// 一条任命：哪个员工在哪个任务节点上、以什么职务。
 ///
 /// 这是**读模型**，不是第五张表：任务节点是唯一的记录，职务由节点的
 /// [`crate::TaskType`] 给定（职务属于任务，不属于人），座位地址由
@@ -74,9 +74,6 @@ pub struct Assignment<'a> {
     pub seat_id: String,
     /// 坐在这个节点上的员工；`None` 是「这个座位背后还没有人」。
     pub person: Option<&'a str>,
-    /// 租约持有者与到期时刻；两列都在任务行上。
-    pub lease_owner: Option<&'a str>,
-    pub lease_expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// 从任务节点读出一条任命。
@@ -92,8 +89,6 @@ pub fn assignment_of(task: &crate::Task) -> Assignment<'_> {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty()),
-        lease_owner: task.lease_owner.as_deref(),
-        lease_expires_at: task.lease_expires_at,
     }
 }
 
@@ -359,14 +354,12 @@ pub fn unregistered_label(agent_id: &str) -> String {
 mod naming_tests {
     use super::*;
 
-    /// 任命由任务节点推出：职务来自节点、座位由任务＋职务推、租约照抄行上两列；
+    /// 任命由任务节点推出：职务来自节点、座位由任务＋职务推；
     /// 人是人的 id，座位形地址背后是「还没有人」。
     #[test]
     fn an_assignment_is_derived_from_the_task_node() {
         let mut task = crate::Task::new("t-1", crate::TaskType::Generator, serde_json::json!({}));
         task.agent_id = Some("employee:7".into());
-        task.lease_owner = Some("pod-a".into());
-        task.lease_expires_at = Some(chrono::DateTime::from_timestamp(100, 0).unwrap());
         let a = assignment_of(&task);
         assert_eq!(a.task_id, "t-1");
         // 拼写取任务 JSON 里的那一把尺子（`TaskType` 的 serde 形状是 snake_case），
@@ -378,8 +371,6 @@ mod naming_tests {
             "座位地址由任务与职务推出，不另存一处"
         );
         assert_eq!(a.person, Some("employee:7"));
-        assert_eq!(a.lease_owner, Some("pod-a"));
-        assert!(a.lease_expires_at.is_some());
 
         // 任务期角色 agent 的 id 本身就是名册里的员工身份。
         let seat_agent = agent_id_for("t-1", "Generator");

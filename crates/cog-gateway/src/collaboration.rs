@@ -26,10 +26,6 @@ pub struct CollaborationLink {
 pub enum CollaborationLinkType {
     /// Task A completed -> Task B scheduled (DAG dependency or hand-off).
     HandOff,
-    /// Task failed and was retried.
-    Retry,
-    /// Task failed permanently and moved to dead-letter queue.
-    DeadLetter,
     /// Agent was respawned to continue a task.
     Respawn,
 }
@@ -95,22 +91,16 @@ impl CollaborationGraph {
     pub async fn stats(&self) -> CollaborationStats {
         let links = self.links.read().await;
         let mut handoffs = 0usize;
-        let mut retries = 0usize;
-        let mut dead_letters = 0usize;
         let mut respawns = 0usize;
         for link in links.iter() {
             match link.link_type {
                 CollaborationLinkType::HandOff => handoffs += 1,
-                CollaborationLinkType::Retry => retries += 1,
-                CollaborationLinkType::DeadLetter => dead_letters += 1,
                 CollaborationLinkType::Respawn => respawns += 1,
             }
         }
         CollaborationStats {
             total_links: links.len(),
             handoffs,
-            retries,
-            dead_letters,
             respawns,
         }
     }
@@ -120,8 +110,6 @@ impl CollaborationGraph {
 pub struct CollaborationStats {
     pub total_links: usize,
     pub handoffs: usize,
-    pub retries: usize,
-    pub dead_letters: usize,
     pub respawns: usize,
 }
 

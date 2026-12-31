@@ -280,7 +280,6 @@ impl cog_agent::hooks::HookPublisher for RecordingHookPublisher {
                 "OnCrewComplete" => HookTrigger::OnCrewComplete,
                 "OnRalphPass" => HookTrigger::OnRalphPass,
                 "OnRalphUnrecoverable" => HookTrigger::OnRalphUnrecoverable,
-                "OnSquadRetry" => HookTrigger::OnSquadRetry,
                 _ => HookTrigger::OnAgentStart,
             };
             self.calls.lock().unwrap().push((t, payload.clone()));
@@ -302,7 +301,6 @@ impl cog_agent::hooks::HookPublisher for RecordingHookPublisher {
                 "OnCrewComplete" => HookTrigger::OnCrewComplete,
                 "OnRalphPass" => HookTrigger::OnRalphPass,
                 "OnRalphUnrecoverable" => HookTrigger::OnRalphUnrecoverable,
-                "OnSquadRetry" => HookTrigger::OnSquadRetry,
                 _ => HookTrigger::OnAgentStart,
             };
             self.calls.lock().unwrap().push((t, payload.clone()));
@@ -551,10 +549,9 @@ async fn execute_ready_task(state: &AutonomousTestState, task_id: &str) {
         None => return,
     };
 
-    // Schedule then start the task so start_task succeeds
+    // Start the pending task directly
     {
         let orch = state.gateway_state.orchestrator.clone();
-        cog_core::ignore_lost!(orch.schedule_task(task_id).await);
         cog_core::ignore_lost!(orch.start_task(task_id).await);
     }
 
@@ -605,7 +602,7 @@ async fn execute_ready_task(state: &AutonomousTestState, task_id: &str) {
             .error
             .unwrap_or_else(|| "Squad execution failed".into());
 
-        cog_core::ignore_lost!(orch.fail_task(task_id, error.clone(), None).await);
+        cog_core::ignore_lost!(orch.fail_task(task_id, error.clone(), None, None).await);
 
         // Hook: OnTaskFail
         if let Some(ref engine) = state.gateway_state.hook_engine {
@@ -681,9 +678,7 @@ async fn test_squad_retry_mechanism() {
     let result = executor.execute_squad(task_id.clone(), config).await;
     drop(executor);
 
-    // Stub agents pass, so squad succeeds; verify retry_count is tracked.
     assert!(result.success, "squad should succeed with stub agents");
-    assert_eq!(result.retry_count, 0, "no retries needed for stub agents");
 }
 
 // ─── Test 3: Hook events during execution ────────────────────────────

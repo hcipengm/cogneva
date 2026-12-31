@@ -8,6 +8,7 @@
 use sqlx::PgConnection;
 
 /// 建出事件流：`117` 建表、`119` 把载荷变成 JSON、`124` 建出读者按名取的生成列。
+/// 任务读面最终由 `190` 建出，只保留定义与转移，不再保留租约/尝试/重试投影。
 /// 迁移文件相对本 crate 的落点：一份路径只写一次，抄第二遍时改第一遍不会让第二遍红。
 const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
 
@@ -20,15 +21,16 @@ const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
 const MIGRATION_LOCK: i64 = 97_168_001;
 const INTENT_TRIAGE_MIGRATION: &str = "176_intent_triage_is_unique.up.sql";
 
-async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+async fn task_read_views_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT to_regclass('task_ledger_fold') IS NOT NULL
-            AND EXISTS (
-                SELECT 1 FROM pg_class c
-                JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema()
-                  AND c.relname = 'task_ledger_cache'
-                  AND c.relkind = 'v'
+        "SELECT to_regprocedure('task_ledger_fold_row(text)') IS NOT NULL
+            AND to_regclass('task_leases') IS NULL
+            AND to_regclass('task_attempt_read') IS NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = current_schema()
+                   AND table_name = 'task_definition_read'
+                   AND column_name = 'max_retries'
             )",
     )
     .fetch_one(conn)
@@ -88,14 +90,11 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
             files.push("154_change_scope_reads_its_old_spelling.up.sql");
         }
         files.push("164_task_read_indexes.up.sql");
-        files.push("165_task_read_views.up.sql");
-        files.push("187_task_ledger_fold_row.up.sql");
-        if !ledger_cache_ready(conn)
+        if !task_read_views_ready(conn)
             .await
-            .map_err(|e| format!("check task_ledger_cache: {e}"))?
+            .map_err(|e| format!("check task read views: {e}"))?
         {
-            files.push("181_drop_task_ledger_cache.up.sql");
-            files.push("182_ledger_read_set_based_view.up.sql");
+            files.push("190_drop_task_lease_attempt_read_views.up.sql");
         }
         for file in files {
             let sql =
@@ -146,30 +145,13 @@ async fn apply(conn: &mut PgConnection) -> Result<(), String> {
         // 任务读模型现在只有 cogneva_event 上的六个只读 VIEW；用例里的
         // state backend 写完事件后直接从这些视图读回。
         "164_task_read_indexes.up.sql",
-        "165_task_read_views.up.sql",
-        "187_task_ledger_fold_row.up.sql",
+        "190_drop_task_lease_attempt_read_views.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)
             .execute(&mut *conn)
             .await
             .map_err(|e| format!("apply {file}: {e}"))?;
-    }
-    if !ledger_cache_ready(conn)
-        .await
-        .map_err(|e| format!("check task_ledger_cache: {e}"))?
-    {
-        for file in [
-            "181_drop_task_ledger_cache.up.sql",
-            "182_ledger_read_set_based_view.up.sql",
-        ] {
-            let sql =
-                std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
-            sqlx::raw_sql(&sql)
-                .execute(&mut *conn)
-                .await
-                .map_err(|e| format!("apply {file}: {e}"))?;
-        }
     }
     let sql = std::fs::read_to_string(dir.join(INTENT_TRIAGE_MIGRATION))
         .unwrap_or_else(|e| panic!("{INTENT_TRIAGE_MIGRATION}: {e}"));

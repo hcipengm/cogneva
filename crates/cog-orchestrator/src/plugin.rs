@@ -86,61 +86,25 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         );
 
         // Snapshot config values to drop immutable borrow before publishing.
-        let (
-            workspace_id,
-            archive_enabled,
-            archive_after_secs,
-            archive_poll_interval_secs,
-            max_retries,
-            task_lease_secs,
-        ) = {
+        let (workspace_id, archive_enabled, archive_after_secs, archive_poll_interval_secs) = {
             let config = ctx.config();
             (
                 config.dag_executor.workspace_id.clone(),
                 config.dag_executor.archive_enabled,
                 config.dag_executor.archive_after_secs,
                 config.dag_executor.archive_poll_interval_secs,
-                config.dag_executor.max_retries,
-                config.dag_executor.task_lease_secs,
             )
         };
 
-        // ── Dead-letter queue ──
-        //
-        // The executor writes a task here once `fail_task` reports it can never
-        // succeed. The concrete backend is the storage plugin's to own; this
-        // plugin speaks the `cog-core` trait and consumes the service, exactly
-        // as it takes the state backend, raw logger and message backend above.
-        // Taken with `require_service`, not `consume_service`, so a deployment
-        // that publishes no queue fails here by name rather than starting an
-        // executor whose permanently-failed tasks silently go nowhere -- which
-        // is the state this wiring exists to end.
-        let dlq = ctx.require_service::<dyn cog_core::DeadLetterQueue>()?;
-
-        // ── Build DagExecutor ──
-        //
-        // The circuit-breaker registry is deliberately not wired here. The
-        // executor records successes and failures into it, but nothing ever
-        // calls the registry's `allow()` gate and no metric reads its state, so
-        // a wired registry would accumulate breaker state nobody consumes -- a
-        // mechanism with no reader, which is a second source of truth about
-        // task health rather than a control on it. Making it live is a separate
-        // change that has to add the reader (a dispatch-site `allow()` check);
-        // until then the field stays `None` on purpose, and the reason is
-        // written down here so "never built" and "built but never read" do not
-        // look the same from outside.
         let dag_executor = crate::DagExecutor::new(workspace_id.clone())
             .with_event_tx(task_event_tx.clone())
             .with_raw_logger(raw_logger.clone())
             .with_state_backend(state_backend.clone())
-            .with_dlq(dlq)
             .with_archive_config(
                 archive_enabled,
                 archive_after_secs,
                 archive_poll_interval_secs,
-            )
-            .with_retry_matrix(crate::dag_executor::retry_matrix_for(max_retries))
-            .with_task_lease_secs(task_lease_secs);
+            );
         // Immediately archive old terminal tasks
         dag_executor.archive_terminated_tasks().await;
         let shared_orchestrator = Arc::new(dag_executor);
@@ -335,7 +299,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                 };
                                 let by_id: std::collections::HashMap<&str, &cog_core::Task> =
                                     tasks.iter().map(|t| (t.id.as_str(), t)).collect();
-                                let now = chrono::Utc::now();
                                 let mut candidates: Vec<cog_core::Task> = tasks
                                     .iter()
                                     .filter(|t| match t.status {
@@ -343,7 +306,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                         cog_core::TaskStatus::Scheduled => true,
                                         cog_core::TaskStatus::Pending => {
                                             crate::ready_queue::is_dispatchable_work(t)
-                                                && t.retry_not_before.is_none_or(|due| due <= now)
                                                 && t.blocked_by.iter().all(|dep| {
                                                     by_id.get(dep.as_str()).is_some_and(|d| {
                                                         d.status == cog_core::TaskStatus::Completed
@@ -368,12 +330,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                     else {
                                         break;
                                     };
-                                    if task.status == cog_core::TaskStatus::Pending {
-                                        if let Err(e) = orchestrator.schedule_task(&id).await {
-                                            warn!(task_id = %id, error = %e, "direct runner could not schedule task");
-                                            continue;
-                                        }
-                                    }
                                     if task.status != cog_core::TaskStatus::Running {
                                         if let Err(e) = orchestrator.start_task(&id).await {
                                             warn!(task_id = %id, error = %e, "direct runner could not start task");
@@ -402,24 +358,11 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                             Err(e) => {
                                                 let cause = e.upstream_failure();
                                                 let payer = e.environment_cause();
-                                                let retry_after = e.retry_after_secs();
                                                 let text = e.to_string();
-                                                let applied = if payer.is_some() {
-                                                    orch.fail_task_after_paid(
-                                                        &run_id,
-                                                        text,
-                                                        cause,
-                                                        payer,
-                                                        retry_after,
-                                                    )
+                                                if let Err(e) = orch
+                                                    .fail_task(&run_id, text, cause, payer)
                                                     .await
-                                                    .map(|_| ())
-                                                } else {
-                                                    orch.fail_task(&run_id, text, cause)
-                                                        .await
-                                                        .map(|_| ())
-                                                };
-                                                if let Err(e) = applied {
+                                                {
                                                     warn!(task_id = %run_id, error = %e, "direct runner could not apply task failure");
                                                 }
                                             }

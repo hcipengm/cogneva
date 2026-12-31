@@ -13,7 +13,6 @@ pub mod context_builder;
 pub mod conversation;
 pub mod dataset;
 pub mod decision_stats;
-pub mod dlq;
 pub mod embedding;
 pub mod employee_events;
 pub mod env_supersede;

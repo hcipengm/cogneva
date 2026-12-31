@@ -339,17 +339,6 @@ const PRODUCED: &[(&str, &str)] = &[
         "cogneva_data_volume_used_bytes",
         "crates/cog-core/src/claim_footprint.rs",
     ),
-    // The DAG's own repair. `Scheduled` is the one task state whose exit is a
-    // message rather than a call the process makes on its own, so a task that
-    // leaves `Pending` and never reaches `Running` is a state nothing else
-    // revisits — the publisher scans `Pending`, the timeout checker reclaims
-    // `Running`, and a consumed message leaves no pending entry for the stream
-    // readings to report. This counter is the reclaim's own reading, and the
-    // rule is the only face on which the state is visible at all.
-    (
-        "cogneva_dag_stalled_scheduled_reclaimed_total",
-        "crates/cog-orchestrator/src/dag_executor/orchestrator.rs",
-    ),
     // The read loop's execution permits. A ready loop issues no further read
     // while it waits for one, so its silence has two causes -- a bus that
     // stopped answering and a process with no room -- and
@@ -5015,23 +5004,6 @@ const UNREAD: &[(&str, Unread)] = &[
             "observability events whose insert failed, one per failed write, counted in the store where the outcome is known. A rule on any increase would look writable and is not, because the series it should be read against is the handoff attempt count above, and a failure there is already a loss by construction rather than a condition that turns into one at some level -- what a rule would add is a page for a defect the empty table already states, on a path whose repair is the write itself. The reason it stays a gap rather than becoming a rule is the same one the handoff entry gives: subtracting the two is what says how many events reached the table, and the row count it would be checked against is not on the metric surface. It is registered here so the census sees that this pair arrives together and that neither is dismissed for want of a reader nobody could write",
         ),
     ),
-    // The other half of the pair the sweep writes when it decides whether the
-    // message it cannot see is lost. Its sibling has a reader -- the reclaim the
-    // wait gave up on is a fault and `dag_task_reclaimed_despite_backlog` reads
-    // it -- but a deferral is the wait doing its job: any amount of it is
-    // correct, and a rule on a nonzero would page on a healthy backlog. What
-    // would make a run of deferrals a fault is a backlog that never drains, and
-    // no series states that: the sweep counts the rows it left alone, not the
-    // messages still waiting, and the queue's undelivered count is read inside
-    // the process that asks rather than published. So the missing operand is a
-    // reader -- a published backlog depth -- and not a bound, which is why this
-    // is filed rather than given a threshold.
-    (
-        "cogneva_dag_stalled_scheduled_deferred_for_backlog_total",
-        Unread::Gap(
-            "rows the sweep left in Scheduled because their queue still held undelivered entries. Any nonzero is the wait working as designed, so a rule on it would page on a healthy backlog; what would make a run of deferrals a fault is a backlog that never drains, and the sweep cannot state that -- it counts the rows it left alone, not the messages still waiting, and the queue's undelivered count is read inside the process that asks rather than published as a series. Closing this entry means publishing that backlog depth and reading the two together, not inventing a threshold for this one",
-        ),
-    ),
     // The pair minted when the publisher started holding ready tasks back --
     // one on what the window can pay for, one on the board column that is full
     // -- is not counted here any more: each has a reading on the decision
@@ -5445,7 +5417,7 @@ const UNREAD: &[(&str, Unread)] = &[
 /// owners' call. That sentence is why the census has a reader and no rule, and
 /// it is written here rather than in the entry because the entry's whole value
 /// was the reader it named.
-const GAPS_AT_CENSUS: usize = 31;
+const GAPS_AT_CENSUS: usize = 30;
 
 /// How many closed-set series are drawn with nothing acting on them.
 ///

@@ -38,11 +38,7 @@ async fn failure_payer_lives_only_in_the_transition_payload() {
     task.error_cause = Some(UpstreamFailure::Auth);
     task.failure_payer = Some(payer);
     task.result = Some(serde_json::json!({"partial": true}));
-    task.retry_count = 3;
-    task.retry_not_before = Some(chrono::Utc::now());
     task.started_at = Some(chrono::Utc::now());
-    task.lease_owner = Some("worker-1".into());
-    task.lease_expires_at = Some(chrono::Utc::now());
     backend
         .dag_set_task(WORKSPACE, "payer-1", &task)
         .await
@@ -80,11 +76,7 @@ async fn failure_payer_lives_only_in_the_transition_payload() {
         "result",
         "error",
         "error_cause",
-        "retry_count",
-        "retry_not_before",
         "started_at",
-        "lease_owner",
-        "lease_expires_at",
         "updated_at",
     ] {
         assert!(

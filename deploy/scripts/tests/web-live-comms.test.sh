@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # lane: web
 # deps: node,tsc
-# red-case: 失败帧折成交接边 / hook 没用 commsFrame(event) / 画面没标来路 / 重放把最近时刻拉回去 / 裁剪留最旧的 → 门必须红
+# red-case: 失败帧被折成边 / hook 没用 commsFrame(event) / 画面没标来路 / 重放把最近时刻拉回去 / 裁剪留最旧的 → 门必须红
 # `check-web-live-comms.sh` 的夹具：一个纯折叠模块 + 分派点 + 画面接线，按五种坏法各剪
 # 一处。这一面的失败是「图比真相旧」而不报错，所以折叠语义必须编译出来真跑。
 set -uo pipefail
@@ -38,10 +38,10 @@ export function commsFrame(event: any): Frame | null {
   if (!event || event.type !== 'task_status_change') return null;
   const p = event.payload ?? {};
   if (!p.task_id || p.status === 'hook_event') return null;
-  if (p.status !== 'completed' && p.status !== 'failed') return null;
+  if (p.status !== 'completed') return null;
   return {
-    key: `${p.task_id}::${p.status}`,
-    edge: p.status === 'completed' ? 'handoff' : 'retry_or_dead_letter',
+    key: `${p.task_id}::completed`,
+    edge: 'handoff',
     agentId: p.agent_id ?? null,
     at: event.timestamp,
   };
@@ -109,15 +109,15 @@ mk_tree "${tree}"
 out="$(run_gate "${tree}")" && rc=0 || rc=$?
 [ "${rc}" = 0 ] && ok "整条链接好 ⇒ 绿" || fail "该绿的跑红了（rc=${rc}）：${out}"
 
-# 2) 失败帧折成交接边 ⇒ 红。
+# 2) 失败帧被折成边 ⇒ 红。
 tree="${work}/edge"
 mk_tree "${tree}"
-sed -i "s/edge: p.status === 'completed' ? 'handoff' : 'retry_or_dead_letter',/edge: 'handoff',/" \
+sed -i "s/if (p.status !== 'completed') return null;/if (p.status !== 'completed' \&\& p.status !== 'failed') return null;/" \
     "${tree}/web/src/store/liveComms.ts"
 out="$(run_gate "${tree}")" && rc=0 || rc=$?
-[ "${rc}" = 1 ] && grep -q '失败该带出重试/死信边' <<<"${out}" &&
-    ok "失败折错边 ⇒ 红并点名" ||
-    fail "失败折错边没有判红或没点名（rc=${rc}）：${out}"
+[ "${rc}" = 1 ] && grep -q '失败帧不该折成通信边' <<<"${out}" &&
+    ok "失败被折成边 ⇒ 红并点名" ||
+    fail "失败被折成边没有判红或没点名（rc=${rc}）：${out}"
 
 # 3) hook 没用 commsFrame(event) ⇒ 红。
 tree="${work}/hook"

@@ -1,17 +1,9 @@
-//! DAG 执行器编排核心：任务状态、租约、续跑与自修复都在这里汇合。
-//! principle: feedback_a_count_that_feeds_a_bound_must_not_include_rows_no_one_holds
+//! DAG 执行器编排核心：任务状态、依赖推进与自修复都在这里汇合。
 use cog_core::contract::outcome::FailureCause;
-use cog_core::{SFError, SFResult, Task, TaskStatus, TaskType, UpstreamFailure};
+use cog_core::{SFError, SFResult, Task, TaskStatus, UpstreamFailure};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
-use uuid::Uuid;
-
-use super::circuit_registry::CircuitBreakerRegistry;
-use super::retry_matrix::RetryMatrix;
-use super::task_phase::PhasedTask;
-use cog_core::contract::outcome::GuardrailRefusal;
-use cog_core::{DeadLetterEntry, DeadLetterQueue, RetryAttempt, SuggestedAction};
 
 /// Loop name reported through the background-loop liveness family.
 pub const ARCHIVE_LOOP: &str = "orchestrator_task_archive";
@@ -22,8 +14,6 @@ struct Inner {
     tasks: HashMap<String, Task>,
     dependencies: HashMap<String, HashSet<String>>,
     dependents: HashMap<String, HashSet<String>>,
-    retry_history: HashMap<String, Vec<RetryAttempt>>,
-    phased_tasks: HashMap<String, PhasedTask>,
 }
 
 /// One snapshot of the graph, answering every question admission asks.
@@ -51,15 +41,7 @@ pub type GraphReading = (Vec<(String, u64)>, Vec<Task>);
 
 pub struct DagExecutor {
     workspace_id: String,
-    /// 本进程的运行身份，任务租约的持有者。每次构造新产生一个值，所以它随进程
-    /// 消亡而失效——这正是「上一任持有者已经不在了」可以被读出来的依据。
-    run_id: String,
-    /// 任务租约时长；持有者按它的三分之一续期。
-    task_lease: chrono::Duration,
     inner: RwLock<Inner>,
-    retry_matrix: RetryMatrix,
-    dlq: Option<Arc<dyn DeadLetterQueue>>,
-    circuit_registry: Option<Arc<CircuitBreakerRegistry>>,
     event_tx: Option<broadcast::Sender<cog_core::TaskEvent>>,
     raw_logger: Option<Arc<dyn cog_core::RawLogger>>,
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
@@ -98,106 +80,15 @@ pub struct DagExecutor {
     board_wip_limits: std::sync::RwLock<cog_core::BoardWipLimits>,
 }
 
-/// 一条活被「不记账地交回来」几次之后，等待开始随次数翻倍。
-///
-/// 六轮、每轮按上游自己给的 2488s 算，是四个多小时的耐心：一段真会过去的
-/// 限流、一次真的窗口滚动，都在这个尺度以内。再往后还回来的，量出来的形状
-/// 是「窗口根本还没回来」，那时该做的是少来几次，不是继续每分钟试探。
-// cap: fixed — 这个数是耐心，不是容量：调大只会让已经徒劳的试探多跑几轮，调小会把真会过去的限流也当成没救
-// keep: 删掉后已经徒劳的试探无限跑，或真会过去的限流被当成没救；由「这个数是耐心，不是容量」兜住
-const UNCHARGED_TURNS_BEFORE_SLOWING: u32 = 6;
-
-/// 拉长等待的上界：12 小时。
-///
-/// 平台量出来的额度窗口是一周（`quota_window_secs: 604800`），12 小时是它的
-/// 一个零头——窗口回来的当天，这些活半天之内都会重新被看到，而又不会在窗口
-/// 还没回来时把额度一片一片吃掉。
-// cap: fixed — 上界钉在额度窗口（配置的 quota_window_secs: 604800）的一个零头上：窗口回来的当天这些活会重新被看到，又不会在窗口回来前把额度一片片吃掉。窗口是配置值，这个界是人按窗口钉的，没有闭环让它跟着动
-// keep: 删掉后回到「上界钉在额度窗口（配置的 quota_window_secs: 604800）的一个零头上：窗口回来的当天这些活会重新被看到，又不会在窗口回来前把额度一片片吃掉。窗口是配置值，这个界是人按窗口钉的，没有闭环让它跟着动」所描述的情形；由这条约定兜住
-const UNCHARGED_REQUEUE_WAIT_CAP_SECS: u64 = 12 * 3600;
-
-/// One lane's share of what a stall sweep did.
-///
-/// The three totals used to be one number per sweep, and a sweep reads every
-/// queue this deployment serves: a repair row starving in the priority lane and
-/// an ordinary row starving in the shared lane added up to the same reading.
-/// The repair is what makes a row wait again, so a total that cannot say which
-/// lane it came from cannot say which lane is starving -- the question the
-/// count exists to answer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct LaneTally {
-    reclaimed: usize,
-    with_backlog: usize,
-    deferred: usize,
-}
-
-impl LaneTally {
-    fn is_empty(self) -> bool {
-        self.reclaimed == 0 && self.with_backlog == 0 && self.deferred == 0
-    }
-}
-
-/// 一次「放回队列」要说的失败本身：文本、上游的类型、谁付账。
-///
-/// 这三样永远一起出现。把它们摆成三个位置参数时，每多一个失败维度签名就长一格
-/// ——`payer` 进来那次正好把它顶过了 clippy 的上限。合成一个值之后，再加维度
-/// 改的是这里和三个构造点，不是每一处调用的参数顺序。
-struct RequeueFailure<'a> {
-    error: &'a str,
-    cause: Option<UpstreamFailure>,
-    payer: Option<FailureCause>,
-}
-
-/// Flatten one sweep's per-lane tallies into the cells it writes.
-///
-/// Kept pure and separate from the recorder so the attribution can be read
-/// without a metrics backend: a lane appears once per cell it has a non-zero
-/// count in, and the order is the lane order (names are `&'static str` from a
-/// closed set), so the same sweep always writes the same cells in the same
-/// order.
-fn stalled_cells(
-    tallies: &std::collections::BTreeMap<&'static str, LaneTally>,
-) -> Vec<(cog_core::MetricName, &'static str, usize)> {
-    let mut cells = Vec::new();
-    for (lane, tally) in tallies {
-        for (name, count) in [
-            (
-                cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED,
-                tally.reclaimed,
-            ),
-            (
-                cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED_WITH_BACKLOG,
-                tally.with_backlog,
-            ),
-            (
-                cog_core::metric_names::DAG_STALLED_SCHEDULED_DEFERRED_FOR_BACKLOG,
-                tally.deferred,
-            ),
-        ] {
-            if count > 0 {
-                cells.push((name, *lane, count));
-            }
-        }
-    }
-    cells
-}
-
 impl DagExecutor {
     pub fn new(workspace_id: String) -> Self {
         Self {
             workspace_id,
-            run_id: Uuid::new_v4().to_string(),
-            task_lease: chrono::Duration::seconds(cog_core::config::DEFAULT_TASK_LEASE_SECS as i64),
             inner: RwLock::new(Inner {
                 tasks: HashMap::new(),
                 dependencies: HashMap::new(),
                 dependents: HashMap::new(),
-                retry_history: HashMap::new(),
-                phased_tasks: HashMap::new(),
             }),
-            retry_matrix: RetryMatrix::defaults(),
-            dlq: None,
-            circuit_registry: None,
             event_tx: None,
             raw_logger: None,
             state_backend: None,
@@ -248,378 +139,8 @@ impl DagExecutor {
             .clone()
     }
 
-    /// Record that `count` tasks stalled in `Scheduled` were re-armed.
-    ///
-    /// This is the repair's own reading, and it has to be a counter rather than
-    /// a live gauge: the repair empties the state it repairs, so a gauge would
-    /// read zero both when nothing was ever stuck and when everything was just
-    /// unstuck. What survives in the total is how often tasks reach the end of
-    /// the stall window without ever starting — the symptom, not the cause,
-    /// because being put back in line is what the repair does whether the
-    /// message was queued or lost.
-    ///
-    /// So this total cannot say whether the repair worked: being re-armed is
-    /// what the repair does either way. The reading that does say so is the
-    /// charge's absence — a re-armed task keeps the `retry_count` it had.
-    ///
-    /// Each cell carries the lane it happened in. Without that label a repair
-    /// row that is scheduled and reclaimed, sweep after sweep, on the priority
-    /// lane is the same number as ordinary work waiting on the shared lane --
-    /// and the two want opposite responses: one is a priority that is not
-    /// being honoured, the other is a pool that is short.
-    async fn record_stalled_scheduled_reclaimed(
-        &self,
-        tallies: &std::collections::BTreeMap<&'static str, LaneTally>,
-    ) {
-        if tallies.values().all(|tally| tally.is_empty()) {
-            return;
-        }
-        let Some(backend) = self.metrics_backend() else {
-            tracing::debug!(
-                tallies = ?tallies,
-                "reclaimed stalled scheduled tasks; no metrics backend attached"
-            );
-            return;
-        };
-        // Three cells per lane, recorded together: `reclaimed` counts the
-        // repair's ordinary work, `with_backlog` the rows it took back although
-        // their queue still held undelivered entries (the wait ran out of
-        // credit), and `deferred` the rows it left alone because that queue
-        // still held them. Separate cells, because one cell cannot tell a drain
-        // from a loss -- and the loss is the case this sweep exists for. The
-        // lane label separates the two queues a sweep reads, which the cells
-        // alone cannot: the same repair row reclaimed from the priority lane and
-        // from the shared lane are the same number until it is there.
-        for (name, lane, count) in stalled_cells(tallies) {
-            let mut labels = HashMap::new();
-            labels.insert(crate::LABEL_STREAM.to_string(), lane.to_string());
-            if let Err(e) = backend.record_counter(name, count as f64, labels).await {
-                tracing::warn!(
-                    error = %e,
-                    series = name.as_str(),
-                    lane,
-                    "cannot record the stalled-scheduled reclaim count"
-                );
-            }
-        }
-    }
-
-    /// Put every task stalled in `Scheduled` back in line, charging nothing.
-    ///
-    /// A task found here has never been attempted. `Scheduled` says its ready
-    /// message was published, and the two ways it can stay there — the message
-    /// is queued behind a full claim pool, or the message died before anyone
-    /// ran it — are indistinguishable from a task row. Age is the only reading
-    /// this sweep has, and it is the same for a task that was never given a
-    /// turn and for one whose message was dropped. Charging on that age bills
-    /// the task for a shortage of capacity.
-    ///
-    /// So it re-arms: back to `Pending`, budget untouched, reason recorded, no
-    /// verdict. Undecidable means uncharged, and the task goes back through the
-    /// ordinary publisher — one fresh message per stall window at most, and an
-    /// earlier message still in flight arrives to find the task already moved
-    /// on, which is the stale-message path the consumer already owns.
-    ///
-    /// Who may charge: whoever sees the acknowledgement, and only for a message
-    /// it acked without ever starting the task. That reader lives in
-    /// [`crate::task_executor_router`], where the acks happen.
-    ///
-    /// `served_streams` is what this deployment consumes
-    /// ([`crate::ready_queue::consumed_ready_streams`]). The repair is only
-    /// meaningful on a stream with a reader: on a queue nobody reads, every row
-    /// sits in `Scheduled` by construction — that is the intended state while an
-    /// executor is away, and it is the queue that holds the work, not a lost
-    /// message. Sweeping it would re-arm and republish the whole backlog every
-    /// stall window and grow the queue instead of draining it (measured
-    /// 2026-10-18: 1,499 tasks re-armed every 600 s against a process-local
-    /// stream whose consumer was switched off, 8,815 messages queued behind
-    /// it). Those rows are left to the reader that will arrive.
-    ///
-    /// `undelivered` is, per stream, how many entries the transport says the
-    /// consumer group has not been handed yet ([`cog_core::MessageBackend::stream_lag`]).
-    /// A transport that cannot answer leaves its stream out of the map, and a
-    /// stream left out is swept exactly as before — an unreadable queue is not
-    /// a reading of an empty one.
-    ///
-    /// `draining` is, per stream, whether the number of undelivered entries
-    /// fell since the previous sweep. A backlog alone cannot say whether the
-    /// queue is slow or stopped; the difference between two readings can. When
-    /// it did not fall, the reader took nothing out in a whole window, so a
-    /// message minted now lands behind the same entries the previous one is
-    /// behind, and the queue is one entry longer on the next sweep. A stream
-    /// absent from the map is swept as before: no difference is not a reading
-    /// of no movement.
-    ///
-    /// A non-zero backlog changes what the age means. The row is old, but its
-    /// message may be sitting in a queue that is simply longer than the claim
-    /// pool, and re-arming then adds a second copy to the very queue that is
-    /// behind. So the sweep waits: while the backlog is non-zero the row is
-    /// left alone, but only up to `max_backlog_windows` stall windows. Past
-    /// that the backlog is no longer an explanation — a queue that has not
-    /// moved in that many windows is not "about to get to it", and the row was
-    /// re-armed by a sweep that would otherwise wait forever for a queue that
-    /// never drains. Those rows are counted apart
-    /// ([`cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED_WITH_BACKLOG`])
-    /// so a backlog that never clears is visible instead of being either
-    /// silently waited on or silently folded into the ordinary total.
-    ///
-    /// The cap is read off the row's own age rather than stored per task: the
-    /// row already carries `updated_at`, and a second field recording "how many
-    /// times this was deferred" would be state the sweep would have to keep
-    /// consistent against the very sweeps it is racing.
-    ///
-    /// Returns how many tasks it re-armed.
-    /// `pool_declares_unavailable` is the pool's own verdict, read in the same
-    /// pass by the caller that already reads it for admission. While it holds,
-    /// a non-zero backlog is no longer something the cap can outlast: the queue
-    /// is not slow, the thing that would drain it has declared itself off. A
-    /// row re-armed then is a second copy of a message that is still in line
-    /// and that will be delivered the moment the pool returns — the one outcome
-    /// the whole backlog branch exists to avoid. Admission already publishes
-    /// zero for that state, so the re-armed row would not run either; the
-    /// reclaim buys nothing and costs a duplicate.
-    pub async fn reclaim_stalled_scheduled(
-        &self,
-        stall_after_secs: u64,
-        served_streams: &[String],
-        undelivered: &HashMap<String, Option<u64>>,
-        draining: &HashMap<String, bool>,
-        max_backlog_windows: u64,
-        pool_declares_unavailable: bool,
-    ) -> usize {
-        // Floored at the window the transport itself uses before it re-delivers
-        // an unacknowledged message. Below it, a message that is merely slow is
-        // still claimable by the transport, so acting here would run work that
-        // is about to arrive on its own: a caller asking for a shorter window is
-        // asking for the duplicate, and does not get one.
-        let stall_after_secs =
-            stall_after_secs.max(cog_core::config::DEFAULT_READY_CLAIM_IDLE_SECS);
-        let stall_before = chrono::Utc::now() - chrono::Duration::seconds(stall_after_secs as i64);
-        let stalled = match self.find_stalled_scheduled_tasks(stall_before).await {
-            Ok(stalled) => stalled,
-            // 清扫没有返回错误的渠道，所以这一趟的读数只能是这一行：读不到整份
-            // 名单时它什么都没做，与「名单是空的」是同一条返回值、不同的处境。
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "cannot read the Scheduled rows to sweep them; this pass reclaims nothing"
-                );
-                return 0;
-            }
-        };
-        let mut reclaimed = 0usize;
-        let mut unserved = 0usize;
-        let mut deferred = 0usize;
-        // Keyed by lane, not by stream name: the reading exists to say which
-        // queue is starving, and the stream name carries the workspace while the
-        // lane is the closed set a reader can group on.
-        let mut lanes: std::collections::BTreeMap<&'static str, LaneTally> =
-            std::collections::BTreeMap::new();
-        let now = chrono::Utc::now();
-        for task in stalled {
-            let stream = crate::ready_queue::ready_stream_for(&task, &self.workspace_id);
-            if !served_streams.iter().any(|served| served == &stream) {
-                unserved += 1;
-                continue;
-            }
-            let lane = crate::ready_queue::stream_kind(&stream, &self.workspace_id);
-            // `None` (no reading, or a transport that cannot say) keeps the
-            // ordinary path: silence is not evidence of a backlog.
-            let lag = undelivered.get(&stream).copied().flatten();
-            let has_backlog = lag.map(|lag| lag > 0).unwrap_or(false);
-            if has_backlog {
-                // 连续两拍之间欠的条数没有变少：读者这一整拍一步都没往前走。
-                // 这时回炉出来的消息落在同一条队伍的同一种位置上，等不到前一条的
-                // 读者同样等不到这一条——它不是「队列慢」，是「队列没在动」，而
-                // 往一条不动的队列里加长度只会让下一次更慢。
-                //
-                // 与下面那道年龄兜底的区别：年龄说的是「这条行等了很久」，那是
-                // 队列在动的证据；差值说的是「队列动了没有」，那才是回炉有没有用
-                // 的证据。2026-11-05 实测两种读法分开：队列两分钟纹丝不动（26,489 /
-                // 73,189 / 1），而两轮清扫之间回炉了 2,033 行，每回炉一行就是往这条
-                // 不动的队列里再塞一条。
-                if !draining.get(&stream).copied().unwrap_or(true) {
-                    deferred += 1;
-                    lanes.entry(lane).or_default().deferred += 1;
-                    continue;
-                }
-                let age_secs = (now - task.updated_at).num_seconds().max(0);
-                let cap_secs = (stall_after_secs as i64).saturating_mul(max_backlog_windows as i64);
-                // A declared pool outage is the third explanation, and it is
-                // the one the cap cannot outlast: a queue that has not moved
-                // because nothing could run it is not a queue nobody reads.
-                if pool_declares_unavailable || age_secs < cap_secs {
-                    deferred += 1;
-                    lanes.entry(lane).or_default().deferred += 1;
-                    continue;
-                }
-            }
-            let error = format!(
-                "never started: the task sat in Scheduled for more than {stall_after_secs}s without ever being started, so it was put back in line without charging an attempt"
-            );
-            match self.reclaim_one_stalled(&task.id, error).await {
-                Ok(true) => {
-                    reclaimed += 1;
-                    let tally = lanes.entry(lane).or_default();
-                    tally.reclaimed += 1;
-                    if has_backlog {
-                        tally.with_backlog += 1;
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => tracing::warn!(
-                    task_id = %task.id,
-                    "cannot reclaim a task stalled in Scheduled: {e}"
-                ),
-            }
-        }
-        if unserved > 0 {
-            // 静默跳过就是另一处「看起来像空闲」：这些行会一直停在 Scheduled，
-            // 直到读这队列的部署回来。说一句谁在等，别让这段空白被读成清扫器坏了。
-            tracing::info!(
-                unserved,
-                "tasks in Scheduled belong to a ready stream this deployment does not read; \
-                 leaving them queued for the executor rather than republishing them"
-            );
-        }
-        if deferred > 0 {
-            // 推迟也要说一句：不计数的等待读起来和清扫器没在跑是同一件事。
-            tracing::info!(
-                deferred,
-                "tasks stayed in Scheduled because their ready stream still reports undelivered entries"
-            );
-        }
-        self.record_stalled_scheduled_reclaimed(&lanes).await;
-        reclaimed
-    }
-
-    /// Re-arm one stalled task; `false` if it was no longer stalled.
-    ///
-    /// The sweep runs in every deployment that publishes (the ready queue is
-    /// shared, so any of them may publish), which makes the read-then-write a
-    /// race the scan itself cannot close: two processes can both find the same
-    /// task stalled and both act on it. So the action rides on the state
-    /// transition — the write carries `Scheduled` as its precondition and only
-    /// the process that still finds it there acts. A task that started, or that
-    /// another sweep already picked up, fails the precondition and is left
-    /// alone.
-    async fn reclaim_one_stalled(&self, task_id: &str, error: String) -> SFResult<bool> {
-        // 读不到与「这一行不在了」不是同一句话：前者这一趟没法判它停没停住，
-        // 交给清扫打一行 warn；后者是另一趟已经处理过它。
-        let Some(task) = self.get_task_checked(task_id).await? else {
-            return Ok(false);
-        };
-        if task.status != TaskStatus::Scheduled {
-            return Ok(false);
-        }
-        let updated = Self::stalled_requeued(&task, &error);
-        match self.fg() {
-            Some(be) => {
-                if let Err(e) = be
-                    .dag_transition_task(
-                        &self.workspace_id,
-                        task_id,
-                        &[TaskStatus::Scheduled],
-                        &updated,
-                    )
-                    .await
-                {
-                    // Losing the conditional write is the ordinary outcome of
-                    // two sweeps reaching one task, and it is not a failure:
-                    // the task moved on. Only a write that did not land while
-                    // the row still reads `Scheduled` means the store refused
-                    // work it had just accepted.
-                    //
-                    // 复核也读不出来时不能判它「走开了」：那正是让一次存储拒绝
-                    // 静默收场的那一步。这一趟交回「写被拒」，上一行 warn 里带着
-                    // 两份错误。
-                    let after = match self.get_task_checked(task_id).await {
-                        Ok(after) => after,
-                        Err(read_err) => {
-                            tracing::warn!(
-                                task_id = %task_id,
-                                write_error = %e,
-                                "cannot re-read the row after a refused conditional write: {read_err}"
-                            );
-                            return Err(read_err);
-                        }
-                    };
-                    if matches!(
-                        after,
-                        Some(cur) if cur.status == TaskStatus::Scheduled
-                    ) {
-                        return Err(e);
-                    }
-                    return Ok(false);
-                }
-            }
-            None => {
-                let mut inner = self.inner.write().await;
-                let Some(current) = inner.tasks.get_mut(task_id) else {
-                    return Ok(false);
-                };
-                if current.status != TaskStatus::Scheduled {
-                    return Ok(false);
-                }
-                *current = updated.clone();
-                drop(inner);
-                self.persist_task_fine_grained(&updated).await;
-            }
-        }
-        // `TaskRetried`, not `TaskFailed`: the task failed at nothing. The
-        // `retry_count` it carries is deliberately the unchanged one, so a
-        // reader watching these events sees the same number repeat — that is
-        // the reading that no budget was spent, and it is the only place the
-        // distinction is visible after the fact.
-        self.emit_event(cog_core::TaskEvent::TaskRetried {
-            task_id: task_id.into(),
-            retry_count: updated.retry_count,
-            timestamp: chrono::Utc::now(),
-        })
-        .await;
-        Ok(true)
-    }
-
-    /// The row a stalled task becomes: back in `Pending`, budget untouched,
-    /// free to be published again on the next pass.
-    ///
-    /// No `retry_not_before`: a wait here would be the retry matrix's wait for
-    /// an attempt this task never made, and the re-arm is the repair, not the
-    /// retry. What bounds the republishing is the stall window itself — the
-    /// task leaves `Scheduled`, so the next sweep can only see it after another
-    /// full window has gone by.
-    fn stalled_requeued(task: &Task, error: &str) -> Task {
-        let mut next = task.clone();
-        next.status = TaskStatus::Pending;
-        next.error = Some(error.to_string());
-        next.error_cause = None;
-        next.retry_not_before = None;
-        next.updated_at = chrono::Utc::now();
-        next
-    }
-
     pub fn workspace_id(&self) -> &str {
         &self.workspace_id
-    }
-
-    /// 本进程的运行身份。它是租约的持有者标记，也是心跳续期的作用域：续期只
-    /// 碰自己起的任务，所以一个不执行任何任务的进程跑这条循环是无操作。
-    pub fn run_id(&self) -> &str {
-        &self.run_id
-    }
-
-    /// 任务租约时长（秒）。
-    pub fn task_lease_secs(&self) -> u64 {
-        self.task_lease.num_seconds().max(1) as u64
-    }
-
-    /// 租约时长取配置面；0 视为未配置，退回默认值，免得一个笔误让所有任务
-    /// 一到手就被判为过期。
-    pub fn with_task_lease_secs(mut self, secs: u64) -> Self {
-        if secs > 0 {
-            self.task_lease = chrono::Duration::seconds(secs as i64);
-        }
-        self
     }
 
     pub fn with_state_backend(mut self, backend: Arc<dyn cog_core::StateBackend>) -> Self {
@@ -746,8 +267,6 @@ impl DagExecutor {
             inner.tasks.remove(task_id);
             inner.dependencies.remove(task_id);
             inner.dependents.remove(task_id);
-            inner.retry_history.remove(task_id);
-            inner.phased_tasks.remove(task_id);
             archived += 1;
         }
         if archived > 0 {
@@ -818,26 +337,22 @@ impl DagExecutor {
     /// counter through `increase()`, which returns nothing over a window
     /// holding no samples — so a kind that has never been emitted is
     /// indistinguishable from one whose series was never wired.
-    pub const TASK_EVENT_KINDS: [&str; 7] = [
+    pub const TASK_EVENT_KINDS: [&str; 5] = [
         "task_created",
-        "task_scheduled",
         "task_started",
         "task_completed",
         "task_failed",
         "task_cancelled",
-        "task_retried",
     ];
 
     fn event_kind(event: &cog_core::TaskEvent) -> &'static str {
         use cog_core::TaskEvent as E;
         match event {
             E::TaskCreated { .. } => "task_created",
-            E::TaskScheduled { .. } => "task_scheduled",
             E::TaskStarted { .. } => "task_started",
             E::TaskCompleted { .. } => "task_completed",
             E::TaskFailed { .. } => "task_failed",
             E::TaskCancelled { .. } => "task_cancelled",
-            E::TaskRetried { .. } => "task_retried",
         }
     }
 
@@ -911,7 +426,7 @@ impl DagExecutor {
                     recorded_at: chrono::Utc::now(),
                     recorded_by: "cog-orchestrator".into(),
                     sequence: 0,
-                    trace_id: Uuid::new_v4().to_string(),
+                    trace_id: uuid::Uuid::new_v4().to_string(),
                     span_id: None,
                 },
                 context: cog_core::RawContext::default(),
@@ -932,33 +447,6 @@ impl DagExecutor {
                 }
             });
         }
-    }
-
-    pub fn with_retry_matrix(mut self, matrix: RetryMatrix) -> Self {
-        self.retry_matrix = matrix;
-        self
-    }
-
-    pub fn with_dlq(mut self, dlq: Arc<dyn DeadLetterQueue>) -> Self {
-        self.dlq = Some(dlq);
-        self
-    }
-
-    pub fn with_circuit_registry(mut self, registry: Arc<CircuitBreakerRegistry>) -> Self {
-        self.circuit_registry = Some(registry);
-        self
-    }
-
-    pub fn retry_matrix(&self) -> &RetryMatrix {
-        &self.retry_matrix
-    }
-
-    pub fn set_retry_matrix(&mut self, matrix: RetryMatrix) {
-        self.retry_matrix = matrix;
-    }
-
-    pub fn dlq(&self) -> Option<&dyn DeadLetterQueue> {
-        self.dlq.as_deref()
     }
 
     /// Submit a goal by dynamically injecting tasks into the existing DAG.
@@ -1079,10 +567,6 @@ impl DagExecutor {
                     dependents.insert(task_id.clone());
                 }
             }
-            inner.phased_tasks.insert(
-                task_id.clone(),
-                PhasedTask::new(super::task_phase::TaskPhase::Diagnose),
-            );
             drop(inner);
             self.emit_event(cog_core::TaskEvent::TaskCreated {
                 task_id: task_id.clone(),
@@ -1553,14 +1037,10 @@ impl DagExecutor {
                 ),
             });
         }
-        if let Some(ref reg) = self.circuit_registry {
-            cog_core::ignore_lost!(reg.record_success(&task.task_type));
-        }
         let scheduled = be
             .dag_complete_task(&self.workspace_id, task_id, result.clone())
             .await?;
-        // 就绪下游保持 Pending，由 publish_ready_tasks → schedule_task 翻转
-        // 并发 TaskScheduled 事件；此处只发根任务完成事件
+        // 就绪下游保持 Pending，由直接执行循环进入 Running。
         self.emit_event(cog_core::TaskEvent::TaskCompleted {
             task_id: task_id.into(),
             result: Some(result),
@@ -1578,116 +1058,10 @@ impl DagExecutor {
         error: String,
         cause: Option<UpstreamFailure>,
         payer: Option<FailureCause>,
-        retry_after_secs: Option<u64>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
+    ) -> SFResult<Vec<String>> {
         let be = self.fg().expect("store mode");
-        let task = self.store_task(task_id).await?;
-
-        // 已经取消的一行不再判一次，连账都不记：重试历史与熔断计数是给一条还在
-        // 进行中的单子记的，而这一行已经被人有意停掉了。2026-11-06 实测，被部署器
-        // 取消的修复行每一轮都往这两本账上记一笔「失败」，熔断器读到的是一次次
-        // 环境故障，修复回路读到的是一次次「试过了没成」。
-        //
-        // 真正拦得住的那一道在 `dag_fail_task` 里（原子、在 workspace 锁下）：这里的
-        // 读与写入之间状态还会变，所以它只是先把这两笔账省下来，不是判据本身。
-        if task.status == TaskStatus::Cancelled {
-            return Ok((false, Vec::new(), false));
-        }
-        if let Some(ref reg) = self.circuit_registry {
-            reg.record_failure(&task.task_type)?;
-        }
-        be.dag_append_retry(
-            &self.workspace_id,
-            task_id,
-            &RetryAttempt {
-                attempt: task.retry_count + 1,
-                error: error.clone(),
-                timestamp: chrono::Utc::now(),
-            },
-        )
-        .await?;
-        // A refusal names one call and one rule, not a verdict on the task: the
-        // work may still be done by another route. Hand it back to the next
-        // attempt through `input`, which is the part of a task a role reads,
-        // and hand it back once — a second refusal means the rule did not move,
-        // and the ordinary failure path below then gives it no retries.
-        if let Some(refusal) = cog_core::contract::outcome::guardrail_refusal_in(&error) {
-            if !Self::carries_a_refusal(&task.input) {
-                let requeued = self
-                    .requeue_without_charge_store(
-                        task_id,
-                        RequeueFailure {
-                            error: &error,
-                            cause: None,
-                            payer: None,
-                        },
-                        None,
-                        &[
-                            TaskStatus::Pending,
-                            TaskStatus::Scheduled,
-                            TaskStatus::Running,
-                        ],
-                        Some(&refusal),
-                    )
-                    .await?;
-                if requeued {
-                    return Ok((true, Vec::new(), false));
-                }
-            }
-        }
-        // 环境付账的失败不进任务的预算账：回队列等上游回来，`retry_count`
-        // 原样不动。与内存路径同一判据、同一个回投动作（界的说明见
-        // [`Self::the_environment_pays`]）。
-        if Self::the_environment_pays(&error, cause, payer) {
-            let requeued = self
-                .requeue_without_charge_store(
-                    task_id,
-                    RequeueFailure {
-                        error: &error,
-                        cause,
-                        payer,
-                    },
-                    retry_after_secs,
-                    // 能落上的是"还欠一轮"的那几种状态：报告通常在 Running
-                    // 到达，也可能晚于一次回收（那时行已经是 Pending），或者
-                    // 晚于重新发布（Scheduled）。终态不在集合里——判死的和跑完
-                    // 的不接受一次回投，那等于把它们复活。
-                    &[
-                        TaskStatus::Pending,
-                        TaskStatus::Scheduled,
-                        TaskStatus::Running,
-                    ],
-                    None,
-                )
-                .await?;
-            if !requeued {
-                tracing::warn!(
-                    task_id = %task_id,
-                    "an upstream refusal arrived for a task that had already moved on; \
-                     leaving it to whoever moved it"
-                );
-            }
-            return Ok((requeued, Vec::new(), false));
-        }
-
-        // 与内存路径同一个判据：不能靠重跑清除的失败不给重试预算。两处调的是
-        // 同一个函数，所以「同一个判据」是结构上成立的，不是靠两边都写对。
-        let max_retries = self.effective_max_retries(&error, cause, task.error.as_deref());
-        // 退避随任务一起落库，不留在调度循环的内存里：判定重试的进程与之后
-        // 重新投递它的进程可能不是同一个。
-        let retry_delay =
-            self.retry_matrix
-                .delay_with_hint(&task.task_type, task.retry_count, retry_after_secs);
-        let (retried, cancelled) = be
-            .dag_fail_task(
-                &self.workspace_id,
-                task_id,
-                error.clone(),
-                cause,
-                payer,
-                max_retries,
-                retry_delay,
-            )
+        let cancelled = be
+            .dag_fail_task(&self.workspace_id, task_id, error.clone(), cause, payer)
             .await?;
         for dep_id in &cancelled {
             self.emit_event(cog_core::TaskEvent::TaskCancelled {
@@ -1703,14 +1077,12 @@ impl DagExecutor {
         self.emit_event(cog_core::TaskEvent::TaskFailed {
             task_id: task_id.into(),
             error,
-            retried,
             cancelled: cancelled.clone(),
             timestamp: chrono::Utc::now(),
         })
         .await;
         crate::observable::global_observable().record_task(false);
-        let dlq_pushed = !retried && self.dlq.is_some();
-        Ok((retried, cancelled, dlq_pushed))
+        Ok(cancelled)
     }
 
     /// The store-mode half of [`Self::cancel_task_with_reason`]: one conditional
@@ -1741,163 +1113,6 @@ impl DagExecutor {
         Ok(cancelled)
     }
 
-    /// The row a task becomes when the cause of the failure is the
-    /// environment's and not the task's: back in `Pending`, any departed
-    /// owner's claim cleared, and `retry_count` carried over untouched.
-    ///
-    /// Deliberately the same shape as [`Self::stalled_requeued`], because it
-    /// rests on the same rule: a charge has to be justified by what the task
-    /// did, and neither "the process holding it was replaced" nor "the upstream
-    /// said come back in N" is the task's doing.
-    ///
-    /// It differs from the stall re-arm in one respect — it keeps a
-    /// `retry_not_before`. A task requeued this way had a turn that was cut
-    /// short (mid-run, or on a refusal the upstream itself timed), so pacing
-    /// the next dispatch is pacing the work itself; a stalled one never
-    /// started, so any wait would be the matrix's wait for an attempt it never
-    /// made.
-    fn requeued_without_charge(
-        task: &Task,
-        error: &str,
-        cause: Option<UpstreamFailure>,
-        payer: Option<FailureCause>,
-        delay: std::time::Duration,
-    ) -> Task {
-        let now = chrono::Utc::now();
-        let mut next = task.clone();
-        next.status = TaskStatus::Pending;
-        next.error = Some(error.to_string());
-        next.error_cause = cause;
-        next.failure_payer = payer;
-        next.retry_not_before = Some(
-            now + chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::zero()),
-        );
-        next.clear_run();
-        next.updated_at = now;
-        next
-    }
-
-    /// Whether this task's input already carries a refusal — i.e. it has
-    /// already been re-dispatched on one. One refusal is the allowance: the
-    /// second one is the rule answering the same question again.
-    fn carries_a_refusal(input: &serde_json::Value) -> bool {
-        input.get("guardrail_refusal").is_some()
-    }
-
-    /// Plant the refusal in the part of the task the next attempt actually
-    /// reads, and clear any backoff: the next attempt is a *different*
-    /// request, so whatever the previous one was waiting for does not apply.
-    ///
-    /// `None` when the input is not an object — there is nowhere to plant it.
-    /// The caller then falls through to the ordinary failure path, which gives
-    /// a refusal no retries at all. A guessed tool or rule would be worse than
-    /// that dead end: the next attempt would be told to avoid the wrong call.
-    fn with_the_refusal_planted(mut next: Task, refusal: &GuardrailRefusal) -> Option<Task> {
-        let map = next.input.as_object_mut()?;
-        map.insert("guardrail_refusal".to_string(), refusal.payload());
-        next.retry_not_before = None;
-        Some(next)
-    }
-
-    /// 把一条任务放回队列，**不记重试**。
-    ///
-    /// 写的条件是 `expected`：这条路上有第二个写者（被执行器完成、被别的副本的
-    /// 回收循环接手），条件不成立就是任务已经走了，不是失败——与清扫器同一条
-    /// 理由，所以也只是放弃这一轮，不报错。
-    ///
-    /// 等待取上游明说的时长与策略退避的较大者：`retry_after_secs` 为 `None`
-    /// 时就是策略退避（回收路径），为 `Some` 时是上游自己的测量。
-    ///
-    /// 返回 `false` 表示条件没落上；`true` 表示任务已经回到 `Pending`。
-    async fn requeue_without_charge_store(
-        &self,
-        task_id: &str,
-        failure: RequeueFailure<'_>,
-        retry_after_secs: Option<u64>,
-        expected: &[TaskStatus],
-        plant: Option<&GuardrailRefusal>,
-    ) -> SFResult<bool> {
-        let be = self.fg().expect("store mode");
-        let Some(cur) = be.dag_get_task(&self.workspace_id, task_id).await? else {
-            return Ok(false);
-        };
-        if !expected.contains(&cur.status) {
-            return Ok(false);
-        }
-        // 这条活已经被交回来过几次：重试史的条数，含刚落下的这一条。读不到
-        // 就是零——没有读数不设界，与池子、预算那几道闸同一条规矩，它会退回
-        // 上游自己给的那个等待。
-        let turns = match be.dag_get_retry_history(&self.workspace_id, task_id).await {
-            Ok(history) => u32::try_from(history.len()).unwrap_or(u32::MAX),
-            Err(e) => {
-                tracing::debug!(
-                    task_id = %task_id,
-                    error = %e,
-                    "no retry history for this task; it waits the upstream's own hint"
-                );
-                0
-            }
-        };
-        let delay = Self::environment_delay(
-            &self.retry_matrix,
-            &cur.task_type,
-            cur.retry_count,
-            turns,
-            retry_after_secs,
-        );
-        if turns >= UNCHARGED_TURNS_BEFORE_SLOWING {
-            tracing::info!(
-                task_id = %task_id,
-                turns,
-                wait_secs = delay.as_secs(),
-                "the upstream has paid for this task's failures many times over; waiting longer before the next turn so it stops taking a slice of a window it cannot finish in"
-            );
-        }
-        let next =
-            Self::requeued_without_charge(&cur, failure.error, failure.cause, failure.payer, delay);
-        let next = match plant {
-            Some(refusal) => match Self::with_the_refusal_planted(next, refusal) {
-                Some(planted) => planted,
-                // No object to plant into: leave the row where it is and let
-                // the ordinary failure path judge it.
-                None => return Ok(false),
-            },
-            None => next,
-        };
-        if let Err(e) = be
-            .dag_transition_task(&self.workspace_id, task_id, expected, &next)
-            .await
-        {
-            // 只有「写没落上、行还停在原状态」才是存储拒绝了刚接受的工作；
-            // 否则就是任务已经走到别处去了。复核读不出来时同样不能判它走开：
-            // 那种读法把一次存储拒绝折成「任务自己走了」。
-            let after = match self.get_task_checked(task_id).await {
-                Ok(after) => after,
-                Err(read_err) => {
-                    tracing::warn!(
-                        task_id = %task_id,
-                        write_error = %e,
-                        "cannot re-read the row after a refused conditional write: {read_err}"
-                    );
-                    return Err(read_err);
-                }
-            };
-            if matches!(after, Some(c) if expected.contains(&c.status)) {
-                return Err(e);
-            }
-            return Ok(false);
-        }
-        // 与清扫器同一处读数：`TaskRetried` 带的是**没变过**的 `retry_count`，
-        // 重复出现的同一个数就是「这一轮没动它的预算」。
-        self.emit_event(cog_core::TaskEvent::TaskRetried {
-            task_id: task_id.into(),
-            retry_count: next.retry_count,
-            timestamp: chrono::Utc::now(),
-        })
-        .await;
-        Ok(true)
-    }
-
     async fn archive_terminated_tasks_store(&self) {
         // 存储权威模式下终态任务本身就是持久记录，不做"内存→细粒度存储"
         // 的搬迁（那是内存模式的归档语义）。保留行即保留审计轨迹。
@@ -1917,25 +1132,8 @@ impl DagExecutor {
     /// that question is only answerable against what is already owed: a bound
     /// compared with zero every pass admits the whole allowance again while the
     /// previous batch is still queued. `Running` counts as owed -- someone is
-    /// spending the window on it right now. So does `Scheduled` while its owner
-    /// may still be there: the publisher marks a task scheduled before it
-    /// writes it to the transport, so the row has been handed a slot even if
-    /// nothing has picked it up yet.
-    ///
-    /// A `Scheduled` row whose lease has lapsed does not count. Whoever held it
-    /// is gone, and the message that put it there is either acked without the
-    /// task having started or lost with the queue it was written to. Re-arming
-    /// that row is the stall sweep's job, and until the sweep reaches it the
-    /// row is waiting, not spending: nothing about it will consume an
-    /// allowance. Counting it turns a leak into a ceiling -- two thousand rows
-    /// that reached this state over three days and never left are then
-    /// subtracted from every window the pool ever opens, and the reading is a
-    /// queue that is full when the queue is in fact empty.
-    ///
-    /// `lease_expiry` is read here rather than `lease_expires_at` for the reason
-    /// it exists: a row that carries a start time and no explicit lease is
-    /// still judgeable, and one carrying neither is not evidence of expiry at
-    /// all.
+    /// spending the window on it right now. `Scheduled` is only published work:
+    /// nothing has picked it up yet, so it is waiting rather than spending.
     ///
     /// Per queue, not per process: the process-local queue can hold a backlog
     /// of its own for weeks while the shared queue is empty, and one combined
@@ -1987,29 +1185,11 @@ impl DagExecutor {
                 .entry(t.status.as_str())
                 .or_insert(0) += 1;
         }
-        let now = chrono::Utc::now();
         let mut in_flight: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         let mut running: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
-        // Occupancy is a count of work somebody holds, and a row nobody holds
-        // is held at most until one lease has passed since it last moved.
-        // Without that bound the absence of both a start instant and a lease
-        // reads as "the holder is alive forever": the reclaimer declines to
-        // treat the same absence as expiry, so nothing ever returns the row to
-        // the queue, and `admitted` subtracts it from the window's allowance
-        // on every pass. Measured on 2026-10-31, right after a rollout: 1,749
-        // `change_ledger` rows had been left in `Scheduled` by the process that
-        // went away, with neither field set, and a pass could admit nothing at
-        // all while nothing was running.
-        for t in tasks.iter().filter(|t| match t.status {
-            TaskStatus::Running => true,
-            TaskStatus::Scheduled => t
-                .lease_expiry(self.task_lease)
-                .or(Some(t.updated_at + self.task_lease))
-                .is_some_and(|expires| expires > now),
-            _ => false,
-        }) {
+        for t in tasks.iter().filter(|t| t.status == TaskStatus::Running) {
             let stream = crate::ready_queue::ready_stream_for(t, &self.workspace_id);
             *in_flight.entry(stream.clone()).or_default() += 1;
             if t.status == TaskStatus::Running {
@@ -2027,9 +1207,6 @@ impl DagExecutor {
             .iter()
             .filter(|t| t.status == TaskStatus::Pending)
             .filter(|t| crate::ready_queue::is_dispatchable_work(t))
-            // 退避未到期的重试不是"就绪"，重投它等于取消退避。周期性发布者每次
-            // 都会扫到这里，所以这个过滤同时也是退避到点后的重新投递者。
-            .filter(|t| t.retry_not_before.is_none_or(|due| due <= now))
             .filter(|t| {
                 t.blocked_by.iter().all(|dep_id| {
                     by_id
@@ -2088,78 +1265,6 @@ impl DagExecutor {
             .collect();
         ready.sort_by_key(|t| -t.priority);
         ready
-    }
-
-    /// Pure classifier for tasks whose ready message was consumed without the
-    /// task ever reaching `Running`.
-    ///
-    /// `Scheduled` records one thing: a ready message carrying this task was
-    /// handed to the transport. The state machine and the transport are then
-    /// two different objects holding the same fact, and only one of them is
-    /// durable. When the message is acked and the task is not started — the
-    /// consumer died in between, or the start came back with an infrastructure
-    /// error and the message was dropped — the row keeps a state that nothing
-    /// revisits: the publisher scans `Pending`, the timeout checker reclaims
-    /// `Running`, and the alert rules read no task state at all. The task is
-    /// held forever, and the silence reads exactly like an idle DAG.
-    ///
-    /// A row older than `stall_before` is that case. Anything younger is
-    /// simply in flight — the transport needs a moment, and the sweeper that
-    /// re-delivers an unacknowledged message has not had its turn yet.
-    pub fn stalled_scheduled<'a>(
-        tasks: impl IntoIterator<Item = &'a Task>,
-        stall_before: chrono::DateTime<chrono::Utc>,
-    ) -> Vec<String> {
-        tasks
-            .into_iter()
-            .filter(|t| t.status == TaskStatus::Scheduled)
-            .filter(|t| t.updated_at < stall_before)
-            .map(|t| t.id.clone())
-            .collect()
-    }
-
-    /// Scan the DAG for tasks stalled in `Scheduled` since before
-    /// `stall_before`.
-    ///
-    /// 存储权威模式下只读 `Scheduled` 那一列。判据只取决于同状态的行，读的范围
-    /// 就跟着判据走：2026-11-07 实测这道清扫在积压里每拍读回 2,707 行、每行一整
-    /// 份 JSONB，一次 1.15 秒，而它要找的是 `Scheduled` 里的 19 行。这笔开销不是
-    /// 一次性的——队列越深读得越多、读得越久，而清扫的节拍不变。
-    ///
-    /// 读不出那一列时退回整张图：少一个查询不会让判据错，只会让它贵，而贵不是
-    /// 「这一拍不清扫」的理由。
-    ///
-    /// 两条读都失败时带着错误上去，不折成一张空名单。空的名单在这一面说的是「一条
-    /// 都不用收」，而读不出来说的是「这一趟没看见」——清扫的返回值、日志与三个计数
-    /// 格都只有后一种能解释，折了之后前者替后者作答，库坏掉的那一趟与一次干净的空
-    /// 扫描逐字同形（2026-11-23 CC08）。
-    pub async fn find_stalled_scheduled_tasks(
-        &self,
-        stall_before: chrono::DateTime<chrono::Utc>,
-    ) -> SFResult<Vec<Task>> {
-        if let Some(be) = self.fg() {
-            match be
-                .dag_get_tasks_in_status(&self.workspace_id, TaskStatus::Scheduled)
-                .await
-            {
-                Ok(tasks) => {
-                    let ids: std::collections::HashSet<String> =
-                        Self::stalled_scheduled(&tasks, stall_before)
-                            .into_iter()
-                            .collect();
-                    return Ok(tasks.into_iter().filter(|t| ids.contains(&t.id)).collect());
-                }
-                Err(e) => tracing::debug!(
-                    error = %e,
-                    "cannot read the Scheduled column on its own; reading the whole graph to sweep it"
-                ),
-            }
-        }
-        let tasks = self.all_tasks_checked().await?;
-        let ids: std::collections::HashSet<String> = Self::stalled_scheduled(&tasks, stall_before)
-            .into_iter()
-            .collect();
-        Ok(tasks.into_iter().filter(|t| ids.contains(&t.id)).collect())
     }
 
     /// Pure classifier for Pending tasks that nothing can ever unblock.
@@ -2262,106 +1367,6 @@ impl DagExecutor {
         cancelled
     }
 
-    /// 接活：把一条待接的行交给 `claimant`，写负责人与租约，原子地。
-    ///
-    /// 判据在 [`crate::ready_queue::approve_claim`]（谁能接哪件活），写的原子性在
-    /// 存储的 `dag_claim_task`（同一条行只能被接走一次）。这里只做两件事：把两边
-    /// 接起来，以及把「被拒」翻成一个调用方分得清「别人先接了」与「你不该接」的
-    /// 错误。
-    ///
-    /// 返回**认领之后的行**。调用方必须拿它去执行：手里的快照可能已经是一份过期
-    /// 的（认领前读到的），照着它跑会让一件刚被接走的活被再跑一遍。
-    pub async fn claim_task(&self, task_id: &str, claimant: &str) -> SFResult<Task> {
-        let now = chrono::Utc::now();
-        let lease = self.task_lease;
-        let expected = [TaskStatus::Pending, TaskStatus::Scheduled];
-
-        if self.fg().is_some() {
-            let be = self.fg().expect("store mode");
-            let task = self.store_task(task_id).await?;
-            let claimed = crate::ready_queue::approve_claim(&task, claimant, lease, now)
-                .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
-            be.dag_claim_task(&self.workspace_id, task_id, &expected, &claimed)
-                .await?;
-            if claimed.status != task.status {
-                self.emit_event(cog_core::TaskEvent::TaskScheduled {
-                    task_id: task_id.into(),
-                    timestamp: now,
-                })
-                .await;
-            }
-            return Ok(claimed);
-        }
-
-        self.ensure_task_present(task_id).await?;
-        let mut inner = self.inner.write().await;
-        let task = inner
-            .tasks
-            .get_mut(task_id)
-            .ok_or_else(|| SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: "Task not found".into(),
-            })?;
-        let claimed = crate::ready_queue::approve_claim(task, claimant, lease, now)
-            .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
-        let was_pending = task.status == TaskStatus::Pending;
-        *task = claimed.clone();
-        drop(inner);
-        if was_pending {
-            self.emit_event(cog_core::TaskEvent::TaskScheduled {
-                task_id: task_id.into(),
-                timestamp: now,
-            })
-            .await;
-        }
-        self.persist_task_fine_grained(&claimed).await;
-        Ok(claimed)
-    }
-
-    pub async fn schedule_task(&self, task_id: &str) -> SFResult<()> {
-        if self.fg().is_some() {
-            return self
-                .store_transition(
-                    task_id,
-                    &[TaskStatus::Pending],
-                    "Cannot schedule task in {} state",
-                    |t| t.status = TaskStatus::Scheduled,
-                    Some(cog_core::TaskEvent::TaskScheduled {
-                        task_id: task_id.into(),
-                        timestamp: chrono::Utc::now(),
-                    }),
-                )
-                .await;
-        }
-        self.ensure_task_present(task_id).await?;
-        let mut inner = self.inner.write().await;
-        let task = inner
-            .tasks
-            .get_mut(task_id)
-            .ok_or_else(|| cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: "Task not found".into(),
-            })?;
-
-        if task.status != TaskStatus::Pending {
-            return Err(cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: format!("Cannot schedule task in {:?} state", task.status),
-            });
-        }
-
-        task.status = TaskStatus::Scheduled;
-        let task_snapshot = task.clone();
-        drop(inner);
-        self.emit_event(cog_core::TaskEvent::TaskScheduled {
-            task_id: task_id.into(),
-            timestamp: chrono::Utc::now(),
-        })
-        .await;
-        self.persist_task_fine_grained(&task_snapshot).await;
-        Ok(())
-    }
-
     /// `running` 那一列满了就不再放一条进去。
     ///
     /// 发布侧已经按项目判过一次（`ready_queue::column_at_limit`），但那一次判的是
@@ -2421,21 +1426,25 @@ impl DagExecutor {
 
     pub async fn start_task(&self, task_id: &str) -> SFResult<()> {
         self.refuse_when_the_running_column_is_full(task_id).await?;
+        let now = chrono::Utc::now();
         if self.fg().is_some() {
-            // 这一轮从没有信标开始。上一轮留在本进程里的那一个，在开始时读起来
-            // 就是「很久没动」——守护在一个步之间就轮询一次，第一拍还没打，它已经
-            // 把这个全新的尝试判成停住了。
             cog_core::progress::forget(task_id);
-            let (owner, lease) = (self.run_id.clone(), self.task_lease);
             return self
                 .store_transition(
                     task_id,
-                    &[TaskStatus::Scheduled],
+                    &[TaskStatus::Pending, TaskStatus::Scheduled],
                     "Cannot start task in {} state",
-                    |t| t.begin_run(&owner, lease, chrono::Utc::now()),
+                    |t| {
+                        t.status = TaskStatus::Running;
+                        t.started_at = Some(now);
+                        t.result = None;
+                        t.error = None;
+                        t.error_cause = None;
+                        t.failure_payer = None;
+                    },
                     Some(cog_core::TaskEvent::TaskStarted {
                         task_id: task_id.into(),
-                        timestamp: chrono::Utc::now(),
+                        timestamp: now,
                     }),
                 )
                 .await;
@@ -2450,21 +1459,26 @@ impl DagExecutor {
                 reason: "Task not found".into(),
             })?;
 
-        if task.status != TaskStatus::Scheduled {
+        if !matches!(task.status, TaskStatus::Pending | TaskStatus::Scheduled) {
             return Err(cog_core::SFError::TaskFailed {
                 task_id: task_id.into(),
                 reason: format!("Cannot start task in {:?} state", task.status),
             });
         }
 
-        // 同 `store` 那条路：新尝试从没有信标开始，不是从上一轮的信标开始。
         cog_core::progress::forget(task_id);
-        task.begin_run(&self.run_id, self.task_lease, chrono::Utc::now());
+        task.status = TaskStatus::Running;
+        task.started_at = Some(now);
+        task.result = None;
+        task.error = None;
+        task.error_cause = None;
+        task.failure_payer = None;
+        task.updated_at = now;
         let task_snapshot = task.clone();
         drop(inner);
         self.emit_event(cog_core::TaskEvent::TaskStarted {
             task_id: task_id.into(),
-            timestamp: chrono::Utc::now(),
+            timestamp: now,
         })
         .await;
         self.persist_task_fine_grained(&task_snapshot).await;
@@ -2472,10 +1486,6 @@ impl DagExecutor {
     }
 
     /// 任务走到终态时，把它名下的 agent 放掉。
-    ///
-    /// 只按终态回收：回队列的重试（`retried == true`）本来就不调这里，它们下一次
-    /// 执行接的应该是同一个对象；按失败回收会让每次记账重试都换一个新对象、丢一次
-    /// 上下文、重开一条连接。
     async fn on_task_terminal(&self, task_id: &str) {
         match self.get_task_checked(task_id).await {
             Ok(Some(sink))
@@ -2557,11 +1567,6 @@ impl DagExecutor {
         task.status = TaskStatus::Completed;
         task.result = Some(result.clone());
 
-        // Record success on circuit breaker if configured
-        if let Some(ref reg) = self.circuit_registry {
-            cog_core::ignore_lost!(reg.record_success(&task.task_type));
-        }
-
         // Auto-schedule dependents whose dependencies are now all completed.
         // 只判定并返回就绪 id，不翻转状态：Scheduled 的单一含义是"已发布到
         // ready 流"，翻转由 publish_ready_tasks → schedule_task 完成。
@@ -2639,252 +1644,37 @@ impl DagExecutor {
         result
     }
 
-    /// Whether re-running this task could succeed.
-    ///
-    /// Two independent channels can say a failure is deterministic, and either
-    /// one is enough. [`UpstreamFailure::is_terminal`] is the typed channel,
-    /// filled when the transport saw an HTTP status. The reason prefix is the
-    /// in-band channel, and it is what carries the verdict when the failure is
-    /// discovered one or more crates deeper than the transport — a generator
-    /// that produced nothing because its prompt never reached the upstream
-    /// reports it as text, and no status code survives that far.
-    ///
-    /// Both are consulted because they answer the same question from different
-    /// distances, and a retry that only reads the near one pays again for every
-    /// failure whose cause was found far away.
-    fn is_retryable_failure(error: &str, cause: Option<UpstreamFailure>) -> bool {
-        !cause.is_some_and(UpstreamFailure::is_terminal)
-            && !cog_core::contract::outcome::is_deterministic_failure(error)
-    }
-
-    /// The retry budget a failure actually gets.
-    ///
-    /// Not the task type's declared budget, which is only what a failure a
-    /// re-run could clear receives: one that nothing about a re-run can change
-    /// is given none, so the number its verdict compares against is zero. A row
-    /// therefore carries one number and is judged by another, and which is
-    /// which depends on the class of the failure -- never on the field.
-    ///
-    /// Both backends ask here rather than each branching on their own: a stored
-    /// verdict and an in-memory one that disagreed about the same failure would
-    /// be two retry semantics wearing one name, and both would look right on
-    /// whichever backend the reader happened to be looking at.
-    /// 还允不允许再跑一次。
-    ///
-    /// 判据是「这一轮有没有拿到新东西」，不是「已经试了几次」（属主 2026-11-23）：
-    /// 重试的全部价值在「下一轮拿着上一轮的判词能做得不一样」。所以
-    /// - 不可重试的失败（类型上就注定重跑同一道题）：0；
-    /// - 与行上记着的上一次失败**逐字相同**：0——一个字节都没变的输入重放，
-    ///   买回来的是同一个答案，而每一次都要付钱；
-    /// - 变了：允许再跑一次，不设次数上限。跑完若又没进展，下一轮的判据照样会拦。
-    fn effective_max_retries(
-        &self,
-        error: &str,
-        cause: Option<UpstreamFailure>,
-        previous: Option<&str>,
-    ) -> u32 {
-        if !Self::is_retryable_failure(error, cause) {
-            return 0;
-        }
-        let normalize = |s: &str| {
-            s.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase()
-        };
-        if let Some(previous) = previous {
-            if normalize(previous) == normalize(error) {
-                return 0;
-            }
-        }
-        1
-    }
-
-    /// 这笔账谁付：任务，还是它撞上的环境。
-    ///
-    /// [`Self::is_retryable_failure`] 答的是"预算适不适用"，这条答的是同族的
-    /// 另一半——"这笔账记在谁头上"。两条读同一组输入（类型通道 + 带内标记），
-    /// 所以这不是第二条判定链，是同一个判决点上的第二个问题。
-    ///
-    /// 类型通道先答，文本只在类型缺席时才说话：`FailureCause` 里那两种没有上游
-    /// 参与的环境拒绝（池停供、进程被要求停下）在文本里也没有
-    /// `upstream_unavailable` 那句话——它们从前靠一个前缀名单兜，名单漏一种写法
-    /// 就漏一次账而且不报错。实测 2026-11-09：`llm_pool_paused` 不在名单里，
-    /// 24 小时 42 轮"根本没开始"的轮各自扣了任务自己的重试预算。
-    ///
-    /// 判据是**拒绝自己承认这是环境**：`upstream_unavailable` 是产出端写下的
-    /// 那句话，它说的就是"这一次不是这件活的错"，任务只是恰好在那一刻问了，
-    /// 判它一份预算等于让问的人替答的人付账。`is_terminal` 的环境因（配额耗尽、
-    /// 凭证被拒）仍然判死——环境不是一律不记账。
-    ///
-    /// 上游顺带有没有说出要等多久，答的是**另一个问题**——回投要等多久，不决定
-    /// 这笔账记在谁头上。两条判据曾经合成一个输入（有数字才付账），代价是三家
-    /// 上游连着回三条不带 `Retry-After` 的 429，就把一件从头到尾没跑起来过的活
-    /// 记满三轮预算判死。实测 2026-11-03：121 件 `change-ledger-*` 停在 failed，
-    /// 其中一件从 10-18 到 11-01 被真实拒了三十多次，最后死在三条上游的
-    /// "usage limit" 上，而它一次都没跑起来过。
-    ///
-    /// 回投的等待见 [`Self::environment_delay`]：没有数字的那几轮退到策略自己
-    /// 的最后一档，不发明新的数。
-    fn the_environment_pays(
-        error: &str,
-        cause: Option<UpstreamFailure>,
-        payer: Option<FailureCause>,
-    ) -> bool {
-        match payer {
-            Some(
-                FailureCause::PoolPaused | FailureCause::ProcessStopping | FailureCause::RoundBusy,
-            ) => {
-                // 这三种原因本身就是"这一轮没有开始"，文本里不需要再声明一次；
-                // 但"重跑也改不了"的判词（退化循环、护栏拒绝）仍然让任务自己付账。
-                Self::is_retryable_failure(error, cause)
-            }
-            _ => Self::names_the_environment(error) && Self::is_retryable_failure(error, cause),
-        }
-    }
-
-    /// 正文里有没有一句"这次不是这件活的错"。
-    ///
-    /// 两种声明都算：`upstream_unavailable`（上游说这一面现在没人能服务）与
-    /// `terminal_env_failure`（角色说这句话根本没到上游）。只有 `is_terminal`
-    /// 的因（配额耗尽、凭证被拒）与"重跑也改不了"的因（退化循环、护栏拒绝）
-    /// 才走回"任务自己付账"那一支——那由 [`Self::is_retryable_failure`] 判，
-    /// 不在这里再判一遍。
-    ///
-    /// 迭代预算耗尽那个标记不算：那是这件活自己的 ReAct 循环烧完了额度，
-    /// 它恰好被包在同一层环境信封里，账该记在它头上。
-    fn names_the_environment(error: &str) -> bool {
-        use cog_core::contract::outcome::{
-            AGENT_UNAVAILABLE_PREFIX, ITERATION_BUDGET_EXHAUSTED_MARKER,
-            PROCESS_SHUTTING_DOWN_PREFIX, TERMINAL_ENV_FAILURE_PREFIX, UPSTREAM_UNAVAILABLE_PREFIX,
-        };
-        let t = error.to_ascii_lowercase();
-        (t.contains(UPSTREAM_UNAVAILABLE_PREFIX)
-            || t.contains(TERMINAL_ENV_FAILURE_PREFIX)
-            // 进程被要求停下（滚动、节点排空）：活没做错任何事，下一次派发接着续跑。
-            // 记在任务头上等于每次滚动都从它自己的预算里扣一次。
-            || t.contains(PROCESS_SHUTTING_DOWN_PREFIX)
-            // 点名员工在滚动交接的窗口里暂时不在本进程池里：活没跑，账记环境。
-            || t.contains(AGENT_UNAVAILABLE_PREFIX))
-            && !t.contains(ITERATION_BUDGET_EXHAUSTED_MARKER)
-    }
-
-    /// 环境付账时回投要等多久。
-    ///
-    /// 有数字就按数字（与策略退避取较大者，[`RetryMatrix::delay_with_hint`]）。
-    /// 没有数字时档位取策略**最后一档**而不是 `retry_count`：环境付账的那几轮
-    /// 不动预算，拿冻结的 `retry_count` 当档位等于每一轮都退到同一格，退了个
-    /// 寂寞。这一档是策略本来就有的数（同一张 `RetryMatrix`），不是这里另发明的。
-    ///
-    /// `turns` 是这条活**已经被交回来过几次**（重试史的长度，含这一轮），与它
-    /// 自己的预算无关。等待从第 [`UNCHARGED_TURNS_BEFORE_SLOWING`] 轮起每轮翻
-    /// 一倍，封顶 [`UNCHARGED_REQUEUE_WAIT_CAP_SECS`]。
-    ///
-    /// 为什么要长这一条：上游给的等待是**一次**拒绝的时长，不是这一族活还能
-    /// 等多久。2026-11-06 实测，`change-ledger-9134363df9eb8704` 这类行被上游
-    /// 拒了 49 次——每一次都恰好等 2488s（上游自己给的那个数）再来一次，而它
-    /// 从来跑不完，因为额度窗口是一周（`quota_window_secs: 604800`），一周里
-    /// 每隔 41 分钟分走一小片额度，每一片都不够一件活跑到底。这样的行有 74 条，
-    /// 一天花掉 ¥40（占当日账单 23%），产出为零。它们缺的不是判死，是**少来
-    /// 几次**：等得越久，越不会在窗口还没回来时把下一片额度吃掉。
-    ///
-    /// 翻倍的上界取 12 小时，是这一周窗口量出来的一个零头：一天两次，窗口真
-    /// 回来时这些活半天之内都会重新被看到，而不再与能跑完的活抢同一个窗口。
-    fn environment_delay(
-        matrix: &RetryMatrix,
-        task_type: &TaskType,
-        retry_count: u32,
-        turns: u32,
-        retry_after_secs: Option<u64>,
-    ) -> std::time::Duration {
-        let tier = match retry_after_secs {
-            Some(_) => retry_count,
-            None => matrix.max_retries(task_type),
-        };
-        let base = matrix.delay_with_hint(task_type, tier, retry_after_secs);
-        if turns < UNCHARGED_TURNS_BEFORE_SLOWING {
-            return base;
-        }
-        let doublings = turns - UNCHARGED_TURNS_BEFORE_SLOWING;
-        let factor = 1u64.checked_shl(doublings).unwrap_or(u64::MAX);
-        let grown = base
-            .as_secs()
-            .saturating_mul(factor)
-            .min(UNCHARGED_REQUEUE_WAIT_CAP_SECS);
-        std::time::Duration::from_secs(grown)
-    }
-
-    /// Fail a task with the given error.
-    /// Returns `(retried, cancelled, dlq_pushed)` where:
-    /// - `retried` = `true` if the task was sent back to Pending for retry
-    /// - `cancelled` = list of downstream tasks cascade-cancelled
-    /// - `dlq_pushed` = `true` if the task was moved to DLQ on final failure
+    /// Fail a task permanently and cascade-cancel every non-terminal
+    /// dependent. Failure never returns the row to the queue: a later remedy is
+    /// a new intent and a new task, not a retry of this one.
     pub async fn fail_task(
         &self,
         task_id: &str,
         error: String,
         cause: Option<UpstreamFailure>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
-        self.fail_task_after(task_id, error, cause, None).await
-    }
-
-    /// [`Self::fail_task`] for a failure whose upstream named the wait it wants
-    /// before the next attempt. See [`RetryMatrix::delay_with_hint`] for how the
-    /// stated wait and the policy delay are combined.
-    pub async fn fail_task_after(
-        &self,
-        task_id: &str,
-        error: String,
-        cause: Option<UpstreamFailure>,
-        retry_after_secs: Option<u64>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
-        // 不知道付款人的调用点走这里：上游原因的文本通道仍然按老规矩判，
-        // 两种没有上游参与的环境拒绝则必须从有类型的入口进来。
-        self.fail_task_after_paid(task_id, error, cause, None, retry_after_secs)
-            .await
-    }
-
-    /// [`Self::fail_task_after`] for a failure whose payer the producer knows.
-    ///
-    /// `payer` 答的是「这笔账记在谁头上」，`cause` 答的是「哪个上游拒了」。
-    /// 生产侧能说出前者的地方（队伍被池停供挡住、进程被要求停下）从这里进，
-    /// 让回投判决读类型而不是认措辞。
-    pub async fn fail_task_after_paid(
-        &self,
-        task_id: &str,
-        error: String,
-        cause: Option<UpstreamFailure>,
         payer: Option<FailureCause>,
-        retry_after_secs: Option<u64>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
+    ) -> SFResult<Vec<String>> {
         if self.fg().is_some() {
-            let (retried, cancelled, dlq_pushed) = self
-                .fail_task_store(task_id, error, cause, payer, retry_after_secs)
-                .await?;
-            // 判死才算终态：回队列的两种（记账重试、环境付账回投）都还没走到头。
-            if !retried {
-                self.on_task_terminal(task_id).await;
-            }
-            // 级联取消也是一条终态——被判死的上游拖下水的那种。
+            let cancelled = self.fail_task_store(task_id, error, cause, payer).await?;
+            self.on_task_terminal(task_id).await;
             for dep_id in &cancelled {
                 self.on_task_terminal(dep_id).await;
             }
-            return Ok((retried, cancelled, dlq_pushed));
+            return Ok(cancelled);
         }
+
         self.ensure_task_present(task_id).await?;
         let mut inner = self.inner.write().await;
-
-        // 已经被取消的一行不再判一次。取消是别人（部署器 / 上游级联）对这一行做出
-        // 的决定，执行侧随后交回来的结局不能把它覆盖成「环境故障」——这份守卫与
-        // `cog-storage` 里两份 `dag_fail_task` 同源，理由见那里的注释。
         if inner
             .tasks
             .get(task_id)
-            .is_some_and(|t| t.status == TaskStatus::Cancelled)
+            .is_some_and(|task| task.status == TaskStatus::Cancelled)
         {
-            return Ok((false, Vec::new(), false));
+            return Ok(Vec::new());
         }
-        let (task_type, retry_count) = {
+        let downstream = Self::collect_downstream(&inner, task_id);
+        let now = chrono::Utc::now();
+        let failed_task = {
             let task =
                 inner
                     .tasks
@@ -2893,298 +1683,67 @@ impl DagExecutor {
                         task_id: task_id.into(),
                         reason: "Task not found".into(),
                     })?;
-            (task.task_type.clone(), task.retry_count)
-        };
-
-        // Record failure on circuit breaker
-        if let Some(ref reg) = self.circuit_registry {
-            reg.record_failure(&task_type)?;
-        }
-
-        // 判据要用**这一次之前**的那条失败：下面这一推会把它盖住，所以先取下来。
-        let previous_failure = inner
-            .retry_history
-            .get(task_id)
-            .and_then(|v| v.last())
-            .map(|a| a.error.clone());
-
-        // Track retry history
-        inner
-            .retry_history
-            .entry(task_id.to_string())
-            .or_default()
-            .push(RetryAttempt {
-                attempt: retry_count + 1,
-                error: error.clone(),
-                timestamp: chrono::Utc::now(),
-            });
-
-        // A refusal names one call and one rule, not a verdict on the task: the
-        // work may still be done by another route. Hand it back to the next
-        // attempt through `input`, which is the part of a task a role reads,
-        // and hand it back once — a second refusal means the rule did not move,
-        // and the ordinary failure path below then gives it no retries.
-        if let Some(refusal) = cog_core::contract::outcome::guardrail_refusal_in(&error) {
-            let already = inner
-                .tasks
-                .get(task_id)
-                .is_some_and(|t| Self::carries_a_refusal(&t.input));
-            if !already {
-                let now = chrono::Utc::now();
-                let task = inner.tasks.get_mut(task_id).expect("task exists");
-                let mut next = task.clone();
-                next.status = TaskStatus::Pending;
-                next.error = Some(error.clone());
-                next.error_cause = None;
-                next.failure_payer = None;
-                next.clear_run();
-                next.updated_at = now;
-                if let Some(next) = Self::with_the_refusal_planted(next, &refusal) {
-                    *task = next.clone();
-                    drop(inner);
-                    self.emit_event(cog_core::TaskEvent::TaskRetried {
-                        task_id: task_id.into(),
-                        retry_count: next.retry_count,
-                        timestamp: chrono::Utc::now(),
-                    })
-                    .await;
-                    self.persist_task_fine_grained(&next).await;
-                    return Ok((true, Vec::new(), false));
-                }
+            if task.status.is_terminal() {
+                tracing::info!(
+                    task_id = %task_id,
+                    state = task.status.as_str(),
+                    reported = %error,
+                    "a failure arrived for a finished task; keeping the outcome it already had"
+                );
+                return Ok(Vec::new());
             }
-        }
-
-        // 环境付账的失败不进任务的预算账：回队列等上游回来，`retry_count`
-        // 原样不动。等多久的说明见 [`Self::environment_delay`]。
-        //
-        // 这一支拿不到重试史（它按文档在内存里跑，史只在表上），所以 `turns`
-        // 传 0：等待退回上游自己给的那个数，也就是这条路径原来的行为。生产
-        // 走的是上面那条存储路径，增长在那里成立。
-        if Self::the_environment_pays(&error, cause, payer) {
-            let delay = Self::environment_delay(
-                &self.retry_matrix,
-                &task_type,
-                retry_count,
-                0,
-                retry_after_secs,
-            );
-            let now = chrono::Utc::now();
-            let task = inner.tasks.get_mut(task_id).expect("task exists");
-            task.status = TaskStatus::Pending;
-            task.error = Some(error.clone());
-            task.error_cause = cause;
-            task.failure_payer = payer;
-            task.retry_not_before = Some(
-                now + chrono::Duration::from_std(delay)
-                    .unwrap_or_else(|_| chrono::Duration::zero()),
-            );
-            task.clear_run();
-            task.updated_at = now;
-
-            drop(inner);
-            // 与清扫器同一处读数：`TaskRetried` 带的是**没变过**的 `retry_count`，
-            // 重复出现的同一个数就是"这一轮没动它的预算"。
-            self.emit_event(cog_core::TaskEvent::TaskRetried {
-                task_id: task_id.into(),
-                retry_count,
-                timestamp: chrono::Utc::now(),
-            })
-            .await;
-            let task_snapshot = {
-                let inner = self.inner.read().await;
-                inner.tasks.get(task_id).cloned()
-            };
-            if let Some(ref t) = task_snapshot {
-                self.persist_task_fine_grained(t).await;
-            }
-            return Ok((true, Vec::new(), false));
-        }
-
-        // 确定性失败不受重试预算约束：同样的输入在同一环境里再来一次必然同样
-        // 失败，多付的只是那一轮烧掉的 token 和上游调用。预算清零比"重试三次
-        // 都白跑"更省，也让失败原因在第一轮就浮出来而不是被三次重试盖住。
-        // 预算要读这一行**上一次**留下的失败原因（同样的失败再来一次不算新的一次），
-        // 所以在把 `task` 借成可变之前先问。
-        let max_retries = {
-            // 上一次的失败从**重试史**里取（进这一趟时先取下的那一条）：`task.error`
-            // 会被人工重试那条路改写，而这一格只追加（2026-11-24 实测：比对基准丢了，
-            // 「没变化」被读成「变了」）。
-            self.effective_max_retries(&error, cause, previous_failure.as_deref())
-        };
-
-        let task = inner.tasks.get_mut(task_id).expect("task exists");
-        // 落库的那份预算写成这一次判决真正用的那份。任务上原带的数只是提交者
-        // 声明的，判决读的是这张矩阵（失败类还会把预算压到 0）；不写回来的话，
-        // 行里 `retry_count < max_retries` 读的是一个从没参与过判决的新数，
-        // 而同一个任务在"还要不要再来一次"上有两个答案。
-        // 行上那一格记的是「这一刻还允不允许再跑一次」，判决比对的是
-        // `retry_count < max_retries`：允许时写 `已经跑过的次数 + 1`，于是「变了就
-        // 再跑一次、不设次数上限」在行上仍然是一个数，而不是让累计次数自己把路堵死。
-        task.max_retries = max_retries;
-        // 判决只看「这一轮有没有拿到新东西」（`effective_max_retries` 给出 0/1），
-        // 不看已经试过几次；`retry_count` 照旧累加，读它的地方读到的是「试过几次」。
-        if max_retries > 0 {
-            task.retry_count = retry_count + 1;
-            task.status = TaskStatus::Pending;
-            task.error = Some(error.clone());
-            task.error_cause = cause;
-            task.failure_payer = payer;
-            task.updated_at = chrono::Utc::now();
-            task.retry_not_before = Some(
-                chrono::Utc::now()
-                    + self
-                        .retry_matrix
-                        .delay_with_hint(&task_type, retry_count, retry_after_secs),
-            );
-
-            drop(inner);
-            self.emit_event(cog_core::TaskEvent::TaskFailed {
-                task_id: task_id.into(),
-                error: error.clone(),
-                retried: true,
-                cancelled: Vec::new(),
-                timestamp: chrono::Utc::now(),
-            })
-            .await;
-            let task_snapshot = {
-                let inner = self.inner.read().await;
-                inner.tasks.get(task_id).cloned()
-            };
-            if let Some(ref t) = task_snapshot {
-                self.persist_task_fine_grained(t).await;
-            }
-
-            crate::observable::global_observable().record_task(false);
-            Ok((true, Vec::new(), false)) // retried
-        } else {
             task.status = TaskStatus::Failed;
             task.error = Some(error.clone());
             task.error_cause = cause;
             task.failure_payer = payer;
-            task.updated_at = chrono::Utc::now();
-            // 终态任务若留下一个未来的时间戳，人工重投它时会先被退避挡掉——
-            // 那个时间戳只在"回到 Pending 等下一次"这条路上有意义。
-            task.retry_not_before = None;
+            task.updated_at = now;
+            task.clone()
+        };
 
-            // Mark that DLQ push is needed; callers should call `push_to_dlq` async.
-            let dlq_pushed = self.dlq.is_some();
-
-            // Cascade cancel all downstream dependents since they can never be unblocked.
-            let mut cancelled = Vec::new();
-            let downstream = Self::collect_downstream(&inner, task_id);
-            for dep_id in downstream {
-                if let Some(t) = inner.tasks.get_mut(&dep_id) {
-                    if t.status != TaskStatus::Cancelled
-                        && t.status != TaskStatus::Failed
-                        && t.status != TaskStatus::Completed
-                    {
-                        t.status = TaskStatus::Cancelled;
-                        t.error = Some(format!(
-                            "Cascade cancelled: upstream task '{}' permanently failed with error: {}",
-                            task_id, error
-                        ));
-                        // 级联取消的原因是"上游永久失败"，不是上游拒绝我们：
-                        // 类型不跟着传递。
-                        t.error_cause = None;
-                        t.updated_at = chrono::Utc::now();
-                        cancelled.push(dep_id.clone());
-                        drop(inner);
-                        self.emit_event(cog_core::TaskEvent::TaskCancelled {
-                            task_id: dep_id,
-                            reason: format!(
-                                "Cascade cancelled: upstream task '{}' permanently failed",
-                                task_id
-                            ),
-                            timestamp: chrono::Utc::now(),
-                        })
-                        .await;
-                        inner = self.inner.write().await;
-                    }
+        let cascade_reason = format!(
+            "Cascade cancelled: upstream task '{task_id}' permanently failed with error: {error}"
+        );
+        let mut cancelled = Vec::new();
+        let mut cancelled_tasks = Vec::new();
+        for dep_id in downstream {
+            if let Some(dep) = inner.tasks.get_mut(&dep_id) {
+                if !dep.status.is_terminal() {
+                    dep.status = TaskStatus::Cancelled;
+                    dep.error = Some(cascade_reason.clone());
+                    dep.error_cause = None;
+                    dep.updated_at = now;
+                    cancelled.push(dep_id.clone());
+                    cancelled_tasks.push(dep.clone());
                 }
             }
+        }
+        drop(inner);
 
-            drop(inner);
-            self.emit_event(cog_core::TaskEvent::TaskFailed {
-                task_id: task_id.into(),
-                error: error.clone(),
-                retried: false,
-                cancelled: cancelled.clone(),
-                timestamp: chrono::Utc::now(),
+        for dep in &cancelled_tasks {
+            self.emit_event(cog_core::TaskEvent::TaskCancelled {
+                task_id: dep.id.clone(),
+                reason: cascade_reason.clone(),
+                timestamp: now,
             })
             .await;
-
-            // Fine-grained persist for failed task and all cascade-cancelled tasks
-            let failed_task = {
-                let inner = self.inner.read().await;
-                inner.tasks.get(task_id).cloned()
-            };
-            if let Some(ref t) = failed_task {
-                self.persist_task_fine_grained(t).await;
-            }
-            for dep_id in &cancelled {
-                let dep_task = {
-                    let inner = self.inner.read().await;
-                    inner.tasks.get(dep_id).cloned()
-                };
-                if let Some(ref t) = dep_task {
-                    self.persist_task_fine_grained(t).await;
-                }
-            }
-
-            crate::observable::global_observable().record_task(false);
-            self.on_task_terminal(task_id).await;
-            for dep_id in &cancelled {
-                self.on_task_terminal(dep_id).await;
-            }
-            Ok((false, cancelled, dlq_pushed)) // permanently failed
         }
-    }
-
-    /// Asynchronously push a failed task to the DLQ.
-    /// Callers should use this after `fail_task` returns `(false, _, _)`
-    /// to ensure the DLQ entry is persisted.
-    pub async fn push_to_dlq(&self, task_id: &str, error: String) -> SFResult<bool> {
-        if let Some(ref dlq) = self.dlq {
-            let (task, history) = if let Some(be) = self.fg() {
-                let task = self.store_task(task_id).await?;
-                let history = be
-                    .dag_get_retry_history(&self.workspace_id, task_id)
-                    .await
-                    .unwrap_or_default();
-                (task, history)
-            } else {
-                self.ensure_task_present(task_id).await?;
-                let inner = self.inner.read().await;
-                let task = inner
-                    .tasks
-                    .get(task_id)
-                    .ok_or_else(|| SFError::TaskFailed {
-                        task_id: task_id.into(),
-                        reason: "Task not found".into(),
-                    })?
-                    .clone();
-                let history = inner
-                    .retry_history
-                    .get(task_id)
-                    .cloned()
-                    .unwrap_or_default();
-                (task, history)
-            };
-
-            let entry = DeadLetterEntry {
-                original_task_id: task_id.into(),
-                task,
-                final_error: error,
-                retry_history: history,
-                enqueued_at: chrono::Utc::now(),
-                suggested_action: SuggestedAction::ManualRetry,
-            };
-
-            dlq.enqueue(entry).await?;
-            Ok(true)
-        } else {
-            Ok(false)
+        self.emit_event(cog_core::TaskEvent::TaskFailed {
+            task_id: task_id.into(),
+            error,
+            cancelled: cancelled.clone(),
+            timestamp: now,
+        })
+        .await;
+        self.persist_task_fine_grained(&failed_task).await;
+        for dep in &cancelled_tasks {
+            self.persist_task_fine_grained(dep).await;
         }
+        crate::observable::global_observable().record_task(false);
+        self.on_task_terminal(task_id).await;
+        for dep_id in &cancelled {
+            self.on_task_terminal(dep_id).await;
+        }
+        Ok(cancelled)
     }
 
     pub async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
@@ -3278,75 +1837,6 @@ impl DagExecutor {
             self.on_task_terminal(dep_id).await;
         }
         Ok(cancelled)
-    }
-
-    pub async fn retry_task(&self, task_id: &str) -> SFResult<()> {
-        if self.fg().is_some() {
-            return self
-                .store_transition(
-                    task_id,
-                    &[TaskStatus::Failed],
-                    "Cannot retry task in {} state; only Failed tasks can be retried",
-                    |t| {
-                        t.status = TaskStatus::Pending;
-                        t.retry_count = 0;
-                        // 上一次的失败**留着**：重试按「这一轮有没有拿到新东西」判，
-                        // 比对的就是它。把这一格清掉，下一次同样的失败会被读成「变了」，
-                        // 重试的判据当场失效（2026-11-24 实测：supervisor 的两条用例）。
-                        t.error_cause = None;
-                        t.clear_run();
-                    },
-                    Some(cog_core::TaskEvent::TaskRetried {
-                        task_id: task_id.into(),
-                        retry_count: 0,
-                        timestamp: chrono::Utc::now(),
-                    }),
-                )
-                .await;
-        }
-        self.ensure_task_present(task_id).await?;
-        let mut inner = self.inner.write().await;
-
-        // Clear retry history on manual retry first (avoids double mutable borrow)
-        inner.retry_history.remove(task_id);
-
-        let task = inner
-            .tasks
-            .get_mut(task_id)
-            .ok_or_else(|| cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: "Task not found".into(),
-            })?;
-
-        if task.status != TaskStatus::Failed {
-            return Err(cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: format!(
-                    "Cannot retry task in {:?} state; only Failed tasks can be retried",
-                    task.status
-                ),
-            });
-        }
-
-        task.status = TaskStatus::Pending;
-        task.retry_count = 0;
-        // 上一次的失败**留着**：重试按「这一轮有没有拿到新东西」判，而比对的就是
-        // 它。人工重试清掉这一格，下一次同样的失败就会被读成「换了内容」，重试的
-        // 判据当场失效（2026-11-24 实测：夹具里同一句连续两次都买到了重试）。
-        task.error_cause = None;
-        task.clear_run();
-        task.updated_at = chrono::Utc::now();
-        let task_snapshot = task.clone();
-
-        drop(inner);
-        self.emit_event(cog_core::TaskEvent::TaskRetried {
-            task_id: task_id.into(),
-            retry_count: 0,
-            timestamp: chrono::Utc::now(),
-        })
-        .await;
-        self.persist_task_fine_grained(&task_snapshot).await;
-        Ok(())
     }
 
     pub async fn all_completed(&self) -> bool {
@@ -3527,8 +2017,6 @@ impl DagExecutor {
         inner.tasks.remove(task_id);
         inner.dependencies.remove(task_id);
         inner.dependents.remove(task_id);
-        inner.retry_history.remove(task_id);
-
         if let Some(ref backend) = self.state_backend {
             let workspace_id = self.workspace_id.clone();
             let task_id = task_id.to_string();
@@ -3542,64 +2030,6 @@ impl DagExecutor {
 
         Ok(())
     }
-
-    /// Get retry history for a task.
-    pub async fn get_retry_history(&self, task_id: &str) -> Option<Vec<RetryAttempt>> {
-        if let Some(be) = self.fg() {
-            return cog_core::logged_ok!(
-                be.dag_get_retry_history(&self.workspace_id, task_id).await
-            );
-        }
-        let inner = self.inner.read().await;
-        inner.retry_history.get(task_id).cloned()
-    }
-
-    /// Crew-level AND semantics hook.
-    /// When one task in a crew (squad) enters the DLQ, the crew may
-    /// trigger a retry rather than immediately failing.  This method
-    /// returns `true` if *any* task in the given set is still
-    /// retryable (has not exhausted its retries).
-    pub async fn crew_can_retry(&self, task_ids: &[String]) -> bool {
-        let tasks = self.all_tasks_unified().await;
-        let by_id: std::collections::HashMap<&str, &Task> =
-            tasks.iter().map(|t| (t.id.as_str(), t)).collect();
-        task_ids.iter().any(|id| {
-            by_id.get(id.as_str()).is_some_and(|t| {
-                let max = self.retry_matrix.max_retries(&t.task_type);
-                t.retry_count < max && t.status != TaskStatus::Failed
-            })
-        })
-    }
-
-    /// Retry all failed tasks in a crew.  Returns the number of tasks
-    /// that were retried.
-    pub async fn crew_retry_all(&self, task_ids: &[String]) -> usize {
-        let mut retried = 0;
-        for id in task_ids {
-            if let Ok(()) = self.retry_task(id).await {
-                retried += 1;
-            }
-        }
-        retried
-    }
-
-    pub async fn dlq_len(&self) -> SFResult<usize> {
-        match self.dlq {
-            Some(ref dlq) => dlq.len().await,
-            None => Ok(0),
-        }
-    }
-
-    pub async fn replay_dlq(&self, task_id: &str) -> SFResult<bool> {
-        match self.dlq {
-            Some(ref dlq) => match dlq.replay(task_id).await {
-                Ok(Some(_)) => Ok(true),
-                Ok(None) => Ok(false),
-                Err(e) => Err(e),
-            },
-            None => Ok(false),
-        }
-    }
 }
 
 use async_trait::async_trait;
@@ -3608,9 +2038,9 @@ use async_trait::async_trait;
 /// a redelivery of the same piece of work, or a verdict row written over an id
 /// the caller already knows.
 ///
-/// Only the submission is compared. Status, attempts, lease and timestamps all
-/// move on their own after the row lands, so a replay days later still reads as
-/// the same task; what a redelivery must reproduce is what was asked for.
+/// Only the submission is compared. Status and timestamps move on their own
+/// after the row lands, so a replay days later still reads as the same task;
+/// what a redelivery must reproduce is what was asked for.
 ///
 /// A Failed or Cancelled row is a verdict, not work: the failure path
 /// re-injects the plan's own rows with that status to record why they will not
@@ -3844,14 +2274,6 @@ impl cog_core::DagExecutor for DagExecutor {
         self.replace_task(task).await
     }
 
-    async fn schedule_task(&self, task_id: &str) -> SFResult<()> {
-        self.schedule_task(task_id).await
-    }
-
-    async fn claim_task(&self, task_id: &str, claimant: &str) -> SFResult<Task> {
-        DagExecutor::claim_task(self, task_id, claimant).await
-    }
-
     async fn start_task(&self, task_id: &str) -> SFResult<()> {
         self.start_task(task_id).await
     }
@@ -3869,20 +2291,9 @@ impl cog_core::DagExecutor for DagExecutor {
         task_id: &str,
         error: String,
         cause: Option<UpstreamFailure>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
-        self.fail_task(task_id, error, cause).await
-    }
-
-    async fn fail_task_after(
-        &self,
-        task_id: &str,
-        error: String,
-        cause: Option<UpstreamFailure>,
-        retry_after_secs: Option<u64>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
-        // 写全类型名指向固有方法：同名 trait 方法就在这里，靠方法解析的优先级
-        // 去区分两者，读的人看不出走的是哪一条。
-        DagExecutor::fail_task_after(self, task_id, error, cause, retry_after_secs).await
+        payer: Option<FailureCause>,
+    ) -> SFResult<Vec<String>> {
+        DagExecutor::fail_task(self, task_id, error, cause, payer).await
     }
 
     async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
@@ -3895,22 +2306,6 @@ impl cog_core::DagExecutor for DagExecutor {
         reason: String,
     ) -> SFResult<Vec<String>> {
         self.cancel_task_with_reason(task_id, reason).await
-    }
-
-    async fn retry_task(&self, task_id: &str) -> SFResult<()> {
-        self.retry_task(task_id).await
-    }
-
-    async fn push_to_dlq(&self, task_id: &str, error: String) -> SFResult<bool> {
-        self.push_to_dlq(task_id, error).await
-    }
-
-    async fn dlq_len(&self) -> SFResult<usize> {
-        self.dlq_len().await
-    }
-
-    async fn replay_dlq(&self, task_id: &str) -> SFResult<bool> {
-        self.replay_dlq(task_id).await
     }
 
     async fn find_ready_tasks(&self) -> Vec<Task> {
@@ -3982,14 +2377,6 @@ impl cog_core::DagExecutor for DagExecutor {
     async fn all_completed(&self) -> bool {
         self.all_completed().await
     }
-
-    async fn crew_can_retry(&self, task_ids: &[String]) -> bool {
-        self.crew_can_retry(task_ids).await
-    }
-
-    async fn crew_retry_all(&self, task_ids: &[String]) -> usize {
-        self.crew_retry_all(task_ids).await
-    }
 }
 
 /// The pending rows the dispatcher is holding for want of a criterion, grouped
@@ -4048,65 +2435,10 @@ fn name_unclosable_kinds(unclosable: &std::collections::BTreeMap<String, Vec<Str
     }
 }
 
-fn claim_refusal_as_error(
-    task_id: &str,
-    claimant: &str,
-    refusal: crate::ready_queue::ClaimRefusal,
-) -> cog_core::SFError {
-    use crate::ready_queue::ClaimRefusal as Refused;
-    use cog_core::SFError;
-    match refusal {
-        Refused::Anonymous => SFError::Validation(format!(
-            "nobody named took task {task_id}: a row with no respondent is a row nobody answers for"
-        )),
-        Refused::MovedOn(status) => SFError::Conflict(format!(
-            "task {task_id} is {:?}, so {claimant} cannot take it: work that is running or \
-             settled is not taken again",
-            status
-        )),
-        Refused::HeldByAnother(held) => SFError::Conflict(format!(
-            "task {task_id} was taken by {held} before {claimant} could"
-        )),
-        Refused::NoCriterion => SFError::Validation(format!(
-            "task {task_id} states no acceptance criterion, so taking it would start work \
-             nobody can close"
-        )),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::warn_text;
     use cog_core::{AgentState, ContextBoard, Event, StateBackend, TaskType};
-
-    /// 本部署读哪些就绪队列——清扫器的范围判据，与运行期同一个函数。
-    fn served(workspace: &str, executor_role: bool) -> Vec<String> {
-        crate::ready_queue::consumed_ready_streams(workspace, executor_role)
-    }
-
-    /// 一次清扫，带着各队列的未投递读数——即运行期问传输层拿到的那张表。
-    async fn sweep_with(
-        dag: &DagExecutor,
-        stall_after_secs: u64,
-        streams: &[String],
-        undelivered: &HashMap<String, Option<u64>>,
-    ) -> usize {
-        dag.reclaim_stalled_scheduled(
-            stall_after_secs,
-            streams,
-            undelivered,
-            &HashMap::new(),
-            3,
-            false,
-        )
-        .await
-    }
-
-    /// 传输层答不出积压时的清扫：大多数测试只关心「超过窗就收回」这一条。
-    async fn sweep(dag: &DagExecutor, stall_after_secs: u64, streams: &[String]) -> usize {
-        sweep_with(dag, stall_after_secs, streams, &HashMap::new()).await
-    }
 
     /// 一条自我进化任务，落进过程内队列——与现网那批 `change-ledger-*` 同形。
     fn evolution_task(id: &str) -> Task {
@@ -4117,9 +2449,6 @@ mod tests {
         )
     }
 
-    /// Silence is never a reclaim verdict: an observed historical max gap is
-    /// not a bound on how long a live step (an LLM call, a build, a download)
-    /// may take. Only a lease that its holder stopped renewing reclaims a row.
     /// 行自己的提交写了判据，行上就必须有。
     ///
     /// 带 `planner.verified` 的提交不经过分解，没有 planner 会把「怎样算做完」
@@ -4215,181 +2544,6 @@ mod tests {
             row.updated_at > before,
             "补过的行要推进 updated_at，否则按它排序的读面看不出这一行动过"
         );
-    }
-
-    /// 欠账计数只算「有人可能正在花这个窗口」的行。
-    ///
-    /// 三个 Scheduled 形状放进同一张图里，`owed` 必须只把后两个算进去：
-    /// 租约过期的那条，持有者已经没了、消息不是被吞了就是被 ack 掉了，它正等着
-    /// 清扫器把它放回队列，等着的行不花任何窗口的额度。
-    #[tokio::test]
-    async fn a_scheduled_row_nobody_holds_is_not_owed() {
-        let pod = DagExecutor::new("ws-owed".into());
-        let local = crate::ready_queue::process_local_ready_stream("ws-owed");
-
-        let mut abandoned = evolution_task("abandoned");
-        abandoned.status = TaskStatus::Scheduled;
-        abandoned.lease_owner = Some("gone".into());
-        abandoned.lease_expires_at = Some(chrono::Utc::now() - chrono::Duration::hours(3));
-        pod.add_task(abandoned).await.unwrap();
-
-        let mut held = evolution_task("held");
-        held.status = TaskStatus::Scheduled;
-        held.lease_owner = Some("here".into());
-        held.lease_expires_at = Some(chrono::Utc::now() + chrono::Duration::minutes(5));
-        pod.add_task(held).await.unwrap();
-
-        let mut unclaimed = evolution_task("unclaimed");
-        unclaimed.status = TaskStatus::Scheduled;
-        pod.add_task(unclaimed).await.unwrap();
-
-        // The shape a process leaves behind when it goes away between moving a
-        // row to `Scheduled` and anybody claiming it: no start, no lease, and
-        // the same fields forever. One lease after it last moved it is not work
-        // in flight any more -- if it were, 1,749 of these would hold the whole
-        // allowance and every pass would admit zero.
-        let mut stranded = evolution_task("stranded");
-        stranded.status = TaskStatus::Scheduled;
-        stranded.updated_at = chrono::Utc::now() - chrono::Duration::hours(3);
-        pod.add_task(stranded).await.unwrap();
-
-        let (_, owed) = pod.ready_tasks_and_in_flight().await;
-        assert_eq!(
-            owed.get(&local).copied().unwrap_or(0),
-            2,
-            "a lease that lapsed three hours ago, and a row nobody has held for \
-             longer than a lease, must not be subtracted from the next window \
-             the pool opens: {owed:?}"
-        );
-    }
-
-    /// 一次计数：序列名、值、以及它带来的标签。
-    ///
-    /// 标签要留着，因为「记过没有」之外还有一问——这一笔算在谁头上。把标签
-    /// 丢掉的记录器只能证明某个总数动过，证明不了动的那个是不是该动的。
-    struct Recorded {
-        name: &'static str,
-        value: f64,
-        labels: HashMap<String, String>,
-    }
-
-    /// 记下每一次计数：断言的是「这条曲线被记过没有、带没带 lane」，不是内部原子。
-    #[derive(Default)]
-    struct RecordingMetrics(std::sync::Mutex<Vec<Recorded>>);
-
-    impl RecordingMetrics {
-        fn recorded(&self, name: cog_core::MetricName) -> usize {
-            self.0
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|recorded| recorded.name == name.as_str())
-                .count()
-        }
-
-        /// 某条曲线的每一次写入，形如 `(lane, 值)`，按 lane 排好。
-        ///
-        /// 没带 `stream` 标签的记在空串上：那正是要和「带着某个 lane」区分开的
-        /// 形状，读它的人不该因为它缺席就跳过。
-        fn cells(&self, name: cog_core::MetricName) -> Vec<(String, f64)> {
-            let mut cells: Vec<(String, f64)> = self
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|recorded| recorded.name == name.as_str())
-                .map(|recorded| {
-                    (
-                        recorded
-                            .labels
-                            .get(crate::LABEL_STREAM)
-                            .cloned()
-                            .unwrap_or_default(),
-                        recorded.value,
-                    )
-                })
-                .collect();
-            cells.sort_by(|a, b| a.0.cmp(&b.0));
-            cells
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl cog_core::MetricsBackend for RecordingMetrics {
-        async fn record_gauge(
-            &self,
-            _name: cog_core::MetricName,
-            _value: f64,
-            _labels: HashMap<String, String>,
-        ) -> SFResult<()> {
-            Ok(())
-        }
-        async fn record_counter(
-            &self,
-            name: cog_core::MetricName,
-            value: f64,
-            labels: HashMap<String, String>,
-        ) -> SFResult<()> {
-            self.0.lock().unwrap().push(Recorded {
-                name: name.as_str(),
-                value,
-                labels,
-            });
-            Ok(())
-        }
-        async fn record_histogram(
-            &self,
-            _name: cog_core::MetricName,
-            _value: f64,
-            _labels: HashMap<String, String>,
-        ) -> SFResult<()> {
-            Ok(())
-        }
-        async fn query_gauge_range(
-            &self,
-            _name: &str,
-            _start: chrono::DateTime<chrono::Utc>,
-            _end: chrono::DateTime<chrono::Utc>,
-        ) -> SFResult<Vec<cog_core::MetricSample>> {
-            Ok(Vec::new())
-        }
-        async fn query_gauge_latest(&self, _name: &str) -> SFResult<Vec<cog_core::MetricSample>> {
-            Ok(Vec::new())
-        }
-        async fn query_counter_range(
-            &self,
-            _name: &str,
-            _start: chrono::DateTime<chrono::Utc>,
-            _end: chrono::DateTime<chrono::Utc>,
-        ) -> SFResult<Vec<cog_core::MetricSample>> {
-            Ok(Vec::new())
-        }
-        async fn query_counter_totals(&self, _name: &str) -> SFResult<Vec<cog_core::MetricSample>> {
-            Ok(Vec::new())
-        }
-        async fn query_histogram_totals(
-            &self,
-            _name: &str,
-        ) -> SFResult<Vec<cog_core::HistogramTotals>> {
-            Ok(Vec::new())
-        }
-        async fn query_histogram_range(
-            &self,
-            _name: &str,
-            _start: chrono::DateTime<chrono::Utc>,
-            _end: chrono::DateTime<chrono::Utc>,
-        ) -> SFResult<Vec<cog_core::MetricSample>> {
-            Ok(Vec::new())
-        }
-        async fn list_metric_names(
-            &self,
-            _metric_type: cog_core::MetricType,
-        ) -> SFResult<Vec<String>> {
-            Ok(Vec::new())
-        }
-        async fn health_check(&self) -> SFResult<()> {
-            Ok(())
-        }
     }
 
     /// A store that answers both listers and records which one was asked.
@@ -4703,168 +2857,14 @@ mod tests {
             }
             Ok(())
         }
-        async fn dag_append_retry(
-            &self,
-            _workspace_id: &str,
-            _task_id: &str,
-            _attempt: &cog_core::RetryAttempt,
-        ) -> SFResult<()> {
-            Ok(())
-        }
     }
 
     /// 无共享存储时行为不变：仍然是 "Task not found"。
     #[tokio::test]
     async fn test_missing_task_without_backend_still_errors() {
         let pod = DagExecutor::new("ws-solo".into());
-        let err = pod.schedule_task("nope").await.unwrap_err();
+        let err = pod.start_task("nope").await.unwrap_err();
         assert!(err.to_string().contains("Task not found"));
-    }
-
-    /// 两份都读到「待接」的认领同时写：板上的责任人只能有一个。
-    ///
-    /// 判据必须落在存储里：`approve_claim` 读的是调用方手里的快照，而快照会
-    /// 过期。两个人同时看到「待接」时，这里两份认领都能通过判据，只有那一次
-    /// 写能决定谁赢——写读的是板上的当前行，不是调用方的。
-    #[tokio::test]
-    async fn a_claim_written_against_a_stale_snapshot_cannot_land_twice() {
-        let backend = cog_test_support::MemoryStateBackend::new();
-        let mut task = Task::new("t-stale-claim", TaskType::DagNode, serde_json::json!({}));
-        task.terminal = ["the row is done when its writer says so".to_string()].join("；");
-        backend
-            .dag_set_task("ws-stale-claim", "t-stale-claim", &task)
-            .await
-            .unwrap();
-
-        let now = chrono::Utc::now();
-        let lease = chrono::Duration::seconds(300);
-        let first = crate::ready_queue::approve_claim(&task, "E0455", lease, now).unwrap();
-        let second = crate::ready_queue::approve_claim(&task, "E0456", lease, now).unwrap();
-
-        backend
-            .dag_claim_task(
-                "ws-stale-claim",
-                "t-stale-claim",
-                &[TaskStatus::Pending, TaskStatus::Scheduled],
-                &first,
-            )
-            .await
-            .unwrap();
-        let refused = backend
-            .dag_claim_task(
-                "ws-stale-claim",
-                "t-stale-claim",
-                &[TaskStatus::Pending, TaskStatus::Scheduled],
-                &second,
-            )
-            .await;
-        assert!(
-            refused.is_err(),
-            "第二份认领读的是一份过期的「待接」快照，存储必须按「已被接走」拒掉：{refused:?}"
-        );
-        let row = backend
-            .dag_get_task("ws-stale-claim", "t-stale-claim")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            row.claimed_by(),
-            Some("E0455"),
-            "板上的责任人只能是先写进去的那个，后写的不能覆盖"
-        );
-
-        // 租约过期之后，这个名字不再拦人：守卫与判据同源（`claim_held_now`），
-        // 否则一条回到队里、名字还留着的行会永远没人接得走。
-        let mut expired = first.clone();
-        expired.lease_expires_at = Some(now - chrono::Duration::seconds(1));
-        backend
-            .dag_set_task("ws-stale-claim", "t-stale-claim", &expired)
-            .await
-            .unwrap();
-        let fresh = crate::ready_queue::approve_claim(&expired, "E0457", lease, now)
-            .expect("租约过期的认领不拦人");
-        backend
-            .dag_claim_task(
-                "ws-stale-claim",
-                "t-stale-claim",
-                &[TaskStatus::Pending, TaskStatus::Scheduled],
-                &fresh,
-            )
-            .await
-            .expect("认领者消失之后，下一个人必须接得走这条行");
-        let row = backend
-            .dag_get_task("ws-stale-claim", "t-stale-claim")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.claimed_by(), Some("E0457"));
-    }
-
-    /// 两个 pod 共享一块板，各自有一份内存：同一行只有一个认领者。
-    #[tokio::test]
-    async fn two_pods_racing_to_take_one_row_leave_exactly_one_holder() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let pod_a = DagExecutor::new("ws-claim-race".into()).with_state_backend(backend.clone());
-        let pod_b = DagExecutor::new("ws-claim-race".into()).with_state_backend(backend);
-        let mut task = Task::new("t-claim-race", TaskType::DagNode, serde_json::json!({}));
-        task.terminal = ["the row is done when it says so".to_string()].join("；");
-        pod_a.add_task(task).await.unwrap();
-
-        let (a, b) = tokio::join!(
-            pod_a.claim_task("t-claim-race", "E0455"),
-            pod_b.claim_task("t-claim-race", "E0456"),
-        );
-        assert_eq!(
-            [a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(),
-            1,
-            "同一条待接的行只能有一个认领者，实得 {a:?} / {b:?}"
-        );
-        let holder = if a.is_ok() { "E0455" } else { "E0456" };
-        let row = pod_b.get_task("t-claim-race").await.unwrap();
-        assert_eq!(
-            row.claimed_by(),
-            Some(holder),
-            "两个 pod 之后读到的必须是同一个认领者"
-        );
-    }
-
-    /// 一件待接的活，带验收标准（没有它认领会被「关不掉的活」拦下）。
-    fn claimable(id: &str) -> Task {
-        let mut task = Task::new(id, TaskType::DagNode, serde_json::json!({}));
-        task.terminal = ["the row is done when it says so".to_string()].join("；");
-        task
-    }
-
-    /// 名册上还没有这一把座位时，不写负责人：读不到不是「他不是那个人」。
-    #[tokio::test]
-    async fn a_seat_without_a_person_leaves_the_row_unowned() {
-        let task_id = "t-unbound";
-        let seat = cog_core::agent_id_for(task_id, cog_core::roles::GENERATOR);
-
-        let dag = DagExecutor::new("ws-unbound".into());
-        // 这件活还没派给人。
-        dag.add_task(claimable(task_id)).await.unwrap();
-
-        let claimed = dag.claim_task(task_id, &seat).await.unwrap();
-        assert_eq!(claimed.claimed_by(), Some(seat.as_str()));
-    }
-
-    /// 认领判据比对的是去空白后的名字，写进认领格的那一格也必须去。
-    #[tokio::test]
-    async fn a_padded_claimant_is_written_down_without_its_padding() {
-        let dag = DagExecutor::new("ws-pad".into());
-        dag.add_task(claimable("t-pad")).await.unwrap();
-
-        let claimed = dag.claim_task("t-pad", "  E0412  ").await.unwrap();
-        assert_eq!(
-            claimed.claimed_by(),
-            Some("E0412"),
-            "认领格上写的必须是之后比对时读得回来的那个名字"
-        );
-        let (retried, _, _) = dag.fail_task("t-pad", "boom".into(), None).await.unwrap();
-        assert!(retried, "第一次失败还有重试预算，行必须回到待接");
-        let again = dag.claim_task("t-pad", "E0412").await.unwrap();
-        assert_eq!(again.claimed_by(), Some("E0412"));
     }
 
     /// 终态双副本：两个 DagExecutor 共享一个支持细粒度 dag_* 的后端，
@@ -5166,8 +3166,7 @@ mod tests {
         let (pod_a, pod_b) = fg_pods();
         pod_a.add_tasks_batch(chain(&["t1", "t2"])).await.unwrap();
 
-        // 跨 pod 接力：A 调度，B 启动并完成
-        pod_a.schedule_task("t1").await.unwrap();
+        // 跨 pod 接力：B 从 Pending 直接启动并完成
         pod_b.start_task("t1").await.unwrap();
         let unlocked = pod_b
             .complete_task("t1", serde_json::json!({"ok": true}))
@@ -5175,15 +3174,13 @@ mod tests {
             .unwrap();
         assert_eq!(unlocked, vec!["t2".to_string()]);
 
-        // complete 同事务判定 t2 就绪并返回其 id，但保持 Pending——
-        // Scheduled 只表示"已发布到 ready 流"，由发布方 schedule_task 翻转
+        // complete 同事务判定 t2 就绪并返回其 id，t2 仍为 Pending 等待直接轮次启动。
         let t2_view = pod_a.get_task("t2").await.unwrap();
         assert_eq!(t2_view.status, TaskStatus::Pending);
         assert!(pod_a.get_ready_tasks().await.iter().any(|t| t.id == "t2"));
         assert!(!pod_a.all_completed().await);
 
-        // 模拟发布方：翻 Scheduled（跨 pod CAS），随后可启动并完成
-        pod_b.schedule_task("t2").await.unwrap();
+        // 直接轮次启动 t2，随后完成
         pod_a.start_task("t2").await.unwrap();
         pod_b
             .complete_task("t2", serde_json::json!({"ok": true}))
@@ -5195,19 +3192,24 @@ mod tests {
     #[tokio::test]
     async fn test_fg_fail_terminal_cascades_cancel_across_pods() {
         let (pod_a, pod_b) = fg_pods();
-        let mut tasks = chain(&["root", "mid", "leaf"]);
-        tasks[0].retry_count = u32::MAX - 1; // 超过任何 max_retries，fail 必终败
-        pod_a.add_tasks_batch(tasks).await.unwrap();
+        pod_a
+            .add_tasks_batch(chain(&["root", "mid", "leaf"]))
+            .await
+            .unwrap();
 
-        pod_a.schedule_task("root").await.unwrap();
         pod_b.start_task("root").await.unwrap();
-        let (retried, cancelled, _dlq) =
-            pod_b.fail_task("root", "boom".into(), None).await.unwrap();
-        assert!(!retried);
+        let cancelled = pod_b
+            .fail_task("root", "boom".into(), None, None)
+            .await
+            .unwrap();
         assert!(cancelled.contains(&"mid".to_string()));
         assert!(cancelled.contains(&"leaf".to_string()));
 
         // 级联取消跨 pod 可见
+        assert_eq!(
+            pod_a.get_task("root").await.unwrap().status,
+            TaskStatus::Failed
+        );
         assert_eq!(
             pod_a.get_task("mid").await.unwrap().status,
             TaskStatus::Cancelled
@@ -5227,7 +3229,6 @@ mod tests {
             .add_task(Task::new("t1", TaskType::Generator, serde_json::json!({})))
             .await
             .unwrap();
-        pod_a.schedule_task("t1").await.unwrap();
         pod_b.start_task("t1").await.unwrap();
 
         pod_b
@@ -5235,6 +3236,7 @@ mod tests {
                 "t1",
                 "LLM upstream refused (quota_exhausted): spent".into(),
                 Some(UpstreamFailure::QuotaExhausted),
+                None,
             )
             .await
             .unwrap();
@@ -5252,36 +3254,11 @@ mod tests {
             .add_task(Task::new("t1", TaskType::Generator, serde_json::json!({})))
             .await
             .unwrap();
-        pod_a.schedule_task("t1").await.unwrap();
         pod_b.start_task("t1").await.unwrap(); // Running
 
-        // pod A 持过期视图再 start：状态已不在 [Scheduled]，CAS 拒绝
+        // pod A 持过期视图再 start：状态已不在 [Pending/Scheduled]，CAS 拒绝
         let err = pod_a.start_task("t1").await.unwrap_err();
         assert!(err.to_string().contains("Cannot start task"));
-    }
-
-    #[tokio::test]
-    async fn test_fg_retry_history_shared_across_pods() {
-        let (pod_a, pod_b) = fg_pods();
-        pod_a
-            .add_task(Task::new("t1", TaskType::Generator, serde_json::json!({})))
-            .await
-            .unwrap();
-        pod_a.schedule_task("t1").await.unwrap();
-        pod_b.start_task("t1").await.unwrap();
-        let (retried, _, _) = pod_b.fail_task("t1", "flaky".into(), None).await.unwrap();
-        assert!(retried);
-
-        // 重试历史写共享存储，pod A 直接可读
-        let history = pod_a.get_retry_history("t1").await.unwrap();
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].error, "flaky");
-        // retry 后回 Pending（非 Scheduled），可重新走调度流程
-        assert_eq!(
-            pod_a.get_task("t1").await.unwrap().status,
-            TaskStatus::Pending
-        );
-        pod_a.schedule_task("t1").await.unwrap();
     }
 
     #[tokio::test]
@@ -5469,254 +3446,6 @@ mod tests {
         );
     }
 
-    /// 重试预算按失败原因发放，不按任务类型固定发。生成链在配额耗尽时报
-    /// `terminal_env_failure`：同一环境里再来一次必然是同一个结果，重试只是
-    /// 把整条 Squad→PGE 流水线连同它的 LLM 调用再买一遍。这条测试钉住的是
-    /// "预算没被发出去"——只钉 `retried=false` 的话，一个把状态留在 Pending 的
-    /// 实现也能过。
-    #[tokio::test]
-    async fn a_deterministic_failure_is_not_retried() {
-        let dag = DagExecutor::new("ws-terminal".into());
-        let task = Task::new("t-terminal", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-
-        let (retried, cancelled, _) = dag
-            .fail_task(
-                &task_id,
-                "terminal_env_failure: generator produced no artifacts (environment/protocol failure)"
-                    .into(),
-                None,
-            )
-            .await
-            .unwrap();
-
-        assert!(!retried, "a deterministic failure must not be retried");
-        assert!(cancelled.is_empty());
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(view.status, TaskStatus::Failed);
-        assert_eq!(view.retry_count, 0, "the budget was never spent");
-        assert!(view.retry_not_before.is_none());
-    }
-
-    /// A refusal names one call and one rule, not a verdict on the work: the
-    /// task is handed back once with the rule planted where the next role
-    /// reads its request, and its budget is untouched — the task did not fail,
-    /// the call did. The second refusal is the rule answering again, and the
-    /// ordinary deterministic path ends it with no retries.
-    #[tokio::test]
-    async fn a_refusal_is_handed_back_once_with_its_rule() {
-        let dag = DagExecutor::new("ws-refusal".into());
-        let task = Task::new(
-            "t-refusal",
-            TaskType::DagNode,
-            serde_json::json!({ "goal": "ship the change" }),
-        );
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-
-        let reason = cog_core::SFError::Blocked {
-            tool: "git_commit".into(),
-            reason: "this scope may not write to the shared tree".into(),
-            rule: "no-shared-tree-writes".into(),
-        }
-        .to_string();
-
-        let (retried, cancelled, _) = dag.fail_task(&task_id, reason.clone(), None).await.unwrap();
-        assert!(retried, "a refused call must not be read as a failed task");
-        assert!(cancelled.is_empty());
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(view.status, TaskStatus::Pending);
-        assert_eq!(
-            view.retry_count, 0,
-            "handing the refusal back spends no budget"
-        );
-        assert!(
-            view.retry_not_before.is_none(),
-            "the next attempt is a different request; the old wait does not apply"
-        );
-        assert_eq!(
-            view.input["goal"], "ship the change",
-            "the request itself must not be rewritten"
-        );
-        let planted = &view.input["guardrail_refusal"];
-        assert_eq!(planted["tool"], "git_commit");
-        assert_eq!(planted["rule"], "no-shared-tree-writes");
-        assert!(
-            !planted["instruction"].as_str().unwrap_or("").is_empty(),
-            "facts without an instruction tell the model what happened, not what to do"
-        );
-
-        dag.schedule_task(&task_id).await.unwrap();
-        let (retried, _, _) = dag.fail_task(&task_id, reason, None).await.unwrap();
-        assert!(!retried, "only one re-dispatch is bought");
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(view.status, TaskStatus::Failed);
-        assert_eq!(view.retry_count, 0, "the refusal never spends retry budget");
-    }
-
-    /// A marker that does not carry the rendered fields plants nothing and
-    /// buys no re-dispatch: the safe reading of "refused, details lost" is the
-    /// ordinary deterministic path, never a guessed tool name in the input.
-    #[tokio::test]
-    async fn a_refusal_without_its_fields_is_not_handed_back() {
-        let dag = DagExecutor::new("ws-refusal-opaque".into());
-        let task = Task::new("t-opaque", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-
-        let (retried, _, _) = dag
-            .fail_task(
-                &task_id,
-                "guardrail_blocked: something refused somewhere".into(),
-                None,
-            )
-            .await
-            .unwrap();
-
-        assert!(!retried);
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(view.status, TaskStatus::Failed);
-        assert!(view.input.get("guardrail_refusal").is_none());
-    }
-
-    /// 判定要认的是声明本身，不是它在字符串里的字节位置：reason 被上层错误
-    /// 类型包装后才到达这里是常态，那时声明前缀前面多出一段上下文。只认首字节
-    /// 会把这种失败读成"没有声明原因"，确定性失败照样花掉整份重试预算——每一轮
-    /// 都要重跑一遍完整流水线，而条件一次都没变过。
-    #[tokio::test]
-    async fn a_wrapped_deterministic_failure_is_not_retried() {
-        let dag = DagExecutor::new("ws-wrapped".into());
-        let task = Task::new("t-wrapped", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-
-        let (retried, cancelled, _) = dag
-            .fail_task(
-                &task_id,
-                "Agent execution error: terminal_env_failure: generator produced no artifacts (environment/protocol failure)"
-                    .into(),
-                None,
-            )
-            .await
-            .unwrap();
-
-        assert!(
-            !retried,
-            "a wrapper must not hide the declared cause from the retry decision"
-        );
-        assert!(cancelled.is_empty());
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(view.status, TaskStatus::Failed);
-        assert_eq!(view.retry_count, 0, "the budget was never spent");
-    }
-
-    /// 类型通道与文本通道各自独立成立。传输层看到的配额耗尽（402/401）在
-    /// 文本里不出现任何前缀，只凭文本判断就会把它当可重试；这条钉住类型
-    /// 通道没有被文本判据吞掉。
-    #[tokio::test]
-    async fn a_terminal_upstream_cause_is_not_retried() {
-        let dag = DagExecutor::new("ws-cause".into());
-        let task = Task::new("t-cause", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-
-        let (retried, _, _) = dag
-            .fail_task(
-                &task_id,
-                "upstream refused".into(),
-                Some(UpstreamFailure::QuotaExhausted),
-            )
-            .await
-            .unwrap();
-
-        assert!(!retried);
-        assert_eq!(
-            dag.get_task(&task_id).await.unwrap().status,
-            TaskStatus::Failed
-        );
-    }
-    /// 可重试的失败回到 Pending，但要等够该任务类型的退避才重新就绪。
-    /// 没有这一步，重试就是零延迟重投——`RetryMatrix::delay` 配了也等于没有。
-    #[tokio::test]
-    async fn a_transient_failure_waits_out_its_backoff() {
-        let dag = DagExecutor::new("ws-backoff".into());
-        let task = Task::new("t-backoff", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-
-        let (retried, _, _) = dag
-            .fail_task(&task_id, "upstream is unreachable".into(), None)
-            .await
-            .unwrap();
-
-        assert!(retried, "a transient failure keeps its retry");
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(view.status, TaskStatus::Pending);
-        assert_eq!(view.retry_count, 1);
-        // DagNode 的第一次退避是 5s；判据取"明显晚于现在"而不是具体秒数，
-        // 免得把策略里的数值复制进测试后两边各自漂移。
-        let due = view.retry_not_before.expect("a backoff deadline");
-        assert!(
-            due > chrono::Utc::now() + chrono::Duration::seconds(3),
-            "retry deadline {due} is not held off"
-        );
-
-        // 未到期的重试不是就绪任务：发布者扫到它也不能重投。
-        assert!(
-            !dag.find_ready_tasks().await.iter().any(|t| t.id == task_id),
-            "a task inside its backoff window was offered as ready"
-        );
-    }
-
-    /// 存续模式走的是另一条路径（判定在 `dag_fail_task` 里，退避要随 JSONB
-    /// 一起落库）。双 pod 下判定与重新投递不是同一个进程，只测内存路径会漏掉
-    /// 退避在过界时丢掉的那种实现。
-    #[tokio::test]
-    async fn store_mode_holds_off_a_transient_retry_too() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-backoff-fg".into()).with_state_backend(backend);
-        let task = Task::new("t-backoff-fg", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-
-        let (retried, _, _) = dag
-            .fail_task(&task_id, "upstream is unreachable".into(), None)
-            .await
-            .unwrap();
-        assert!(retried);
-
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(view.retry_count, 1);
-        let due = view
-            .retry_not_before
-            .expect("a backoff deadline survived the store");
-        assert!(due > chrono::Utc::now() + chrono::Duration::seconds(3));
-        assert!(!dag.find_ready_tasks().await.iter().any(|t| t.id == task_id));
-
-        // 存续模式下终止性失败同样不重试。
-        let other = Task::new("t-terminal-fg", TaskType::DagNode, serde_json::json!({}));
-        let other_id = other.id.clone();
-        dag.add_task(other).await.unwrap();
-        dag.schedule_task(&other_id).await.unwrap();
-        let (retried, _, _) = dag
-            .fail_task(&other_id, "terminal_env_failure: no artifacts".into(), None)
-            .await
-            .unwrap();
-        assert!(!retried);
-        assert_eq!(
-            dag.get_task(&other_id).await.unwrap().status,
-            TaskStatus::Failed
-        );
-    }
-
     /// 取消是别人对这一行做出的决定，执行侧随后交回来的结局不能把它改写回去。
     ///
     /// 2026-11-06 实测：部署器按「这一版已经被后一版走过」把修复行主动取消，执行
@@ -5728,24 +3457,22 @@ mod tests {
         const REASON: &str = "the revision this fix was for has been walked past; the fix is stale";
 
         for stored in [false, true] {
-            let backend: Arc<dyn StateBackend> =
-                Arc::new(cog_test_support::MemoryStateBackend::new());
             let workspace = format!("ws-cancel-{stored}");
             let dag = if stored {
-                DagExecutor::new(workspace.clone()).with_state_backend(backend.clone())
+                DagExecutor::new(workspace.clone())
+                    .with_state_backend(Arc::new(cog_test_support::MemoryStateBackend::new()))
             } else {
                 DagExecutor::new(workspace.clone())
             };
             let task = Task::new("t-cancel", TaskType::DagNode, serde_json::json!({}));
             let task_id = task.id.clone();
             dag.add_task(task).await.unwrap();
-            dag.schedule_task(&task_id).await.unwrap();
             dag.cancel_task_with_reason(&task_id, REASON.into())
                 .await
                 .unwrap();
 
-            let (retried, cancelled, _) = dag
-                .fail_task_after(
+            let cancelled = dag
+                .fail_task(
                     &task_id,
                     "Task ended without answering, and no handle was left to say why".into(),
                     None,
@@ -5754,10 +3481,6 @@ mod tests {
                 .await
                 .unwrap();
 
-            assert!(
-                !retried,
-                "取消掉的一行被记成了「会重试」的下一次（stored={stored}）"
-            );
             assert!(
                 cancelled.is_empty(),
                 "取消掉的一行被判死后又级联取消了下游（stored={stored}）: {cancelled:?}"
@@ -5774,491 +3497,7 @@ mod tests {
                 Some(REASON),
                 "取消的理由被执行的结局覆盖了（stored={stored}）"
             );
-
-            // 编排层这一道是「先省下两笔账」，真正的判据在后面那道后端调用里：调用
-            // 方拿到的快照可能已经过期，状态是在 workspace 锁下读的。所以直接问一次
-            // 后端，判它自己也守着同一条规矩。
-            if stored {
-                let (retried, cancelled) = backend
-                    .dag_fail_task(
-                        &workspace,
-                        &task_id,
-                        "Task ended without answering, and no handle was left to say why".into(),
-                        None,
-                        None,
-                        3,
-                        std::time::Duration::ZERO,
-                    )
-                    .await
-                    .unwrap();
-                assert!(!retried, "后端自己把一条已取消的行打回了重试");
-                assert!(cancelled.is_empty());
-            }
         }
-    }
-
-    /// 上游说了要等多久时，重试时刻由它说了算——只要它说的比策略更久。
-    /// 两条路径都要看：内存路径与存续路径各算各的退避，只测一条会漏掉另一条
-    /// 把明说的时长丢掉。
-    #[tokio::test]
-    async fn a_stated_wait_outlasts_the_policy_delay_on_both_paths() {
-        const STATED: u64 = 300;
-
-        let dag = DagExecutor::new("ws-stated".into());
-        let task = Task::new("t-stated", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-
-        let (retried, _, _) = dag
-            .fail_task_after(
-                &task_id,
-                "upstream refused".into(),
-                Some(UpstreamFailure::RateLimited),
-                Some(STATED),
-            )
-            .await
-            .unwrap();
-        assert!(retried, "一次限流仍可重试，只是要等上游说的时长");
-        let due = dag
-            .get_task(&task_id)
-            .await
-            .unwrap()
-            .retry_not_before
-            .expect("a backoff deadline");
-        // DagNode 的第一次退避是 5s。取比它高一个数量级的判据，免得把策略里
-        // 的数值抄进测试，两边各自漂移。
-        assert!(
-            due > chrono::Utc::now() + chrono::Duration::seconds(240),
-            "上游说的 300s 没有盖过 5s 的策略退避: {due}"
-        );
-
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let stored = DagExecutor::new("ws-stated-fg".into()).with_state_backend(backend);
-        let task = Task::new("t-stated-fg", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        stored.add_task(task).await.unwrap();
-        stored.schedule_task(&task_id).await.unwrap();
-
-        let (retried, _, _) = stored
-            .fail_task_after(
-                &task_id,
-                "upstream refused".into(),
-                Some(UpstreamFailure::RateLimited),
-                Some(STATED),
-            )
-            .await
-            .unwrap();
-        assert!(retried);
-        let due = stored
-            .get_task(&task_id)
-            .await
-            .unwrap()
-            .retry_not_before
-            .expect("a backoff deadline survived the store");
-        assert!(
-            due > chrono::Utc::now() + chrono::Duration::seconds(240),
-            "落库路径把明说的时长丢了: {due}"
-        );
-    }
-
-    /// 上游停供是环境，不是任务做的：网关 503 每次自报"282 秒后重试"，被拒多少次
-    /// 都不该花掉任务自己的预算。跨小时的窗口里，DagNode 的 3 格预算在第 15 分钟
-    /// 就烧完了，而任务从头到尾没做错任何事。
-    ///
-    /// 钉的是"被拒 N 次之后任务仍然可跑"，不是"重试次数变多了"：只钉次数的话，
-    /// 一个把 retry_count 一路加到 max、再回 Pending 的实现照样能过——那正是要修
-    /// 的那一个。
-    ///
-    /// 同一条测试里钉住反面：终态的环境因（这里是没有复位窗口的鉴权拒绝，它甚至
-    /// 也带了一个等待时长）照旧判死。判据一旦放宽成"环境一律不记账"，这条就翻车。
-    #[tokio::test]
-    async fn an_upstream_outage_never_spends_the_tasks_budget() {
-        let dag = DagExecutor::new("ws-outage".into());
-        let task = Task::new("t-outage", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-
-        // 与线上那一笔同形：网关 503 把自己的原始 body 原样带出去，等待时长在
-        // 角色把错误写进自己 content 那一跳就只剩文本（类型当场丢了）。
-        let refusal = format!(
-            "terminal_env_failure: environment_error: LLM upstream refused (server_error): \
-             LLM stream error: API error (HTTP 503): \
-             {{\"error\":\"所有 LLM 上游当前不可用\",\"quota_window_secs\":18000,\
-             \"retry_after_seconds\":282}}{}",
-            cog_core::contract::llm::render_retry_after(282)
-        );
-
-        // 停供横跨数小时，每次被拒都自报 282 秒；次数取得远多于预算的 3 格。
-        const REFUSALS: u32 = 40;
-        for i in 0..REFUSALS {
-            let (retried, cancelled, _) = dag
-                .fail_task_after(&task_id, refusal.clone(), None, Some(282))
-                .await
-                .unwrap();
-            assert!(retried, "第 {i} 次被拒后任务必须还在队列里");
-            assert!(cancelled.is_empty(), "环境停供不该级联取消下游");
-            let view = dag.get_task(&task_id).await.unwrap();
-            assert_eq!(view.status, TaskStatus::Pending, "第 {i} 次被拒后");
-            assert_eq!(
-                view.retry_count, 0,
-                "被拒 {i} 次，一格预算都不该记在任务头上"
-            );
-            let due = view.retry_not_before.expect("回投要等上游说的那个时长");
-            assert!(
-                due > chrono::Utc::now() + chrono::Duration::seconds(240),
-                "第 {i} 次回投等的是上游报的 282 秒，不是策略的 5 秒"
-            );
-        }
-
-        // 上游回来，任务照常落地。等待是上游定的，测试里直接按"窗口走完"派发。
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-        dag.complete_task(&task_id, serde_json::json!({"ok": true}))
-            .await
-            .unwrap();
-        assert_eq!(
-            dag.get_task(&task_id).await.unwrap().status,
-            TaskStatus::Completed
-        );
-
-        // 反面：终态的环境因照旧判死，哪怕它也说了一个等待时长。
-        let dead = Task::new("t-auth", TaskType::DagNode, serde_json::json!({}));
-        let dead_id = dead.id.clone();
-        dag.add_task(dead).await.unwrap();
-        dag.schedule_task(&dead_id).await.unwrap();
-        dag.start_task(&dead_id).await.unwrap();
-        let (retried, _, _) = dag
-            .fail_task_after(
-                &dead_id,
-                "LLM upstream refused (auth_rejected): invalid api key".into(),
-                Some(UpstreamFailure::Auth),
-                Some(282),
-            )
-            .await
-            .unwrap();
-        assert!(!retried, "鉴权被拒没有复位窗口，一个等待时长救不了它");
-        let view = dag.get_task(&dead_id).await.unwrap();
-        assert_eq!(view.status, TaskStatus::Failed);
-        assert_eq!(view.retry_count, 0, "判死不是花预算花的");
-    }
-
-    /// 存续模式的同一判据：判定在存储里做，回投要随 JSONB 一起落库。双 pod 下
-    /// 判定与重新投递不是同一个进程，只测内存路径会漏掉另一条。
-    #[tokio::test]
-    async fn store_mode_also_lets_the_environment_pay() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-outage-fg".into()).with_state_backend(backend);
-        let task = Task::new("t-outage-fg", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-
-        let refusal = format!(
-            "terminal_env_failure: LLM upstream refused (server_error): HTTP 503{}",
-            cog_core::contract::llm::render_retry_after(282)
-        );
-
-        const REFUSALS: u32 = 12;
-        for i in 0..REFUSALS {
-            let (retried, _, _) = dag
-                .fail_task_after(&task_id, refusal.clone(), None, Some(282))
-                .await
-                .unwrap();
-            assert!(retried, "第 {i} 次被拒后任务必须还在队列里（存续路径）");
-            let view = dag.get_task(&task_id).await.unwrap();
-            assert_eq!(view.status, TaskStatus::Pending, "第 {i} 次被拒后");
-            assert_eq!(view.retry_count, 0, "存续路径也不该记这笔账");
-            let due = view.retry_not_before.expect("回投要随行落库");
-            assert!(due > chrono::Utc::now() + chrono::Duration::seconds(240));
-        }
-
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-        dag.complete_task(&task_id, serde_json::json!({"ok": true}))
-            .await
-            .unwrap();
-        assert_eq!(
-            dag.get_task(&task_id).await.unwrap().status,
-            TaskStatus::Completed
-        );
-    }
-
-    /// 同一条判据的另一半：拒绝**没说**要等多久时，这笔账仍然不记在任务头上。
-    ///
-    /// 旧判据要求"上游给了一次测量"才付账，于是三条不带 `Retry-After` 的 429
-    /// （上游只写"额度用完了"）就能把一件从头到尾没跑起来过的活记满预算判死：
-    /// 实测 2026-11-03，121 件 `change-ledger-*` 停在 failed。
-    #[tokio::test]
-    async fn store_mode_lets_the_environment_pay_without_a_stated_wait() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-outage-nowait".into()).with_state_backend(backend);
-        let task = Task::new("t-outage-nowait", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-
-        // 上游只说"这一窗的额度用完了"，没有一个数字。
-        let refusal =
-            "Agent execution error: upstream_unavailable: environment_error: LLM upstream \
-                       refused (rate_limited): LLM stream error: API error (HTTP 429): \
-                       {\"error\":{\"message\":\"You've reached your 5-hour usage limit\"}}"
-                .to_string();
-
-        // 比这张矩阵里任何一种任务的预算都多。
-        const REFUSALS: u32 = 8;
-        for i in 0..REFUSALS {
-            let (retried, _, _) = dag
-                .fail_task_after(
-                    &task_id,
-                    refusal.clone(),
-                    Some(UpstreamFailure::RateLimited),
-                    None,
-                )
-                .await
-                .unwrap();
-            assert!(retried, "第 {i} 次被拒后任务必须还在队列里");
-            let view = dag.get_task(&task_id).await.unwrap();
-            assert_eq!(view.status, TaskStatus::Pending, "第 {i} 次被拒后");
-            assert_eq!(
-                view.retry_count, 0,
-                "没写等待时长不等于这笔账该由任务付（第 {i} 次）"
-            );
-        }
-
-        // 环境回来了，同一件活接着干完。
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-        dag.complete_task(&task_id, serde_json::json!({"ok": true}))
-            .await
-            .unwrap();
-        assert_eq!(
-            dag.get_task(&task_id).await.unwrap().status,
-            TaskStatus::Completed
-        );
-    }
-
-    /// 进程被要求停下（滚动、节点排空）不是这件活的失败，账不该记在它头上。
-    ///
-    /// 排空让在飞的运行停在回合边界、把尝试留在开着，下一次派发从日志续跑——
-    /// 这条链只有在任务的重试预算一格不动时才成立。记了账的话，一天几十次
-    /// 滚动会把一件从来没做错的活滚成 `retry_count >= max_retries` 判死，而
-    /// 台账上读到的原因是"重试预算耗尽"，与它真实发生的事没有一处对得上。
-    #[tokio::test]
-    async fn store_mode_lets_a_restarting_process_pay_without_charging_the_budget() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-rollout".into()).with_state_backend(backend);
-        let task = Task::new("t-rollout", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-
-        // 与内核让路时写下的那句同一个形状，前面套一层调用方自己的包装。
-        let stopped = format!(
-            "Agent execution error: {}: the process is shutting down; the attempt is left open \
-             and the next dispatch resumes from its journal",
-            cog_core::contract::outcome::PROCESS_SHUTTING_DOWN_PREFIX
-        );
-
-        // 比这张矩阵里任何一种任务的预算都多。
-        const ROLLOUTS: u32 = 8;
-        for i in 0..ROLLOUTS {
-            let (retried, _, _) = dag
-                .fail_task_after(&task_id, stopped.clone(), None, None)
-                .await
-                .unwrap();
-            assert!(retried, "第 {i} 次滚动之后任务必须还在队列里");
-            let view = dag.get_task(&task_id).await.unwrap();
-            assert_eq!(view.status, TaskStatus::Pending, "第 {i} 次滚动之后");
-            assert_eq!(
-                view.retry_count, 0,
-                "滚动是环境的事，不是这件活的账（第 {i} 次）"
-            );
-        }
-
-        // 新进程起来了，同一件活接着跑完。
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-        dag.complete_task(&task_id, serde_json::json!({"ok": true}))
-            .await
-            .unwrap();
-        assert_eq!(
-            dag.get_task(&task_id).await.unwrap().status,
-            TaskStatus::Completed
-        );
-    }
-
-    /// 进程被要求停下时，执行层会把原因包在 terminal_env_failure 信封里；
-    /// 信封不能把它变成“确定性失败”，否则一次滚动就把在飞任务判死。
-    #[tokio::test]
-    async fn a_shutdown_wrapped_in_the_terminal_env_envelope_is_requeued_unpaid() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-rollout-wrapped".into()).with_state_backend(backend);
-        let task = Task::new(
-            "t-rollout-wrapped",
-            TaskType::DagNode,
-            serde_json::json!({}),
-        );
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-
-        let stopped = format!(
-            "Agent execution error: {}: environment_error: {}: the process is shutting down; \
-             the attempt is left open and the next dispatch resumes from its journal",
-            cog_core::contract::outcome::TERMINAL_ENV_FAILURE_PREFIX,
-            cog_core::contract::outcome::PROCESS_SHUTTING_DOWN_PREFIX,
-        );
-
-        for i in 0..3 {
-            let (retried, _, _) = dag
-                .fail_task_after(&task_id, stopped.clone(), None, None)
-                .await
-                .unwrap();
-            assert!(retried, "第 {i} 次滚动之后任务必须还在队列里");
-            let view = dag.get_task(&task_id).await.unwrap();
-            assert_eq!(view.status, TaskStatus::Pending, "第 {i} 次滚动之后");
-            assert_eq!(
-                view.retry_count, 0,
-                "滚动是环境的事，不是这件活的账（第 {i} 次）"
-            );
-        }
-    }
-
-    /// 池停供不许记到任务账上，且判定必须读类型、不读措辞。
-    ///
-    /// 这条用例故意把错误文本写成**不带任何声明前缀**的一句话：如果判决还在
-    /// 认文本，它就会被当成普通失败，42 轮之后这件活早就被判死了。它能继续
-    /// 留在队里、`retry_count` 一直是 0，只能是因为付款人是类型说了算的。
-    ///
-    /// 42 这个数是实测出来的：2026-11-09 的 24 小时里 `llm_pool_paused` 出现
-    /// 42 次，每一次都扣了任务自己的重试预算。
-    #[tokio::test]
-    async fn a_paused_pool_never_charges_the_task_even_when_the_text_declares_nothing() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-pool-pause".into()).with_state_backend(backend);
-        let task = Task::new("t-pool-pause", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-
-        const PAUSES: u32 = 42;
-        let error = "上游池当前没有可用成员，这一轮没有开始".to_string();
-        for i in 0..PAUSES {
-            let (retried, _, _) = dag
-                .fail_task_after_paid(
-                    &task_id,
-                    error.clone(),
-                    None,
-                    Some(FailureCause::PoolPaused),
-                    None,
-                )
-                .await
-                .unwrap();
-            assert!(retried, "第 {i} 次池停供之后任务必须还在队列里");
-            let view = dag.get_task(&task_id).await.unwrap();
-            assert_eq!(view.status, TaskStatus::Pending, "第 {i} 次池停供之后");
-            assert_eq!(
-                view.retry_count, 0,
-                "池停供是环境的事，不是这件活的账（第 {i} 次）"
-            );
-            assert_eq!(
-                view.failure_payer,
-                Some(FailureCause::PoolPaused),
-                "行上要留下是谁没让它跑，否则读这一行的人只能再认一次措辞"
-            );
-        }
-
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-        dag.complete_task(&task_id, serde_json::json!({"ok": true}))
-            .await
-            .unwrap();
-        assert_eq!(
-            dag.get_task(&task_id).await.unwrap().status,
-            TaskStatus::Completed
-        );
-    }
-
-    /// 判据要认生产上真实出现的那个形状，不只是测试里顺手写的那个。
-    ///
-    /// 与上一条同一个判决点，换的是输入：这条是从库里抄下来的原样字节——一条
-    /// 带 `quota_window_secs`、带 `retry_after_seconds`、末尾带
-    /// `[retry_after_secs=192]` 的 503，前面还套了两层包装。判据若只认得自己
-    /// 造的那种短句，生产上的长句就会走到记账那条路上：实测 2026-11-03 之前
-    /// 有 165 次带等待、自称环境的拒绝照样记到了任务的预算上。
-    ///
-    /// 两种承载都要过：角色把错误写进自己 content 之后是一条纯文本（`cause`
-    /// 为空），传输层直接透传时则带类型。账记在谁头上不该取决于错误走了哪条路。
-    #[tokio::test]
-    async fn store_mode_does_not_charge_for_the_refusal_shape_seen_in_production() {
-        // 抄自 `change-ledger-*` 的 `retry_history`，只把时长换了。
-        const REFUSAL: &str = "Agent execution error: upstream_unavailable: environment_error: \
-             LLM upstream refused (server_error): LLM stream error: API error (HTTP 503): \
-             {\"error\":\"所有 LLM 上游当前不可用\",\"face\":\"anthropic\",\
-             \"quota_window_secs\":604800,\"reason\":\"face_has_no_serving_member\",\
-             \"retry_after_seconds\":192} [retry_after_secs=192]";
-
-        for cause in [None, Some(UpstreamFailure::ServerError)] {
-            let backend: Arc<dyn StateBackend> =
-                Arc::new(cog_test_support::MemoryStateBackend::new());
-            let dag = DagExecutor::new("ws-outage-shape".into()).with_state_backend(backend);
-            let task = Task::new("t-outage-shape", TaskType::DagNode, serde_json::json!({}));
-            let task_id = task.id.clone();
-            dag.add_task(task).await.unwrap();
-            dag.schedule_task(&task_id).await.unwrap();
-            dag.start_task(&task_id).await.unwrap();
-
-            for i in 0..8 {
-                let (retried, _, _) = dag
-                    .fail_task_after(&task_id, REFUSAL.to_string(), cause, None)
-                    .await
-                    .unwrap();
-                assert!(retried, "cause={cause:?} 第 {i} 次被拒后任务必须还在队列里");
-                let view = dag.get_task(&task_id).await.unwrap();
-                assert_eq!(
-                    view.status,
-                    TaskStatus::Pending,
-                    "cause={cause:?} 第 {i} 次"
-                );
-                assert_eq!(
-                    view.retry_count, 0,
-                    "这条拒绝说的是环境，写了等待也不改变账记在谁头上（cause={cause:?} 第 {i} 次）"
-                );
-            }
-        }
-    }
-
-    /// 走唯一入口拿到执行权的任务必然带租约。没有租约的 Running 行没有"到期
-    /// 时刻"这条证据，也就没有任何东西会去回收它——它到不了任何终态。
-    #[tokio::test]
-    async fn starting_a_task_grants_it_a_lease() {
-        let dag = DagExecutor::new("ws-lease-start".into()).with_task_lease_secs(60);
-        let task = Task::new("t-start", TaskType::DagNode, serde_json::json!({}));
-        let task_id = task.id.clone();
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(view.status, TaskStatus::Running);
-        assert_eq!(view.lease_owner.as_deref(), Some(dag.run_id()));
-        let expires = view.lease_expires_at.expect("a lease expiry");
-        assert!(
-            expires > chrono::Utc::now(),
-            "到期时刻必须在将来: {expires}"
-        );
-        assert!(
-            expires <= chrono::Utc::now() + chrono::Duration::seconds(61),
-            "到期时刻不能超过租约时长: {expires}"
-        );
     }
 
     /// 任务图读数按状态数，并且只取还能动的那几个状态的行。
@@ -6296,158 +3535,6 @@ mod tests {
             backend.narrow_reads() >= 2,
             "两次窄读：一次分组数数、一次取可动的行（narrow={}）",
             backend.narrow_reads()
-        );
-    }
-
-    /// 心跳读的是「还能影响派发的行」，不是整张表。
-    ///
-    /// 两者给同一个答案，差别只在库那边付多少：实测 2026-11-05，一个跑了一周
-    /// 的工作区整表 9,990 行、一次读 2-5 秒，而库被限流到 76% 的 CFS 周期。这条
-    /// 测试钉的是读的范围，因为答案正确不区分这两种读法——只有请求的字节数区分。
-    /// 停滞清扫读的是 `Scheduled` 那一列，不是整张图。
-    ///
-    /// 判据只取决于同状态的行：找的是「进了 `Scheduled` 又没人领」的那些，而
-    /// `Pending` 的两千多行连判据的第一个条件都不满足。实测 2026-11-07，积压里
-    /// 这一读是 2,707 行、一次 1.15 秒，而 `Scheduled` 只有 19 行；清扫的节拍不变，
-    /// 队列越深这一笔越贵。答案两种读法一样，钉的是读的范围。
-    #[tokio::test]
-    async fn the_stall_sweep_reads_only_the_scheduled_column() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-stall-read".into()).with_state_backend(backend.clone());
-
-        let mut stalled = Task::new("t-stalled", TaskType::DagNode, serde_json::json!({}));
-        stalled.status = TaskStatus::Scheduled;
-        stalled.updated_at = chrono::Utc::now() - chrono::Duration::minutes(30);
-        let mut waiting = Task::new("t-waiting", TaskType::DagNode, serde_json::json!({}));
-        waiting.status = TaskStatus::Pending;
-        backend.tasks.lock().await.extend([stalled, waiting]);
-
-        let found = dag
-            .find_stalled_scheduled_tasks(chrono::Utc::now() - chrono::Duration::minutes(10))
-            .await
-            .expect("读得到的时候这一问没有第二种答案");
-        assert_eq!(found.len(), 1, "只有那一条进了 Scheduled 又过了窗");
-        assert_eq!(found[0].id, "t-stalled");
-        assert_eq!(
-            backend.wide_reads(),
-            0,
-            "积压里整表读一次一秒多，清扫每拍都付一次，付的是一整个控制面的响应"
-        );
-        assert!(
-            backend.narrow_reads() >= 1,
-            "这一问至少要读一次 Scheduled 那些行"
-        );
-    }
-
-    /// 清扫读不到自己那份行表时，说的是「这一趟没看见」，不是「没有要收的行」。
-    ///
-    /// 两种处境给同一个返回值 0，屏幕上那一行是唯一的区别。折了之后，库坏掉的
-    /// 那一趟与一次干净的空扫描逐字同形——而清扫存在的理由正是把「队列没动」
-    /// 与「没人读」分开。
-    #[tokio::test]
-    async fn a_sweep_that_cannot_read_its_rows_says_so() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag =
-            DagExecutor::new("ws-unreadable-sweep".into()).with_state_backend(backend.clone());
-        let mut stalled = Task::new("t-stalled", TaskType::DagNode, serde_json::json!({}));
-        stalled.status = TaskStatus::Scheduled;
-        stalled.updated_at = chrono::Utc::now() - chrono::Duration::minutes(30);
-        backend.tasks.lock().await.push(stalled);
-        let streams = served("ws-unreadable-sweep", true);
-
-        let warns = warn_text();
-
-        // 两读都答不上来：先按状态读那一列，退到整张图也读不出。
-        backend
-            .status_read_fails
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        backend
-            .all_read_fails
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(sweep(&dag, 600, &streams).await, 0);
-        assert!(
-            warns.any("cannot read the Scheduled rows"),
-            "读不出来要自己说出来，不能借用「没有要收的行」那条返回值：{:?}",
-            warns.said()
-        );
-
-        // 读回来之后同一趟收得下它：那条 warn 不是「收不动」的替身。
-        backend
-            .status_read_fails
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        backend
-            .all_read_fails
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            sweep(&dag, 600, &streams).await,
-            1,
-            "行还是那一行，读回来之后它就该被收"
-        );
-    }
-
-    /// 名单读到了、逐行动手前那一读答不上来：这一趟什么都没收，但要有人知道
-    /// 是「没看见」而不是「它已经走开了」。
-    #[tokio::test]
-    async fn a_reclaim_that_cannot_read_the_row_says_so() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-unreadable-row".into()).with_state_backend(backend.clone());
-        let mut stalled = Task::new("t-stalled", TaskType::DagNode, serde_json::json!({}));
-        stalled.status = TaskStatus::Scheduled;
-        stalled.updated_at = chrono::Utc::now() - chrono::Duration::minutes(30);
-        backend.tasks.lock().await.push(stalled);
-
-        let warns = warn_text();
-
-        backend
-            .task_read_fail_on
-            .store(1, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            sweep(&dag, 600, &served("ws-unreadable-row", true)).await,
-            0
-        );
-        assert!(
-            warns.any("cannot reclaim a task stalled in Scheduled"),
-            "逐行那一读失败要有自己的那一行：{:?}",
-            warns.said()
-        );
-        assert_eq!(
-            backend.tasks.lock().await[0].status,
-            TaskStatus::Scheduled,
-            "没收就是没收：行留在原地，别把它说成已经走开了"
-        );
-    }
-
-    /// 条件写被拒之后复核那一读也答不上来：那是「复核不了」，不是「任务已经
-    /// 走到别处去了」。后一种读法让一次存储拒绝静默收场。
-    #[tokio::test]
-    async fn a_refused_write_whose_row_cannot_be_re_read_is_not_the_task_moving_on() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-reread".into()).with_state_backend(backend.clone());
-        let mut stalled = Task::new("t-reread", TaskType::DagNode, serde_json::json!({}));
-        stalled.status = TaskStatus::Scheduled;
-        stalled.updated_at = chrono::Utc::now() - chrono::Duration::minutes(30);
-        backend.tasks.lock().await.push(stalled);
-
-        let warns = warn_text();
-
-        // 第一读（动手前那一行）照常，写被拒，复核那一次答不上来。
-        backend
-            .transition_fails
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        backend
-            .task_read_fail_on
-            .store(2, std::sync::atomic::Ordering::Relaxed);
-        let outcome = dag
-            .reclaim_one_stalled("t-reread", "never started".into())
-            .await;
-        assert!(
-            outcome.is_err(),
-            "复核读不出来时不能答「它已经走开了」：那正是让一次存储拒绝静默收场的那一步"
-        );
-        assert!(
-            warns.any("cannot re-read the row after a refused conditional write"),
-            "两份错误都要留在屏幕上：{:?}",
-            warns.said()
         );
     }
 
@@ -6909,759 +3996,6 @@ mod tests {
         );
     }
 
-    /// 派发那一趟读不出图，不是「队列空了」。
-    ///
-    /// 一趟正常的空扫描与一次库故障，在 `ReadyWork` 上是同一块白板：零条就绪、
-    /// 零条在飞、每列零占。派发正是靠这一趟决定放谁出去，所以两种形状要分开——
-    /// 读不出来时那一趟得带着错误收口，调用方才有东西可以记。
-    #[tokio::test]
-    async fn a_ready_scan_that_cannot_read_the_graph_is_not_an_empty_queue() {
-        let backend = Arc::new(CountingTaskStore::default());
-        let dag = DagExecutor::new("ws-ready-read".into()).with_state_backend(backend.clone());
-        let work = dag.ready_work_checked().await.expect("读得出来时照常交回");
-        assert!(work.ready.is_empty(), "库里本来就没有行");
-
-        backend
-            .live_read_fails
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let failure = dag
-            .ready_work_checked()
-            .await
-            .expect_err("读不出来时这一趟必须保留失败，不能交回一块白板");
-        assert!(
-            failure.to_string().contains("store unavailable"),
-            "错误要带着库那一边的原话: {failure}"
-        );
-        let folded = dag.ready_work().await;
-        assert!(
-            folded.ready.is_empty() && folded.columns.is_empty(),
-            "旧的这一读仍然按折叠语义交回白板：改的是新读，不是它"
-        );
-    }
-
-    /// 发布器只扫 `Pending`，超时检查只回收 `Running`：一个离开 `Pending` 又没
-    /// 走到 `Running` 的任务不在任何一条重扫的判据面上，它会一直停在
-    /// `Scheduled` 而没有任何东西会再来看它。这条读数是它重新可见的唯一入口，
-    /// 所以它必须只挑出那一个状态、那一段时间——刚进 `Scheduled` 的任务是一条
-    /// 还在路上的消息，回收它就是把同样的活干两遍。
-    #[tokio::test]
-    async fn a_stalled_scheduled_task_is_one_past_the_window_and_nothing_else() {
-        let dag = DagExecutor::new("ws-stalled-select".into());
-        for id in ["stalled", "fresh", "running", "pending", "done"] {
-            dag.add_task(Task::new(id, TaskType::LlmCall, serde_json::json!({})))
-                .await
-                .unwrap();
-        }
-        let old = chrono::Utc::now() - chrono::Duration::minutes(30);
-        {
-            let mut inner = dag.inner.write().await;
-            for (id, status) in [
-                ("stalled", TaskStatus::Scheduled),
-                ("fresh", TaskStatus::Scheduled),
-                ("running", TaskStatus::Running),
-                ("pending", TaskStatus::Pending),
-                ("done", TaskStatus::Completed),
-            ] {
-                let task = inner.tasks.get_mut(id).unwrap();
-                task.status = status;
-                task.updated_at = old;
-            }
-            // Same state as the stalled one; only its age separates the two.
-            inner.tasks.get_mut("fresh").unwrap().updated_at = chrono::Utc::now();
-        }
-        let tasks = dag.get_all_tasks().await;
-        assert_eq!(
-            DagExecutor::stalled_scheduled(
-                tasks.iter(),
-                chrono::Utc::now() - chrono::Duration::minutes(10)
-            ),
-            vec!["stalled".to_string()],
-            "only the old `Scheduled` row is a lost message: the fresh one is in flight, \
-             and the others are states that already have a reclaimer"
-        );
-    }
-
-    /// 调用方给的窗口比传输层自己重投未确认消息的窗口更短时，不能因此把还在
-    /// 传输窗口内的消息当成丢掉的活再干一遍：请求的窗口按
-    /// `DEFAULT_READY_CLAIM_IDLE_SECS` 兜底，更短的调用拿不到重复执行。
-    #[tokio::test]
-    async fn a_window_shorter_than_the_transport_floor_is_not_honored() {
-        let dag = DagExecutor::new("ws-stalled-floor".into());
-        dag.add_task(Task::new("young", TaskType::LlmCall, serde_json::json!({})))
-            .await
-            .unwrap();
-        dag.schedule_task("young").await.unwrap();
-        // 比调用方请求的 60s 老，但远在兜底后的 600s 窗口之内。
-        {
-            let mut inner = dag.inner.write().await;
-            inner.tasks.get_mut("young").unwrap().updated_at =
-                chrono::Utc::now() - chrono::Duration::minutes(5);
-        }
-
-        assert_eq!(
-            sweep(&dag, 60, &served("ws-stalled-floor", true)).await,
-            0,
-            "a caller asking for a window below the transport's own re-delivery window is \
-             asking for the duplicate, and does not get one"
-        );
-        let young = dag.get_task("young").await.unwrap();
-        assert_eq!(young.status, TaskStatus::Scheduled);
-        assert_eq!(young.retry_count, 0);
-    }
-
-    #[tokio::test]
-    async fn reclaiming_a_stalled_task_puts_it_back_in_line_without_charging() {
-        let dag = DagExecutor::new("ws-stalled-reclaim".into());
-        for id in ["stalled", "fresh"] {
-            dag.add_task(Task::new(id, TaskType::LlmCall, serde_json::json!({})))
-                .await
-                .unwrap();
-            dag.schedule_task(id).await.unwrap();
-        }
-        {
-            let mut inner = dag.inner.write().await;
-            inner.tasks.get_mut("stalled").unwrap().updated_at =
-                chrono::Utc::now() - chrono::Duration::minutes(30);
-        }
-
-        assert_eq!(
-            sweep(&dag, 600, &served("ws-stalled-reclaim", true)).await,
-            1
-        );
-
-        let stalled = dag.get_task("stalled").await.unwrap();
-        assert_eq!(stalled.status, TaskStatus::Pending);
-        assert_eq!(
-            stalled.retry_count, 0,
-            "the task never ran, so no attempt was spent on it"
-        );
-        assert!(
-            stalled.retry_not_before.is_none(),
-            "the re-arm is the repair, not a retry: it goes back out on the next publish pass"
-        );
-        assert!(stalled
-            .error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("never started"));
-
-        // One re-arm per stall, not one per sweep: the task is no longer
-        // `Scheduled`, so the next sweep has nothing to pick up.
-        assert_eq!(
-            sweep(&dag, 600, &served("ws-stalled-reclaim", true)).await,
-            0
-        );
-        assert_eq!(dag.get_task("stalled").await.unwrap().retry_count, 0);
-
-        let fresh = dag.get_task("fresh").await.unwrap();
-        assert_eq!(fresh.status, TaskStatus::Scheduled);
-        assert_eq!(fresh.retry_count, 0);
-    }
-
-    /// 回队的判词只说到下一次运行开始为止。
-    ///
-    /// 「在 Scheduled 停了 600 秒、从没启动过」说的是**等待**：行一旦跑起来，
-    /// 它就不再说明任何事。不清掉的代价在读数面上——2026-11-05 实测 6 小时内
-    /// 41 条 completed 里 37 条带着这句回队词，按「有 error 就是坏了」取的读者
-    /// 会把跑成的活读成失败。
-    #[tokio::test]
-    async fn the_rearm_note_does_not_outlive_the_run_that_follows_it() {
-        let dag = DagExecutor::new("ws-stalled-note".into());
-        dag.add_task(Task::new(
-            "stalled",
-            TaskType::LlmCall,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        dag.schedule_task("stalled").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            inner.tasks.get_mut("stalled").unwrap().updated_at =
-                chrono::Utc::now() - chrono::Duration::minutes(30);
-        }
-        assert_eq!(sweep(&dag, 600, &served("ws-stalled-note", true)).await, 1);
-        assert!(dag
-            .get_task("stalled")
-            .await
-            .unwrap()
-            .error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("never started"));
-
-        // 回队之后它又被派发、真的开始跑了：这一行现在说的是「在跑」，不是
-        // 「没启动过」。
-        dag.schedule_task("stalled").await.unwrap();
-        dag.start_task("stalled").await.unwrap();
-        let running = dag.get_task("stalled").await.unwrap();
-        assert_eq!(running.status, TaskStatus::Running);
-        assert!(
-            running.error.is_none(),
-            "跑起来的行不该还带着上一轮的回队词：{:?}",
-            running.error
-        );
-    }
-
-    /// 本部署不读的那条队列上，停在 `Scheduled` 不是坏消息，是任务在等执行器。
-    ///
-    /// 2026-10-18 现场：执行器角色被关掉后，进程本地队列只剩发布器，没有消费者；
-    /// 清扫器每 600 s 把 1,499 笔任务放回队列并重发，消息总数从几千涨到 8,815，
-    /// 队列越扫越长。判据：同一个任务，同一个年龄，读这条队列的部署收回它，
-    /// 不读的部署不碰它。
-    #[tokio::test]
-    async fn a_queue_this_deployment_does_not_read_waits_for_its_executor() {
-        let generate = || {
-            Task::new(
-                "generate",
-                TaskType::Custom("platform_issue_fix".into()),
-                serde_json::json!({"evolution_mode": "generate_change"}),
-            )
-        };
-        let dag = DagExecutor::new("ws-stalled-unserved".into());
-        dag.add_task(generate()).await.unwrap();
-        dag.schedule_task("generate").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            inner.tasks.get_mut("generate").unwrap().updated_at =
-                chrono::Utc::now() - chrono::Duration::minutes(30);
-        }
-        assert!(dag.get_task("generate").await.unwrap().is_self_evolution());
-
-        assert_eq!(
-            sweep(&dag, 600, &served("ws-stalled-unserved", false)).await,
-            0,
-            "no reader means the queue is the holder, not a lost message: re-arming here \
-             republished the whole backlog every stall window"
-        );
-        let waiting = dag.get_task("generate").await.unwrap();
-        assert_eq!(waiting.status, TaskStatus::Scheduled);
-        assert_eq!(waiting.retry_count, 0);
-
-        assert_eq!(
-            sweep(&dag, 600, &served("ws-stalled-unserved", true)).await,
-            1,
-            "the deployment that reads the queue is the one that can tell a lost message \
-             from a queued one, so it is the one that repairs it"
-        );
-        assert_eq!(
-            dag.get_task("generate").await.unwrap().status,
-            TaskStatus::Pending
-        );
-    }
-
-    /// 队列还压着没投出去的消息时，停在 `Scheduled` 不是「消息丢了」。
-    ///
-    /// 年龄对「消息排在队伍里」与「消息丢了」同值，能分开这两件事的只有队列
-    /// 自己的读数。判据：同一笔任务、同一个年龄，传输层报积压 ⇒ 不动，报
-    /// 清零 ⇒ 收回；推迟这件事本身也要留一条曲线，否则「在等」读起来和
-    /// 「清扫器没跑」是同一个样子。
-    #[tokio::test]
-    async fn a_backlog_of_undelivered_entries_defers_the_sweep() {
-        let dag = DagExecutor::new("ws-stalled-backlog".into());
-        dag.add_task(Task::new(
-            "queued",
-            TaskType::LlmCall,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        dag.schedule_task("queued").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            // 一个多窗、但还没到「等太久」上限的年龄：推迟要看的是积压，
-            // 上限要的是三个窗，两者分开才测得出来是哪一个在起作用。
-            inner.tasks.get_mut("queued").unwrap().updated_at =
-                chrono::Utc::now() - chrono::Duration::minutes(15);
-        }
-        let metrics = Arc::new(RecordingMetrics::default());
-        dag.attach_metrics(metrics.clone());
-        let streams = served("ws-stalled-backlog", true);
-        let stream = crate::ready_queue::ready_stream("ws-stalled-backlog");
-
-        let mut undelivered = HashMap::new();
-        undelivered.insert(stream.clone(), Some(8_815u64));
-        assert_eq!(
-            sweep_with(&dag, 600, &streams, &undelivered).await,
-            0,
-            "the message may still be in line: re-arming here adds a second copy to the \
-             queue that is already behind"
-        );
-        let still = dag.get_task("queued").await.unwrap();
-        assert_eq!(still.status, TaskStatus::Scheduled);
-        assert_eq!(still.retry_count, 0);
-        assert_eq!(
-            metrics.recorded(cog_core::metric_names::DAG_STALLED_SCHEDULED_DEFERRED_FOR_BACKLOG),
-            1,
-            "a wait nobody counts is indistinguishable from a sweep that never ran"
-        );
-        assert_eq!(
-            metrics.cells(cog_core::metric_names::DAG_STALLED_SCHEDULED_DEFERRED_FOR_BACKLOG),
-            vec![("shared".to_string(), 1.0)],
-            "waiting is a fact about one queue; a total that cannot say which one \
-             reads the same for the priority lane and for ordinary work"
-        );
-
-        // 积压排空的那一刻，同一个年龄就该被收回。
-        undelivered.insert(stream, Some(0));
-        assert_eq!(sweep_with(&dag, 600, &streams, &undelivered).await, 1);
-        assert_eq!(
-            dag.get_task("queued").await.unwrap().status,
-            TaskStatus::Pending
-        );
-        assert_eq!(
-            metrics.recorded(cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED_WITH_BACKLOG),
-            0,
-            "no backlog at the moment of the reclaim, so this one is the ordinary repair"
-        );
-    }
-
-    /// 同一次清扫读着两条队列：回收计数要按 lane 分开。
-    ///
-    /// 优先道上那条修复行被排上又被收回，与共享道上普通任务被排上又被收回，
-    /// 在只看总数的读数里是同一个数，而它们要的处置相反——前一个是优先级没被
-    /// 兑现，后一个是池子不够。判据：两笔同龄的停摆行，一笔在优先道、一笔在
-    /// 共享道，同一次清扫各记一笔，各带各的 lane。
-    #[tokio::test]
-    async fn a_reclaim_is_counted_against_the_lane_it_happened_in() {
-        let dag = DagExecutor::new("ws-stalled-lanes".into());
-        // 优先道上的那笔正是 CI 红派下来的修复行：输入里点名了这条通道。
-        let mut lane = Task::new(
-            "ci-red-fix",
-            TaskType::Custom("platform_issue_fix".into()),
-            serde_json::json!({ (cog_core::INPUT_READY_LANE): cog_core::READY_LANE_STOP_THE_LINE }),
-        );
-        lane.status = TaskStatus::Scheduled;
-        lane.updated_at = chrono::Utc::now() - chrono::Duration::minutes(30);
-        dag.add_task(lane).await.unwrap();
-        let mut ordinary = Task::new("ordinary", TaskType::LlmCall, serde_json::json!({}));
-        ordinary.status = TaskStatus::Scheduled;
-        ordinary.updated_at = chrono::Utc::now() - chrono::Duration::minutes(30);
-        dag.add_task(ordinary).await.unwrap();
-
-        let metrics = Arc::new(RecordingMetrics::default());
-        dag.attach_metrics(metrics.clone());
-        assert_eq!(sweep(&dag, 600, &served("ws-stalled-lanes", true)).await, 2);
-        assert_eq!(
-            metrics.cells(cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED),
-            vec![
-                ("shared".to_string(), 1.0),
-                ("stop_the_line".to_string(), 1.0)
-            ],
-            "一笔回收算在谁头上，只能由它排队的那条通道回答：两笔都记在同一个 \
-             lane 上（或者都不带 lane）时，优先道被饿死这件事在指标面读不到"
-        );
-    }
-
-    /// 没有可报的计数就不写格子：零值会凭空造出一条「量过」的曲线。
-    #[test]
-    fn a_lane_with_nothing_to_report_writes_no_cell() {
-        let mut tallies = std::collections::BTreeMap::new();
-        tallies.insert("shared", LaneTally::default());
-        tallies.insert(
-            "stop_the_line",
-            LaneTally {
-                reclaimed: 2,
-                with_backlog: 1,
-                deferred: 0,
-            },
-        );
-
-        let cells = stalled_cells(&tallies);
-        assert_eq!(
-            cells
-                .iter()
-                .map(|(name, lane, count)| (name.as_str(), *lane, *count))
-                .collect::<Vec<_>>(),
-            vec![
-                (
-                    cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED.as_str(),
-                    "stop_the_line",
-                    2
-                ),
-                (
-                    cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED_WITH_BACKLOG.as_str(),
-                    "stop_the_line",
-                    1
-                ),
-            ],
-            "空着的那条通道不该出现在读数里，出事的那条该把自己的两个数写在 \
-             自己的 lane 下"
-        );
-    }
-
-    /// 积压只是「消息还可能在队伍里」的解释，不是无限期的豁免。
-    ///
-    /// 计数说的是有多少条在等，不是有没有人在读。等满 N 个窗仍不动，这条队列
-    /// 已经不是「慢」；照常收回，但记到另一条曲线上——否则一条永远排不空的
-    /// 队列要么被无限期地等下去，要么被静默折进普通总数里，两种都读不出来。
-    #[tokio::test]
-    async fn a_backlog_that_never_drains_stops_being_an_explanation() {
-        let dag = DagExecutor::new("ws-stalled-backlog-cap".into());
-        dag.add_task(Task::new(
-            "stranded",
-            TaskType::LlmCall,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        dag.schedule_task("stranded").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            inner.tasks.get_mut("stranded").unwrap().updated_at =
-                chrono::Utc::now() - chrono::Duration::minutes(60);
-        }
-        let metrics = Arc::new(RecordingMetrics::default());
-        dag.attach_metrics(metrics.clone());
-        let streams = served("ws-stalled-backlog-cap", true);
-        let stream = crate::ready_queue::ready_stream("ws-stalled-backlog-cap");
-
-        let mut undelivered = HashMap::new();
-        undelivered.insert(stream, Some(8_815u64));
-        assert_eq!(
-            sweep_with(&dag, 600, &streams, &undelivered).await,
-            1,
-            "60 minutes is three stall windows: a queue that has not moved in that long \
-             is not about to get to this row"
-        );
-        assert_eq!(
-            dag.get_task("stranded").await.unwrap().status,
-            TaskStatus::Pending
-        );
-        assert_eq!(
-            metrics.recorded(cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED_WITH_BACKLOG),
-            1,
-            "this reclaim is the one that has to be visible apart from the ordinary total"
-        );
-    }
-
-    /// 两次清扫之间队列一条都没少：回炉换不到任何东西。
-    ///
-    /// 上一条按年龄兜底，而年龄说的是「这条行等了很久」；积压两拍之间的差值说的是
-    /// 另一件事——「这条队列动了没有」。读者一整拍一步没走时，回炉出来的消息落在
-    /// 同一个位置上：等不到前一条的读者同样等不到这一条，队列的长度还多了一。
-    /// 2026-11-05 实测两种读法分开：队列两分钟纹丝不动（26,489 / 73,189 / 1），
-    /// 同期清扫器 90 分钟里回炉 2,033 行。
-    #[tokio::test]
-    async fn a_queue_that_did_not_move_since_the_last_sweep_gets_no_second_copy() {
-        let dag = DagExecutor::new("ws-stalled-not-draining".into());
-        dag.add_task(Task::new(
-            "behind_a_frozen_queue",
-            TaskType::LlmCall,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        dag.schedule_task("behind_a_frozen_queue").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            inner
-                .tasks
-                .get_mut("behind_a_frozen_queue")
-                .unwrap()
-                .updated_at = chrono::Utc::now() - chrono::Duration::minutes(60);
-        }
-        let metrics = Arc::new(RecordingMetrics::default());
-        dag.attach_metrics(metrics.clone());
-        let streams = served("ws-stalled-not-draining", true);
-        let stream = crate::ready_queue::ready_stream("ws-stalled-not-draining");
-
-        let mut undelivered = HashMap::new();
-        undelivered.insert(stream.clone(), Some(8_815u64));
-        let mut draining = HashMap::new();
-        draining.insert(stream, false);
-
-        assert_eq!(
-            dag.reclaim_stalled_scheduled(600, &streams, &undelivered, &draining, 3, false)
-                .await,
-            0,
-            "an hour past the cap, but the queue has not moved a single entry since the last \
-             sweep: another copy lands where the first one already is"
-        );
-        assert_eq!(
-            dag.get_task("behind_a_frozen_queue").await.unwrap().status,
-            TaskStatus::Scheduled
-        );
-        assert_eq!(
-            metrics.recorded(cog_core::metric_names::DAG_STALLED_SCHEDULED_DEFERRED_FOR_BACKLOG),
-            1,
-            "the wait has to be counted, or a sweep that stopped re-arming reads as one that \
-             never ran"
-        );
-    }
-
-    /// 池子自己宣布停摆时，积压上限不再是解释的终点。
-    ///
-    /// 与上一条同一个年龄、同一份积压，只多一格「池子不可用」：这一趟必须一条
-    /// 都不收回。上限的判据是「队列这么久没动，就不是慢」，而池子停摆时队列不动
-    /// 有第三种解释——能跑它的东西关了。这时收回换不到任何进展：准入对同一份
-    /// 读数已经给出零，收回的那条既不会跑，消息也还在队伍里，等于给一条排空的
-    /// 队列再造一份副本，等池子回来时可能跑两遍。
-    #[tokio::test]
-    async fn a_declared_pool_outage_outlasts_the_backlog_cap() {
-        let dag = DagExecutor::new("ws-stalled-pool-down".into());
-        dag.add_task(Task::new(
-            "waiting_on_pool",
-            TaskType::LlmCall,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        dag.schedule_task("waiting_on_pool").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            inner.tasks.get_mut("waiting_on_pool").unwrap().updated_at =
-                chrono::Utc::now() - chrono::Duration::minutes(60);
-        }
-        let metrics = Arc::new(RecordingMetrics::default());
-        dag.attach_metrics(metrics.clone());
-        let streams = served("ws-stalled-pool-down", true);
-        let stream = crate::ready_queue::ready_stream("ws-stalled-pool-down");
-
-        let mut undelivered = HashMap::new();
-        undelivered.insert(stream, Some(8_815u64));
-        assert_eq!(
-            dag.reclaim_stalled_scheduled(600, &streams, &undelivered, &HashMap::new(), 3, true)
-                .await,
-            0,
-            "an hour past the cap is still the pool's fault while the pool says it is down: \
-             re-arming republishes a message that is already in line"
-        );
-        let still = dag.get_task("waiting_on_pool").await.unwrap();
-        assert_eq!(still.status, TaskStatus::Scheduled);
-        assert_eq!(still.retry_count, 0);
-        assert_eq!(
-            metrics.recorded(cog_core::metric_names::DAG_STALLED_SCHEDULED_DEFERRED_FOR_BACKLOG),
-            1,
-            "the wait still has to be counted, or it reads as a sweep that never ran"
-        );
-        assert_eq!(
-            metrics.recorded(cog_core::metric_names::DAG_STALLED_SCHEDULED_RECLAIMED_WITH_BACKLOG),
-            0,
-            "nothing was taken back, so the reclaim-with-backlog curve must not move"
-        );
-
-        // 池子回来的那一拍，同一个年龄重新按上限判：队列还是那条队列，
-        // 解释没了，收回照旧。
-        assert_eq!(
-            dag.reclaim_stalled_scheduled(600, &streams, &undelivered, &HashMap::new(), 3, false)
-                .await,
-            1,
-            "once the pool is back the cap applies again"
-        );
-        assert_eq!(
-            dag.get_task("waiting_on_pool").await.unwrap().status,
-            TaskStatus::Pending
-        );
-    }
-
-    /// 传输层答不出（`None`）不等于队列是空的：照旧走普通路径。
-    #[tokio::test]
-    async fn an_unreadable_queue_is_not_an_empty_one() {
-        let dag = DagExecutor::new("ws-stalled-unknown".into());
-        dag.add_task(Task::new(
-            "stalled",
-            TaskType::LlmCall,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        dag.schedule_task("stalled").await.unwrap();
-        {
-            let mut inner = dag.inner.write().await;
-            inner.tasks.get_mut("stalled").unwrap().updated_at =
-                chrono::Utc::now() - chrono::Duration::minutes(30);
-        }
-        let streams = served("ws-stalled-unknown", true);
-        let stream = crate::ready_queue::ready_stream("ws-stalled-unknown");
-
-        let mut undelivered = HashMap::new();
-        undelivered.insert(stream, None);
-        assert_eq!(
-            sweep_with(&dag, 600, &streams, &undelivered).await,
-            1,
-            "a backend that cannot answer must not inherit a made-up zero, nor a made-up \
-             backlog: silence keeps the ordinary behaviour"
-        );
-    }
-
-    /// 一个在 `Scheduled` 上停多久的任务都不会被这条扫描判终态，哪怕它的预算
-    /// 早就用满：停在那个状态说明它**没被跑过**，清扫器读到的只有年纪，而年纪
-    /// 对「消息排在队伍里」与「消息丢了」同值。判不出的代价不能记在任务头上，
-    /// 所以它只被放回队列，下游也不会被级联取消。
-    #[tokio::test]
-    async fn a_stalled_task_with_a_spent_budget_is_still_not_judged() {
-        let dag = DagExecutor::new("ws-stalled-budget".into());
-        dag.add_task(Task::new(
-            "stalled",
-            TaskType::LlmCall,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
-        // 指向已经在图里的那一笔：反向边只为已存在的依赖记。
-        let mut downstream = Task::new("downstream", TaskType::LlmCall, serde_json::json!({}));
-        downstream.blocked_by = vec!["stalled".into()];
-        dag.add_task(downstream).await.unwrap();
-        dag.schedule_task("stalled").await.unwrap();
-        let budget = dag.retry_matrix().max_retries(&TaskType::LlmCall);
-        {
-            let mut inner = dag.inner.write().await;
-            let task = inner.tasks.get_mut("stalled").unwrap();
-            task.updated_at = chrono::Utc::now() - chrono::Duration::minutes(30);
-            task.retry_count = budget;
-        }
-
-        assert_eq!(
-            sweep(&dag, 600, &served("ws-stalled-budget", true)).await,
-            1
-        );
-
-        let stalled = dag.get_task("stalled").await.unwrap();
-        assert_eq!(stalled.status, TaskStatus::Pending);
-        assert_eq!(stalled.retry_count, budget, "still not one attempt charged");
-        assert_eq!(
-            dag.get_task("downstream").await.unwrap().status,
-            TaskStatus::Pending,
-            "a task that has not failed cannot cancel what waits on it"
-        );
-    }
-
-    /// 扫描在每一个会发布的部署里都跑（就绪队列是共享的，谁都能发），所以
-    /// "读到还在 Scheduled 就动手"这中间有一段扫描自己关不上的缝：两个进程可以
-    /// 同时认定同一个任务卡住。这里让两个进程先后扫同一份存储，证明动作挂在状态
-    /// 迁移上，只有一个能落，另一个不会把已经在路上的那一笔第二次挪走。
-    #[tokio::test]
-    async fn a_shared_store_re_arms_a_stalled_task_once_for_the_whole_cluster() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let pod_a = DagExecutor::new("ws-stalled-fg".into()).with_state_backend(backend.clone());
-        let pod_b = DagExecutor::new("ws-stalled-fg".into()).with_state_backend(backend);
-
-        pod_a
-            .add_task(Task::new("t-fg", TaskType::LlmCall, serde_json::json!({})))
-            .await
-            .unwrap();
-        pod_a.schedule_task("t-fg").await.unwrap();
-        let mut aged = pod_a.get_task("t-fg").await.unwrap();
-        aged.updated_at = chrono::Utc::now() - chrono::Duration::minutes(30);
-        pod_a
-            .state_backend
-            .as_ref()
-            .unwrap()
-            .dag_transition_task("ws-stalled-fg", "t-fg", &[TaskStatus::Scheduled], &aged)
-            .await
-            .unwrap();
-
-        assert_eq!(sweep(&pod_a, 600, &served("ws-stalled-fg", true)).await, 1);
-        assert_eq!(
-            sweep(&pod_b, 600, &served("ws-stalled-fg", true)).await,
-            0,
-            "the second sweep finds the task already requeued and leaves it alone"
-        );
-        let after = pod_b.get_task("t-fg").await.unwrap();
-        assert_eq!(after.status, TaskStatus::Pending);
-        assert_eq!(after.retry_count, 0);
-    }
-
-    /// 行里存的预算就是判决用的那个数。判决读矩阵（失败类还会把它压到 0），
-    /// 而任务上原带的是提交时声明的数；不写回来的话，同一行上「还剩几次」
-    /// 有两个答案——读的人按行里那个数算，调度器按另一个数收账。
-    #[tokio::test]
-    async fn the_budget_stored_on_the_row_is_the_one_the_verdict_used() {
-        let backend: Arc<dyn StateBackend> = Arc::new(cog_test_support::MemoryStateBackend::new());
-        let dag = DagExecutor::new("ws-budget-copy".into()).with_state_backend(backend);
-        let task = Task::new("t-budget-copy", TaskType::ToolCall, serde_json::json!({}));
-        let task_id = task.id.clone();
-        let declared = task.max_retries;
-        dag.add_task(task).await.unwrap();
-        dag.schedule_task(&task_id).await.unwrap();
-        dag.start_task(&task_id).await.unwrap();
-
-        // 判决现在看的是「这一轮有没有拿到新东西」：第一次失败没有上一次可比，
-        // 于是允许再跑一次，行上写回的就是这个 1——不是矩阵里那个声明值。
-        let effective = 1u32;
-        assert_ne!(
-            declared, effective,
-            "用例只有在声明的数与生效的数不同时才有意义"
-        );
-
-        let (retried, _, _) = dag
-            .fail_task_after_paid(
-                &task_id,
-                "connection reset by peer".into(),
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(retried, "暂态失败的第一次必须还留在队列里");
-        let view = dag.get_task(&task_id).await.unwrap();
-        assert_eq!(
-            view.max_retries, effective,
-            "行上存的预算不是这次判决用的那个数"
-        );
-        assert_eq!(view.retry_count, 1);
-    }
-
-    /// 重试的判据是「这一轮有没有拿到新东西」，不是「试了几次」。
-    ///
-    /// 同一份失败原样回来：不重试（再跑一次买的是同一个答案，而每一次都付钱）。
-    /// 失败变了：允许再跑一次，且不拿次数封顶。
-    #[test]
-    fn a_missing_named_employee_is_an_environment_failure_not_a_task_failure() {
-        let error = format!(
-            "Agent execution error: {}: environment_error: the work names employee E0569, who is not on the roster",
-            cog_core::contract::outcome::AGENT_UNAVAILABLE_PREFIX
-        );
-        assert!(DagExecutor::names_the_environment(&error));
-        assert!(DagExecutor::the_environment_pays(&error, None, None));
-    }
-
-    #[test]
-    fn a_retry_is_bought_only_by_a_changed_failure() {
-        let orchestrator = DagExecutor::new("ws".to_string());
-        let task_type = TaskType::Custom("change_ledger".to_string());
-        let mut task = Task::new("t-retry", task_type.clone(), serde_json::json!({}));
-        assert_eq!(
-            orchestrator.effective_max_retries(
-                "upstream_unavailable",
-                Some(UpstreamFailure::ServerError),
-                task.error.as_deref(),
-            ),
-            1,
-            "第一次失败没有上一次可比：允许再跑一次"
-        );
-        task.error = Some("upstream_unavailable: 429 from the pool".into());
-        assert_eq!(
-            orchestrator.effective_max_retries(
-                "upstream_unavailable:  429 FROM the pool",
-                Some(UpstreamFailure::ServerError),
-                task.error.as_deref(),
-            ),
-            0,
-            "逐字相同（只差空白与大小写）就是没拿到新东西，不重试"
-        );
-        assert_eq!(
-            orchestrator.effective_max_retries(
-                "the generator produced no artifacts",
-                Some(UpstreamFailure::ServerError),
-                task.error.as_deref(),
-            ),
-            1,
-            "失败变了：再跑一次，判据看的是变化，不是次数"
-        );
-        assert_eq!(
-            orchestrator.effective_max_retries(
-                "terminal_env_failure: environment_error",
-                Some(UpstreamFailure::Auth),
-                task.error.as_deref(),
-            ),
-            0,
-            "靠重跑清除不了的失败，一次也不给"
-        );
-    }
-
     /// 播种用的那一串 kind 与 `event_kind` 的 match 是同一份规格的两处写法：
     /// 这里逐个造一个变体走一遍 match，把结果与那串比。任一边加了变体而另一边
     /// 没跟上，`increase()` 都会给它留下一条永远缺席的序列——而未写的格与
@@ -7671,10 +4005,6 @@ mod tests {
         let now = chrono::Utc::now();
         let events = [
             cog_core::TaskEvent::TaskCreated {
-                task_id: "t".into(),
-                timestamp: now,
-            },
-            cog_core::TaskEvent::TaskScheduled {
                 task_id: "t".into(),
                 timestamp: now,
             },
@@ -7691,18 +4021,12 @@ mod tests {
             cog_core::TaskEvent::TaskFailed {
                 task_id: "t".into(),
                 error: "e".into(),
-                retried: false,
                 cancelled: Vec::new(),
                 timestamp: now,
             },
             cog_core::TaskEvent::TaskCancelled {
                 task_id: "t".into(),
                 reason: "r".into(),
-                timestamp: now,
-            },
-            cog_core::TaskEvent::TaskRetried {
-                task_id: "t".into(),
-                retry_count: 1,
                 timestamp: now,
             },
         ];
@@ -7718,91 +4042,6 @@ mod tests {
         assert_eq!(
             produced, seeded,
             "播种的 kind 串与 event_kind 的 match 漂开了：差额的那一个会永远缺席"
-        );
-    }
-
-    /// 上游每拒一次都原样等它给的那个数，是这一族活把额度窗口吃干的原因：
-    /// 现网那条被拒 49 次的行，每一次都恰好等 2488s 再来。头几轮照旧（短等
-    /// 让偶发的 429 很快接上），过了门槛就每轮翻倍。
-    #[test]
-    fn a_task_the_upstream_keeps_refusing_waits_longer_each_time_it_comes_back() {
-        let matrix = RetryMatrix::defaults();
-        let hint = Some(2488);
-
-        for turns in 0..UNCHARGED_TURNS_BEFORE_SLOWING {
-            assert_eq!(
-                DagExecutor::environment_delay(&matrix, &TaskType::LlmCall, 0, turns, hint)
-                    .as_secs(),
-                2488,
-                "第 {turns} 轮还没到门槛，等的应当就是上游给的那个数"
-            );
-        }
-        assert_eq!(
-            DagExecutor::environment_delay(
-                &matrix,
-                &TaskType::LlmCall,
-                0,
-                UNCHARGED_TURNS_BEFORE_SLOWING,
-                hint
-            )
-            .as_secs(),
-            2488,
-            "到门槛这一轮是翻倍的起点而不是翻倍后的第二格"
-        );
-        assert_eq!(
-            DagExecutor::environment_delay(&matrix, &TaskType::LlmCall, 0, 7, hint).as_secs(),
-            4976
-        );
-        assert_eq!(
-            DagExecutor::environment_delay(&matrix, &TaskType::LlmCall, 0, 8, hint).as_secs(),
-            9952
-        );
-    }
-
-    /// 翻倍得有个头：一条活被拒上千次时，等的时间不能长到它再也回不来，
-    /// 也不能靠 `as_secs()` 的乘法溢出去兜底。
-    #[test]
-    fn the_grown_wait_stops_at_the_cap_instead_of_running_away() {
-        let matrix = RetryMatrix::defaults();
-        let hint = Some(2488);
-        assert_eq!(
-            DagExecutor::environment_delay(&matrix, &TaskType::LlmCall, 0, 10, hint).as_secs(),
-            39808,
-            "还没到上界时按倍数长"
-        );
-        assert_eq!(
-            DagExecutor::environment_delay(&matrix, &TaskType::LlmCall, 0, 11, hint).as_secs(),
-            UNCHARGED_REQUEUE_WAIT_CAP_SECS,
-            "翻到上界以上就停在上界"
-        );
-        assert_eq!(
-            DagExecutor::environment_delay(&matrix, &TaskType::LlmCall, 0, 64, hint).as_secs(),
-            UNCHARGED_REQUEUE_WAIT_CAP_SECS,
-            "轮次足够大时翻倍因子会溢出，那一路必须落到同一个上界而不是恐慌"
-        );
-    }
-
-    /// 上游不给数字时，档位取策略最后一档——环境付账的那几轮不动预算，
-    /// 冻住的 `retry_count` 当档位等于每轮退到同一格。这条与翻倍无关，
-    /// 翻倍是乘在它上面的。
-    #[test]
-    fn a_refusal_without_a_hint_waits_the_last_tier_and_grows_from_there() {
-        let matrix = RetryMatrix::defaults();
-        let last_tier = matrix.delay_with_hint(
-            &TaskType::LlmCall,
-            matrix.max_retries(&TaskType::LlmCall),
-            None,
-        );
-        assert_eq!(last_tier.as_secs(), 8, "默认 LlmCall 的最后一档是 8s");
-        assert_eq!(
-            DagExecutor::environment_delay(&matrix, &TaskType::LlmCall, 0, 0, None),
-            last_tier,
-            "没到门槛时与策略原样一致"
-        );
-        assert_eq!(
-            DagExecutor::environment_delay(&matrix, &TaskType::LlmCall, 0, 7, None).as_secs(),
-            16,
-            "翻倍乘在最后一档上"
         );
     }
 }

@@ -232,8 +232,8 @@ function OverviewBoard({ overview }: { overview: Resource<ClusterOverview> }) {
         {/* 「健全的占多少」是这一屏最要紧的一句话，而它散在七个格子里的前三格里：
             三格各是一个数，读者要自己把它们加起来才知道这一池子有几成是好的。 */}
         {/* 队列读数与上面那七格不是同一份快照：上面答「这一池人各怎样」，下面答
-            「还有多少活在等、有几条掉进死信、最近一次扩充建议是何时为什么」。两者
-            分开读，因为它们来自不同的事实源（状态快照 vs 事件缓存），合并会把
+            「还有多少活在等、最近一次扩充建议是何时为什么」。两者分开读，因为
+            它们来自不同的事实源（状态快照 vs 事件缓存），合并会把
             「没有建议」和「巡检还没跑」说成同一件事——那是 `cycle` 这一格的用处。 */}
         {queue.data ? (
           <Readings
@@ -243,16 +243,6 @@ function OverviewBoard({ overview }: { overview: Resource<ClusterOverview> }) {
           >
             <div className="flex flex-wrap border-t border-[var(--line)] py-2">
               <Reading label="待交接" value={queue.data.pending_handoffs} />
-              <Reading
-                label="重试中"
-                value={queue.data.retry_count}
-                tone={queue.data.retry_count > 0 ? 'warn' : 'plain'}
-              />
-              <Reading
-                label="死信"
-                value={queue.data.dlq_count}
-                tone={queue.data.dlq_count > 0 ? 'danger' : 'plain'}
-              />
               <Reading
                 label="就绪任务"
                 value={queue.data.ready_tasks}

@@ -14,10 +14,10 @@
 //! 所以两边都读，逐词对。写方是 `alert_store.rs` 里所有 `event_type: "…"` 字面量；
 //! 读方是 `plugin.rs` 里 `supervisor_face` 的臂（`None` 兜底不算一条映射）。
 //!
-//! 实测（2026-10-27）：监督者一共写 6 个主题（`llm_upstream_pool_down` 有两处写点），
-//! `supervisor_face` 正好映射这 6 个，两边逐词相等、没有一条落空。
-//! 消融：把 `supervisor_face` 的 `"task_dead_letter"` 改成 `"task_deadletter"`，编译通过、
-//! 本门两个方向同时红（告警 `task_dead_letter` 没有面 ＋ 映射 `task_deadletter` 永不命中）；
+//! 实测（2026-12-31）：监督者一共写 5 个主题（`llm_upstream_pool_down` 有两处写点），
+//! `supervisor_face` 正好映射这 5 个，两边逐词相等、没有一条落空。
+//! 消融：把 `supervisor_face` 的 `"squad_respawn_requested"` 改成 `"squad_respawn"`，编译通过、
+//! 本门两个方向同时红（告警 `squad_respawn_requested` 没有面 ＋ 映射 `squad_respawn` 永不命中）；
 //! 改回绿。
 //!
 //! 判不了什么：不判这两个文件的**语义**——同名词分到错的面，本门看不出来（那要有

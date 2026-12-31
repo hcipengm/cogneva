@@ -347,7 +347,7 @@ mod tests {
             &queue,
             &rows,
             &recipient,
-            &[alert("llm_upstream_pool_down"), alert("task_dead_letter")],
+            &[alert("llm_upstream_pool_down"), alert("agent_unhealthy")],
             None,
         )
         .await
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         for (row, rule) in rows
             .iter()
-            .zip(["llm_upstream_pool_down", "task_dead_letter"])
+            .zip(["llm_upstream_pool_down", "agent_unhealthy"])
         {
             assert_eq!(row.user_id, recipient, "收件人是实例属主");
             assert!(row.title.contains(rule), "标题点名规则");
@@ -369,7 +369,7 @@ mod tests {
             *queue.marked.lock().unwrap(),
             vec![
                 "llm_upstream_pool_down:i1".to_string(),
-                "task_dead_letter:i1".to_string()
+                "agent_unhealthy:i1".to_string()
             ],
             "每一条写成功的都要标记"
         );

@@ -824,10 +824,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
     let admin_routes = Router::new()
         .route("/api/v1/tasks", post(tasks::create_task_handler))
         .route("/api/v1/intents", post(intent::submit_intent_handler))
-        .route(
-            "/api/v1/tasks/{id}/schedule",
-            post(tasks::schedule_task_handler),
-        )
         .route("/api/v1/tasks/{id}/start", post(tasks::start_task_handler))
         .route(
             "/api/v1/tasks/{id}/complete",
@@ -842,7 +838,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/tasks/{id}",
             axum::routing::delete(tasks::delete_task_handler),
         )
-        .route("/api/v1/tasks/{id}/retry", post(tasks::retry_task_handler))
         .route("/api/v1/tasks/purge", post(tasks::purge_tasks_handler))
         .route("/api/v1/agents/register", post(agents::register_handler))
         .route(
@@ -1284,7 +1279,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/supervisor/gate/resume",
             post(supervisor_gate_resume_handler),
         )
-        .route("/api/v1/dlq/retry", post(dlq_retry_handler))
         .route("/api/v1/alerts/{id}/ack", post(alerts_ack_handler))
         .layer(auth::middleware::require_role(
             cog_core::RoleRequirement::Operator,
@@ -3170,48 +3164,6 @@ async fn supervisor_gate_resume_handler(State(state): State<Arc<GatewayState>>) 
 }
 
 // ─── Supervisor Control Plane Handler ───
-
-// ─── DLQ Retry Handler ───
-
-#[derive(Debug, serde::Deserialize)]
-struct DlqRetryPayload {
-    task_id: String,
-}
-
-async fn dlq_retry_handler(
-    State(state): State<Arc<GatewayState>>,
-    Json(payload): Json<DlqRetryPayload>,
-) -> Response {
-    // First, attempt to replay from DLQ (remove it from DLQ if present).
-    let replayed = match state.orchestrator.replay_dlq(&payload.task_id).await {
-        Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "dlq_replay_failed", "message": e.to_string()})),
-            )
-                .into_response();
-        }
-    };
-
-    // Then retry the task in the orchestrator.
-    match state.orchestrator.retry_task(&payload.task_id).await {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({
-                "task_id": payload.task_id,
-                "replayed_from_dlq": replayed,
-                "status": "retried"
-            })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "retry_failed", "message": e.to_string()})),
-        )
-            .into_response(),
-    }
-}
 
 // ─── Task Timeline Handler ───
 

@@ -95,8 +95,6 @@ export const useTaskFoldStore = create<TaskFoldStore>((set) => ({
 export const TASK_FACT_KINDS = [
   'task.defined',
   'task.transitioned',
-  'task.leased',
-  'task.attempted',
   'task.terminal_revised',
 ];
 

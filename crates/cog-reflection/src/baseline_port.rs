@@ -2252,26 +2252,11 @@ mod tests {
         async fn add_task(&self, _t: Task) -> SFResult<()> {
             unimplemented!()
         }
-        async fn crew_can_retry(&self, _ids: &[String]) -> bool {
-            false
-        }
-        async fn crew_retry_all(&self, _ids: &[String]) -> usize {
-            0
-        }
         async fn get_ready_tasks(&self) -> Vec<Task> {
             vec![]
         }
         async fn get_all_tasks(&self) -> Vec<Task> {
             vec![]
-        }
-        async fn push_to_dlq(&self, _t: &str, _e: String) -> SFResult<bool> {
-            unimplemented!()
-        }
-        async fn retry_task(&self, _t: &str) -> SFResult<()> {
-            unimplemented!()
-        }
-        async fn dlq_len(&self) -> SFResult<usize> {
-            unimplemented!()
         }
         async fn start_task(&self, _t: &str) -> SFResult<()> {
             unimplemented!()
@@ -2284,16 +2269,8 @@ mod tests {
             _t: &str,
             _e: String,
             _c: Option<cog_core::UpstreamFailure>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
-            unimplemented!()
-        }
-        async fn fail_task_after(
-            &self,
-            _t: &str,
-            _e: String,
-            _c: Option<cog_core::UpstreamFailure>,
-            _w: Option<u64>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
+            _p: Option<cog_core::contract::outcome::FailureCause>,
+        ) -> SFResult<Vec<String>> {
             unimplemented!()
         }
         async fn cancel_task(&self, _t: &str) -> SFResult<Vec<String>> {
@@ -2301,9 +2278,6 @@ mod tests {
         }
         async fn get_task(&self, task_id: &str) -> Option<Task> {
             self.tasks.lock().unwrap().get(task_id).cloned()
-        }
-        async fn schedule_task(&self, _t: &str) -> SFResult<()> {
-            unimplemented!()
         }
         async fn get_dependents(&self, _t: &str) -> Option<Vec<Task>> {
             None
@@ -2319,9 +2293,6 @@ mod tests {
         }
         async fn all_completed(&self) -> bool {
             true
-        }
-        async fn replay_dlq(&self, _t: &str) -> SFResult<bool> {
-            unimplemented!()
         }
     }
 

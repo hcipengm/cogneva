@@ -99,11 +99,12 @@ CREATE TABLE IF NOT EXISTS cog_observability_squads (
     status          TEXT        NOT NULL,
     agents          TEXT        NOT NULL,
     completion_pct  REAL        NOT NULL,
-    retry_count     INTEGER     NOT NULL,
     snapshot_id     TEXT,
     created_at      TIMESTAMPTZ NOT NULL,
     updated_at      TIMESTAMPTZ NOT NULL
 );
+ALTER TABLE IF EXISTS cog_observability_squads
+  DROP COLUMN IF EXISTS retry_count;
 CREATE INDEX IF NOT EXISTS idx_cog_obs_squads_task_id ON cog_observability_squads(task_id);
 "#;
 
@@ -473,14 +474,13 @@ impl PostgresObservabilityGateway {
     pub async fn update_squad_state(&self, squad_id: &str, state: &SquadState) -> SFResult<()> {
         sqlx::query(
             r#"
-            INSERT INTO cog_observability_squads (squad_id, task_id, status, agents, completion_pct, retry_count, snapshot_id, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO cog_observability_squads (squad_id, task_id, status, agents, completion_pct, snapshot_id, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             ON CONFLICT (squad_id) DO UPDATE SET
                 task_id        = EXCLUDED.task_id,
                 status         = EXCLUDED.status,
                 agents         = EXCLUDED.agents,
                 completion_pct = EXCLUDED.completion_pct,
-                retry_count    = EXCLUDED.retry_count,
                 snapshot_id    = EXCLUDED.snapshot_id,
                 updated_at     = EXCLUDED.updated_at
             "#,
@@ -490,7 +490,6 @@ impl PostgresObservabilityGateway {
         .bind(squad_status_str(state.status))
         .bind(serde_json::to_string(&state.agents).map_err(SFError::Serialization)?)
         .bind(state.completion_pct)
-        .bind(state.retry_count as i32)
         .bind(&state.snapshot_id)
         .bind(state.created_at)
         .bind(state.updated_at)
@@ -793,8 +792,16 @@ impl ObservabilityGateway for PostgresObservabilityGateway {
     }
 
     async fn get_squad_state(&self, squad_id: &str) -> SFResult<SquadState> {
-        let row: Option<(String, String, String, f32, i32, Option<String>, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT task_id, status, agents, completion_pct, retry_count, snapshot_id, created_at, updated_at
+        let row: Option<(
+            String,
+            String,
+            String,
+            f32,
+            Option<String>,
+            DateTime<Utc>,
+            DateTime<Utc>,
+        )> = sqlx::query_as(
+            "SELECT task_id, status, agents, completion_pct, snapshot_id, created_at, updated_at
              FROM cog_observability_squads WHERE squad_id = $1",
         )
         .bind(squad_id)
@@ -808,7 +815,6 @@ impl ObservabilityGateway for PostgresObservabilityGateway {
                 status_str,
                 agents_json,
                 completion_pct,
-                retry_count,
                 snapshot_id,
                 created_at,
                 updated_at,
@@ -821,7 +827,6 @@ impl ObservabilityGateway for PostgresObservabilityGateway {
                     status: parse_squad_status(&status_str)?,
                     agents,
                     completion_pct,
-                    retry_count: retry_count as u32,
                     snapshot_id,
                     created_at,
                     updated_at,
@@ -1195,7 +1200,6 @@ fn squad_status_str(status: SquadStatus) -> &'static str {
         SquadStatus::Running => "running",
         SquadStatus::Complete => "complete",
         SquadStatus::Failed => "failed",
-        SquadStatus::Retrying => "retrying",
     }
 }
 
@@ -1205,7 +1209,6 @@ fn parse_squad_status(s: &str) -> SFResult<SquadStatus> {
         "running" => Ok(SquadStatus::Running),
         "complete" => Ok(SquadStatus::Complete),
         "failed" => Ok(SquadStatus::Failed),
-        "retrying" => Ok(SquadStatus::Retrying),
         other => Err(SFError::Agent(format!("unknown squad status: {}", other))),
     }
 }

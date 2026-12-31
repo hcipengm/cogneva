@@ -2067,7 +2067,6 @@ pub trait SquadReflection: Send + Sync {
         squad_id: &str,
         task_id: &str,
         contributions: &[AgentSquadContribution],
-        retry_count: u32,
     ) -> crate::SFResult<SquadReflectionResult>;
 }
 

@@ -87,18 +87,6 @@ pub struct SignalWatcherConfig {
     /// alerts are how infrastructure and gateway faults surface to
     /// self-discovery — without this channel they page nobody.
     pub alert_channel_enabled: bool,
-    /// Max alerts converted to intents per tick (flood guard).
-    pub alert_channel_max_per_tick: usize,
-    /// Longest an alert label value may be where this channel inlines it into
-    /// a goal.
-    ///
-    /// The goal is submitted as a task input, and when that task stalls its
-    /// input comes back as the next alert's labels — so an unbounded label
-    /// value makes every generation cost more tokens than the one before it
-    /// for the same non-progress. The cap is here, and not only on the
-    /// producers, because the control plane that raised the alert can be an
-    /// older revision than this watcher.
-    pub alert_label_max_chars: usize,
     /// Channel 5: turn taste intents submitted from outside the pipeline into
     /// intents. This is the only channel here that carries a judgement of
     /// value rather than a defect.
@@ -151,8 +139,6 @@ impl Default for SignalWatcherConfig {
             report_cooldown_secs: cog_core::day::SECONDS_PER_DAY,
             self_audit_interval_secs: cog_core::day::SECONDS_PER_WEEK,
             alert_channel_enabled: true,
-            alert_channel_max_per_tick: MAX_SIGNALS_PER_TICK,
-            alert_label_max_chars: cog_core::ALERT_LABEL_VALUE_MAX_CHARS,
             taste_channel_enabled: true,
             taste_channel_max_per_tick: MAX_SIGNALS_PER_TICK,
             intent_channel_enabled: true,
@@ -279,177 +265,6 @@ fn cooldown_elapsed(
     }
 }
 
-/// What this round owes the work standing behind a firing alert.
-///
-/// A firing alert is two facts at once, and the round used to answer both with
-/// one predicate. The alert says a condition is true *now*; the work that
-/// condition stands for is a task row, and that row is the only thing that
-/// knows whether the work is done. Reading the report clock first meant a row
-/// could say "the last attempt failed" or "the last attempt ended having
-/// produced nothing" and the round would still do nothing, because the signal
-/// had been announced too recently. On 2026-10-04 that is what happened: six
-/// self-discovery attempts failed at 06:00Z and were not touched again for the
-/// rest of the day, because the clock they were read against had been armed
-/// when the signal was announced, hours earlier.
-///
-/// The clock is about repeats. Work that did not finish is not a repeat.
-#[derive(Debug, PartialEq, Eq)]
-enum AlertWork {
-    /// A task for this signal is running. Nothing to do, and the clock is not
-    /// consulted: an attempt in flight is work in hand, not a spent report.
-    InHand,
-    /// The condition is true and the work did not finish -- the attempt failed,
-    /// or it ended without producing a change at all. Driven this round
-    /// whatever the clock says.
-    Unfinished,
-    /// Nothing has been filed for this signal. A first announcement, and the
-    /// clock for it starts at the last report.
-    NeverFiled,
-    /// The last attempt ended and did produce work. The signal outliving that
-    /// attempt is a repeat, and the clock for a repeat runs from when the
-    /// attempt ended -- not from when the signal was first announced, which may
-    /// be weeks earlier and would hold every repeat behind a window that has
-    /// nothing to do with it.
-    Ended(DateTime<Utc>),
-}
-
-/// What became of the work filed for one alert, read from the row the
-/// submission itself would read.
-///
-/// Through [`intent_action`], so the round's decision and the submission's
-/// cannot disagree: a status this predicate calls finished is one
-/// `submit_intent` will resubmit, and a status it calls in flight is one
-/// `submit_intent` will refuse as a duplicate.
-fn alert_work(existing: Option<&Task>, may_redrive: bool) -> AlertWork {
-    let Some(task) = existing else {
-        return AlertWork::NeverFiled;
-    };
-    match intent_action(Some(task), may_redrive) {
-        IntentAction::None => AlertWork::InHand,
-        IntentAction::Redrive => AlertWork::Unfinished,
-        IntentAction::Submit => AlertWork::NeverFiled,
-        IntentAction::Resubmit => {
-            if produced_a_change(task) {
-                AlertWork::Ended(task.updated_at)
-            } else {
-                AlertWork::Unfinished
-            }
-        }
-    }
-}
-
-/// Whether a finished attempt left anything behind.
-///
-/// The change ids are what the pipeline records on the task when it produces
-/// artifacts. Their absence on an attempt that reached a terminal state means
-/// the attempt ran and produced nothing to land: the job is unfinished, not
-/// repeated, and re-driving it is the difference between a condition that is
-/// being worked and one that only looks as if it is.
-fn produced_a_change(task: &Task) -> bool {
-    task.result
-        .as_ref()
-        .and_then(|r| r.get("change_ids"))
-        .and_then(|v| v.as_array())
-        .is_some_and(|ids| !ids.is_empty())
-}
-
-/// The firing alerts this tick should act on: the ones whose work is
-/// unfinished first, then the ones whose report clock has elapsed, stopping
-/// once `max` are left.
-///
-/// The cap bounds the work a single tick creates, so it has to count the alerts
-/// actually selected rather than the first `max` rows the store returned. The
-/// store hands them back newest-first, so truncating there lets a cluster of
-/// newly fired alerts hide every older one behind them for as long as they keep
-/// firing — which is exactly when a long-standing fault most needs to be seen.
-fn select_alerts<'a>(
-    alerts: &'a [cog_core::PersistedAlert],
-    tasks: &[Task],
-    state: &SignalGuardState,
-    max: usize,
-    cooldown_secs: i64,
-    now: DateTime<Utc>,
-    may_redrive: bool,
-) -> SelectedAlerts<'a> {
-    let mut unfinished = Vec::new();
-    let mut announced = Vec::new();
-    let mut in_hand = 0;
-    let mut in_cooldown = 0;
-    for alert in alerts {
-        let row = tasks
-            .iter()
-            .find(|t| t.id == alert_task_id(&alert.dedup_key));
-        match alert_work(row, may_redrive) {
-            AlertWork::InHand => in_hand += 1,
-            AlertWork::Unfinished => unfinished.push(alert),
-            AlertWork::NeverFiled => {
-                if cooldown_elapsed(
-                    state,
-                    &alert_signal_key(&alert.dedup_key),
-                    cooldown_secs,
-                    now,
-                ) {
-                    announced.push(alert);
-                } else {
-                    in_cooldown += 1;
-                }
-            }
-            AlertWork::Ended(ended_at) => {
-                if (now - ended_at).num_seconds() >= cooldown_secs {
-                    announced.push(alert);
-                } else {
-                    in_cooldown += 1;
-                }
-            }
-        }
-    }
-    // Unfinished work goes first: it is the part a cap must never be the reason
-    // to leave undone.
-    let selected: Vec<&cog_core::PersistedAlert> =
-        unfinished.into_iter().chain(announced).take(max).collect();
-    SelectedAlerts {
-        selected,
-        in_hand,
-        in_cooldown,
-    }
-}
-
-/// The alert work a round retires: rows filed for an alert that has stopped
-/// firing, and that never started.
-///
-/// An alert's acceptance is that its rule is no longer firing, so a `Pending`
-/// row whose alert has left the firing set is work nobody can finish by doing
-/// it: the condition it was filed for is already gone. Measured 2026-11-03:
-/// 1181 `self-signal-alert-*` rows `Pending` under alerts that had all
-/// resolved, every one of them ready and unowned, left by a pool outage in
-/// which one alert per squad agent fired and then cleared. They are not idle:
-/// a `Pending` row is what the executor admits next, so the pool's return
-/// would have gone to investigating agents that no longer exist, one squad
-/// each, out of the budget the outage had just given back.
-///
-/// Only rows that never started are retired. `Scheduled` means a message is
-/// carrying the row and `Running` means a process is, so cancelling either
-/// would race work that is already moving; the transport reclaims a
-/// `Scheduled` row nobody ran by itself.
-///
-/// Absence from the firing list is evidence only when the list was not
-/// truncated: a full page says nothing about what is behind it, and a row
-/// whose alert is simply the next one down would read as cleared work.
-fn cleared_alert_work<'a>(
-    tasks: &'a [Task],
-    firing: &HashSet<String>,
-    truncated: bool,
-) -> Vec<&'a Task> {
-    if truncated {
-        return Vec::new();
-    }
-    tasks
-        .iter()
-        .filter(|t| t.status == TaskStatus::Pending && is_alert_work(&t.id))
-        .filter(|t| !firing.contains(&t.id))
-        .collect()
-}
-
 /// Why a row the sweep retires is retired.
 ///
 /// The cancelled row keeps no other trace -- it never ran, so there is no
@@ -458,24 +273,6 @@ fn cleared_alert_work<'a>(
 const CLEARED_ALERT_REASON: &str =
     "the alert this row was filed for is no longer firing and the row \
      never started: the condition it was filed for is gone, so it is retired rather than run";
-
-/// The alerts one tick acts on, and what it left alone.
-///
-/// These are returned together rather than counted apart: "an alert was in
-/// cooldown", "an alert was already in hand" and "an alert was found and
-/// submitted" are answers to the same question about the same input, and a
-/// second pass over the same list to recover any of them would be a second copy
-/// of the predicate that has to stay in step with this one. They stay separate
-/// counts because "the clock held this signal back" and "this signal is already
-/// being worked on" are not the same state, and a reader shown one number could
-/// not tell which of them a quiet round was.
-struct SelectedAlerts<'a> {
-    selected: Vec<&'a cog_core::PersistedAlert>,
-    /// Alerts whose task is running: nothing to drive.
-    in_hand: usize,
-    /// Alerts held back because this would have been a repeat report.
-    in_cooldown: usize,
-}
 
 /// 第四条通道里那两类「读数没读到」的自报，各自的名字。
 ///
@@ -486,100 +283,6 @@ struct SelectedAlerts<'a> {
 /// 查到的任何结论都是猜的。名字分开，判据、目标、项目分组才分得开。
 const RULE_EVALUATION_KIND: &str = "rule_evaluation";
 const CONFIG_DEFECT_KIND: &str = "config_defect";
-
-/// 一条 firing 行如果不是普通告警，它属于哪一类自报。
-///
-/// 按规则名认，因为那是行走过存储后唯一还带着的出身信息：`dedup_key` 里也有
-/// 它，但那是拼接出来的身份，读者要的是「这是哪一类」。名字本身声明在共享契约里
-/// ——写行的在 `cog-observability`，读行的在这里，两边不共用一个 crate。
-fn self_alert_kind(rule: &str) -> Option<&'static str> {
-    if rule == cog_core::alerts::EVAL_FAILURE_RULE {
-        return Some(RULE_EVALUATION_KIND);
-    }
-    if rule == cog_core::alerts::CONFIG_DECLARATION_RULE
-        || rule == cog_core::alerts::CONFIG_RULES_NOT_LOADED_RULE
-    {
-        return Some(CONFIG_DEFECT_KIND);
-    }
-    None
-}
-
-/// Turn one firing alert into the intent that will try to fix it.
-///
-/// The labels are clamped on the way in because this intent's task input is
-/// what the *next* alert about this work will carry as its labels: an alert
-/// that embedded its task's whole input, turned into a goal that inlines the
-/// labels, became a task whose input the following alert embedded again.
-/// Nothing in that chain makes progress until the upstream returns, so the
-/// payload was pure growth — eight generations took one alert's labels from
-/// 1.9 KB of JSON to 25 KB, all of it the same text re-nested.
-fn alert_intent(
-    alert: &cog_core::PersistedAlert,
-    max_label_chars: usize,
-) -> (String, serde_json::Value) {
-    let labels = cog_core::bound_alert_labels(&alert.labels, max_label_chars);
-    let self_kind = self_alert_kind(&alert.rule);
-    // The first line is the landing header: the rule name is the part that
-    // tells two alert-driven changes apart, so it comes first, where a
-    // shortened header still shows it. For a self-alert the header leads with
-    // what kind of gap it is, because "fix alert X" sends the reader looking for
-    // a fault in the system while the row says the system was not looked at.
-    let goal = if self_kind == Some(RULE_EVALUATION_KIND) {
-        format!(
-            "Fix rule evaluation failure \"{}\"\n\nAlert rule \"{}\" cannot be evaluated \
-             (severity: {}): {}. While a rule cannot be evaluated, nothing can say whether \
-             the condition it names is true — a quiet board and a blind reader read the same. \
-             Find why this reading is not produced (the rule's query, the metric it selects, \
-             the scrape path behind it), fix that, and say how a rule that breaks again would \
-             be noticed as broken. Alert labels: {}. The alert fired at {} and is still \
-             active.",
-            alert.rule,
-            alert.rule,
-            alert.severity,
-            alert.message,
-            labels,
-            alert.fired_at.to_rfc3339(),
-        )
-    } else if self_kind == Some(CONFIG_DEFECT_KIND) {
-        format!(
-            "Fix configuration defect \"{}\"\n\nAlert rule \"{}\" reports that the configuration \
-             in force is not the one the deployment declares (severity: {}): {}. Nothing here \
-             says the system is misbehaving — it says every setting read from that document is \
-             a value nobody chose. Find which side is stale (the document that was applied, the \
-             process that did not roll, the revision the deployment points at), fix that, and \
-             say how the two readings would notice drifting apart again. Alert labels: {}. The \
-             alert fired at {} and is still active.",
-            alert.rule,
-            alert.rule,
-            alert.severity,
-            alert.message,
-            labels,
-            alert.fired_at.to_rfc3339(),
-        )
-    } else {
-        format!(
-            "Fix alert \"{}\"\n\nInvestigate and fix the root cause of firing alert \"{}\" \
-             (severity: {}): {}. Alert labels: {}. The alert fired at {} \
-             and is still active. Identify the underlying defect or \
-             resource condition, implement a durable fix, and explain \
-             how recurrence is prevented.",
-            alert.rule,
-            alert.rule,
-            alert.severity,
-            alert.message,
-            labels,
-            alert.fired_at.to_rfc3339(),
-        )
-    };
-    let detail = serde_json::json!({
-        "kind": self_kind.unwrap_or("persisted_alert"),
-        "rule": alert.rule,
-        "dedup_key": alert.dedup_key,
-        "severity": alert.severity,
-        "labels": labels,
-    });
-    (goal, detail)
-}
 
 /// The face the alert behind this signal declared, if it declared one.
 ///
@@ -637,55 +340,10 @@ fn short_hash(text: &str) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The report-cooldown key an alert's signal is filed under.
-fn alert_signal_key(dedup_key: &str) -> String {
-    format!("alert:{dedup_key}")
-}
-
-/// The task an alert's work is filed under.
-///
-/// Derived from the alert's identity rather than minted per submission, so the
-/// row survives across rounds and can be read back. That read is what lets a
-/// round ask whether the work behind a firing alert is done, which it cannot do
-/// for a row it cannot name -- and the name is written here alone so the reader
-/// and the writer cannot come to disagree about which row an alert owns.
-fn alert_task_id(dedup_key: &str) -> String {
-    format!(
-        "{ALERT_TASK_PREFIX}{}",
-        short_hash(&alert_signal_key(dedup_key))
-    )
-}
-
 /// Where every alert's work id starts: [`alert_task_id`]'s one spelling of the
 /// shape, so the sweep that retires cleared work reads the same name the
 /// filing wrote.
 const ALERT_TASK_PREFIX: &str = "self-signal-alert-";
-
-/// How many firing alerts a round reads.
-///
-/// The per-tick filing cap is what bounds the work a round creates, so this
-/// limit must not be the thing that hides alerts from it: the store answers
-/// newest-first, and a hundred newly fired alerts under a standing fault would
-/// hide the standing one behind them for as long as they kept firing. It is
-/// also the page that says whether the round may conclude anything from
-/// absence, which it may only do when the page came back short.
-// cap: fixed — 页的大小不是量出来的界：高到一场风暴藏不住站着的那条，低到一轮仍读得完。
-// keep: 删掉后一轮读不完页，一场风暴里站着的那条藏不住；由「高到风暴藏不住、低到一轮读得完」兜住
-const ALERT_LIST_LIMIT: i64 = 1000;
-
-/// How many cleared rows one round retires.
-///
-/// The same rule the filing cap follows, for the same reason: one round does a
-/// bounded amount of work, and whatever it did not reach this round it reaches
-/// next round, because the evidence -- the row is Pending and its alert is not
-/// firing -- is still there. Without it a storm that left a thousand rows
-/// behind would be undone in one round that blocks the loop for as long as a
-/// thousand cancellations take, and the rounds after it are what read the new
-/// alerts.
-// cap: fixed — 与收行的上限同一档：一轮的活有界，够不着的下一轮还看得见同一份证据。
-// keep: 删掉后一轮退休的活无界，一轮跑不完而下一轮看不到同一份证据；由「一轮的活有界」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-const ALERT_RETIRE_MAX_PER_ROUND: usize = 200;
 
 /// Whether `task_id` is a row [`alert_task_id`] minted.
 ///
@@ -699,6 +357,185 @@ fn is_alert_work(task_id: &str) -> bool {
     task_id
         .strip_prefix(ALERT_TASK_PREFIX)
         .is_some_and(|tail| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// 一批 firing 告警共用的固定任务。批由完整 firing 集合的 dedup_key 集合决定；
+/// 同一集合永远落到同一个任务 id，不再按时间或轮次生成新 id。
+const ALERT_BATCH_TASK_PREFIX: &str = "self-signal-alert-batch-";
+
+fn alert_batch_keys(alerts: &[cog_core::PersistedAlert]) -> Vec<String> {
+    let mut keys: Vec<String> = alerts
+        .iter()
+        .map(|alert| alert.dedup_key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+fn alert_batch_task_id(keys: &[String]) -> String {
+    let mut canonical = keys.to_vec();
+    canonical.sort();
+    canonical.dedup();
+    format!(
+        "{ALERT_BATCH_TASK_PREFIX}{}",
+        short_hash(&canonical.join("\n"))
+    )
+}
+
+fn alert_batch_signal_key(task_id: &str) -> String {
+    format!("alert-batch:{task_id}")
+}
+
+fn is_alert_batch_work(task_id: &str) -> bool {
+    task_id
+        .strip_prefix(ALERT_BATCH_TASK_PREFIX)
+        .is_some_and(|tail| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// 任务固定下来的 dedup_key 集合。新批次只读 `alert_dedup_keys`；旧的一告警
+/// 一任务行仍可从 `input.signal.dedup_key` 读出最后一个键，用于清空后的退休，
+/// 不再用它创建新任务。
+fn alert_task_keys(task: &Task) -> Vec<String> {
+    if let Some(items) = task
+        .input
+        .get("alert_dedup_keys")
+        .and_then(|value| value.as_array())
+    {
+        let mut keys: Vec<String> = items
+            .iter()
+            .filter_map(|value| value.as_str())
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+            .collect();
+        keys.sort();
+        keys.dedup();
+        return keys;
+    }
+    task.input
+        .get(cog_core::INPUT_SIGNAL)
+        .and_then(|signal| signal.get("dedup_key"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(|key| vec![key.to_string()])
+        .unwrap_or_default()
+}
+
+fn cleared_alert_work_batches<'a>(
+    tasks: &'a [Task],
+    firing_keys: &HashSet<String>,
+) -> Vec<&'a Task> {
+    tasks
+        .iter()
+        .filter(|task| task.status == TaskStatus::Pending)
+        .filter(|task| is_alert_batch_work(&task.id) || is_alert_work(&task.id))
+        .filter(|task| {
+            let keys = alert_task_keys(task);
+            !keys.is_empty() && keys.iter().all(|key| !firing_keys.contains(key))
+        })
+        .collect()
+}
+
+fn alert_task_produced_change(task: &Task) -> bool {
+    task.result
+        .as_ref()
+        .and_then(|result| result.get("change_ids"))
+        .and_then(|ids| ids.as_array())
+        .is_some_and(|ids| !ids.is_empty())
+}
+
+fn alert_batch_face(alerts: &[cog_core::PersistedAlert]) -> Option<String> {
+    let faces: HashSet<&str> = alerts
+        .iter()
+        .filter_map(|alert| {
+            alert
+                .labels
+                .get(cog_core::ALERT_FACE_LABEL)
+                .and_then(|value| value.as_str())
+        })
+        .map(str::trim)
+        .filter(|face| !face.is_empty())
+        .collect();
+    if faces.len() == 1 {
+        faces.into_iter().next().map(str::to_string)
+    } else {
+        None
+    }
+}
+
+fn alert_batch_intent(
+    alerts: &[cog_core::PersistedAlert],
+    firing_count: usize,
+) -> (String, serde_json::Value) {
+    let mut keys = alert_batch_keys(alerts);
+    keys.sort();
+    let mut rules: Vec<String> = alerts.iter().map(|alert| alert.rule.clone()).collect();
+    rules.sort();
+    rules.dedup();
+    let goal = format!(
+        "Fix {} firing system alert(s) as one batch\n\nRead the complete lossless firing snapshot \
+         from the attached evidence, identify the root causes, implement every required fix in \
+         your checkout, and verify that every alert in this fixed batch leaves the firing set. \
+         Do not fix only the first alert.",
+        alerts.len()
+    );
+    let detail = serde_json::json!({
+        "kind": "persisted_alert_batch",
+        "count": alerts.len(),
+        "firing_count": firing_count,
+        "rules": rules,
+        "dedup_keys": keys,
+    });
+    (goal, detail)
+}
+
+async fn build_alert_batch_task(
+    task_id: String,
+    alerts: &[cog_core::PersistedAlert],
+    firing_count: usize,
+    bodies: &Arc<dyn cog_core::BodyStore>,
+) -> cog_core::SFResult<Task> {
+    let raw = serde_json::to_vec(alerts).map_err(|error| {
+        cog_core::SFError::Validation(format!(
+            "the firing alert snapshot could not be serialized: {error}"
+        ))
+    })?;
+    let body = cog_core::store_body(bodies.as_ref(), &raw).await?;
+    let keys = alert_batch_keys(alerts);
+    let (goal, detail) = alert_batch_intent(alerts, firing_count);
+    let (terminal, now, gap) = (
+        "本批所有告警都不再出现在 firing 集合中（逐条按固定的 dedup_key 判断）".to_string(),
+        format!(
+            "当前 firing 告警共 {firing_count} 条；本批固定包含 {} 条，完整原始快照已持久化为正文指针 {}",
+            alerts.len(),
+            body.oid
+        ),
+        "尚未完成根因修复；完成时本批每一条告警都必须离开 firing 集合".to_string(),
+    );
+    let input = serde_json::json!({
+        "goal": goal,
+        (cog_core::INPUT_TASK_KIND): SIGNAL_TASK_TYPE,
+        (cog_core::INPUT_SIGNAL): detail,
+        (cog_core::INPUT_EVIDENCE): [{
+            "source": "alerts:firing",
+            "body": body,
+        }],
+        (cog_core::INPUT_VERIFICATION): {
+            "mode": "external",
+            "source": "alerts:firing",
+        },
+        (cog_core::INPUT_REQUIRES_CHANGE): true,
+        "alert_dedup_keys": keys,
+        (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
+    });
+    let mut task = Task::new(task_id, TaskType::Custom(SIGNAL_TASK_TYPE.into()), input);
+    task = task.with_cells(terminal, now, gap);
+    task.event_id = signal_project_key(&detail);
+    task.face_id = alert_batch_face(alerts);
+    Ok(task)
 }
 
 /// The report-cooldown key a taste submission's signal is filed under.
@@ -769,10 +606,7 @@ fn taste_intent(intent: &cog_core::TasteIntent) -> (String, serde_json::Value) {
 /// 有就不派下一批：接手是一个 squad 任务，属主在一段对话里连着说十句就派十个 squad
 /// 是把「说一句话」的价钱绑到「跑一件活」上。正在办的那一批读的是快照——它读到的那几
 /// 句都已被标成接手过——所以没读到的留在流上，等这一批办完再一起读。
-fn chat_triage_in_hand(tasks: &[Task], now: DateTime<Utc>) -> bool {
-    let lease = chrono::Duration::seconds(cog_core::config::DEFAULT_TASK_LEASE_SECS as i64);
-    let unclaimed_idle =
-        chrono::Duration::seconds(cog_core::config::DEFAULT_READY_CLAIM_IDLE_SECS as i64);
+fn chat_triage_in_hand(tasks: &[Task]) -> bool {
     tasks.iter().any(|task| {
         matches!(
             task.status,
@@ -782,15 +616,6 @@ fn chat_triage_in_hand(tasks: &[Task], now: DateTime<Utc>) -> bool {
             .get(cog_core::INPUT_TASK_KIND)
             .and_then(|value| value.as_str())
             == Some(cog_core::CHAT_INTENT_TASK_KIND)
-            && (task.claim_held_now(now).is_some()
-                || task
-                    .lease_expiry(lease)
-                    .is_some_and(|expires| expires > now)
-                || now
-                    <= task
-                        .updated_at
-                        .max(task.retry_not_before.unwrap_or(task.updated_at))
-                        + unclaimed_idle)
     })
 }
 
@@ -940,11 +765,8 @@ fn select_taste<'a>(
 enum IntentAction {
     /// No task yet — submit one.
     Submit,
-    /// A previous attempt ended in failure while the signal is still present —
-    /// reset it so it runs again.
-    Redrive,
-    /// A previous attempt already finished while the signal is still present —
-    /// the terminal row has to be cleared before the work can be filed again.
+    /// A previous attempt ended while the signal is still present — the
+    /// terminal row has to be cleared before fresh work can be filed.
     Resubmit,
     /// A task exists and has not finished — leave it alone.
     None,
@@ -955,8 +777,8 @@ enum IntentAction {
 /// opposite things about the signal. In flight, the signal is being worked on
 /// and nothing should be submitted. Finished, the attempt is over and the
 /// signal is still firing, so the only thing standing between the signal and a
-/// new attempt is the row itself: `retry_task` takes a failed task and nothing
-/// else, so a finished one has to be cleared rather than re-driven.
+/// new attempt is the row itself. Failure is terminal, so a failed row is
+/// cleared and re-filed exactly like any other terminal row.
 ///
 /// `may_redrive` is false on a round the LLM pool gate holds off, and it turns
 /// exactly the two driving answers into "leave the row alone". The distinction
@@ -974,8 +796,9 @@ fn intent_action(existing: Option<&Task>, may_redrive: bool) -> IntentAction {
         return IntentAction::None;
     }
     match task.status {
-        TaskStatus::Failed => IntentAction::Redrive,
-        TaskStatus::Completed | TaskStatus::Cancelled => IntentAction::Resubmit,
+        TaskStatus::Failed | TaskStatus::Completed | TaskStatus::Cancelled => {
+            IntentAction::Resubmit
+        }
         _ => IntentAction::None,
     }
 }
@@ -1079,6 +902,9 @@ fn signal_acceptance(detail: &serde_json::Value, project: Option<&str>) -> Strin
         );
     }
     match kind {
+        "persisted_alert_batch" => {
+            "本批固定的 dedup_key 全部不再处于 firing：下一轮读取完整告警存储时，这一批没有任何一条还在 firing 集合里".to_string()
+        }
         "persisted_alert" => format!(
             "告警「{}」不再处于 firing：下一轮读告警存储时它不在 firing 集合里",
             text("rule")
@@ -1283,8 +1109,6 @@ enum IntentOutcome {
     /// A task for this signal is already in hand and has not failed; no action
     /// taken and no cooldown spent, so the next tick still notices if it fails.
     Tracked,
-    /// A failed attempt was reset and will run again.
-    Redriven,
     /// The earlier attempt had already finished, so its row was cleared and the
     /// work filed as a new task.
     Resubmitted,
@@ -1367,6 +1191,41 @@ async fn submit_intent(
     intent_id: Option<&str>,
     writer: Option<&Arc<dyn cog_core::EventStore>>,
 ) -> IntentOutcome {
+    let project = signal_project_key(&detail);
+    let face = alert_face(&detail);
+    let acceptance = signal_acceptance(&detail, project.as_deref());
+    let mut input = serde_json::json!({
+        "goal": goal,
+        (cog_core::INPUT_TASK_KIND): task_kind,
+        (cog_core::INPUT_SIGNAL): detail,
+    });
+    if task_kind != cog_core::CHAT_INTENT_TASK_KIND {
+        use cog_core::{EVOLUTION_MODE_GENERATE_CHANGE, INPUT_EVOLUTION_MODE};
+        input[INPUT_EVOLUTION_MODE] = serde_json::json!(EVOLUTION_MODE_GENERATE_CHANGE);
+    }
+    let mut task = Task::new(task_id, TaskType::Custom(task_kind.into()), input);
+    if let Some(intent) = intent_id {
+        task.input["intent_id"] = serde_json::json!(intent);
+    }
+    task.event_id = project;
+    task.face_id = face;
+    task.add_how_it_ends(acceptance);
+    submit_task_attempt(orch, task, goal, may_redrive, intent_id, writer).await
+}
+
+/// 把一条已经构造好的任务推进任务图，保留既有的幂等与失败重驱语义。
+///
+/// 把 `submit_intent` 的构造部分与动作部分分开后，告警批次可以直接携带三格、
+/// 证据指针与验收条件进入同一条提交路径，不必再复制一份读取、重驱和重提交逻辑。
+async fn submit_task_attempt(
+    orch: &Arc<dyn OrchestratorControl>,
+    task: Task,
+    goal: String,
+    may_redrive: bool,
+    intent_id: Option<&str>,
+    writer: Option<&Arc<dyn cog_core::EventStore>>,
+) -> IntentOutcome {
+    let task_id = task.id.clone();
     // Submitting without this read is what the idempotence exists to prevent:
     // if the store still holds the row, the submission raises on the duplicate
     // id every tick after this one. So a read that failed is reported as a
@@ -1382,19 +1241,6 @@ async fn submit_intent(
             triage_existing_intent(writer, intent_id, &task_id, "signal already in hand").await;
             IntentOutcome::Tracked
         }
-        IntentAction::Redrive => match orch.retry_task(&task_id).await {
-            Ok(()) => {
-                triage_existing_intent(
-                    writer,
-                    intent_id,
-                    &task_id,
-                    "signal re-driven on its existing task",
-                )
-                .await;
-                IntentOutcome::Redriven
-            }
-            Err(e) => IntentOutcome::Failed(format!("retry {task_id}: {e}")),
-        },
         IntentAction::Submit | IntentAction::Resubmit => {
             // The finished row goes first, and the delete is checked rather
             // than assumed: if it fails, submitting under the same id raises on
@@ -1409,47 +1255,6 @@ async fn submit_intent(
                     "cleared a finished or unrunnable task for a signal that is still firing"
                 );
             }
-            // Read the project off the detail before the payload takes it:
-            // `json!` moves the value in, so a key derived afterwards would be
-            // derived from nothing.
-            let project = signal_project_key(&detail);
-            // Same reason the project key is read before the payload moves: the
-            // face has to be taken off the alert's labels while they are still
-            // reachable, and the row filed here is the one the fix will be
-            // worked on.
-            let face = alert_face(&detail);
-            // What "done" means for this row, taken from the reading that filed
-            // it: see `signal_acceptance`. A leaf carrying none is work nobody
-            // can close.
-            let acceptance = signal_acceptance(&detail, project.as_deref());
-            let triage_task_id = task_id.clone();
-            let mut input = serde_json::json!({
-                "goal": goal,
-                (cog_core::INPUT_TASK_KIND): task_kind,
-                (cog_core::INPUT_SIGNAL): detail,
-            });
-            // A chat/A2A/outward intent batch is a triage+planning call, not a
-            // change generation: marking it `generate_change` made the planner
-            // use the self-evolution schema (no items/intents/definitions) and
-            // sent the batch through the change pipeline.
-            if task_kind != cog_core::CHAT_INTENT_TASK_KIND {
-                use cog_core::{EVOLUTION_MODE_GENERATE_CHANGE, INPUT_EVOLUTION_MODE};
-                input[INPUT_EVOLUTION_MODE] = serde_json::json!(EVOLUTION_MODE_GENERATE_CHANGE);
-            }
-            let mut task = Task::new(task_id, TaskType::Custom(task_kind.into()), input);
-            if let Some(intent) = intent_id {
-                task.input["intent_id"] = serde_json::json!(intent);
-            }
-            // The same defect the change ledger's handover had: the goal path
-            // mints one id per submission when the task carries none, and this
-            // watcher submits one task at a time, so every signal became a
-            // project of exactly one task. Measured on 2026-10-27: 1314
-            // self-signal rows, 1314 distinct event ids. Grouping them by the
-            // condition that keeps asking is what turns "one thousand and
-            // fourteen projects" into "the alert rules that are firing".
-            task.event_id = project.clone();
-            task.face_id = face.clone();
-            task.add_how_it_ends(acceptance);
             let filing = vec![task];
             match cog_core::submit_triaged_tasks(
                 writer,
@@ -1457,7 +1262,7 @@ async fn submit_intent(
                 intent_id,
                 &goal,
                 filing,
-                &triage_task_id,
+                &task_id,
                 "signal-watcher",
                 "signal watcher filed a task",
             )
@@ -1491,7 +1296,6 @@ fn report_outcome(
     readings.record(match &outcome {
         IntentOutcome::Registered => SignalOutcome::Registered,
         IntentOutcome::Tracked => SignalOutcome::Tracked,
-        IntentOutcome::Redriven => SignalOutcome::Redriven,
         IntentOutcome::Resubmitted => SignalOutcome::Resubmitted,
         IntentOutcome::Failed(_) => SignalOutcome::Failed,
     });
@@ -1499,11 +1303,6 @@ fn report_outcome(
         IntentOutcome::Registered => {
             state.reported.insert(key.to_string(), now);
             info!(signal = %key, "self-discovery intent submitted");
-            true
-        }
-        IntentOutcome::Redriven => {
-            state.reported.insert(key.to_string(), now);
-            info!(signal = %key, "self-discovery intent re-driven; the previous attempt had failed");
             true
         }
         IntentOutcome::Resubmitted => {
@@ -1532,6 +1331,7 @@ async fn tick(
     orch: &Arc<dyn OrchestratorControl>,
     config: &SignalWatcherConfig,
     alert_source: Option<&Arc<dyn cog_core::ActiveAlertSource>>,
+    bodies: Option<&Arc<dyn cog_core::BodyStore>>,
     taste_source: Option<&Arc<dyn cog_core::TasteIntentSource>>,
     intent_reader: Option<&Arc<dyn cog_core::IntentReader>>,
     intent_writer: Option<&Arc<dyn cog_core::EventStore>>,
@@ -1617,6 +1417,7 @@ async fn tick(
                     orch,
                     config,
                     source,
+                    bodies,
                     intent_writer,
                     &tasks,
                     &mut state,
@@ -1711,11 +1512,10 @@ async fn tick(
             readings.record(SignalOutcome::Cooldown);
         } else {
             dirty = true;
-            let dlq = cog_core::logged_default!(orch.dlq_len().await, 0);
             let goal = format!(
                 "Drain the queue backlog\n\nInvestigate orchestrator queue backlog: {backlog} \
-                 tasks pending/scheduled (DLQ: {dlq}). Determine why tasks are not \
-                 draining and fix the bottleneck."
+                 tasks pending/scheduled. Determine why tasks are not draining and fix the \
+                 bottleneck."
             );
             let arrival = record_arrival(intent_writer, "self_signal", &goal).await;
             let outcome = submit_intent(
@@ -1726,7 +1526,6 @@ async fn tick(
                 serde_json::json!({
                     "kind": "queue_backlog",
                     "backlog": backlog,
-                    "dlq": dlq,
                     "threshold": config.backlog_threshold,
                 }),
                 true,
@@ -1789,6 +1588,7 @@ async fn tick(
                 orch,
                 config,
                 source,
+                bodies,
                 intent_writer,
                 &tasks,
                 &mut state,
@@ -1951,7 +1751,7 @@ async fn tick(
     // a paraphrase of the owner's words is not the requirement. And no new
     // batch while one is being taken up (`chat_triage_in_hand`): a burst of
     // sentences is one conversation, not one squad run per sentence.
-    if config.intent_channel_enabled && !chat_triage_in_hand(&tasks, now) {
+    if config.intent_channel_enabled && !chat_triage_in_hand(&tasks) {
         if let Some(reader) = intent_reader {
             // A read that failed says nothing about the rows ("nothing was
             // said" and "the store did not answer" are different facts, and
@@ -2022,17 +1822,20 @@ async fn tick(
     }
 }
 
-/// Take the firing alerts in: one task row per alert, keyed by its dedup key.
+/// Take the firing alerts in as one fixed batch.
 ///
 /// This is the half of a round that is bookkeeping, and it is a function of its
 /// own because a round the pool gate holds off still runs it. `may_redrive` is
-/// what it does with an alert whose row already failed: driven again on an open
-/// pool, and left alone on a closed one.
+/// what it does with a batch whose row already failed: driven again on an open
+/// pool, and left alone on a closed one. The complete firing snapshot is stored
+/// losslessly in the body store; the task carries only the pointer, the fixed
+/// dedup-key set and the three cells.
 #[allow(clippy::too_many_arguments)]
 async fn take_alerts_in(
     orch: &Arc<dyn OrchestratorControl>,
     config: &SignalWatcherConfig,
     source: &Arc<dyn cog_core::ActiveAlertSource>,
+    bodies: Option<&Arc<dyn cog_core::BodyStore>>,
     intent_writer: Option<&Arc<dyn cog_core::EventStore>>,
     tasks: &[Task],
     state: &mut SignalGuardState,
@@ -2045,92 +1848,173 @@ async fn take_alerts_in(
     // bookkeeping is left untouched so the next tick retries with the
     // same slate. It also must not be read as "the alerts cleared":
     // nothing here concludes anything from absence.
-    let Some(alerts) = source.list_active_alerts(ALERT_LIST_LIMIT).await else {
+    let Some(alerts) = source.list_active_alerts(i64::MAX).await else {
         return;
     };
-    // A full page is a page with something behind it, and this round is about
-    // to conclude from absence: the work filed for an alert that is not on the
-    // list is work whose alert cleared. That conclusion is only worth drawing
-    // from a list that could have held every firing alert.
-    let truncated = alerts.len() as i64 >= ALERT_LIST_LIMIT;
-    let firing: HashSet<String> = alerts
-        .iter()
-        .map(|alert| alert_task_id(&alert.dedup_key))
-        .collect();
+    let Some(bodies) = bodies else {
+        warn!(
+            "signal watcher: firing alerts were read but no BodyStore is published; \
+             the lossless batch snapshot cannot be persisted, so no alert work was filed"
+        );
+        return;
+    };
+    let keys = alert_batch_keys(&alerts);
+    let firing_keys: HashSet<String> = keys.iter().cloned().collect();
     // Before anything is filed: the queue this round is about to add to is the
     // one the outage left behind, and the rows whose alerts already cleared are
     // the part of it that can never help. This runs before the selection so a
     // round that can file nothing -- a closed pool -- still retires them.
-    retire_cleared_alert_work(orch, tasks, &firing, truncated).await;
-    let SelectedAlerts {
-        selected,
-        in_hand,
-        in_cooldown,
-    } = select_alerts(
-        &alerts,
-        tasks,
-        state,
-        config.alert_channel_max_per_tick,
-        config.report_cooldown_secs,
-        now,
-        may_redrive,
-    );
-    // Firing alerts held back by their cooldown are signals too,
-    // and the count is taken here where the predicate that held
-    // them back is applied, rather than re-derived by a reader.
-    for _ in 0..in_cooldown {
-        readings.record(SignalOutcome::Cooldown);
+    retire_cleared_alert_work(orch, tasks, &firing_keys).await;
+    if alerts.is_empty() {
+        return;
     }
-    // Same for the ones already in hand. Their submission is not
-    // made, so the counting `submit_intent` does cannot happen on
-    // this path -- and an alert the round found and chose not to
-    // touch is not an alert the round did not find.
-    for _ in 0..in_hand {
+
+    // A batch that has not finished owns the channel. New alerts that arrive
+    // while it is pending or running do not mutate it; they wait for the next
+    // round after this batch reaches a terminal state.
+    if tasks.iter().any(|task| {
+        is_alert_batch_work(&task.id)
+            && matches!(
+                task.status,
+                TaskStatus::Pending | TaskStatus::Scheduled | TaskStatus::Running
+            )
+    }) {
         readings.record(SignalOutcome::Tracked);
+        return;
     }
-    for alert in selected {
-        let key = alert_signal_key(&alert.dedup_key);
-        *dirty = true;
-        let (goal, detail) = alert_intent(alert, config.alert_label_max_chars);
-        // 到达先落事实，再派活：这条告警是这一行活的来处。
-        let arrival = record_arrival(intent_writer, "self_signal", &goal).await;
-        let outcome = submit_intent(
+
+    let task_id = alert_batch_task_id(&keys);
+    let signal_key = alert_batch_signal_key(&task_id);
+
+    if let Some(existing) = tasks.iter().find(|task| task.id == task_id) {
+        match existing.status {
+            TaskStatus::Failed => {
+                let outcome = submit_task_attempt(
+                    orch,
+                    existing.clone(),
+                    String::new(),
+                    may_redrive,
+                    None,
+                    intent_writer,
+                )
+                .await;
+                report_outcome(state, &signal_key, outcome, now, readings);
+                return;
+            }
+            TaskStatus::Completed | TaskStatus::Cancelled => {
+                let produced = alert_task_produced_change(existing);
+                let cooled =
+                    (now - existing.updated_at).num_seconds() >= config.report_cooldown_secs;
+                if produced && !cooled {
+                    readings.record(SignalOutcome::Cooldown);
+                    return;
+                }
+                if !may_redrive {
+                    readings.record(SignalOutcome::Tracked);
+                    return;
+                }
+                *dirty = true;
+                let fresh = match build_alert_batch_task(
+                    task_id.clone(),
+                    &alerts,
+                    alerts.len(),
+                    bodies,
+                )
+                .await
+                {
+                    Ok(task) => task,
+                    Err(error) => {
+                        warn!(error = %error, "signal watcher: could not persist the firing snapshot for a reopened alert batch");
+                        readings.record(SignalOutcome::Failed);
+                        return;
+                    }
+                };
+                let goal = fresh
+                    .input
+                    .get("goal")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let arrival = record_arrival(intent_writer, "self_signal", &goal).await;
+                let outcome = submit_task_attempt(
+                    orch,
+                    fresh,
+                    goal,
+                    may_redrive,
+                    arrival.as_deref(),
+                    intent_writer,
+                )
+                .await;
+                report_outcome(state, &signal_key, outcome, now, readings);
+                return;
+            }
+            TaskStatus::Pending | TaskStatus::Scheduled | TaskStatus::Running => {
+                readings.record(SignalOutcome::Tracked);
+                return;
+            }
+        }
+    }
+
+    // A failed fixed batch whose every alert is still firing is retried on the
+    // same task id; new alerts do not join it.
+    if let Some(failed) = tasks.iter().find(|task| {
+        is_alert_batch_work(&task.id) && task.status == TaskStatus::Failed && {
+            let fixed = alert_task_keys(task);
+            !fixed.is_empty() && fixed.iter().all(|key| firing_keys.contains(key))
+        }
+    }) {
+        let key = alert_batch_signal_key(&failed.id);
+        let outcome = submit_task_attempt(
             orch,
-            alert_task_id(&alert.dedup_key),
-            SIGNAL_TASK_TYPE,
-            goal,
-            detail,
+            failed.clone(),
+            String::new(),
             may_redrive,
-            arrival.as_deref(),
+            None,
             intent_writer,
         )
         .await;
-        // The report clock belongs to this function's state, so the account is
-        // taken here rather than by the round.
         report_outcome(state, &key, outcome, now, readings);
+        return;
     }
+
+    *dirty = true;
+    let fresh = match build_alert_batch_task(task_id, &alerts, alerts.len(), bodies).await {
+        Ok(task) => task,
+        Err(error) => {
+            warn!(error = %error, "signal watcher: could not persist the complete firing alert snapshot");
+            readings.record(SignalOutcome::Failed);
+            return;
+        }
+    };
+    let goal = fresh
+        .input
+        .get("goal")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    // 到达先落事实，再派活：这一批告警是这一行活的来处。
+    let arrival = record_arrival(intent_writer, "self_signal", &goal).await;
+    let outcome = submit_task_attempt(
+        orch,
+        fresh,
+        goal,
+        may_redrive,
+        arrival.as_deref(),
+        intent_writer,
+    )
+    .await;
+    report_outcome(state, &signal_key, outcome, now, readings);
 }
 
-/// Retire the alert work whose alert has stopped firing, and say why on each
-/// row.
-///
-/// A cancel that fails leaves the row where it was, which is the safe side of
-/// the mistake: the next round reads the same absence and tries again, and a
-/// row nobody retires is a row that still holds its place in the queue rather
-/// than one whose alert came back with nowhere to file. What the sweep did is
-/// read off the rows rather than counted beside them: each retired row carries
-/// the reason, so how much of the queue a cleared storm had left behind stays
-/// answerable after the queue has shrunk back.
+/// Retire pending alert work only when every alert fixed into that row has left
+/// the firing set. No per-round cap: the list is the complete firing set, and a
+/// row that is not cleared yet remains eligible for the next round.
 async fn retire_cleared_alert_work(
     orch: &Arc<dyn OrchestratorControl>,
     tasks: &[Task],
-    firing: &HashSet<String>,
-    truncated: bool,
+    firing_keys: &HashSet<String>,
 ) {
-    for task in cleared_alert_work(tasks, firing, truncated)
-        .into_iter()
-        .take(ALERT_RETIRE_MAX_PER_ROUND)
-    {
+    for task in cleared_alert_work_batches(tasks, firing_keys) {
         match orch
             .cancel_task_with_reason(&task.id, CLEARED_ALERT_REASON.to_string())
             .await
@@ -2138,12 +2022,12 @@ async fn retire_cleared_alert_work(
             Ok(cancelled) => info!(
                 task_id = %task.id,
                 cascaded = cancelled.len(),
-                "retired alert work whose alert has stopped firing"
+                "retired alert work whose fixed batch has stopped firing"
             ),
             Err(e) => warn!(
                 task_id = %task.id,
                 error = %e,
-                "alert work whose alert cleared could not be retired; it keeps its place in the queue"
+                "alert work whose batch cleared could not be retired; it keeps its place in the queue"
             ),
         }
     }
@@ -2205,6 +2089,7 @@ pub fn spawn_signal_watcher_loop(
     config: SignalWatcherConfig,
     shutdown: cog_core::ShutdownSignal,
     alert_source: Option<Arc<dyn cog_core::ActiveAlertSource>>,
+    bodies: Option<Arc<dyn cog_core::BodyStore>>,
     taste_source: Option<Arc<dyn cog_core::TasteIntentSource>>,
     intent_reader: Option<Arc<dyn cog_core::IntentReader>>,
     intent_writer: Option<Arc<dyn cog_core::EventStore>>,
@@ -2236,6 +2121,7 @@ pub fn spawn_signal_watcher_loop(
             let config = config.clone();
             let shutdown = shutdown.clone();
             let alert_source = alert_source.clone();
+            let bodies = bodies.clone();
             let taste_source = taste_source.clone();
             let intent_reader = intent_reader.clone();
             let intent_writer = intent_writer.clone();
@@ -2278,6 +2164,7 @@ pub fn spawn_signal_watcher_loop(
                                 &orchestrator,
                                 &config,
                                 alert_source.as_ref(),
+                                bodies.as_ref(),
                                 taste_source.as_ref(),
                                 intent_reader.as_ref(),
                                 intent_writer.as_ref(),
@@ -2297,7 +2184,6 @@ pub fn spawn_signal_watcher_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checkout::repo_root;
 
     #[test]
     fn error_signature_strips_digits_and_collapses_space() {
@@ -2470,14 +2356,6 @@ mod tests {
         assert!(!cooldown_elapsed(&state, "alert:x", 86400, now));
         assert!(report_outcome(
             &mut state,
-            "alert:y",
-            IntentOutcome::Redriven,
-            now,
-            &readings
-        ));
-        assert!(!cooldown_elapsed(&state, "alert:y", 86400, now));
-        assert!(report_outcome(
-            &mut state,
             "alert:z",
             IntentOutcome::Resubmitted,
             now,
@@ -2520,7 +2398,6 @@ mod tests {
                 SignalOutcome::Registered.as_str(),
             ),
             (IntentOutcome::Tracked, SignalOutcome::Tracked.as_str()),
-            (IntentOutcome::Redriven, SignalOutcome::Redriven.as_str()),
             (
                 IntentOutcome::Resubmitted,
                 SignalOutcome::Resubmitted.as_str(),
@@ -2582,10 +2459,16 @@ mod tests {
     #[test]
     fn intent_action_maps_task_state_to_the_right_move() {
         assert_eq!(intent_action(None, true), IntentAction::Submit);
-        assert_eq!(
-            intent_action(Some(&intent_row(TaskStatus::Failed)), true),
-            IntentAction::Redrive
-        );
+        for terminal in [
+            TaskStatus::Failed,
+            TaskStatus::Completed,
+            TaskStatus::Cancelled,
+        ] {
+            assert_eq!(
+                intent_action(Some(&intent_row(terminal)), true),
+                IntentAction::Resubmit
+            );
+        }
         for live in [
             TaskStatus::Pending,
             TaskStatus::Scheduled,
@@ -2623,9 +2506,8 @@ mod tests {
 
     /// A row that has reached a terminal state holds the id but is not work in
     /// hand: the attempt is over and the signal is still firing, so it has to
-    /// be cleared rather than left sitting there until the store ages it out.
-    /// The distinction from `Failed` is which reset is legal -- `retry_task`
-    /// takes a failed task only, so a finished one cannot be re-driven.
+    /// be cleared and refiled rather than left sitting there until the store
+    /// ages it out.
     #[test]
     fn a_finished_task_is_resubmitted_rather_than_redriven() {
         assert_eq!(
@@ -2746,23 +2628,8 @@ mod tests {
             *slot = task;
             Ok(())
         }
-        async fn crew_can_retry(&self, _ids: &[String]) -> bool {
-            false
-        }
-        async fn crew_retry_all(&self, _ids: &[String]) -> usize {
-            0
-        }
         async fn get_ready_tasks(&self) -> Vec<Task> {
             vec![]
-        }
-        async fn push_to_dlq(&self, _t: &str, _e: String) -> cog_core::SFResult<bool> {
-            Ok(false)
-        }
-        async fn retry_task(&self, _t: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
-        }
-        async fn dlq_len(&self) -> cog_core::SFResult<usize> {
-            Ok(0)
         }
         async fn start_task(&self, _t: &str) -> cog_core::SFResult<()> {
             unimplemented!()
@@ -2779,16 +2646,8 @@ mod tests {
             _t: &str,
             _e: String,
             _c: Option<cog_core::UpstreamFailure>,
-        ) -> cog_core::SFResult<(bool, Vec<String>, bool)> {
-            unimplemented!()
-        }
-        async fn fail_task_after(
-            &self,
-            _t: &str,
-            _e: String,
-            _c: Option<cog_core::UpstreamFailure>,
-            _r: Option<u64>,
-        ) -> cog_core::SFResult<(bool, Vec<String>, bool)> {
+            _p: Option<cog_core::contract::outcome::FailureCause>,
+        ) -> cog_core::SFResult<Vec<String>> {
             unimplemented!()
         }
         async fn cancel_task(&self, t: &str) -> cog_core::SFResult<Vec<String>> {
@@ -2812,9 +2671,6 @@ mod tests {
             slot.error = Some(reason);
             Ok(Vec::new())
         }
-        async fn schedule_task(&self, _t: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
-        }
         async fn get_dependents(&self, _t: &str) -> Option<Vec<Task>> {
             None
         }
@@ -2824,277 +2680,13 @@ mod tests {
         async fn get_graph(&self) -> (Vec<Task>, Vec<(String, String)>) {
             (vec![], vec![])
         }
-        async fn delete_task(&self, _t: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
+        async fn delete_task(&self, t: &str) -> cog_core::SFResult<()> {
+            self.tasks.lock().unwrap().retain(|row| row.id != t);
+            Ok(())
         }
         async fn all_completed(&self) -> bool {
             false
         }
-        async fn replay_dlq(&self, _t: &str) -> cog_core::SFResult<bool> {
-            Ok(false)
-        }
-    }
-
-    /// An alert store with a fixed set of firing rows in it.
-    struct FiringAlerts(Vec<cog_core::PersistedAlert>);
-
-    #[async_trait::async_trait]
-    impl cog_core::ActiveAlertSource for FiringAlerts {
-        async fn list_active_alerts(&self, _limit: i64) -> Option<Vec<cog_core::PersistedAlert>> {
-            Some(self.0.clone())
-        }
-
-        async fn acknowledge_alert(
-            &self,
-            _dedup_key: &str,
-            _by: &str,
-        ) -> Result<Option<DateTime<Utc>>, String> {
-            unimplemented!()
-        }
-    }
-
-    /// A round the pool gate holds off still takes the alert in.
-    ///
-    /// This is the whole point of splitting the round: the row it writes costs
-    /// no LLM call, and it is the only evidence a reader has that a firing alert
-    /// has been taken up. Held back, the alert-to-work chain goes empty for as
-    /// long as the pool is down, which is what happened for the whole of the
-    /// 2026-10-27 outage: the watcher stamped five rounds, stood down five times,
-    /// and registered nothing while twenty rules were firing.
-    #[tokio::test]
-    async fn a_held_off_round_still_files_the_alert_it_found() {
-        let orch: Arc<dyn OrchestratorControl> = Arc::new(FilingOrchestrator::holding(vec![]));
-        let source: Arc<dyn cog_core::ActiveAlertSource> =
-            Arc::new(FiringAlerts(vec![firing("k")]));
-        let config = SignalWatcherConfig::default();
-        let readings = SignalWatcherReadings::new();
-        let mut state = SignalGuardState::default();
-        let mut dirty = false;
-
-        take_alerts_in(
-            &orch,
-            &config,
-            &source,
-            None,
-            &[],
-            &mut state,
-            &mut dirty,
-            Utc::now(),
-            &readings,
-            false,
-        )
-        .await;
-
-        let filed: Vec<String> = orch
-            .get_all_tasks()
-            .await
-            .into_iter()
-            .map(|t| t.id)
-            .collect();
-        assert!(
-            filed.contains(&alert_task_id("k")),
-            "held-off rounds are the ones that have to file: the row is the only record"
-        );
-        assert!(
-            filed.iter().all(|id| id == &alert_task_id("k")),
-            "这一轮只该写出这一格的记录行：{filed:?}"
-        );
-        assert!(
-            dirty,
-            "the report clock has to be written for the row to hold"
-        );
-        assert!(
-            state.reported.contains_key(&alert_signal_key("k")),
-            "a filed alert has to spend its report clock, or the next round files it again"
-        );
-    }
-
-    /// A row filed for an alert that has since cleared is work nobody can
-    /// finish: the condition it was filed for is gone, and a `Pending` row is
-    /// what the executor admits next.
-    ///
-    /// Measured 2026-11-03: 1181 such rows under alerts that had all resolved,
-    /// every one of them ready and unowned, left by one pool outage in which an
-    /// alert per squad agent fired and then cleared. Kept, they are what the
-    /// pool's return is spent on -- squads investigating agents that no longer
-    /// exist -- so the row is retired, and the reason goes on the row because a
-    /// cancelled row has nothing else to explain it with.
-    #[tokio::test]
-    async fn alert_work_whose_alert_cleared_is_retired_with_its_reason() {
-        let cleared = pending_alert_row("gone");
-        let orch: Arc<dyn OrchestratorControl> =
-            Arc::new(FilingOrchestrator::holding(vec![cleared.clone()]));
-        let source: Arc<dyn cog_core::ActiveAlertSource> =
-            Arc::new(FiringAlerts(vec![firing("k")]));
-        let config = SignalWatcherConfig::default();
-        let readings = SignalWatcherReadings::new();
-        let mut state = SignalGuardState::default();
-        let mut dirty = false;
-
-        take_alerts_in(
-            &orch,
-            &config,
-            &source,
-            None,
-            &[cleared],
-            &mut state,
-            &mut dirty,
-            Utc::now(),
-            &readings,
-            false,
-        )
-        .await;
-
-        let row = orch
-            .get_task(&alert_task_id("gone"))
-            .await
-            .expect("the retired row is still in the store, as a cancelled row");
-        assert_eq!(row.status, TaskStatus::Cancelled);
-        assert_eq!(
-            row.error.as_deref(),
-            Some(CLEARED_ALERT_REASON),
-            "a row that never ran has no failure and no result; the reason is the only trace it keeps"
-        );
-    }
-
-    /// The same row, filed for an alert that is still firing, is work in hand.
-    /// Retiring it would throw away the only record that the alert was taken
-    /// up, and the next round would file it again.
-    #[tokio::test]
-    async fn alert_work_whose_alert_still_fires_keeps_its_place() {
-        let live = pending_alert_row("k");
-        let orch: Arc<dyn OrchestratorControl> =
-            Arc::new(FilingOrchestrator::holding(vec![live.clone()]));
-        let source: Arc<dyn cog_core::ActiveAlertSource> =
-            Arc::new(FiringAlerts(vec![firing("k")]));
-        let config = SignalWatcherConfig::default();
-        let readings = SignalWatcherReadings::new();
-        let mut state = SignalGuardState::default();
-        let mut dirty = false;
-
-        take_alerts_in(
-            &orch,
-            &config,
-            &source,
-            None,
-            &[live],
-            &mut state,
-            &mut dirty,
-            Utc::now(),
-            &readings,
-            false,
-        )
-        .await;
-
-        let row = orch
-            .get_task(&alert_task_id("k"))
-            .await
-            .expect("the row a firing alert owns stays in the store");
-        assert_eq!(
-            row.status,
-            TaskStatus::Pending,
-            "work in hand is not the sweep's to retire"
-        );
-    }
-
-    /// A full page says nothing about what is behind it, so a round that read
-    /// one cannot conclude that a row's alert cleared. The rows stay; the next
-    /// round, on a shorter page, is the one that may retire them.
-    #[tokio::test]
-    async fn a_page_that_came_back_full_retires_nothing() {
-        let stranger = pending_alert_row("not_on_this_page");
-        let orch: Arc<dyn OrchestratorControl> =
-            Arc::new(FilingOrchestrator::holding(vec![stranger.clone()]));
-        let page: Vec<cog_core::PersistedAlert> = (0..ALERT_LIST_LIMIT)
-            .map(|i| firing(&format!("k{i}")))
-            .collect();
-        let source: Arc<dyn cog_core::ActiveAlertSource> = Arc::new(FiringAlerts(page));
-        let config = SignalWatcherConfig::default();
-        let readings = SignalWatcherReadings::new();
-        let mut state = SignalGuardState::default();
-        let mut dirty = false;
-
-        take_alerts_in(
-            &orch,
-            &config,
-            &source,
-            None,
-            &[stranger],
-            &mut state,
-            &mut dirty,
-            Utc::now(),
-            &readings,
-            false,
-        )
-        .await;
-
-        let row = orch
-            .get_task(&alert_task_id("not_on_this_page"))
-            .await
-            .expect("the row is still there");
-        assert_eq!(
-            row.status,
-            TaskStatus::Pending,
-            "absence from a truncated page is not evidence that the alert cleared"
-        );
-    }
-
-    /// One round retires at most [`ALERT_RETIRE_MAX_PER_ROUND`] rows, and the
-    /// rest keep their place until the next round reads the same absence.
-    ///
-    /// The bound is the point: a storm that left a thousand rows behind is
-    /// undone over five rounds rather than in one round that blocks the loop
-    /// for as long as a thousand cancellations take.
-    #[tokio::test]
-    async fn one_round_retires_no_more_than_its_bound() {
-        let rows: Vec<Task> = (0..ALERT_RETIRE_MAX_PER_ROUND + 1)
-            .map(|i| pending_alert_row(&format!("gone{i}")))
-            .collect();
-        let orch: Arc<dyn OrchestratorControl> =
-            Arc::new(FilingOrchestrator::holding(rows.clone()));
-        let source: Arc<dyn cog_core::ActiveAlertSource> = Arc::new(FiringAlerts(vec![]));
-        let config = SignalWatcherConfig::default();
-        let readings = SignalWatcherReadings::new();
-        let mut state = SignalGuardState::default();
-        let mut dirty = false;
-
-        take_alerts_in(
-            &orch,
-            &config,
-            &source,
-            None,
-            &rows,
-            &mut state,
-            &mut dirty,
-            Utc::now(),
-            &readings,
-            false,
-        )
-        .await;
-
-        let remaining = orch
-            .get_all_tasks()
-            .await
-            .into_iter()
-            .filter(|t| t.status == TaskStatus::Pending)
-            .count();
-        assert_eq!(
-            remaining, 1,
-            "the round retires its bound and leaves the rest for the next one"
-        );
-    }
-
-    /// The sweep's name test has to be the hash shape, not the prefix: other
-    /// alert-shaped channels file under the same prefix and are keyed on
-    /// something the firing list does not name.
-    #[test]
-    fn alert_work_is_the_hash_shape_and_not_the_prefix() {
-        assert!(is_alert_work(&alert_task_id("k")));
-        assert!(!is_alert_work("self-signal-alert-pool-7"));
-        assert!(!is_alert_work(&format!(
-            "{ALERT_TASK_PREFIX}zzzzzzzzzzzzzzzz"
-        )));
-        assert!(!is_alert_work("self-signal-taste-abc"));
     }
 
     /// 同一个条件响两轮：两行都是真实任务，属于同一个项目，没有占位锚点。
@@ -3386,6 +2978,7 @@ mod tests {
         tick(
             &orch,
             &config,
+            None,
             None,
             None,
             None,
@@ -3689,140 +3282,6 @@ mod tests {
         assert!(row.how_it_ends()[0].contains("CognevaHostReadingProducerDown"));
     }
 
-    /// A row that already failed is left alone while the pool is closed, and
-    /// driven again on the first round after it opens.
-    ///
-    /// Both halves matter. Without the hold, every round of an outage re-drives
-    /// every failed alert into a refusing 503 -- the pulse the gate exists to
-    /// stop. Without the second half the alert would be in hand forever: a round
-    /// that never drives a failed row again is a work chain that reports progress
-    /// it does not make.
-    #[test]
-    fn a_failed_alert_row_is_driven_only_when_there_is_a_pool_to_drive_it() {
-        let alerts = vec![firing("k")];
-        let tasks = vec![alert_row("k", TaskStatus::Failed, None)];
-        let now = Utc::now();
-
-        let closed = select_alerts(
-            &alerts,
-            &tasks,
-            &SignalGuardState::default(),
-            5,
-            86400,
-            now,
-            false,
-        );
-        assert!(
-            closed.selected.is_empty(),
-            "a closed pool re-drove a failed row: {:?}",
-            closed.selected
-        );
-        assert_eq!(closed.in_hand, 1);
-
-        let open = select_alerts(
-            &alerts,
-            &tasks,
-            &SignalGuardState::default(),
-            5,
-            86400,
-            now,
-            true,
-        );
-        assert_eq!(
-            open.selected.len(),
-            1,
-            "an open pool has to drive the failure"
-        );
-    }
-
-    /// The row an alert files, as the channel would have left it before it
-    /// ever started.
-    fn pending_alert_row(dedup_key: &str) -> Task {
-        let mut task = Task::new(
-            alert_task_id(dedup_key),
-            TaskType::Custom(SIGNAL_TASK_TYPE.into()),
-            serde_json::json!({ "goal": "fix the alert" }),
-        );
-        task.status = TaskStatus::Pending;
-        task
-    }
-
-    fn firing(dedup_key: &str) -> cog_core::PersistedAlert {
-        cog_core::PersistedAlert {
-            rule: "test_rule".into(),
-            dedup_key: dedup_key.into(),
-            severity: "warning".into(),
-            state: "firing".into(),
-            message: "m".into(),
-            labels: serde_json::json!({}),
-            fired_at: Utc::now(),
-            last_seen_at: Some(Utc::now()),
-            acknowledged_at: None,
-            acknowledged_by: None,
-        }
-    }
-
-    #[test]
-    fn alerts_in_cooldown_do_not_hide_the_ones_queued_behind_them() {
-        let now = Utc::now();
-        // Store order is newest-first, so "old" sits behind the two that just
-        // fired and are now cooling down.
-        let alerts = vec![firing("new1"), firing("new2"), firing("old")];
-        let mut state = SignalGuardState::default();
-        state.reported.insert("alert:new1".into(), now);
-        state.reported.insert("alert:new2".into(), now);
-
-        let picked = select_alerts(&alerts, &[], &state, 1, 86400, now, true);
-        assert_eq!(picked.selected.len(), 1);
-        assert_eq!(
-            picked.selected[0].dedup_key, "old",
-            "上限卡的是本轮产出多少意图，先把窗口截断会让冷却中的告警长期挡住排在后面的"
-        );
-        // The two held back are the reading that says this tick was not a quiet
-        // one: they are firing alerts the watcher deliberately did not act on,
-        // which is a different state from finding no alert at all.
-        assert_eq!(picked.in_cooldown, 2);
-        assert_eq!(picked.in_hand, 0);
-    }
-
-    #[test]
-    fn the_cap_still_bounds_how_many_alerts_one_tick_acts_on() {
-        let now = Utc::now();
-        let alerts = vec![firing("a"), firing("b"), firing("c")];
-        let picked = select_alerts(
-            &alerts,
-            &[],
-            &SignalGuardState::default(),
-            2,
-            86400,
-            now,
-            true,
-        );
-        assert_eq!(
-            picked
-                .selected
-                .iter()
-                .map(|a| a.dedup_key.as_str())
-                .collect::<Vec<_>>(),
-            vec!["a", "b"]
-        );
-        // The cap and the cooldown are different reasons an alert is not acted
-        // on, and a truncated alert is not in cooldown: it comes back next tick.
-        assert_eq!(picked.in_cooldown, 0);
-    }
-
-    /// A task row for an alert, in the state a test needs to put it in.
-    fn alert_row(dedup_key: &str, status: TaskStatus, result: Option<serde_json::Value>) -> Task {
-        let mut task = Task::new(
-            alert_task_id(dedup_key),
-            TaskType::Custom("self_signal".into()),
-            serde_json::json!({}),
-        );
-        task.status = status;
-        task.result = result;
-        task
-    }
-
     /// One firing rule is one project, however many subjects it fires on.
     ///
     /// The watcher submits one task per signal, and the goal path mints an id
@@ -3873,391 +3332,6 @@ mod tests {
         // Nothing named, nothing invented.
         assert_eq!(signal_project_key(&serde_json::json!({})), None);
         assert_eq!(signal_project_key(&serde_json::json!({"kind": "  "})), None);
-    }
-
-    /// 一条「规则求值失败」的自报是一条自报，不是一条故障：它说的是这一格读数
-    /// 没读到，不是系统里出了事。落成同一个 `persisted_alert`，接活的人会按那句
-    /// 「去查这个告警的根因」去看系统，而系统此刻恰恰没有被读过——他能得到的任何
-    /// 结论都是猜的。
-    #[test]
-    fn a_rule_that_cannot_be_evaluated_is_filed_under_its_own_source() {
-        let mut alert = firing("eval");
-        alert.rule = cog_core::alerts::EVAL_FAILURE_RULE.to_string();
-        alert.message = "rule CognevaPoolDown: query failed".into();
-
-        let (goal, detail) = alert_intent(&alert, 256);
-
-        assert_eq!(
-            detail["kind"].as_str(),
-            Some(RULE_EVALUATION_KIND),
-            "求值失败被当成了普通告警：判据与目标都会按「系统出事了」来写"
-        );
-        assert_eq!(
-            signal_project_key(&detail),
-            Some(format!(
-                "{SIGNAL_PROJECT_PREFIX}{RULE_EVALUATION_KIND}/{}",
-                cog_core::alerts::EVAL_FAILURE_RULE
-            )),
-            "项目按来源分组，才不会和普通告警挤在同一个项目里"
-        );
-        assert!(
-            goal.starts_with(&format!("Fix rule evaluation failure \"{}\"", alert.rule)),
-            "结案头要说出缺的是哪一格读数，而不是笼统的「修这个告警」：{}",
-            goal.lines().next().unwrap_or_default()
-        );
-        let acceptance = signal_acceptance(&detail, signal_project_key(&detail).as_deref());
-        assert!(
-            acceptance.contains("求值"),
-            "验收标准要说出关掉它的是求值恢复，而不是那件条件消失：{acceptance}"
-        );
-    }
-
-    /// 配置级缺陷同理，而且两种都算：文档不是部署声明的那个，以及这份进程手里的
-    /// 规则集不是盘上的那个。两者都说「现在生效的不是有人选过的那一份」。
-    #[test]
-    fn a_configuration_defect_is_filed_under_its_own_source() {
-        for rule in [
-            cog_core::alerts::CONFIG_DECLARATION_RULE,
-            cog_core::alerts::CONFIG_RULES_NOT_LOADED_RULE,
-        ] {
-            let mut alert = firing("cfg");
-            alert.rule = rule.to_string();
-
-            let (goal, detail) = alert_intent(&alert, 256);
-
-            assert_eq!(
-                detail["kind"].as_str(),
-                Some(CONFIG_DEFECT_KIND),
-                "{rule} 被当成了普通告警"
-            );
-            assert_eq!(
-                signal_project_key(&detail),
-                Some(format!(
-                    "{SIGNAL_PROJECT_PREFIX}{CONFIG_DEFECT_KIND}/{rule}"
-                )),
-                "每种配置缺陷自己一个项目：修法不同，不该合成一条流水"
-            );
-            assert!(
-                goal.starts_with(&format!("Fix configuration defect \"{rule}\"")),
-                "结案头先说是配置不是系统：{}",
-                goal.lines().next().unwrap_or_default()
-            );
-            let acceptance = signal_acceptance(&detail, signal_project_key(&detail).as_deref());
-            assert!(
-                acceptance.contains("配置"),
-                "验收标准要说出关掉它的是配置回到声明的修订：{acceptance}"
-            );
-        }
-    }
-
-    /// 分出来的那两类之外，别的告警一个字都不变：它们的 kind、项目、目标句与本
-    /// 次改动之前逐字相同。这条不是怀旧，它是这次改动的边界——只把「读数没读到」
-    /// 那一类挑出来，别把普通故障顺手也改了判据。
-    #[test]
-    fn an_ordinary_fault_keeps_the_plain_kind_and_the_plain_words() {
-        let mut alert = firing("plain");
-        alert.rule = "agent_unhealthy".into();
-
-        let (goal, detail) = alert_intent(&alert, 256);
-
-        assert_eq!(detail["kind"].as_str(), Some("persisted_alert"));
-        assert_eq!(
-            signal_project_key(&detail),
-            Some(format!(
-                "{SIGNAL_PROJECT_PREFIX}persisted_alert/agent_unhealthy"
-            ))
-        );
-        assert!(
-            goal.starts_with("Fix alert \"agent_unhealthy\""),
-            "{}",
-            goal.lines().next().unwrap_or_default()
-        );
-        assert!(
-            goal.contains("Investigate and fix the root cause"),
-            "普通告警仍然叫接活的人去查系统：那是它该做的事"
-        );
-        assert!(
-            signal_acceptance(&detail, None).contains("不再处于 firing"),
-            "普通告警的止损条件没有变"
-        );
-    }
-
-    /// 来源是规则名上的判定，不是 `dedup_key` 上的：同一条规则下的两个主体仍然
-    /// 是一个项目，否则一次求值失败会按每个主体的条数各开一个项目。
-    #[test]
-    fn one_self_alert_rule_is_still_one_project() {
-        let intent = |subject: &str| {
-            let mut alert = firing(subject);
-            alert.rule = cog_core::alerts::EVAL_FAILURE_RULE.to_string();
-            alert_intent(&alert, 256).1
-        };
-        assert_eq!(
-            signal_project_key(&intent("rule_a")),
-            signal_project_key(&intent("rule_b")),
-            "同一条求值失败规则按主体拆项目，会把一次故障读成很多次"
-        );
-    }
-
-    /// The defect this whole disposition exists for: the attempt failed while
-    /// the alert is still firing, and a clock armed at the announcement is not
-    /// a reason to leave it failed. Six attempts failed at 06:00Z on 2026-10-04
-    /// and the round did not touch them again for the rest of the day.
-    #[test]
-    fn a_failed_attempt_is_driven_even_inside_the_report_cooldown() {
-        let now = Utc::now();
-        let alerts = vec![firing("k")];
-        let tasks = vec![alert_row("k", TaskStatus::Failed, None)];
-        let mut state = SignalGuardState::default();
-        // Announced one second ago: every clock a repeat report is held by is
-        // wide open against this round.
-        state.reported.insert("alert:k".into(), now);
-
-        let picked = select_alerts(&alerts, &tasks, &state, 5, 86400, now, true);
-        assert_eq!(
-            picked
-                .selected
-                .iter()
-                .map(|a| a.dedup_key.as_str())
-                .collect::<Vec<_>>(),
-            vec!["k"],
-            "一次失败的尝试不是一次重复的报告，冷却挡不住它"
-        );
-        assert_eq!(picked.in_cooldown, 0, "它没有在冷却里被拦下");
-        assert_eq!(picked.in_hand, 0, "它也不在手上");
-    }
-
-    /// An attempt that ran to a terminal state and produced nothing to land is
-    /// unfinished work too: the condition is true, and nothing was done about
-    /// it. Read from the change ids the pipeline records on the task, because
-    /// that is the only evidence on the row that anything was produced.
-    #[test]
-    fn an_attempt_that_ended_empty_is_driven_even_inside_the_report_cooldown() {
-        let now = Utc::now();
-        let alerts = vec![firing("k")];
-        let empty = Some(serde_json::json!({"change_ids": []}));
-        let tasks = vec![alert_row("k", TaskStatus::Completed, empty)];
-        let mut state = SignalGuardState::default();
-        state.reported.insert("alert:k".into(), now);
-
-        let picked = select_alerts(&alerts, &tasks, &state, 5, 86400, now, true);
-        assert_eq!(
-            picked.selected.len(),
-            1,
-            "跑完了但什么都没产出的尝试不算做完"
-        );
-        assert_eq!(picked.in_cooldown, 0);
-    }
-
-    /// An attempt that is still running is work in hand: the round found the
-    /// signal, found it already being worked, and drove nothing. That is a
-    /// third state, and it is neither "in cooldown" nor "found nothing".
-    #[test]
-    fn an_attempt_in_flight_is_work_in_hand_not_a_spent_report() {
-        let now = Utc::now();
-        let alerts = vec![firing("k")];
-        let tasks = vec![alert_row("k", TaskStatus::Running, None)];
-        let mut state = SignalGuardState::default();
-        state.reported.insert("alert:k".into(), now);
-
-        let picked = select_alerts(&alerts, &tasks, &state, 5, 86400, now, true);
-        assert!(picked.selected.is_empty(), "在跑的尝试不该被再投一次");
-        assert_eq!(picked.in_hand, 1);
-        assert_eq!(
-            picked.in_cooldown, 0,
-            "「已经在手上」和「被冷却挡住」是两种状态，不能合成一个读数"
-        );
-    }
-
-    /// A repeat announcement is still a repeat. An attempt that ended with a
-    /// change behind it leaves nothing for this round to redo, so the signal
-    /// outliving it waits -- and the clock runs from when the attempt ended,
-    /// not from when the signal was first announced.
-    #[test]
-    fn the_repeat_clock_runs_from_when_the_attempt_ended() {
-        let now = Utc::now();
-        let alerts = vec![firing("k")];
-        let produced = Some(serde_json::json!({"change_ids": ["c1"]}));
-        let mut task = alert_row("k", TaskStatus::Completed, produced);
-        // The announcement is two days old, so a clock armed at it has long
-        // elapsed and would resubmit this every tick; the attempt itself ended
-        // a minute ago. The verdict has to follow the attempt.
-        task.updated_at = now - chrono::Duration::seconds(60);
-        let mut state = SignalGuardState::default();
-        state.reported.insert(
-            "alert:k".into(),
-            now - chrono::Duration::seconds(2 * 86_400),
-        );
-
-        let picked = select_alerts(&alerts, &[task], &state, 5, 86400, now, true);
-        assert!(
-            picked.selected.is_empty(),
-            "刚落地一笔产出的信号不是在重复报告，不该立刻再开一轮"
-        );
-        assert_eq!(picked.in_cooldown, 1);
-    }
-
-    /// And the same alert once the attempt's own clock has elapsed is driven
-    /// again -- the repeat is permitted by when the work ended, which is the
-    /// fact the clock is actually about.
-    #[test]
-    fn the_repeat_is_driven_once_the_attempt_s_own_clock_has_elapsed() {
-        let now = Utc::now();
-        let alerts = vec![firing("k")];
-        let produced = Some(serde_json::json!({"change_ids": ["c1"]}));
-        let mut task = alert_row("k", TaskStatus::Completed, produced);
-        task.updated_at = now - chrono::Duration::seconds(86_401);
-
-        let picked = select_alerts(
-            &alerts,
-            &[task],
-            &SignalGuardState::default(),
-            5,
-            86400,
-            now,
-            true,
-        );
-        assert_eq!(picked.selected.len(), 1);
-        assert_eq!(picked.in_cooldown, 0);
-    }
-
-    /// Unfinished work is taken before announcements, so the per-tick cap can
-    /// never be the reason a failed attempt stays failed while a fresh
-    /// announcement of something else spends the round's budget.
-    #[test]
-    fn the_cap_spends_the_round_on_unfinished_work_before_announcements() {
-        let now = Utc::now();
-        let alerts = vec![firing("announced"), firing("broken")];
-        let tasks = vec![alert_row("broken", TaskStatus::Failed, None)];
-
-        let picked = select_alerts(
-            &alerts,
-            &tasks,
-            &SignalGuardState::default(),
-            1,
-            86400,
-            now,
-            true,
-        );
-        assert_eq!(
-            picked
-                .selected
-                .iter()
-                .map(|a| a.dedup_key.as_str())
-                .collect::<Vec<_>>(),
-            vec!["broken"],
-            "上限花在没做完的活上，不是花在先冒出来的那一条上"
-        );
-    }
-
-    #[test]
-    fn an_alert_that_embeds_a_whole_input_yields_a_bounded_intent() {
-        // The amplification this guards against: an alert carries its task's
-        // whole input as a label, the watcher inlines the labels into a goal,
-        // and that goal becomes the next task's input — which the next alert
-        // then embeds, one nesting level deeper, for the same non-progress.
-        let mut alert = firing("amp");
-        alert.labels = serde_json::json!({
-            "event_id": "g1",
-            "original_input": {
-                "goal": "刷新接口未区分访问令牌".repeat(2000),
-                "nested": { "original_input": { "goal": "g".repeat(50_000) } },
-            },
-        });
-
-        let (goal, detail) = alert_intent(&alert, 256);
-
-        assert!(
-            goal.chars().count() < 4_000,
-            "goal inlines the labels; unbounded labels make every re-drive bigger: {} chars",
-            goal.chars().count()
-        );
-        let forwarded = detail["labels"]["original_input"]
-            .as_str()
-            .expect("a nested object must be flattened, not carried as nesting");
-        assert!(
-            forwarded.chars().count() <= 257,
-            "the forwarded label is what the next alert embeds: {} chars",
-            forwarded.chars().count()
-        );
-        assert!(forwarded.ends_with('…'));
-    }
-
-    fn shipped_document(path: &str) -> serde_json::Value {
-        let full = repo_root().join(path);
-        let text = std::fs::read_to_string(&full)
-            .unwrap_or_else(|e| panic!("{} is unreadable: {e}", full.display()));
-        serde_json::from_str(&text)
-            .unwrap_or_else(|e| panic!("{} is not JSON: {e}", full.display()))
-    }
-
-    /// The pair as the deployment loads it: the document's own cooldown when the
-    /// section is there, the code default when it is not — the resolution
-    /// `SignalWatcherConfig::load` performs, reproduced rather than trusted.
-    fn retention_and_wait(document: &serde_json::Value) -> (bool, u64, i64) {
-        // 缺席就是默认：这两个叶子在 `DagExecutorConfig` 上带着 `#[serde(default)]`，
-        // 文档里不写时部署读到的就是代码默认值。把缺席当成错（`expect`）会在这份文档
-        // 不再抄默认值之后把门自己弄红——判据量的是「部署读到的那一对」，不是「文档里
-        // 写了几个数」。
-        let defaults = cog_core::Config::default().dag_executor;
-        let enabled = document
-            .pointer("/dag_executor/archive_enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(defaults.archive_enabled);
-        // 没有写这个叶子就是「按内置值」，和 cooldown 一样：文档不再抄一遍
-        // 代码里已经有的数，读的人不能把「没写」当成缺字段。
-        let retention = document
-            .pointer("/dag_executor/archive_after_secs")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(defaults.archive_after_secs);
-        let wait = document
-            .pointer("/self_evolution/signal_watcher/report_cooldown_secs")
-            .and_then(|v| v.as_i64())
-            .unwrap_or_else(|| SignalWatcherConfig::default().report_cooldown_secs);
-        (enabled, retention, wait)
-    }
-
-    /// A failed row is the record the re-drive reads, and the store reaps it.
-    ///
-    /// `intent_action` re-drives a task whose previous attempt failed, and that
-    /// branch is only reachable while the row is still in the store: a reaped
-    /// row reads as "no such task", the signal goes out as new work, and the
-    /// re-drive happens never — not late, never. The store reaps terminal rows
-    /// after `dag_executor.archive_after_secs` and the wait between two attempts
-    /// on one signal is `report_cooldown_secs`; neither component reads the
-    /// other's number, so the comparison lives here, at the premise. It is read
-    /// out of the documents the deployment ships, because a value that never
-    /// reaches a cluster holds nothing together. Twice the wait, so a door
-    /// missed to a restart still finds its record.
-    #[test]
-    fn the_store_outlives_the_re_drive_window_it_gates() {
-        let shipped = [("chart", "config/cogneva.json")];
-        let mut cases: Vec<(String, bool, u64, i64)> = shipped
-            .iter()
-            .map(|(name, path)| {
-                let (enabled, retention, wait) = retention_and_wait(&shipped_document(path));
-                ((*name).to_string(), enabled, retention, wait)
-            })
-            .collect();
-        let defaults = cog_core::Config::default().dag_executor;
-        // 归档开关默认关，可只要有人在配置里写上 `archive_enabled: true`
-        // 而不写保留期，留下的这个默认值就是那把尺子——所以它也在这里量。
-        cases.push((
-            "code defaults, archival on".into(),
-            true,
-            defaults.archive_after_secs,
-            SignalWatcherConfig::default().report_cooldown_secs,
-        ));
-
-        for (name, enabled, retention, wait) in cases {
-            if !enabled {
-                continue;
-            }
-            assert!(
-                retention as i64 >= 2 * wait,
-                "{name}: 归档窗口 {retention}s 不足重驱动窗口 {wait}s 的两倍——失败行会在门再开之前被回收，\
-                 而 Redrive 只在行还在时可达，「重试」于是静默变成「重新提交」"
-            );
-        }
     }
 
     /// The audit's id carries the day it was due for, which is what keeps it out
@@ -4483,7 +3557,7 @@ mod tests {
         );
         assert_ne!(
             taste_task_id(&first),
-            alert_task_id("k"),
+            alert_batch_task_id(&["k".to_string()]),
             "两条通道的任务名不能撞在一起"
         );
     }
@@ -4691,7 +3765,6 @@ mod tests {
     #[test]
     fn both_channels_share_one_per_tick_cap() {
         let cfg = SignalWatcherConfig::default();
-        assert_eq!(cfg.alert_channel_max_per_tick, MAX_SIGNALS_PER_TICK);
         assert_eq!(cfg.taste_channel_max_per_tick, MAX_SIGNALS_PER_TICK);
         assert_eq!(cfg.intent_channel_max_per_tick, MAX_SIGNALS_PER_TICK);
 
@@ -4700,8 +3773,7 @@ mod tests {
             .lines()
             .map(str::trim)
             .filter(|line| {
-                (line.starts_with("alert_channel_max_per_tick:")
-                    || line.starts_with("taste_channel_max_per_tick:")
+                (line.starts_with("taste_channel_max_per_tick:")
                     || line.starts_with("intent_channel_max_per_tick:"))
                     && line
                         .split_once(':')
@@ -4800,17 +3872,15 @@ mod tests {
     /// 一批正在办时按住下一批；办完了才读——否则连着说十句就派十个 squad。
     #[test]
     fn a_batch_in_hand_holds_the_next_one() {
-        let now = Utc::now();
         let mut batch_task = Task::new(
             "self-signal-chat-intent-x",
             TaskType::Custom(cog_core::CHAT_INTENT_TASK_KIND.to_string()),
             serde_json::json!({ cog_core::INPUT_TASK_KIND: cog_core::CHAT_INTENT_TASK_KIND }),
         );
         batch_task.status = TaskStatus::Running;
-        batch_task.begin_run("worker", chrono::Duration::seconds(120), now);
-        assert!(chat_triage_in_hand(&[batch_task.clone()], now));
+        assert!(chat_triage_in_hand(&[batch_task.clone()]));
         batch_task.status = TaskStatus::Completed;
-        assert!(!chat_triage_in_hand(&[batch_task.clone()], now));
+        assert!(!chat_triage_in_hand(&[batch_task.clone()]));
 
         // 别的活不算：按住下一批的只有对话批次这一类。
         let mut alert = Task::new(
@@ -4819,51 +3889,6 @@ mod tests {
             serde_json::json!({ cog_core::INPUT_TASK_KIND: SIGNAL_TASK_TYPE }),
         );
         alert.status = TaskStatus::Running;
-        alert.begin_run("worker", chrono::Duration::seconds(120), now);
-        assert!(!chat_triage_in_hand(&[alert], now));
-    }
-
-    /// 陈旧且无主的 chat-intent 批次不能永久按住后面的对话分诊：
-    /// 2026-11-30 留下的 pending 任务已停 25 天，再把它当「在办」会让每条新到达都
-    /// 得不到 intent_triaged。窗口过期或租约过期后必须放行下一批。
-    #[test]
-    fn a_stale_chat_triage_task_does_not_hold_the_next_one() {
-        let now = Utc::now();
-        let mut stale = Task::new(
-            "self-signal-chat-intent-b109605fbf9add55",
-            TaskType::Custom(cog_core::CHAT_INTENT_TASK_KIND.to_string()),
-            serde_json::json!({ cog_core::INPUT_TASK_KIND: cog_core::CHAT_INTENT_TASK_KIND }),
-        );
-        stale.status = TaskStatus::Pending;
-        stale.updated_at = now - chrono::Duration::days(25);
-        stale.retry_not_before = Some(now - chrono::Duration::days(25));
-        assert!(
-            !chat_triage_in_hand(&[stale.clone()], now),
-            "a failed pending batch from 25 days ago must not block new chat triage"
-        );
-
-        // 刚提交、还在等认领的一批仍然按住下一批。
-        let mut fresh = stale.clone();
-        fresh.updated_at = now;
-        fresh.retry_not_before = None;
-        assert!(chat_triage_in_hand(&[fresh.clone()], now));
-        fresh.updated_at = now
-            - chrono::Duration::seconds(cog_core::config::DEFAULT_READY_CLAIM_IDLE_SECS as i64 + 1);
-        assert!(!chat_triage_in_hand(&[fresh], now));
-
-        // Running 只认有效租约：持有者心跳续着时按住，租约过期后放行。
-        let mut running = stale.clone();
-        running.begin_run(
-            "worker",
-            chrono::Duration::seconds(120),
-            now - chrono::Duration::seconds(60),
-        );
-        assert!(chat_triage_in_hand(&[running.clone()], now));
-        running.begin_run(
-            "worker",
-            chrono::Duration::seconds(120),
-            now - chrono::Duration::seconds(121),
-        );
-        assert!(!chat_triage_in_hand(&[running], now));
+        assert!(!chat_triage_in_hand(&[alert]));
     }
 }

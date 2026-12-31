@@ -107,10 +107,9 @@ async fn overloaded_agent_is_flagged() {
         tasks.push(t);
     }
     orch.submit_goal("g", tasks).await.unwrap();
-    // Drive each task to Scheduled / Running so they count toward load.
+    // Drive each task to Running so they count toward load.
     for i in 0..6 {
         let id = format!("t-{i}");
-        orch.schedule_task(&id).await.unwrap();
         orch.start_task(&id).await.unwrap();
     }
 
@@ -122,14 +121,9 @@ async fn overloaded_agent_is_flagged() {
     assert!(plan.assignments.is_empty());
 }
 
-/// 已经交给共享就绪队列的任务不是再平衡的活。
-///
-/// `Scheduled` 在就绪读取里和 `Pending` 并排列出，但它说的是「已经交给队列」——
-/// 这时再给它绑一个 agent，图在每一趟都会拒绝（`Cannot assign task in Scheduled
-/// state`）。不过滤的代价在部署上量过：2,997 行停在 `Scheduled`，每一趟都试着
-/// 绑自己那一份，日志里全是拒绝，每一条还各自付了一次读行。
+/// 已经在跑的任务不是再平衡的活。
 #[tokio::test]
-async fn a_task_already_offered_to_the_queue_is_not_rebalanced_again() {
+async fn a_running_task_is_not_rebalanced_again() {
     let reg = Arc::new(AgentRegistry::new());
     reg.register_agent(common::orchestrator::agent("agent-1"));
 
@@ -149,13 +143,12 @@ async fn a_task_already_offered_to_the_queue_is_not_rebalanced_again() {
         ));
     }
     orch.submit_goal("g", tasks).await.unwrap();
-    // t-1 已经进入共享就绪队列。
-    orch.schedule_task("t-1").await.unwrap();
+    orch.start_task("t-1").await.unwrap();
 
     let rebalancer = TaskRebalancer::new(reg, backend, orch, TaskRebalancerConfig::default());
     let plan = rebalancer.plan().await.unwrap();
 
-    assert_eq!(plan.ready_tasks, 2, "Scheduled 不是可绑定的活");
+    assert_eq!(plan.ready_tasks, 2, "Running 不是可绑定的活");
     let assigned: Vec<&str> = plan
         .assignments
         .iter()
@@ -163,7 +156,7 @@ async fn a_task_already_offered_to_the_queue_is_not_rebalanced_again() {
         .collect();
     assert!(
         !assigned.contains(&"t-1"),
-        "已经交给队列的任务不该再被绑：{assigned:?}"
+        "已经在跑的任务不该再被绑：{assigned:?}"
     );
     assert!(assigned.contains(&"t-0"), "{assigned:?}");
     assert!(assigned.contains(&"t-2"), "{assigned:?}");

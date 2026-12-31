@@ -161,14 +161,8 @@ fn is_terminal_failure(err: &CogGitHubError) -> bool {
 enum IntentTaskAction {
     /// No row carries the id; a submission is the only way to start.
     Submit,
-    /// A previous attempt ended without a declared deterministic cause. It
-    /// spent its budget on an environment that is not necessarily the one
-    /// running now, so the attempt is worth refilling.
-    Redrive,
-    /// A previous attempt ended on a cause that declares itself deterministic.
-    /// Re-running reproduces it — the same rule the retry loop applies inside
-    /// the pipeline, applied one level up so the intake cannot re-buy what the
-    /// retry layer refuses to.
+    /// A previous attempt ended in terminal failure. Re-running it cannot
+    /// clear the intent; a remedy must arrive as a new intent and a new task.
     Blocked(String),
     /// The attempt is live: pending, scheduled or running.
     InHand,
@@ -194,11 +188,12 @@ fn intent_task_action(existing: Option<&Task>) -> IntentTaskAction {
     match task.status {
         TaskStatus::Failed => {
             let reason = task.error.as_deref().unwrap_or("");
-            if cog_core::contract::outcome::is_deterministic_failure(reason) {
-                IntentTaskAction::Blocked(reason.to_string())
+            let reason = if reason.trim().is_empty() {
+                "the intent's previous task ended in terminal failure; a remedy must arrive as a new intent"
             } else {
-                IntentTaskAction::Redrive
-            }
+                reason
+            };
+            IntentTaskAction::Blocked(reason.to_string())
         }
         TaskStatus::Completed => IntentTaskAction::Done,
         _ => IntentTaskAction::InHand,
@@ -381,13 +376,6 @@ pub struct GitHubDiscoveryLoop {
     /// — so every round re-reads their row; this keeps the warning to the
     /// transition into blocked instead of repeating it once per poll.
     blocked_reported: HashMap<String, String>,
-    /// How long to leave a re-driven intent alone before refilling it again.
-    /// A task that keeps failing without ever declaring a cause has no
-    /// self-limiting shape — nothing in it says "this cannot work" — so
-    /// without this ledger the intake would refill it once per poll forever.
-    /// Same self-adjusting schedule as [`Self::terminal_backoff`], kept in a
-    /// separate ledger because that one is cleared by any successful round.
-    redrive_backoff: HashMap<String, TerminalBackoff>,
     /// Intents whose attempt was seen to finish, and when. Without this the
     /// "answered" verdict is carried by the task row alone, so it expires when
     /// the row is archived — a retention that exists to bound how long a
@@ -441,8 +429,6 @@ struct DiscoveryGuardState {
     /// still open.
     #[serde(default)]
     terminal_backoff: HashMap<String, PersistedBackoff>,
-    #[serde(default)]
-    redrive_backoff: HashMap<String, PersistedBackoff>,
     /// Intent guard key → unix seconds when its completion was observed. An
     /// absolute moment rather than a remaining window: it is a fact about the
     /// past, so a restart can only read it, never move it.
@@ -755,7 +741,6 @@ impl GitHubDiscoveryLoop {
             verdicts: tokio::sync::Mutex::new(AssessVerdicts::default()),
             terminal_backoff: HashMap::new(),
             blocked_reported: HashMap::new(),
-            redrive_backoff: HashMap::new(),
             answered: HashMap::new(),
             gate: None,
             pool: None,
@@ -1093,11 +1078,6 @@ impl GitHubDiscoveryLoop {
                         .entry(key)
                         .or_insert_with(|| TerminalBackoff::restored(&b, base_secs));
                 }
-                for (key, b) in state.redrive_backoff {
-                    self.redrive_backoff
-                        .entry(key)
-                        .or_insert_with(|| TerminalBackoff::restored(&b, base_secs));
-                }
                 // The later observation wins where both exist: this load runs
                 // once, before any round, so a live entry can only be one this
                 // process wrote after the file was last written — and that one
@@ -1129,11 +1109,6 @@ impl GitHubDiscoveryLoop {
             ci_submitted: self.ci_submitted.clone(),
             terminal_backoff: self
                 .terminal_backoff
-                .iter()
-                .map(|(k, v)| (k.clone(), v.persisted()))
-                .collect(),
-            redrive_backoff: self
-                .redrive_backoff
                 .iter()
                 .map(|(k, v)| (k.clone(), v.persisted()))
                 .collect(),
@@ -1197,7 +1172,7 @@ impl GitHubDiscoveryLoop {
         }
     }
 
-    /// Report an intent whose attempt cannot clear by re-running, once per
+    /// Report an intent whose attempt ended in terminal failure, once per
     /// process. Repeated per-poll warnings for a condition that is by
     /// definition unchanged would bury the first one.
     fn note_blocked(&mut self, key: &str, label: &str, number: u64, reason: &str) {
@@ -1210,61 +1185,17 @@ impl GitHubDiscoveryLoop {
             label,
             number,
             reason = %reason,
-            "intent blocked: its previous attempt declared a deterministic cause, so re-running it reproduces the failure; not re-driving"
+            "intent blocked: its previous task ended in terminal failure; a remedy must arrive as a new intent"
         );
-    }
-
-    /// Record that a re-drive was issued for this intent and open its backoff
-    /// window. Consecutive re-drives of the same intent lengthen the window,
-    /// so an intent that can never succeed is retried on a doubling schedule
-    /// instead of once per poll.
-    ///
-    /// 这个账本不参与"池已应答就提前放行"：它的由头是"这次尝试失败却没申报
-    /// 确定性原因"，是一个关于**这条意图**的判断，池随后能不能服务并不反驳它。
-    /// 会提前放行的只有 `terminal_backoff`——那一册记的是上游自述的确定性失败，
-    /// 池的实证正是冲它来的。
-    fn note_redrive(&mut self, key: &str) {
-        let consecutive = self
-            .redrive_backoff
-            .get(key)
-            .map(|b| b.consecutive + 1)
-            .unwrap_or(1);
-        let delay = terminal_backoff_delay(consecutive, self.config.poll_interval_secs);
-        self.redrive_backoff.insert(
-            key.to_string(),
-            TerminalBackoff {
-                consecutive,
-                skip_until: std::time::Instant::now() + delay,
-                opened_unix: now_unix(),
-            },
-        );
-        tracing::info!(
-            intent = %key,
-            consecutive,
-            "re-driving a failed intent whose attempt declared no deterministic cause"
-        );
-    }
-
-    /// Whether this intent is still inside its re-drive backoff window.
-    fn in_redrive_backoff(&self, key: &str) -> bool {
-        self.redrive_backoff
-            .get(key)
-            .is_some_and(|b| std::time::Instant::now() < b.skip_until)
     }
 
     /// Decide what this round should do about a fix intent and act on the
     /// decision. Returns `true` when the caller should submit a fresh task;
-    /// `false` when the attempt is already in hand, was refilled in place, is
-    /// blocked, or was answered recently enough that the answer still stands.
+    /// `false` when the attempt is already in hand, failed terminally, or was
+    /// answered recently enough that the answer still stands.
     /// Every `false` return leaves the caller's submitted-guard untouched, so
     /// the intent is re-examined next round rather than being recorded as
     /// answered.
-    ///
-    /// A re-drive re-runs the stored attempt, so its payload is the one the
-    /// intent had when it was first submitted; a reply that arrives while the
-    /// attempt is failing is seen by the judgement, not by the refilled task.
-    /// Refreshing the payload means replacing the row, which the idempotent
-    /// insert cannot do — the attempt is recycled instead of silently dropped.
     ///
     /// The verdict this returns is read off the row, but only while the row
     /// exists. A finished attempt is remembered in [`Self::answered`] for
@@ -1289,10 +1220,6 @@ impl GitHubDiscoveryLoop {
                 }
             }
             IntentTaskAction::Done => {
-                // Answered: the streak is about an unresolved intent, so it
-                // ends with the intent. Keeping it would make a later, genuine
-                // failure of this intent wait out the old window.
-                self.redrive_backoff.remove(key);
                 // Keep the moment, not the row: the row is the archive pass's
                 // to drop whenever the retention says so.
                 self.answered.insert(key.to_string(), now_unix());
@@ -1302,32 +1229,6 @@ impl GitHubDiscoveryLoop {
             // 问不上来的那一行既不是空的也不是在手的：这一轮不提交、不记答完，
             // 下一轮再问。`intent_decision` 已经把原因写进日志了。
             IntentTaskAction::Unreadable => false,
-            IntentTaskAction::Redrive => {
-                if self.in_redrive_backoff(key) {
-                    return false;
-                }
-                let Some(ref orchestrator) = self.orchestrator else {
-                    return false;
-                };
-                let task_id = self.intent_task_id(kind, number);
-                match orchestrator.retry_task(&task_id).await {
-                    Ok(()) => {
-                        self.note_redrive(key);
-                        // The refill is the submission: the id is already in
-                        // the graph, so queueing it again would be dropped by
-                        // the idempotent insert and logged as a drop.
-                        false
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            task_id = %task_id,
-                            error = %err,
-                            "re-drive of a failed intent did not take; leaving it for the next round"
-                        );
-                        false
-                    }
-                }
-            }
             IntentTaskAction::Blocked(reason) => {
                 self.note_blocked(key, kind.as_str(), number, &reason);
                 false
@@ -2259,18 +2160,8 @@ impl GitHubDiscoveryLoop {
         }
 
         // Already acted on this intent and the reporter only replied afterwards:
-        // don't re-submit. The guard records that the intent produced a task,
-        // not that the task is still alive — so it yields to an attempt that
-        // ended without declaring a deterministic cause. That round then
-        // refills the existing attempt through the decision below instead of
-        // queueing a duplicate under the same id.
-        if conversation.state == ConversationState::UserReplied
-            && self.submitted.contains(&key)
-            && !matches!(
-                self.intent_decision(kind, number).await,
-                IntentTaskAction::Redrive
-            )
-        {
+        // don't re-submit. A failed task is terminal; a remedy needs a new intent.
+        if conversation.state == ConversationState::UserReplied && self.submitted.contains(&key) {
             self.record_comment_triages(
                 &comment_arrivals,
                 "talk",
@@ -3596,37 +3487,32 @@ pub(crate) mod tests {
         );
     }
 
-    /// The split inside `Failed` is the whole point: an attempt that declared
-    /// a deterministic cause reproduces it, an attempt that did not is worth
-    /// one more run in whatever environment is current.
+    /// A failed task is terminal, whether or not it named a deterministic
+    /// cause. Clearing the intent requires a new intent and a new task.
     #[test]
-    fn failed_attempts_are_split_by_whether_they_declared_a_cause() {
+    fn failed_attempts_are_terminal_and_need_a_new_intent() {
         let declared = intent_task(
             TaskStatus::Failed,
             Some(&format!(
                 "Agent execution error: {TERMINAL_ENV_FAILURE_PREFIX}: cargo not on PATH"
             )),
         );
-        assert!(matches!(
-            intent_task_action(Some(&declared)),
-            IntentTaskAction::Blocked(_)
-        ));
-
         let transient = intent_task(
             TaskStatus::Failed,
             Some("Agent execution error: LLM stream error: connection reset"),
         );
-        assert_eq!(
-            intent_task_action(Some(&transient)),
-            IntentTaskAction::Redrive
-        );
-
-        // A row that records no reason at all tells us nothing deterministic,
-        // so the attempt gets refilled rather than written off.
-        assert_eq!(
-            intent_task_action(Some(&intent_task(TaskStatus::Failed, None))),
-            IntentTaskAction::Redrive
-        );
+        let unexplained = intent_task(TaskStatus::Failed, None);
+        for task in [declared, transient, unexplained] {
+            match intent_task_action(Some(&task)) {
+                IntentTaskAction::Blocked(reason) => {
+                    assert!(
+                        !reason.trim().is_empty(),
+                        "a blocked intent names its reason"
+                    )
+                }
+                other => panic!("a failed task must block its intent, got {other:?}"),
+            }
+        }
     }
 
     /// The one text the decision may read is our own in-band wire marker: a
@@ -3731,9 +3617,7 @@ pub(crate) mod tests {
 
         let mut first = build();
         first.note_processing_failure("issue:7", "issue", 7, &quota);
-        first.note_redrive("issue:7");
         assert!(first.in_terminal_backoff("issue:7"));
-        assert!(first.in_redrive_backoff("issue:7"));
         first.persist_guards().await;
 
         let mut second = build();
@@ -3741,10 +3625,6 @@ pub(crate) mod tests {
         assert!(
             second.in_terminal_backoff("issue:7"),
             "an open terminal window must still be open after a restart"
-        );
-        assert!(
-            second.in_redrive_backoff("issue:7"),
-            "an open re-drive window must still be open after a restart"
         );
         // The streak is what makes the next window longer; losing it would
         // restart the schedule at the base delay on every rollout.
@@ -3764,7 +3644,6 @@ pub(crate) mod tests {
         std::env::set_var("COGNEVA_DATA_DIR", data_dir.path());
         let stale = serde_json::json!({
             "terminal_backoff": {"issue:9": {"consecutive": 4, "skip_until_unix": 1}},
-            "redrive_backoff": {"issue:9": {"consecutive": 4, "skip_until_unix": 1}},
         });
         tokio::fs::write(discovery_guard_state_path(), stale.to_string())
             .await
@@ -3787,7 +3666,6 @@ pub(crate) mod tests {
         );
         loop_.load_guards_once().await;
         assert!(!loop_.in_terminal_backoff("issue:9"));
-        assert!(!loop_.in_redrive_backoff("issue:9"));
 
         std::env::remove_var("COGNEVA_DATA_DIR");
     }
@@ -4375,12 +4253,6 @@ pub(crate) mod tests {
         async fn add_task(&self, _t: Task) -> cog_core::SFResult<()> {
             unimplemented!()
         }
-        async fn crew_can_retry(&self, _ids: &[String]) -> bool {
-            false
-        }
-        async fn crew_retry_all(&self, _ids: &[String]) -> usize {
-            0
-        }
         async fn get_ready_tasks(&self) -> Vec<Task> {
             vec![]
         }
@@ -4423,15 +4295,6 @@ pub(crate) mod tests {
                 ))),
             }
         }
-        async fn push_to_dlq(&self, _t: &str, _e: String) -> cog_core::SFResult<bool> {
-            unimplemented!()
-        }
-        async fn retry_task(&self, _t: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
-        }
-        async fn dlq_len(&self) -> cog_core::SFResult<usize> {
-            unimplemented!()
-        }
         async fn start_task(&self, _t: &str) -> cog_core::SFResult<()> {
             unimplemented!()
         }
@@ -4447,16 +4310,8 @@ pub(crate) mod tests {
             _t: &str,
             _e: String,
             _c: Option<cog_core::UpstreamFailure>,
-        ) -> cog_core::SFResult<(bool, Vec<String>, bool)> {
-            unimplemented!()
-        }
-        async fn fail_task_after(
-            &self,
-            _t: &str,
-            _e: String,
-            _c: Option<cog_core::UpstreamFailure>,
-            _w: Option<u64>,
-        ) -> cog_core::SFResult<(bool, Vec<String>, bool)> {
+            _p: Option<cog_core::contract::outcome::FailureCause>,
+        ) -> cog_core::SFResult<Vec<String>> {
             unimplemented!()
         }
         async fn cancel_task(&self, _t: &str) -> cog_core::SFResult<Vec<String>> {
@@ -4513,9 +4368,6 @@ pub(crate) mod tests {
             }
             None
         }
-        async fn schedule_task(&self, _t: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
-        }
         async fn get_dependents(&self, _t: &str) -> Option<Vec<Task>> {
             None
         }
@@ -4530,9 +4382,6 @@ pub(crate) mod tests {
         }
         async fn all_completed(&self) -> bool {
             true
-        }
-        async fn replay_dlq(&self, _t: &str) -> cog_core::SFResult<bool> {
-            unimplemented!()
         }
     }
 

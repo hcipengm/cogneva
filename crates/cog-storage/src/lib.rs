@@ -24,7 +24,6 @@ pub mod audit_stream;
 pub mod backends;
 pub(crate) mod consumer_lag;
 pub mod datasets;
-pub mod dlq;
 pub use datasets::ObjectDatasetStore;
 // 这些类型的家已经搬到 `cog_core` 的契约面；这里重导出是给本 crate 内部与既有
 // 调用点的短路径，不再是定义点。
@@ -133,7 +132,6 @@ pub use migrate::{
 
 pub use append_pressure_watch::StoragePressureWatch;
 pub use db_surface::{DatabaseSurface, DbSurfaceReading};
-pub use dlq::MemoryDeadLetterQueue;
 pub use local_outbox::{LocalOutbox, OutboxRecord, OutboxSnapshot, OutboxState, OutboxStatus};
 pub use metrics_retirement::{
     MetricsRetirement, RetirementOutcome, RetirementPass, ROSTERED_LABEL_SERIES, ROSTER_FRESH_SECS,
@@ -172,8 +170,6 @@ pub const LABEL_TABLE: &str = "table";
 
 /// 读数按「哪个消费方」归属时用的标签键。
 pub const LABEL_CONSUMER: &str = "consumer";
-#[cfg(feature = "redis")]
-pub use dlq::RedisDeadLetterQueue;
 
 /// The day key, declared where every crate can read it.
 ///
@@ -239,7 +235,6 @@ pub use postgres::key_events::{keys, KeyEventStore};
 pub use postgres::landing_states::{landing_states, LandingStateRow, PostgresLandingFacts};
 pub use postgres::llm_call_events::{cache_miss_breaks, CacheMissClass};
 pub use postgres::redaction_read::{redactions_for, RedactionRecord};
-pub use postgres::task_ledger::{lease_from_stream, LeaseReading};
 pub use postgres::terminal_revisions::{terminal_revisions_for, PostgresTerminalRevisions};
 
 /// 从流重建一段会话的 `chat_turns`：轮的根是意图事件，因果字段是分组。

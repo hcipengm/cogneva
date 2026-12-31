@@ -244,18 +244,6 @@ pub struct Task {
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
-    #[serde(default)]
-    pub retry_count: u32,
-    #[serde(default = "default_max_retries")]
-    pub max_retries: u32,
-    /// 重新允许本任务被执行的最早时刻，由失败路径按重试策略的退避算出。
-    ///
-    /// 退避必须落在任务自身而不是调度循环的内存里：判定重试的进程与最终把它
-    /// 重新投递出去的进程可能不是同一个，值只留在内存里就会随重启或换 pod 丢
-    /// 失，退避静默退化成零延迟重试——配置上的退避策略看着还在，实际一次都没
-    /// 生效。`None` 表示随时可执行。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry_not_before: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<DateTime<Utc>>,
     /// 造这条任务的那一侧自己愿意等多久（秒）。
@@ -271,22 +259,6 @@ pub struct Task {
     /// 一处拿它做删除或取消。
     #[serde(default = "default_declared_duration_seconds")]
     pub declared_duration_seconds: u64,
-    /// 持有本任务执行权的进程身份，随进程消亡而失效。
-    ///
-    /// 它不是实例身份：同一台机器上换一个进程，持有者就换了一个值，而这正是
-    /// 「原来那个进程已经不在了」能被读出来的唯一依据。放在任务行里而不是进程
-    /// 内存里，是因为要发现孤儿的是**后来那个进程**——它的内存里从来没有过这条
-    /// 记录，只有落盘的持有者能让它知道该不该接手。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lease_owner: Option<String>,
-    /// 租约到期时刻，由持有者心跳续期。没有续期证据即视为过期：判断发生在持有者
-    /// 之外的进程里，它看不到持有者是否还在跑，只能看到这个时刻有没有被推后。
-    ///
-    /// 读到 `None` 而状态是 Running，说明这一行由不认识租约的旧版本写入；回收
-    /// 判据按「开始时刻 + 租约时长」兜底，所以它仍会在一个租约时长内被接走，
-    /// 不会退回「等满一个超时窗」。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lease_expires_at: Option<DateTime<Utc>>,
     /// ActionPlanner 验证标记。存在且 verified=true 时可直接进入 DagExecutor。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_planner_meta: Option<ActionPlannerMeta>,
@@ -367,10 +339,6 @@ const DEFAULT_TASK_PRIORITY: i32 = 1;
 
 fn default_priority() -> i32 {
     DEFAULT_TASK_PRIORITY
-}
-
-fn default_max_retries() -> u32 {
-    DEFAULT_MAX_RETRIES
 }
 
 fn default_declared_duration_seconds() -> u64 {
@@ -642,39 +610,21 @@ impl TaskStatus {
 
     /// 合法状态机边：一条任务转移事实的 from->to 必须落在这张表里。
     ///
-    /// 终态不再向外出（修订终态走 `task.terminal_revised`，不是一次状态转移）；
-    /// 失败与运行中的重试允许回到待办/排期再过调度，而不是直接跳成完成。
+    /// 终态不再向外出（修订终态走 `task.terminal_revised`，不是一次状态转移）。
+    /// 任务失败是终态，后续补救走新的到达与意图，不把同一行重新派发。
     pub fn can_transition_to(&self, to: TaskStatus) -> bool {
         if *self == to {
             return true;
         }
         match self {
-            TaskStatus::Pending => {
-                matches!(
-                    to,
-                    TaskStatus::Scheduled | TaskStatus::Running | TaskStatus::Cancelled
-                )
+            TaskStatus::Pending | TaskStatus::Scheduled => {
+                matches!(to, TaskStatus::Running | TaskStatus::Cancelled)
             }
-            TaskStatus::Scheduled => matches!(
-                to,
-                TaskStatus::Pending | TaskStatus::Running | TaskStatus::Cancelled
-            ),
             TaskStatus::Running => matches!(
                 to,
-                TaskStatus::Completed
-                    | TaskStatus::Failed
-                    | TaskStatus::Scheduled
-                    | TaskStatus::Pending
-                    | TaskStatus::Cancelled
+                TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
             ),
-            TaskStatus::Failed => matches!(
-                to,
-                TaskStatus::Pending
-                    | TaskStatus::Scheduled
-                    | TaskStatus::Running
-                    | TaskStatus::Cancelled
-            ),
-            TaskStatus::Completed | TaskStatus::Cancelled => false,
+            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled => false,
         }
     }
 
@@ -961,6 +911,30 @@ pub const INPUT_READY_LANE: &str = "ready_lane";
 /// the reading that filed it.
 pub const INPUT_SIGNAL: &str = "signal";
 
+/// 无损原始证据的指针清单。每个元素带 `source` 与 `body`（[`crate::BodyRef`]）；
+/// 正文只存在 `BodyStore`，任务事实只保留指针。
+pub const INPUT_EVIDENCE: &str = "evidence";
+
+/// 验收方式。直接数字员工只接可由外部事实或命令直接验证的验收：
+/// `{"mode":"external","source":"..."}` 或 `{"mode":"command","command":"..."}`。
+pub const INPUT_VERIFICATION: &str = "verification";
+
+/// 这条任务是否必须交出一个工作树改动。没有改动时由执行器明确失败，而不是让
+/// 任务看起来完成、下游却继续等一个永远不会来的新版本。
+pub const INPUT_REQUIRES_CHANGE: &str = "requires_change";
+
+/// 任务由哪条编排路径执行。
+///
+/// 这是策略选择，不是场景角色：判据只读任务事实（三格是否闭合、证据是否无损、
+/// 验收是否可直接验证）。场景名和任务 kind 不参与选择。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskOrchestration {
+    /// 目标或差距需要规划、分解或语义判断。
+    Pge,
+    /// 三格闭合、证据无损、验收可直接验证，一位通用数字员工能直接接住。
+    DirectEmployee,
+}
+
 /// The detail's own `kind` for a taste submission.
 pub const TASTE_SIGNAL_KIND: &str = "taste_intent";
 
@@ -976,15 +950,6 @@ pub const CHAT_INTENT_TASK_KIND: &str = "chat_intents";
 /// consumer with a budget of its own, which is what makes the word "priority"
 /// mean something here rather than only describing the order of a list.
 pub const READY_LANE_STOP_THE_LINE: &str = "stop_the_line";
-
-/// 交活方没声明重试预算时，任务行上的初值。
-///
-/// 判决读的是 `retry_matrix` 的「未分类」档（`effective_max_retries`），行上这一列
-/// 只被落库与读回；两处各写一个 3 的那一版，改一边不会让另一边红。这里只留一份，
-/// 两边读同一个名字。
-// cap: fixed — 三次重试：与 retry_matrix 未分类档同源（角色失败多是上游抖动，三次之后每次只是把同一个失败拖得更久）
-// keep: 删掉后回到「三次重试：与 retry_matrix 未分类档同源（角色失败多是上游抖动，三次之后每次只是把同一个失败拖得更久）」所描述的情形；由这条约定兜住
-pub const DEFAULT_MAX_RETRIES: u32 = 3;
 
 /// 交活方没说「这件活预计多久」时，任务行上的声明值（秒）。
 ///
@@ -1052,6 +1017,71 @@ impl Task {
     /// 「说清怎样算做完」了没有：终态就是那一句，空读作「没说过」。
     pub fn states_how_it_ends(&self) -> bool {
         !self.terminal.trim().is_empty()
+    }
+
+    /// 这条任务该走 PGE 还是直接数字员工。
+    pub fn orchestration(&self) -> TaskOrchestration {
+        if self.direct_employee_eligible() {
+            TaskOrchestration::DirectEmployee
+        } else {
+            TaskOrchestration::Pge
+        }
+    }
+
+    /// 直接数字员工的判据。开放任务（缺三格、没有无损证据、或验收只能靠语义
+    /// 判断）留在 PGE；闭合且可直接验证的任务不需要先让 planner 拆一遍。
+    pub fn direct_employee_eligible(&self) -> bool {
+        !self.terminal.trim().is_empty()
+            && !self.now.trim().is_empty()
+            && !self.gap.trim().is_empty()
+            && self.has_lossless_evidence()
+            && self.verification_is_direct()
+    }
+
+    /// 证据清单中至少有指针，且每个指针都有可校验的 `BodyRef` 三格。
+    fn has_lossless_evidence(&self) -> bool {
+        let Some(items) = self.input.get(INPUT_EVIDENCE).and_then(|v| v.as_array()) else {
+            return false;
+        };
+        !items.is_empty()
+            && items.iter().all(|item| {
+                item.get("body").is_some_and(|body| {
+                    body.get("oid").and_then(|v| v.as_u64()).is_some()
+                        && body
+                            .get("sha256")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|hash| {
+                                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                        && body.get("bytes").and_then(|v| v.as_u64()).is_some()
+                })
+            })
+    }
+
+    /// 验收是否能由外部事实或一条命令直接判定。
+    fn verification_is_direct(&self) -> bool {
+        let Some(verification) = self.input.get(INPUT_VERIFICATION) else {
+            return false;
+        };
+        let non_empty = |key: &str| {
+            verification
+                .get(key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|value| !value.trim().is_empty())
+        };
+        match verification.get("mode").and_then(|v| v.as_str()) {
+            Some("external") => non_empty("source"),
+            Some("command") => non_empty("command"),
+            _ => false,
+        }
+    }
+
+    /// 任务是否要求执行侧必须交出一个工作树 diff。
+    pub fn requires_change(&self) -> bool {
+        self.input
+            .get(INPUT_REQUIRES_CHANGE)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     }
 
     /// 缺终态不是「不是任务」：把它记成一句缺什么，行照落。
@@ -1123,13 +1153,8 @@ impl Task {
             updated_at: now,
             agent_id: None,
             workspace_id: None,
-            retry_count: 0,
-            max_retries: DEFAULT_MAX_RETRIES,
-            retry_not_before: None,
             started_at: None,
             declared_duration_seconds: DEFAULT_DECLARED_DURATION_SECS,
-            lease_owner: None,
-            lease_expires_at: None,
             action_planner_meta: None,
             event_id: None,
             parent_task_id: None,
@@ -1156,11 +1181,7 @@ impl Task {
         self.error = None;
         self.error_cause = None;
         self.failure_payer = None;
-        self.retry_count = 0;
-        self.retry_not_before = None;
         self.started_at = None;
-        self.lease_owner = None;
-        self.lease_expires_at = None;
         self.created_at = now;
         self.updated_at = now;
         for doc in &self.design_docs {
@@ -1172,144 +1193,6 @@ impl Task {
             }
         }
         Ok(self)
-    }
-
-    /// 进入 Running 的唯一入口：开始时刻与租约一起落定。
-    ///
-    /// 两者必须同时写，因为回收判据读的是租约而状态机给的是 Running，任何一处
-    /// 只设状态不设租约的写法都会造出一行「看起来有人持有、其实谁也接不走」的
-    /// 任务。收在一个方法里，这个不变式就有了唯一的写点。
-    ///
-    /// 上一轮留下的判词也在这里清掉：`error` 说的是**这一行为什么停在现在这个
-    /// 状态**，而一次新运行开始时它已经不再说明任何事。回队的那一条尤其要说清
-    /// ——「在 Scheduled 停了 600 秒、从没启动过，于是放回队里」是一句关于**等
-    /// 待**的话，行一旦真的跑起来，这句话就是假的；留着它，一个跑成了的任务会
-    /// 带着「failed 似的」字样停在 completed 上（2026-11-05 实测 6 小时内 41 条
-    /// completed 里有 37 条带着这句回队词），任何按「有 error 就是坏了」取的读
-    /// 者都会把它读成一次失败。
-    ///
-    /// 判词在派发时先读、后清：[`Self::error`] 只在下一次失败时被覆盖，所以
-    /// 「上一次是不是被时限截断的、下一轮该给多少时间」这一问必须在清掉之前问。
-    /// 清在这里而不是每个调用点各写一遍，是因为「一次运行从哪一刻开始」只有
-    /// 这一个入口，漏写一处就会留下一行说自己失败过的成功任务。
-    pub fn begin_run(&mut self, owner: &str, lease: chrono::Duration, now: DateTime<Utc>) {
-        self.status = TaskStatus::Running;
-        self.started_at = Some(now);
-        self.lease_owner = Some(owner.to_string());
-        self.lease_expires_at = Some(now + lease);
-        self.error = None;
-        self.error_cause = None;
-        self.failure_payer = None;
-    }
-
-    /// 结束一次运行，与 [`Self::begin_run`] 对称：开始时刻与租约一起清掉，回到
-    /// 「没有人在跑它」。回到 Pending 的行若留着一位持有者，读起来就是一件还有
-    /// 人在做的任务，而它其实正等着被重新派发。
-    pub fn clear_run(&mut self) {
-        self.started_at = None;
-        self.lease_owner = None;
-        self.lease_expires_at = None;
-    }
-
-    /// 接活：待接 → 已认领的唯一写点。
-    ///
-    /// 认领写在 `agent_id` 上，不新开一列。这一格在认领到交付之间只有一个含义
-    /// ——「谁为这条行的结果负责」：认领时是接过它的人，跑起来以后仍是同一个人
-    /// （一次运行只能由它的认领者来跑），交付以后还是它。中间不会出现第二个人，
-    /// 所以一个格子够。开一列 `claimed_by` 的代价是把同一句话存两处，然后要
-    /// 回答「两处不一致时信哪个」，而那正是这里最不该有的一个问题。
-    ///
-    /// `Pending` 行上的 `agent_id` 不读作认领（[`Self::claimed_by`] 就在这一处
-    /// 收口）：回到队里的行是一次跑完或回了队的行的旧值，它按定义没人持有。
-    ///
-    /// 租约与认领同时写，和 [`Self::begin_run`] 同一个理由：只写认领不写租约的
-    /// 行，在认领者消失以后永远没人能接手，而它看起来像是有人在干。
-    pub fn take_claim(&mut self, claimant: &str, lease: chrono::Duration, now: DateTime<Utc>) {
-        self.status = TaskStatus::Scheduled;
-        self.agent_id = Some(claimant.to_string());
-        self.lease_owner = Some(claimant.to_string());
-        self.lease_expires_at = Some(now + lease);
-        self.updated_at = now;
-    }
-
-    /// 这条行此刻有没有人认领。`Pending` 是「待接」，不是「已认领」。
-    ///
-    /// 交了活的行（`Completed` / `Failed` / `Cancelled`）也不再有人持有：那一格
-    /// 记的是谁交的，不是谁还拿着。
-    pub fn claimed_by(&self) -> Option<&str> {
-        match self.status {
-            TaskStatus::Scheduled | TaskStatus::Running => self.agent_id.as_deref(),
-            _ => None,
-        }
-    }
-
-    /// 认领者的租约还有没有效。没有效 = 那个人已经不在了，这条行可以再被接走。
-    ///
-    /// 与 [`Self::lease_expiry`] 分开命名，因为两者答的不是一回事：那个问「这个
-    /// 进程还持不持有」，这个问「这条行还有没有人认」。认领者消失之后进程身份
-    /// 已经换过，只有租约还留在行上。
-    pub fn claim_is_live(&self, lease: chrono::Duration, now: DateTime<Utc>) -> bool {
-        self.claimed_by().is_some()
-            && self
-                .lease_expiry(lease)
-                .is_some_and(|expires| expires > now)
-    }
-
-    /// 这条行此刻被谁持有——只认行上写着的到期时刻。
-    ///
-    /// 与 [`Self::claim_is_live`] 分开：那个用调用方手里的租约长度去补一条没写
-    /// 到期时刻的老行，这个只读板上那一个数。存储里的守卫（认领只能落一次）
-    /// 手里没有租约长度，它读的就是这一条：有名字、且到期时刻还没到，才算有人
-    /// 持有。已经过期或没写到期时刻的认领不拦人——那是「那个人不在了」，不是
-    /// 「这件活有人干」。
-    pub fn claim_held_now(&self, now: DateTime<Utc>) -> Option<&str> {
-        self.claimed_by()
-            .filter(|_| self.lease_expires_at.is_some_and(|expires| expires > now))
-    }
-
-    /// Whether re-running this task could succeed, judged on both channels a
-    /// failure can arrive by: the typed `error_cause` (what the transport
-    /// saw) and the in-band declaration inside the rendered `error` text,
-    /// which is what carries the verdict when the failure was found one or
-    /// more layers below the transport and arrives wrapped in another layer's
-    /// prose. Either channel saying the failure is deterministic settles it:
-    /// a retry that reads only the near one pays again for every failure
-    /// whose cause was found far away.
-    pub fn is_retryable_failure(&self) -> bool {
-        !self.error_cause.is_some_and(UpstreamFailure::is_terminal)
-            && !self
-                .error
-                .as_deref()
-                .is_some_and(crate::contract::outcome::is_deterministic_failure)
-    }
-
-    /// 退避是否已到期：没有退避约束，或约束的时刻已过。失败回投把下次可执行
-    /// 时刻写在这行的 `retry_not_before` 上，判定重试的进程与之后重新投递它的
-    /// 进程可能不是同一个，所以「到点没有」只能从这个字段读，投递侧不另算。
-    pub fn backoff_elapsed(&self, now: DateTime<Utc>) -> bool {
-        self.retry_not_before.is_none_or(|due| due <= now)
-    }
-
-    /// 持有者心跳：把到期时刻推后。只有仍在 Running 的任务需要续期——其它状态
-    /// 已经不由任何人持有，续它等于伪造一个持有者。返回是否真的续上了。
-    pub fn renew_lease(
-        &mut self,
-        owner: &str,
-        lease: chrono::Duration,
-        now: DateTime<Utc>,
-    ) -> bool {
-        if self.status != TaskStatus::Running || self.lease_owner.as_deref() != Some(owner) {
-            return false;
-        }
-        self.lease_expires_at = Some(now + lease);
-        true
-    }
-
-    /// 回收判据读的到期时刻：显式租约优先，没有租约时按「开始时刻 + 租约时长」
-    /// 兜底。`None` 表示既没有租约也没有开始时刻——两种证据都没有，不构成过期。
-    pub fn lease_expiry(&self, lease: chrono::Duration) -> Option<DateTime<Utc>> {
-        self.lease_expires_at
-            .or_else(|| self.started_at.map(|s| s + lease))
     }
 
     /// Whether this task opts into the self-evolution change-generation flow.
@@ -1442,24 +1325,10 @@ impl Task {
     }
 }
 
-/// 一条任务的租约发出去／换到另一个员工手上（`task` 的 `leased` 载荷）。
-///
-/// `task_id` 是信封的 subject，`actor` 是信封的 actor；两者都不进 `attributes`。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskLeasedFact {
-    pub owner: String,
-    pub expires_at: DateTime<Utc>,
-    #[serde(skip)]
-    pub task_id: String,
-    #[serde(skip)]
-    pub actor: String,
-}
-
 /// 一版任务定义（`task.defined` 的载荷）：整条 `Task` 与它的版本。
 ///
-/// 线上只写定义格：状态、结局、错误、租约、重试和时刻各有自己的事实
-/// （`task.transitioned` / `task.attempted` / `task.leased`），定义事件里
-/// 不再带一份会在任务推进后变旧的副本。
+/// 线上只写定义格：状态、结局、错误和时刻各有自己的事实
+/// （`task.transitioned`），定义事件里不再带一份会在任务推进后变旧的副本。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct TaskDefinedFact {
     pub rev: i64,
@@ -1483,11 +1352,7 @@ impl Serialize for TaskDefinedFact {
                         | "error"
                         | "error_cause"
                         | "failure_payer"
-                        | "retry_count"
-                        | "retry_not_before"
                         | "started_at"
-                        | "lease_owner"
-                        | "lease_expires_at"
                         | "updated_at"
                 )
             });
@@ -1497,30 +1362,6 @@ impl Serialize for TaskDefinedFact {
         state.serialize_field("task", &task)?;
         state.end()
     }
-}
-
-/// 一次任务尝试事实（`task.attempted` 的载荷）。
-///
-/// 尝试有开始和结束两个时点：`phase` 取 `started` / `ended`，两个事实按
-/// `attempt_no` 折成 `task_attempt_read` 的一行。结束事实带上结局与错误，
-/// 不把开始那一行原地改写——事件只追加。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskAttemptedFact {
-    pub phase: String,
-    pub attempt_no: i32,
-    pub started_at: Option<DateTime<Utc>>,
-    pub ended_at: Option<DateTime<Utc>>,
-    pub owner: Option<String>,
-    pub agent_id: Option<String>,
-    pub outcome: Option<String>,
-    pub error_code: Option<String>,
-    pub error_text: Option<String>,
-    pub result: Option<String>,
-    pub role: Option<String>,
-    pub person: Option<String>,
-    /// 信封的 subject：不进载荷。
-    #[serde(skip)]
-    pub task_id: String,
 }
 
 /// 一条待办的判据被换过，带着理由（`task` 的 `terminal_revised` 载荷）。
@@ -1582,10 +1423,11 @@ impl CompletionReviewedFact {
 
 /// 一次任务状态转移（`task.transitioned` 的载荷）。
 ///
-/// 载荷里是这一步本身：从哪来、到哪去、谁做的、为什么、任务的第几次转移以及
-/// 退避时刻。`task_id` 是信封的 subject，不进载荷；`seq` 同时进幂等键与载荷，
-/// 因为读视图要按任务的序号折叠，而旧事件没有把序号写进载荷时只能从幂等键取。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 载荷里是这一步本身：从哪来、到哪去、谁做的、为什么、任务的第几次转移，
+/// 以及完成结果或失败类型。`task_id` 是信封的 subject，不进载荷；`seq` 同时进
+/// 幂等键与载荷，因为读视图要按任务的序号折叠，而旧事件没有把序号写进载荷时
+/// 只能从幂等键取。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskTransitionFact {
     /// 从哪个状态来；第一次转移没有「来处」。
     #[serde(default)]
@@ -1597,8 +1439,12 @@ pub struct TaskTransitionFact {
     pub seq: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// 完成时交付的结果正文；其它转移为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_before: Option<DateTime<Utc>>,
+    pub result: Option<serde_json::Value>,
+    /// 上游拒绝的类型；没有可类型化的上游故障为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_cause: Option<UpstreamFailure>,
     /// 这笔失败账记在工作上还是环境上；没有失败时为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_payer: Option<FailureCause>,
@@ -1779,10 +1625,6 @@ mod tests {
     fn a_new_task_carries_the_named_defaults() {
         let task = Task::new("t1", TaskType::DagNode, serde_json::json!({}));
         assert_eq!(
-            task.max_retries, DEFAULT_MAX_RETRIES,
-            "重试预算要读那个名字，不是写一个数"
-        );
-        assert_eq!(
             task.declared_duration_seconds, DEFAULT_DECLARED_DURATION_SECS,
             "声明时长要读那个名字，不是写一个数"
         );
@@ -1821,112 +1663,6 @@ mod tests {
         // 解不开——被依赖的那一行读不回来，后继每一轮都判成阻塞。
         assert!(TaskStatus::Completed.is_terminal());
         assert!(TaskStatus::Completed.affects_dispatch());
-    }
-
-    /// 一次新的运行开始，上一轮留在行上的判词就不作数了。
-    ///
-    /// 回队那一句（「在 Scheduled 停了 N 秒、从没启动过，于是放回队里」）说的是
-    /// 等待，不是失败：行一旦跑起来，它就成了假话。留着它的代价在读数面上——
-    /// 2026-11-05 实测 6 小时内 41 条 completed 里有 37 条带着这句，按「有 error
-    /// 就是坏了」取的读者会把跑成的活读成失败。
-    #[test]
-    fn a_run_that_begins_carries_no_verdict_from_the_run_before_it() {
-        let mut task = Task::new("t1", TaskType::DagNode, serde_json::json!({}));
-        task.error = Some(
-            "never started: the task sat in Scheduled for more than 600s without ever being \
-             started, so it was put back in line without charging an attempt"
-                .into(),
-        );
-        task.error_cause = Some(UpstreamFailure::QuotaExhausted);
-
-        task.begin_run("unit-a", chrono::Duration::seconds(300), Utc::now());
-
-        assert_eq!(task.status, TaskStatus::Running);
-        assert!(task.error.is_none(), "开始跑了，上一轮的判词不再说明任何事");
-        assert!(task.error_cause.is_none(), "类型通道同理");
-    }
-
-    /// 接活的迁移写下了负责人与租约，租约到期后这条行重新算「没人认领」。
-    ///
-    /// 三处读法必须同源：`claimed_by` 答「谁接了」，`claim_is_live` 答「他还在
-    /// 不在」，而认领者消失之后这条行要能被下一个人接走。判据若分三处写，最先
-    /// 漂的总是「租约到期」那一份。
-    #[test]
-    fn a_claim_names_who_took_the_row_and_lapses_with_its_lease() {
-        let now = Utc::now();
-        let lease = chrono::Duration::seconds(300);
-        let mut task = Task::new("t1", TaskType::DagNode, serde_json::json!({}));
-        assert_eq!(task.claimed_by(), None, "待接的行没有人认领");
-
-        task.take_claim("E0412", lease, now);
-        assert_eq!(task.status, TaskStatus::Scheduled);
-        assert_eq!(task.claimed_by(), Some("E0412"));
-        assert_eq!(task.lease_owner.as_deref(), Some("E0412"));
-        assert_eq!(task.lease_expires_at, Some(now + lease));
-        assert!(task.claim_is_live(lease, now + chrono::Duration::seconds(299)));
-        assert!(
-            !task.claim_is_live(lease, now + chrono::Duration::seconds(301)),
-            "认领者过了自己的租约就不再持有它"
-        );
-        assert_eq!(
-            task.claim_held_now(now + chrono::Duration::seconds(299)),
-            Some("E0412"),
-            "板上的守卫读同一个口径：有名字且租约没到期"
-        );
-        assert_eq!(
-            task.claim_held_now(now + chrono::Duration::seconds(301)),
-            None,
-            "过期之后这个名字不再拦人"
-        );
-
-        task.begin_run("run-7", lease, now);
-        assert_eq!(
-            task.claimed_by(),
-            Some("E0412"),
-            "跑起来以后责任人不变：接活的人就是干活的人"
-        );
-        assert_eq!(
-            task.lease_owner.as_deref(),
-            Some("run-7"),
-            "进程身份接管租约，认领者的名字留在责任人那一格"
-        );
-
-        task.clear_run();
-        task.status = TaskStatus::Pending;
-        assert_eq!(task.claimed_by(), None, "回到队里的行按定义没人持有");
-    }
-
-    /// 两个通道各自都能判死一次重试：类型通道（`error_cause` 为配额/鉴权这类
-    /// 终态拒绝）与带内文本通道（`error` 里经 declares 命中的 terminal 前缀，
-    /// 含被错误包装后的形态）——任一命中即不可重试；都没有时保留重试。
-    #[test]
-    fn either_failure_channel_settles_the_retry_question() {
-        let mut task = Task::new("t1", TaskType::DagNode, serde_json::json!({}));
-        assert!(task.is_retryable_failure());
-
-        task.error_cause = Some(UpstreamFailure::QuotaExhausted);
-        task.error = Some("LLM upstream refused (quota_exhausted): spent".into());
-        assert!(!task.is_retryable_failure());
-
-        // 类型通道缺失、只剩被包装过的文本时，带内通道独立成立。
-        task.error_cause = None;
-        task.error = Some("Agent execution error: terminal_env_failure: prompt failed".into());
-        assert!(!task.is_retryable_failure());
-
-        task.error = Some("upstream is unreachable".into());
-        assert!(task.is_retryable_failure());
-    }
-
-    /// 退避时刻写在这行上：未到期不就绪，到期或没有退避约束就绪。
-    #[test]
-    fn the_backoff_deadline_gates_readiness() {
-        let now = Utc::now();
-        let mut task = Task::new("t1", TaskType::DagNode, serde_json::json!({}));
-        assert!(task.backoff_elapsed(now));
-        task.retry_not_before = Some(now + chrono::Duration::seconds(60));
-        assert!(!task.backoff_elapsed(now));
-        task.retry_not_before = Some(now - chrono::Duration::seconds(1));
-        assert!(task.backoff_elapsed(now));
     }
 
     /// 状态字符串必须双向可逆：写进 `status` 列的那套拼写，是所有按状态数行

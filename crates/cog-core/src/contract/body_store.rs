@@ -14,6 +14,7 @@
 use async_trait::async_trait;
 
 use crate::SFResult;
+use serde::{Deserialize, Serialize};
 
 /// 一段正文的句柄。
 #[async_trait]
@@ -50,7 +51,7 @@ pub trait BodyStore: Send + Sync {
 }
 
 /// 一段已封口正文的指针与封口读数。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BodyRef {
     pub oid: u32,
     pub sha256: String,

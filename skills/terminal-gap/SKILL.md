@@ -18,7 +18,7 @@ description: 当任务给出终态、现在、差距三格时使用：结合设�
 
 ## 一、先从任务事实正本取出完整的一格
 
-1. **任务事实正本只有一份**：事件流里的任务事实（当前设计 kind 为 `task.defined` / `task.transitioned` / `task.attempted`，旧拼写按兼容映射只读）承载五格（`terminal` 终态、`now` 现在、`gap` 差距、状态等）；物理投影表已退场，读面是 `task_definition_read` / `task_current_read` 等只读视图，任务行/图由事件流现算，不是第二本正本。从正本取一格：记录 `task_id`、`owner`、`verifier`、`touches`（文件边界）、终态原文与 `imported_from`。
+1. **任务事实正本只有一份**：事件流里的任务事实（当前设计 kind 为 `task.defined` / `task.transitioned` / `task.completion_reviewed` / `task.terminal_revised`，旧拼写按兼容映射只读）承载五格（`terminal` 终态、`now` 现在、`gap` 差距、状态等）；物理投影表已退场，读面是 `task_definition_read` / `task_current_read` 等只读视图，任务行/图由事件流现算，不是第二本正本。从正本取一格：记录 `task_id`、`owner`、`verifier`、`touches`（文件边界）、终态原文与 `imported_from`。
 2. **终态只认任务里的自然语言描述**（任务行的终态字段）。不要改写、压缩成形式约束，也不要把 grep 字面量、身份名、某一条断言当成终态本身。
 3. 同时抄下任务里的“现在”和“差距”作为工作假设；它们指出起点，必须对照实际世界重读，不是终点的替代品。
 4. 来源文档（任务账、规格表、板/任务文件）已导入任务事实正本，来源路径只作为 `imported_from` 的原始依据/交接文档；**来源文档不是第二本执行状态，状态以任务事实正本为准**。需要读来源原文时按 `imported_from` 找文件。

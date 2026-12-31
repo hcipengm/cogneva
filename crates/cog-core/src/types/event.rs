@@ -495,10 +495,6 @@ pub enum TaskEvent {
         task_id: String,
         timestamp: DateTime<Utc>,
     },
-    TaskScheduled {
-        task_id: String,
-        timestamp: DateTime<Utc>,
-    },
     TaskStarted {
         task_id: String,
         timestamp: DateTime<Utc>,
@@ -513,18 +509,12 @@ pub enum TaskEvent {
     TaskFailed {
         task_id: String,
         error: String,
-        retried: bool,
         cancelled: Vec<String>,
         timestamp: DateTime<Utc>,
     },
     TaskCancelled {
         task_id: String,
         reason: String,
-        timestamp: DateTime<Utc>,
-    },
-    TaskRetried {
-        task_id: String,
-        retry_count: u32,
         timestamp: DateTime<Utc>,
     },
 }

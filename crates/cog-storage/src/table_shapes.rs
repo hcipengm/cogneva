@@ -838,12 +838,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "task_projection_migration_audit",
-        class: CensusClass::Config {
-            why: "167 迁移的旧投影全字段对拍审计记录：一次性现场快照，不参与任务读写。",
-        },
-    },
-    CensusRow {
         table: "task_plan",
         class: CensusClass::Legacy {
             successor: None,
@@ -997,11 +991,6 @@ pub const STREAM_READERS: &[StreamReader] = &[
         function: "item_definition",
         path: "crates/cog-storage/src/postgres/item_events.rs",
         reads: "task.defined、task.transitioned、task.terminal_revised",
-    },
-    StreamReader {
-        function: "lease_from_stream",
-        path: "crates/cog-storage/src/postgres/task_ledger.rs",
-        reads: "task.leased",
     },
     StreamReader {
         function: "keys",

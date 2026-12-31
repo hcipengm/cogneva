@@ -973,24 +973,6 @@ pub const CHANGE_QUEUE_JAM: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-orchestrator/src/change_ledger.rs",
 };
 
-/// Ready work the dispatcher deferred because a backlog was already in flight.
-///
-/// A deferral is not a failure; a deferral rate that keeps climbing is the lane
-/// running behind by design and never catching up, which every "in flight" count
-/// reads as healthy activity.
-pub const DISPATCH_DEFERRED: ReadingSpec = ReadingSpec {
-    id: "dispatch_deferred",
-    title: "因积压被推迟的派发",
-    group: ReadingGroup::Delivery,
-    query: "sum(increase(cogneva_dag_stalled_scheduled_deferred_for_backlog_total[24h]))",
-    unit: "次",
-    warn: None,
-    crit: None,
-    higher_is_worse: true,
-    series: "cogneva_dag_stalled_scheduled_deferred_for_backlog_total",
-    produced_by: "crates/cog-orchestrator/src/plugin.rs",
-};
-
 /// Promotion candidates the week's window produced.
 ///
 /// The promotion loop's own count: a week with none is a loop that either had
@@ -1343,7 +1325,7 @@ pub const SANDBOX_CAGES_PER_REPLICA: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-extension/src/command_server.rs",
 };
 
-pub const READINGS: [&ReadingSpec; 66] = [
+pub const READINGS: [&ReadingSpec; 65] = [
     &DISK_FREE,
     &EVENT_STREAM_VOLUME,
     &EVENT_UNDECODABLE,
@@ -1396,7 +1378,6 @@ pub const READINGS: [&ReadingSpec; 66] = [
     &LLM_CONTRACT_MISMATCH,
     &REGISTRY_PRUNE_COUNTS,
     &CHANGE_QUEUE_JAM,
-    &DISPATCH_DEFERRED,
     &PROMOTION_CANDIDATES,
     &READY_ADMISSION_HELD,
     &ALERT_CHANNELS,

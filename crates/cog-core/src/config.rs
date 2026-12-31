@@ -230,7 +230,6 @@ pub struct DagExecutorConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nats_url: Option<String>,
     pub workspace_id: String,
-    pub max_retries: u32,
     #[serde(default = "default_ready_task_poll_interval_secs")]
     pub ready_task_poll_interval_secs: u64,
     /// Archive terminated tasks from memory after they have been in a
@@ -258,21 +257,6 @@ pub struct DagExecutorConfig {
     /// Interval between archive scans (seconds).
     #[serde(default = "default_archive_poll_interval_secs")]
     pub archive_poll_interval_secs: u64,
-    /// How long a running task's lease stays valid without a heartbeat
-    /// (seconds). A process holds the lease of every task it started and
-    /// pushes the expiry forward while it works; when it is replaced, the
-    /// expiry stops moving and whoever observes the lapse takes the task over.
-    /// This is what bounds how long work orphaned by a restart stays
-    /// invisible. It is also the only bound on a live run's duration, and it
-    /// bounds *silence*: a run that keeps stepping renews it forever, while one
-    /// that stops stepping loses it. There is deliberately no elapsed-time
-    /// budget beside it — a run that is producing is never cut, and a run that
-    /// stopped is caught by the missing steps, not by the clock. Keep it above the timeout-checker cadence
-    /// the reclaim's next tick so a reclaim lands in time
-    /// sweep rather than on a stale read, and low enough that a task killed by
-    /// a rolling replacement is picked up long before the next one.
-    #[serde(default = "default_task_lease_secs")]
-    pub task_lease_secs: u64,
     /// How long one blocking stream read waits for a message before the
     /// consumer re-issues it (milliseconds). This is the consumer's quiet
     /// period: a stream that is merely empty answers every block with "no
@@ -442,41 +426,6 @@ impl RedisConnectBudget {
     }
 }
 
-/// Two minutes: the renewal cadence is a third of this, so a process may miss
-/// two renewals — a paused container, a loaded node — before another process
-/// judges it gone. Shorter values make a live process lose its own tasks to a
-/// slow tick; much longer ones put the orphan window back within reach of the
-/// replacement cadence this exists to stay ahead of.
-// cap: fixed — 一拍慢是秒级；再长就把孤儿窗口推回到这个数要甩开的那个替换节拍里
-// keep: 删掉后孤儿窗口落进替换节拍里，租约还没到期就被当孤儿回收；由「一拍慢是秒级」兜住
-pub const DEFAULT_TASK_LEASE_SECS: u64 = 120;
-
-fn default_task_lease_secs() -> u64 {
-    DEFAULT_TASK_LEASE_SECS
-}
-
-/// Ten minutes: how long one ready message may stay unacknowledged before the
-/// ready-stream sweeper claims it and re-runs it.
-///
-/// It lives here rather than next to that sweeper because a second reader
-/// needs the same number: a task still `Scheduled` after this long is one
-/// whose message is gone rather than one whose message is slow, and the
-/// publisher's stall threshold is that same window. Two copies of the value
-/// keep compiling when one is edited, and the pair would then disagree by
-/// exactly the amount that makes the publisher publish a duplicate while the
-/// sweeper is still about to deliver the first copy.
-// cap: fixed — 取的就是那个量：再多一点，发布方会在清扫者送出第一份之前先发布一份重复
-// keep: 删掉后发布方在清扫者送出第一份之前先发布一份重复；由「取的就是那个量」兜住
-pub const DEFAULT_READY_CLAIM_IDLE_SECS: u64 = 600;
-
-/// 一个任务节点失败后重试几次（重试矩阵里 DagNode 那一行的次数）。
-///
-/// 它是一条退避阶梯的长度：每次等待由矩阵给出，次数由「一条任务的总预算 ÷
-/// 一次等待」定，不是可以单拍的档位。
-// cap: fixed — 由一条任务的总预算 ÷ 一次退避等待定：次数多到超预算，等于把失败拖长
-// keep: 删掉后重试没有次数界，超预算的失败被拉长成无限退避；由「总预算 ÷ 一次退避等待」兜住
-const DAG_NODE_MAX_RETRIES: u32 = 3;
-
 impl Default for DagExecutorConfig {
     fn default() -> Self {
         Self {
@@ -484,12 +433,10 @@ impl Default for DagExecutorConfig {
             nats: NatsConfig::default(),
             nats_url: None,
             workspace_id: String::new(),
-            max_retries: DAG_NODE_MAX_RETRIES,
             ready_task_poll_interval_secs: default_ready_task_poll_interval_secs(),
             archive_enabled: default_archive_enabled(),
             archive_after_secs: default_archive_after_secs(),
             archive_poll_interval_secs: default_archive_poll_interval_secs(),
-            task_lease_secs: default_task_lease_secs(),
             redis_read_block_ms: default_redis_read_block_ms(),
             redis_read_resume_block_ms: default_redis_read_resume_block_ms(),
         }

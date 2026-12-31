@@ -97,6 +97,23 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function recordFrom(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /**
  * 折进一帧事实。不认识 kind 的帧原样放回：它不属于这份投影，不改行也不改水位。
  */
@@ -134,7 +151,7 @@ export function foldFact(state: TaskFoldState, fact: FactEnvelope): TaskFoldStat
       if (known !== undefined && rev <= known) return state;
       const row = normalizeTaskRow(attrs.task, taskId);
       if (!row) return state;
-      // 定义只带定义格；运行时状态只由 transition/attempted/leased 事实携带，
+      // 定义只带定义格；运行时状态只由 transition 事实携带，
       // 旧事件快照里夹带的 running 不能覆盖当前行。
       const current = state.rows[taskId];
       const runtime = current ?? {
@@ -142,11 +159,7 @@ export function foldFact(state: TaskFoldState, fact: FactEnvelope): TaskFoldStat
         result: null,
         error: null,
         error_cause: null,
-        retry_count: 0,
-        retry_not_before: null,
         started_at: null,
-        lease_owner: null,
-        lease_expires_at: null,
         updated_at: fact.at,
       };
       const merged: TaskRow = {
@@ -155,11 +168,7 @@ export function foldFact(state: TaskFoldState, fact: FactEnvelope): TaskFoldStat
         result: runtime.result,
         error: runtime.error,
         error_cause: runtime.error_cause,
-        retry_count: runtime.retry_count,
-        retry_not_before: runtime.retry_not_before,
-        started_at: runtime.started_at,
-        lease_owner: runtime.lease_owner,
-        lease_expires_at: runtime.lease_expires_at,
+        started_at: runtime.started_at ?? null,
         updated_at: runtime.updated_at,
         ...(current?.cells ? { cells: current.cells } : {}),
       };
@@ -172,46 +181,16 @@ export function foldFact(state: TaskFoldState, fact: FactEnvelope): TaskFoldStat
     case 'task_transition': {
       const status = str(attrs.to);
       if (!status) return state;
-      const patch: Partial<TaskRow> = { status };
-      // 与 task_current_read 同一条读法：租约只在 running 状态上可见，离开 running
-      // 后服务端读出来是 null，这里也清掉，不能让失败行还挂着上一轮的租约。
-      if (status !== 'running') {
-        patch.lease_owner = null;
-        patch.lease_expires_at = null;
+      const patch: Partial<TaskRow> = {
+        status,
+        result: recordFrom(attrs.result),
+        error: status === 'failed' || status === 'cancelled' ? str(attrs.detail) ?? null : null,
+        error_cause: str(attrs.error_cause) ?? null,
+      };
+      if (status === 'running') {
+        patch.started_at = fact.at;
       }
-      patch.retry_not_before = str(attrs.not_before) ?? null;
       return updateRow(patch);
-    }
-    case 'task.leased': {
-      const patch: Partial<TaskRow> = {};
-      if (str(attrs.owner)) patch.lease_owner = String(attrs.owner);
-      if (str(attrs.expires_at)) patch.lease_expires_at = String(attrs.expires_at);
-      return Object.keys(patch).length > 0 ? updateRow(patch) : state;
-    }
-    case 'task.attempted': {
-      const patch: Partial<TaskRow> = {};
-      if (str(attrs.started_at)) patch.started_at = String(attrs.started_at);
-      if (str(attrs.agent_id)) patch.agent_id = String(attrs.agent_id);
-      // 服务端 latest_attempt 每次取当前这一次尝试的 ended 行：新尝试开始时旧的错误与
-      // 结果必须一起清掉，否则客户端还挂着上一条尝试的失败原因。
-      patch.error = str(attrs.error_text) ?? null;
-      patch.error_cause = str(attrs.error_code) ?? null;
-      patch.result = null;
-      if (attrs.result !== undefined && attrs.result !== null) {
-        const result = attrs.result;
-        if (typeof result === 'string') {
-          try {
-            const parsed = JSON.parse(result) as unknown;
-            patch.result =
-              parsed && typeof parsed === 'object'
-                ? (parsed as Record<string, unknown>)
-                : null;
-          } catch {
-            patch.result = null;
-          }
-        }
-      }
-      return Object.keys(patch).length > 0 ? updateRow(patch) : state;
     }
     case 'task.terminal_revised': {
       const terminal = str(attrs.terminal);

@@ -32,12 +32,11 @@ async fn no_dead_agents_returns_empty_report() {
     let orch = control("ws");
     let respawner = Respawner::new(reg, orch);
     let report = respawner.handle_dead_agents(&[]).await.unwrap();
-    assert!(report.retried_crews.is_empty());
     assert!(report.respawn_requested.is_empty());
 }
 
 #[tokio::test]
-async fn dead_agent_with_retryable_tasks_triggers_retry() {
+async fn dead_agent_with_terminal_tasks_requests_respawn_without_retry() {
     let reg = Arc::new(AgentRegistry::new());
     let orch = control("ws");
     fake_registered_crew(&reg, "crew-1", "agent-1", &["t-1", "t-2"]);
@@ -47,28 +46,12 @@ async fn dead_agent_with_retryable_tasks_triggers_retry() {
     orch.submit_goal("g", vec![t1, t2]).await.unwrap();
 
     for id in ["t-1", "t-2"] {
-        // 每一次重试都要有「新东西」：同一句话原样再来一次不买重试（重试按变化判，
-        // 不按次数判）。所以这里每轮的失败原因都不同——模拟死掉的员工每次带回的
-        // 新证据。
-        for attempt in 0..3 {
-            orch.schedule_task(id).await.unwrap();
-            orch.start_task(id).await.unwrap();
-            let (retried, _, _) = orch
-                .fail_task(id, format!("boom attempt {attempt}"), None)
-                .await
-                .unwrap();
-            assert!(retried, "expected retry within budget");
-        }
-        orch.schedule_task(id).await.unwrap();
         orch.start_task(id).await.unwrap();
-        // 永久失败由「同一句原样再来一次」给出：变了就再跑，不变就不买。
-        let (retried, _, _) = orch
-            .fail_task(id, "boom attempt 2".into(), None)
-            .await
-            .unwrap();
-        assert!(
-            !retried,
-            "expected permanent failure after exhausting retries"
+        let cancelled = orch.fail_task(id, "boom".into(), None, None).await.unwrap();
+        assert!(cancelled.is_empty());
+        assert_eq!(
+            orch.get_task(id).await.unwrap().status,
+            cog_core::TaskStatus::Failed
         );
     }
 
@@ -78,7 +61,6 @@ async fn dead_agent_with_retryable_tasks_triggers_retry() {
         .await
         .unwrap();
 
-    assert_eq!(report.retried_crews.len(), 0);
     assert_eq!(report.respawn_requested.len(), 1);
     assert_eq!(report.respawn_requested[0].crew_id, "crew-1");
 }
@@ -101,29 +83,17 @@ async fn crew_with_no_tasks_requests_respawn() {
 }
 
 #[tokio::test]
-async fn retryable_failed_tasks_trigger_crew_retry() {
+async fn a_dead_agent_does_not_requeue_a_failed_task() {
     let reg = Arc::new(AgentRegistry::new());
     let orch = control("ws");
     fake_registered_crew(&reg, "crew-1", "agent-1", &["t-1"]);
 
     let task = Task::new("t-1", TaskType::Planner, serde_json::json!({}));
     orch.submit_goal("g", vec![task]).await.unwrap();
-    // 换了内容的失败买得到下一次；同一句原样再来一次就买不到（重试按变化判）。
-    orch.schedule_task("t-1").await.unwrap();
     orch.start_task("t-1").await.unwrap();
-    let (retried, _, _) = orch
-        .fail_task("t-1", "boom attempt 0".into(), None)
+    orch.fail_task("t-1", "boom".into(), None, None)
         .await
         .unwrap();
-    assert!(retried, "换了内容的失败该买得到下一次");
-
-    orch.schedule_task("t-1").await.unwrap();
-    orch.start_task("t-1").await.unwrap();
-    let (retried, _, _) = orch
-        .fail_task("t-1", "boom attempt 0".into(), None)
-        .await
-        .unwrap();
-    assert!(!retried, "同一句原样再来一次不该买重试");
     assert_eq!(
         orch.get_task("t-1").await.unwrap().status,
         cog_core::TaskStatus::Failed
@@ -135,4 +105,9 @@ async fn retryable_failed_tasks_trigger_crew_retry() {
         .await
         .unwrap();
     assert_eq!(report.respawn_requested.len(), 1);
+    assert_eq!(
+        orch.get_task("t-1").await.unwrap().status,
+        cog_core::TaskStatus::Failed,
+        "failure is terminal; the dead agent's row is not re-queued"
+    );
 }

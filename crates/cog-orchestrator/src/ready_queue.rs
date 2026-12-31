@@ -107,73 +107,6 @@ pub fn states_what_done_means(task: &Task) -> bool {
 /// 为什么一条活的认领没有被批准。
 ///
 /// 每一种都是给读的人的一句话，不是一个计数：被拒的认领在派工侧是常态（别人先
-/// 接了），在员工侧是「这件活不归你」，两种情况要能分开读，否则一次正常的抢单
-/// 失败会和一次越权认领写进同一行日志。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClaimRefusal {
-    /// 没有名字的认领不是认领：责任人写不出来的活，没人对它负责。
-    Anonymous,
-    /// 这条行已经不在待接状态（在跑、跑完、失败、取消）。
-    MovedOn(cog_core::TaskStatus),
-    /// 已经有人认领，而且那个人的租约还没到期（那个人也可能是发起认领的人自己）。
-    HeldByAnother(String),
-    /// 这条行不是一个能执行的体力活（面值班行、图节点）。
-    /// 这条行没说怎么算做完。接走它只会让一件谁也关不掉的行看起来有人在干。
-    NoCriterion,
-}
-
-impl ClaimRefusal {
-    /// 稳态拼写：日志与读数按它分组，翻成人话是界面那一层的事。
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ClaimRefusal::Anonymous => "anonymous",
-            ClaimRefusal::MovedOn(_) => "moved_on",
-            ClaimRefusal::HeldByAnother(_) => "held_by_another",
-            ClaimRefusal::NoCriterion => "no_criterion",
-        }
-    }
-}
-
-/// 批准一次认领：把待接的活交给 `claimant`，写负责人与租约。
-///
-/// 这是「谁能接哪件活」的唯一答案。派工的循环、带外员工自己的 `claim`、以后
-/// 员工在回合里举手要活，都问这一个函数；每处各写一遍，最先漂的总是「已经有人
-/// 接了」这一条，而它漂了的后果是两个人同时以为自己负责同一件活。
-///
-/// 它只判、不写。真正的写由 [`cog_core::StateBackend::dag_claim_task`] 在存储里
-/// 原子地落下——判据读的是调用方手里的快照，而快照会过期：两个人同时读到「待接」
-/// 时，谁赢只能由那一次写来定，不能由这里的两份读决定。
-///
-/// 被批准返回的是**认领之后的行**，调用方应该拿它去执行，而不是继续用自己读到
-/// 的那份：执行必须发生在认领之后，否则一件刚被别人接走的活会被照着旧快照再跑
-/// 一遍。
-pub fn approve_claim(
-    task: &Task,
-    claimant: &str,
-    lease: chrono::Duration,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<Task, ClaimRefusal> {
-    let claimant = claimant.trim();
-    if claimant.is_empty() {
-        return Err(ClaimRefusal::Anonymous);
-    }
-    if !states_what_done_means(task) {
-        return Err(ClaimRefusal::NoCriterion);
-    }
-    match task.status {
-        cog_core::TaskStatus::Pending | cog_core::TaskStatus::Scheduled => {}
-        moved => return Err(ClaimRefusal::MovedOn(moved)),
-    }
-    if let Some(held) = task.claimed_by() {
-        if task.claim_is_live(lease, now) {
-            return Err(ClaimRefusal::HeldByAnother(held.to_string()));
-        }
-    }
-    let mut claimed = task.clone();
-    claimed.take_claim(claimant, lease, now);
-    Ok(claimed)
-}
-
 /// The queue a ready task is published to. One definition, because the
 /// publisher and the consumer must answer the same question the same way.
 pub fn ready_stream_for(task: &Task, workspace_id: &str) -> String {
@@ -368,42 +301,5 @@ mod tests {
         row.add_how_it_ends("账上同一身份的账行落到 landed");
         assert!(states_what_done_means(&row));
         assert!(is_dispatchable_work(&row));
-    }
-
-    /// 接活：待接的行谁都能接，接完写负责人与租约；已经有人接走的行再接一次
-    /// 必须被拒。
-    ///
-    /// 这条测试判的是「同一条活不会被两个人同时认走」这件事里判据的那一半：
-    /// 谁在读、读到了什么。写的那一半在存储的原子迁移上，但判据只要漏掉
-    /// 「已经有人接了」这一条，另一个人的写就会落在一条已经被认领的行上。
-    #[test]
-    fn a_claim_names_its_holder_and_a_second_claim_on_a_held_row_is_refused() {
-        let now = chrono::Utc::now();
-        let lease = chrono::Duration::seconds(300);
-
-        let mut open = task("t1", TaskType::DagNode, serde_json::json!({}));
-        open.terminal = ["the build passes"].join("；");
-        let claimed = approve_claim(&open, "E0412", lease, now).expect("待接的行谁都能接");
-        assert_eq!(claimed.status, cog_core::TaskStatus::Scheduled);
-        assert_eq!(claimed.claimed_by(), Some("E0412"));
-        assert_eq!(claimed.lease_expires_at, Some(now + lease));
-
-        assert_eq!(
-            approve_claim(&claimed, "E0455", lease, now),
-            Err(ClaimRefusal::HeldByAnother("E0412".into())),
-            "别人已经接走的活，第二个人接不上"
-        );
-        // 认领者自己再问一次也不批：认领已经成立，再写一次不会让它更成立，
-        // 却会在账上记下第二次接手。
-        assert_eq!(
-            approve_claim(&claimed, "E0412", lease, now),
-            Err(ClaimRefusal::HeldByAnother("E0412".into()))
-        );
-
-        // 认领者消失（租约过期）之后，这条活重新算没人接。
-        let later = now + chrono::Duration::seconds(301);
-        let retaken =
-            approve_claim(&claimed, "E0455", lease, later).expect("租约过期的认领不再拦人");
-        assert_eq!(retaken.claimed_by(), Some("E0455"));
     }
 }

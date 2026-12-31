@@ -1,5 +1,5 @@
 use crate::contract::llm::UpstreamFailure;
-use crate::{SFError, SFResult, Task, TaskPlan, TaskStatus};
+use crate::{SFError, SFResult, Task, TaskPlan};
 use async_trait::async_trait;
 
 /// Abstract interface for orchestrating tasks without hard-coupling to
@@ -55,12 +55,6 @@ pub trait OrchestratorControl: Send + Sync {
                 .into(),
         ))
     }
-
-    /// Returns true if any task in the set is still retryable.
-    async fn crew_can_retry(&self, task_ids: &[String]) -> bool;
-
-    /// Retry all failed tasks in the given set. Returns the number retried.
-    async fn crew_retry_all(&self, task_ids: &[String]) -> usize;
 
     /// Return all tasks whose dependencies are satisfied and are ready to run.
     async fn get_ready_tasks(&self) -> Vec<Task>;
@@ -147,54 +141,9 @@ pub trait OrchestratorControl: Send + Sync {
         Err(SFError::NotImplemented("task_plans".into()))
     }
 
-    /// Push a failed task to the dead-letter queue.
-    async fn push_to_dlq(&self, task_id: &str, error: String) -> SFResult<bool>;
-
-    /// Retry a single failed task.
-    async fn retry_task(&self, task_id: &str) -> SFResult<()>;
-
-    /// Return the number of items in the dead-letter queue.
-    async fn dlq_len(&self) -> SFResult<usize>;
-
-    /// Mark a scheduled task as running.
+    /// Atomically move a ready `Pending` (or legacy `Scheduled`) task to
+    /// `Running`. The direct runner owns the run as soon as this succeeds.
     async fn start_task(&self, task_id: &str) -> SFResult<()>;
-
-    /// Start the task a ready message named, re-admitting it if it has been
-    /// handed back to `Pending` since that message was published.
-    ///
-    /// A ready message authorizes execution when it is *published*, and the
-    /// consumer runs the task *after* reading it -- at the queue depths this
-    /// deployment admits, long after. The stall sweep returns a row that sat in
-    /// `Scheduled` past its window to `Pending`, so a message older than that
-    /// window arrives naming a `Pending` row, and [`Self::start_task`] — which
-    /// only accepts `Scheduled` — refuses it. The reader then treats the
-    /// refusal as a stale copy and acks the message away.
-    ///
-    /// Handing the row back was right (it had waited too long); reading it as
-    /// "this message is rubbish" is not: the task is still ready, its turn has
-    /// come, and the message is the evidence. Measured on 2026-11-06: 144 of
-    /// the 145 ready messages read in ten minutes were refused this way and
-    /// dropped, while three claim slots sat idle and 291 ready tasks waited in
-    /// that same stream to be re-queued and dropped in turn.
-    ///
-    /// So admission is decided once more where it is used: a `Pending` row is
-    /// scheduled again -- the sweep's own step in reverse, atomic against a
-    /// concurrent claim -- and then started. Every other state still refuses
-    /// through [`Self::start_task`], which is what keeps a stale copy of a
-    /// finished task from being run a second time.
-    async fn admit_and_start(&self, task_id: &str) -> SFResult<()> {
-        if self
-            .get_task(task_id)
-            .await
-            .is_some_and(|t| t.status == TaskStatus::Pending)
-        {
-            // Failing to schedule is not the error to report here: another
-            // reader may have claimed the row a moment ago, and the start below
-            // then names the real reason (already running, already terminal).
-            let _ = self.schedule_task(task_id).await;
-        }
-        self.start_task(task_id).await
-    }
 
     /// Mark a running task as completed.
     async fn complete_task(
@@ -203,31 +152,20 @@ pub trait OrchestratorControl: Send + Sync {
         result: serde_json::Value,
     ) -> SFResult<Vec<String>>;
 
-    /// Mark a running task as failed and drive retry / cancellation logic.
-    /// Returns `(retried, cancelled_ids, dlq_pushed)`.
+    /// Mark a running task as failed, cascade-cancel its non-terminal
+    /// dependents, and return those cancelled ids. Failure is terminal: a
+    /// remedy starts as a new intent instead of reusing this row.
     ///
-    /// `error` 是给人读的文本，`cause` 是它的类型（传输层给过信号时才有）。
-    /// 两个一起传：判定读类型，日志读文本，不让下游回头去解析措辞。
+    /// `error` is the human-readable text, `cause` is the transport failure
+    /// type when available, and `payer` records whether the work or the
+    /// environment owns the failed run.
     async fn fail_task(
         &self,
         task_id: &str,
         error: String,
         cause: Option<UpstreamFailure>,
-    ) -> SFResult<(bool, Vec<String>, bool)>;
-
-    /// [`Self::fail_task`] for a failure whose upstream named the wait it wants
-    /// before the next attempt.
-    ///
-    /// 单独一个名字而不是多一个 `None` 参数：能说出这个时长的调用点很少，把
-    /// 它写在名字上，"这次重试有上游给的时刻"就在调用处看得见，而不是淹没在
-    /// 一串同样传 `None` 的调用里。
-    async fn fail_task_after(
-        &self,
-        task_id: &str,
-        error: String,
-        cause: Option<UpstreamFailure>,
-        retry_after_secs: Option<u64>,
-    ) -> SFResult<(bool, Vec<String>, bool)>;
+        payer: Option<crate::contract::outcome::FailureCause>,
+    ) -> SFResult<Vec<String>>;
 
     /// Cancel a task and return cascaded cancellations.
     async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>>;
@@ -264,22 +202,6 @@ pub trait OrchestratorControl: Send + Sync {
     /// implementation backed by a store overrides it.
     async fn get_task_checked(&self, task_id: &str) -> SFResult<Option<Task>> {
         Ok(self.get_task(task_id).await)
-    }
-
-    /// Schedule a pending task (move to scheduled state).
-    async fn schedule_task(&self, task_id: &str) -> SFResult<()>;
-
-    /// 接活：把一条待接的行交给 `claimant`，写负责人与租约，原子地。
-    ///
-    /// 与 [`Self::schedule_task`] 答的不是一件事：那个把一条行挪进「已派发」，
-    /// 不记谁接了；这个记下责任人，并且只让一个人接走。派工侧在跨过队列边界时
-    /// 用它，员工侧（带外 worker、以后回合里的举手）用同一个。
-    ///
-    /// 默认实现是「做不到」，不是「先排上」：一个接不了活的后端必须让调用方看见
-    /// 它没接上，否则调用方会以为责任已经有人担了。
-    async fn claim_task(&self, task_id: &str, _claimant: &str) -> SFResult<Task> {
-        let _ = task_id;
-        Err(SFError::NotImplemented("claim_task".into()))
     }
 
     /// Return direct dependents of a task.
@@ -325,9 +247,6 @@ pub trait OrchestratorControl: Send + Sync {
 
     /// Return true when every task in the graph is completed.
     async fn all_completed(&self) -> bool;
-
-    /// Replay a task from the DLQ if present. Returns true when replayed.
-    async fn replay_dlq(&self, task_id: &str) -> SFResult<bool>;
 
     /// Every task id that names this change on its row, or `None` when this
     /// control plane cannot read its task graph.
@@ -401,26 +320,8 @@ pub trait DagExecutor: Send + Sync {
 
     // ─── State transitions ───────────────────────────────────────────────
 
-    /// Schedule a pending task.
-    async fn schedule_task(&self, task_id: &str) -> SFResult<()>;
-
-    /// 接活：把一条待接的行交给 `claimant`，写负责人与租约，原子地；返回认领
-    /// 之后的行。
-    ///
-    /// 与 [`Self::schedule_task`] 分开：那个只把行挪进「已派发」，不记谁接了。
-    /// 接活必须记下责任人，并且只让一个人接走——派工侧的读循环跨过队列边界时
-    /// 用它，员工侧（带外 worker、以后回合里的举手）用同一个。
-    ///
-    /// 默认是「做不到」，不是「先排上」：接不了活的后端必须让调用方看见它没接
-    /// 上，否则调用方会以为责任已经有人担了。
-    async fn claim_task(&self, task_id: &str, _claimant: &str) -> SFResult<Task> {
-        let _ = task_id;
-        Err(SFError::NotImplemented(
-            "claim_task: this DAG implementation cannot record who took a row".into(),
-        ))
-    }
-
-    /// Mark a scheduled task as running.
+    /// Atomically move a ready `Pending` (or legacy `Scheduled`) task to
+    /// `Running`.
     async fn start_task(&self, task_id: &str) -> SFResult<()>;
 
     /// Mark a running task as completed. Returns IDs of newly-scheduled dependents.
@@ -430,24 +331,16 @@ pub trait DagExecutor: Send + Sync {
         result: serde_json::Value,
     ) -> SFResult<Vec<String>>;
 
-    /// Mark a running task as failed. Returns `(retried, cancelled_ids, dlq_pushed)`.
-    /// `cause` 是 `error` 的类型，见 [`OrchestratorControl::fail_task`]。
+    /// Mark a running task as failed and return cascade-cancelled dependents.
+    /// `cause` and `payer` have the same meaning as in
+    /// [`OrchestratorControl::fail_task`].
     async fn fail_task(
         &self,
         task_id: &str,
         error: String,
         cause: Option<UpstreamFailure>,
-    ) -> SFResult<(bool, Vec<String>, bool)>;
-
-    /// [`Self::fail_task`] for a failure whose upstream named the wait it wants
-    /// before the next attempt.
-    async fn fail_task_after(
-        &self,
-        task_id: &str,
-        error: String,
-        cause: Option<UpstreamFailure>,
-        retry_after_secs: Option<u64>,
-    ) -> SFResult<(bool, Vec<String>, bool)>;
+        payer: Option<crate::contract::outcome::FailureCause>,
+    ) -> SFResult<Vec<String>>;
 
     /// Cancel a task and cascade-cancel all downstream dependents.
     async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>>;
@@ -461,20 +354,6 @@ pub trait DagExecutor: Send + Sync {
     ) -> SFResult<Vec<String>> {
         self.cancel_task(task_id).await
     }
-
-    /// Retry a failed task (reset to Pending).
-    async fn retry_task(&self, task_id: &str) -> SFResult<()>;
-
-    // ─── DLQ operations ──────────────────────────────────────────────────
-
-    /// Push a failed task to the dead-letter queue.
-    async fn push_to_dlq(&self, task_id: &str, error: String) -> SFResult<bool>;
-
-    /// Return the number of items in the DLQ.
-    async fn dlq_len(&self) -> SFResult<usize>;
-
-    /// Replay a task from the DLQ back into the DAG.
-    async fn replay_dlq(&self, task_id: &str) -> SFResult<bool>;
 
     // ─── Queries ─────────────────────────────────────────────────────────
 
@@ -576,10 +455,4 @@ pub trait DagExecutor: Send + Sync {
 
     /// True when every task in the graph is completed.
     async fn all_completed(&self) -> bool;
-
-    /// True if any task in the set is still retryable.
-    async fn crew_can_retry(&self, task_ids: &[String]) -> bool;
-
-    /// Retry all failed tasks in the set. Returns number retried.
-    async fn crew_retry_all(&self, task_ids: &[String]) -> usize;
 }

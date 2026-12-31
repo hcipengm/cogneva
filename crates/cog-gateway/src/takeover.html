@@ -636,7 +636,6 @@
         <span data-i18n="navProcess">Process</span>
         <span class="hint" data-i18n="processHint">DAG status · squad progress · agent load · auto-refresh every 10s</span>
         <span class="spacer"></span>
-        <span class="pill" id="procDlq">DLQ …</span>
       </h2>
       <div class="stats" style="margin-bottom:12px">
         <div class="stat good"><div class="v" id="p-healthy">–</div><div class="k" data-i18n="healthy">Healthy</div></div>
@@ -651,8 +650,8 @@
       </table>
       <h2 style="margin-top:14px" data-i18n="crewsTitle">Squads / Crews</h2>
       <table>
-        <thead><tr><th data-i18n="thCrew">Crew</th><th data-i18n="thProgress">Progress</th><th data-i18n="thTasks">Tasks</th><th data-i18n="thDone">Done</th><th data-i18n="thFail">Fail</th><th data-i18n="thCrewRetries">Crew Retries</th><th data-i18n="thAgents">Agents</th><th data-i18n="thUpdated">Updated</th></tr></thead>
-        <tbody id="procCrews"><tr><td colspan="8" class="muted" data-i18n="loading">Loading…</td></tr></tbody>
+        <thead><tr><th data-i18n="thCrew">Crew</th><th data-i18n="thProgress">Progress</th><th data-i18n="thTasks">Tasks</th><th data-i18n="thDone">Done</th><th data-i18n="thFail">Fail</th><th data-i18n="thAgents">Agents</th><th data-i18n="thUpdated">Updated</th></tr></thead>
+        <tbody id="procCrews"><tr><td colspan="7" class="muted" data-i18n="loading">Loading…</td></tr></tbody>
       </table>
       <h2 style="margin-top:14px" data-i18n="agentsTitle">Agents</h2>
       <table>
@@ -1588,8 +1587,6 @@ async function loadProcess() {
     animateValue($('p-suspect'), p.health.suspect);
     animateValue($('p-stuck'), p.health.stuck);
     animateValue($('p-dead'), p.health.dead);
-    $('procDlq').textContent = 'DLQ ' + p.dlq_len;
-    $('procDlq').className = 'pill ' + (p.dlq_len > 0 ? 'err' : 'ok');
 
     $('procGoals').innerHTML = p.goals.length === 0
       ? `<tr><td colspan="7" class="muted">${t('noGoals')}</td></tr>`
@@ -1604,14 +1601,13 @@ async function loadProcess() {
         </tr>`).join('');
 
     $('procCrews').innerHTML = p.crews.length === 0
-      ? `<tr><td colspan="8" class="muted">${t('noCrews')}</td></tr>`
+      ? `<tr><td colspan="7" class="muted">${t('noCrews')}</td></tr>`
       : p.crews.map((c) => `<tr>
           <td class="mono ellipsis" title="${c.crew_id}">${c.crew_id}</td>
           <td>${bar(c.progress_pct)}</td>
           <td class="mono">${c.total_tasks}</td>
           <td class="mono" style="color:var(--ok)">${c.completed_tasks}</td>
           <td class="mono" style="color:${c.failed_tasks ? 'var(--err)' : 'inherit'}">${c.failed_tasks}</td>
-          <td class="mono" style="color:${c.crew_retry_count ? 'var(--warn)' : 'inherit'}">${c.crew_retry_count}</td>
           <td class="mono">${c.agent_ids.length}</td>
           <td class="dim">${relTime(c.updated_at)}</td>
         </tr>`).join('');
@@ -1752,7 +1748,6 @@ const I18N = {
   thTasks:        { en: 'Tasks', zh: '任务' },
   crewsTitle:     { en: 'Squads / Crews', zh: 'Squad / 协作组' },
   thCrew:         { en: 'Crew', zh: '协作组' },
-  thCrewRetries:  { en: 'Crew Retries', zh: '组重试' },
   thAgents:       { en: 'Agents', zh: 'Agent 数' },
   thUpdated:      { en: 'Updated', zh: '更新时间' },
   agentsTitle:    { en: 'Agents', zh: 'Agent 列表' },

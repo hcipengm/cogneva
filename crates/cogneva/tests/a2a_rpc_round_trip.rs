@@ -914,14 +914,9 @@ async fn the_stream_carries_states_and_the_outcome_and_then_ends() {
     // 让这一行动起来，与别的写者读的是同一行。
     state
         .orchestrator
-        .schedule_task(&event_id)
-        .await
-        .expect("an accepted goal can be scheduled");
-    state
-        .orchestrator
         .start_task(&event_id)
         .await
-        .expect("a scheduled goal can be started");
+        .expect("an accepted goal can be started");
 
     let working = read_frame(&mut body, &mut buf)
         .await
@@ -1026,14 +1021,9 @@ async fn a_peer_that_reconnects_can_resubscribe_to_the_task_it_holds() {
     let task_id = "goal-resubscribe";
     state
         .orchestrator
-        .schedule_task(task_id)
-        .await
-        .expect("an accepted goal can be scheduled");
-    state
-        .orchestrator
         .start_task(task_id)
         .await
-        .expect("a scheduled goal can be started");
+        .expect("an accepted goal can be started");
     state
         .orchestrator
         .complete_task(task_id, json!({"answer": 7}))

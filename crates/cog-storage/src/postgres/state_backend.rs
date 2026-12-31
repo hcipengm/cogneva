@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -257,18 +257,6 @@ pub struct PostgresStateBackend {
     pool: PgPool,
 }
 
-/// What a state transition must still be true of the row at the moment it lands.
-///
-/// The status check every transition makes is one of these; the two below are the
-/// conditions particular callers add. They are a struct rather than boolean
-/// parameters because a call site reading `Some(unit), true` says nothing about
-/// what the `true` guards, and the two answers here are never both in play.
-#[derive(Default, Clone, Copy)]
-struct TransitionGuard {
-    /// The row must be unclaimed: 接活只能成功一次。
-    claim: bool,
-}
-
 impl PostgresStateBackend {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -307,18 +295,10 @@ impl PostgresStateBackend {
         crate::schema_ddl::apply(&self.pool, &ddl()).await
     }
 
-    /// Rebuild `task_current_read` from the ledger, and say how many live rows
-    /// resulted.
+    /// Count the rows the event-stream read model can see.
     ///
-    /// This is the command the projection's claim of being rebuildable rests
-    /// on: it runs the write path's own statements, so what a rebuild produces
-    /// cannot differ from what the writers would have produced. `None`
-    /// rebuilds every task; `Some(id)` rebuilds one, which is what a reader
-    /// that suspects a stale row wants.
-    ///
-    /// What a rebuild cannot restore is the lease (`lease_owner`,
-    /// `lease_expires_at`): presence is not history, so those come back NULL,
-    /// which every reader already handles as "no evidence this is running".
+    /// There is no physical task projection to rebuild any more: `task_current_read`
+    /// folds definitions and transitions directly from `cogneva_event`.
     pub async fn rebuild_task_projection(&self, task_id: Option<&str>) -> SFResult<u64> {
         task_ledger::rebuild(&self.pool, task_id).await
     }
@@ -426,18 +406,6 @@ impl PostgresStateBackend {
                     t.error_cause = None;
                 }
                 t.updated_at = Utc::now();
-                if previous == cog_core::TaskStatus::Running {
-                    task_ledger::close_attempt(
-                        &mut *conn,
-                        &child,
-                        cog_core::TaskStatus::Cancelled,
-                        None,
-                        t.error.as_deref(),
-                        None,
-                        None,
-                    )
-                    .await?;
-                }
                 task_ledger::append_transition(
                     &mut *conn,
                     &task_ledger::Transition {
@@ -447,12 +415,12 @@ impl PostgresStateBackend {
                         actor: "executor",
                         cause: "cascade_cancel",
                         detail: t.error.as_deref(),
-                        not_before: None,
+                        result: None,
+                        error_cause: t.error_cause,
                         failure_payer: t.failure_payer,
                     },
                 )
                 .await?;
-                task_ledger::project_incremental(&mut *conn, &child).await?;
                 cancelled.push(child.clone());
                 stack.push(child);
             }
@@ -503,7 +471,6 @@ impl PostgresStateBackend {
         task_id: &str,
         expected: &[cog_core::TaskStatus],
         updated: &cog_core::Task,
-        guard: TransitionGuard,
     ) -> SFResult<()> {
         let mut tx = self
             .pool
@@ -520,59 +487,10 @@ impl PostgresStateBackend {
             });
         };
 
-        if guard.claim {
-            // 接活只能成功一次。守卫读的是库里这一行自己的认领，不是调用方读到
-            // 的快照：两个消费者同时读到「待接」时，第二个的写必须落不下来，否则
-            // 同一条活会被两个人同时接走，而两边都会认为自己有责任去干。
-            //
-            // 持有 = 有个名字、且那个人的租约还没到期，与 `Task::claim_held_now`
-            // 同一个口径。只读到期的名字不行：一条回到队里、名字还留着的行会永远
-            // 「已经被 X 接了」，而 X 早就不在了——那条活从此没人接得走。
-            // `Pending` 行上的名字同样不算认领（那是上一轮交付的人）。
-            let row: Option<(Option<String>, Option<chrono::DateTime<chrono::Utc>>)> =
-                sqlx::query_as(
-                    "SELECT d.agent_id, c.lease_expires_at \
-                       FROM (SELECT agent_id FROM task_definition_read \
-                              WHERE task_id = $1 AND workspace_id = $2 \
-                              ORDER BY rev DESC LIMIT 1) d \
-                       LEFT JOIN task_current_read c \
-                         ON c.task_id = $1 AND c.workspace_id = $2",
-                )
-                .bind(task_id)
-                .bind(workspace_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| SFError::Database(e.to_string()))?;
-            let held = row.and_then(|(agent, expires)| {
-                agent.filter(|_| expires.is_some_and(|expires| expires > chrono::Utc::now()))
-            });
-            if current != cog_core::TaskStatus::Pending {
-                if let Some(held) = held {
-                    return Err(SFError::Conflict(format!(
-                        "task {task_id} is already claimed by {held}"
-                    )));
-                }
-            }
-        }
-
         if !expected.contains(&current) {
-            // 两条路对「状态不对」的回答不同，因为这个错在这个调用方那里含义不同：
-            // 带 owner 的那条是「我读到的快照过期了，重读一次」，不带 owner 的那条
-            // 是「这件任务不该被我推进」。把它报成一个，前者的重试逻辑会退化成把
-            // 一次过期读当成本次任务的失败。
-            //
-            // 接活走的是前一种：一次没接上（别人先接了）不是这条活坏了，是这次
-            // 读取过期了。
-            return Err(if guard.claim {
-                SFError::Conflict(format!(
-                    "task {task_id} is in {:?} state, not one of the states this transition accepts",
-                    current
-                ))
-            } else {
-                SFError::TaskFailed {
-                    task_id: task_id.into(),
-                    reason: format!("Cannot transition task in {current:?} state"),
-                }
+            return Err(SFError::TaskFailed {
+                task_id: task_id.into(),
+                reason: format!("Cannot transition task in {current:?} state"),
             });
         }
 
@@ -584,31 +502,6 @@ impl PostgresStateBackend {
         }
         task_ledger::save_definition(&mut tx, workspace_id, updated).await?;
         if updated.status != current {
-            match updated.status {
-                cog_core::TaskStatus::Running => {
-                    task_ledger::open_attempt(
-                        &mut tx,
-                        task_id,
-                        updated.lease_owner.as_deref(),
-                        None,
-                    )
-                    .await?;
-                }
-                landed => {
-                    if current == cog_core::TaskStatus::Running {
-                        task_ledger::close_attempt(
-                            &mut tx,
-                            task_id,
-                            landed,
-                            None,
-                            updated.error.as_deref(),
-                            updated.result.as_ref(),
-                            updated.agent_id.as_deref(),
-                        )
-                        .await?;
-                    }
-                }
-            }
             task_ledger::append_transition(
                 &mut tx,
                 &task_ledger::Transition {
@@ -618,28 +511,13 @@ impl PostgresStateBackend {
                     actor: "store",
                     cause: "transition",
                     detail: None,
-                    not_before: updated.retry_not_before,
+                    result: updated.result.as_ref(),
+                    error_cause: updated.error_cause,
                     failure_payer: updated.failure_payer,
                 },
             )
             .await?;
         }
-        // 租约存在事件流上：接活与续租都写一条 task.leased；读视图按状态为
-        // running 取最近一条。续租不新增转移，但到期时刻变了就是一条新事实。
-        if updated.status == cog_core::TaskStatus::Running {
-            if let Some(owner) = updated.lease_owner.as_deref() {
-                task_ledger::record_lease_event(
-                    &mut tx,
-                    task_id,
-                    owner,
-                    updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
-                    "store",
-                )
-                .await?;
-            }
-        }
-
-        task_ledger::project_incremental(&mut tx, task_id).await?;
 
         tx.commit()
             .await
@@ -1099,31 +977,8 @@ impl StateBackend for PostgresStateBackend {
         expected: &[cog_core::TaskStatus],
         updated: &cog_core::Task,
     ) -> SFResult<()> {
-        self.transition_task(
-            workspace_id,
-            task_id,
-            expected,
-            updated,
-            TransitionGuard::default(),
-        )
-        .await
-    }
-
-    async fn dag_claim_task(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-        expected: &[cog_core::TaskStatus],
-        updated: &cog_core::Task,
-    ) -> SFResult<()> {
-        self.transition_task(
-            workspace_id,
-            task_id,
-            expected,
-            updated,
-            TransitionGuard { claim: true },
-        )
-        .await
+        self.transition_task(workspace_id, task_id, expected, updated)
+            .await
     }
 
     /// Remove every row a task owns.
@@ -1458,8 +1313,8 @@ SELECT t.to_state, COUNT(*)::bigint
         // 是同一把尺子（自定义取 `custom`，其余取变体名），分叉的那天这里读成
         // 空，表现是「没有样本」而不是报错——所以两处必须一起改。
         //
-        // 工时的两端是「最后一次开工」（`task_attempt.started_at`）与「完成那条
-        // 迁移」（`task_transition_read.at`），不是创建与最新更新：创建到开工之间的
+        // 工时的两端是「最后一次开跑的转移」（`running` 那条 transition 的 at）
+        // 与「完成那条迁移」（`task_transition_read.at`），不是创建与最新更新：创建到开工之间的
         // 那段是**排队时间**，不是工期。这条差别不是小数点上的：现网
         // 五条 change_ledger 样本创建于 10-18、10-25 才被拾取，按创建量是 7.7 天，
         // 按开工量是 7 分钟——前者排出来的甘特条，会让 2354 条待办每一行都画成
@@ -1714,16 +1569,6 @@ SELECT t.to_state, COUNT(*)::bigint
             })
             .collect();
 
-        task_ledger::close_attempt(
-            &mut tx,
-            task_id,
-            cog_core::TaskStatus::Completed,
-            None,
-            None,
-            task.result.as_ref(),
-            task.agent_id.as_deref(),
-        )
-        .await?;
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {
@@ -1733,13 +1578,12 @@ SELECT t.to_state, COUNT(*)::bigint
                 actor: "executor",
                 cause: "complete",
                 detail: None,
-                not_before: None,
+                result: task.result.as_ref(),
+                error_cause: task.error_cause,
                 failure_payer: task.failure_payer,
             },
         )
         .await?;
-        task_ledger::project_incremental(&mut tx, task_id).await?;
-
         tx.commit()
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
@@ -1753,9 +1597,7 @@ SELECT t.to_state, COUNT(*)::bigint
         error: String,
         cause: Option<UpstreamFailure>,
         payer: Option<FailureCause>,
-        max_retries: u32,
-        retry_delay: std::time::Duration,
-    ) -> SFResult<(bool, Vec<String>)> {
+    ) -> SFResult<Vec<String>> {
         let mut tx = self
             .pool
             .begin()
@@ -1776,7 +1618,7 @@ SELECT t.to_state, COUNT(*)::bigint
                     "a failure arrived for a finished task; keeping the outcome it already had"
                 );
                 cog_core::ignore_lost!(tx.rollback().await);
-                return Ok((false, Vec::new()));
+                return Ok(Vec::new());
             }
         }
 
@@ -1803,81 +1645,41 @@ SELECT t.to_state, COUNT(*)::bigint
                 kept = ?task.error,
                 "a failure arrived for a cancelled task; keeping the cancellation"
             );
-            return Ok((false, Vec::new()));
+            return Ok(Vec::new());
         }
 
-        let was_running = task.status == cog_core::TaskStatus::Running;
+        let previous = task.status;
         task.error = Some(error.clone());
         task.error_cause = cause;
         task.failure_payer = payer;
-        // 这一行存下来的预算就是这次判决真正用的那个数。调用方传进来的是矩阵
-        // 按失败类算出的生效值（确定性失败是 0），而任务上原来记着的只是提交
-        // 时声明的那个数；不写回来的话，同一行上「还剩几次」有两个答案，读的
-        // 人按行里那个数算，调度器按另一个数收账。
-        task.max_retries = max_retries;
+        task.status = cog_core::TaskStatus::Failed;
         task.updated_at = Utc::now();
-
-        // 判决只看「有没有拿到新东西」：调用方给 0 就是不买，给 1 就是再跑一次。
-        // `retry_count` 照旧累加——它回答的是「试过几次」，不是「还准不准试」。
-        let should_retry = max_retries > 0;
-        let not_before = if should_retry {
-            task.retry_count += 1;
-            task.status = cog_core::TaskStatus::Pending;
-            task.retry_not_before = chrono::Duration::from_std(retry_delay)
-                .ok()
-                .map(|d| Utc::now() + d);
-            task.retry_not_before
-        } else {
-            task.status = cog_core::TaskStatus::Failed;
-            task.retry_not_before = None;
-            None
-        };
-
-        // The attempt that failed ends here either way; a retry opens a new one
-        // when the task goes back to running.
-        task_ledger::record_failed_attempt(
-            &mut tx,
-            task_id,
-            task_ledger::cause_code(cause),
-            &error,
-        )
-        .await?;
-
-        let from = if was_running {
-            cog_core::TaskStatus::Running
-        } else {
-            task.status
-        };
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {
                 task_id,
-                from: Some(from),
+                from: Some(previous),
                 to: task.status,
                 actor: "executor",
                 cause: "fail",
                 detail: Some(&error),
-                not_before,
+                result: None,
+                error_cause: cause,
                 failure_payer: task.failure_payer,
             },
         )
         .await?;
-        task_ledger::project_incremental(&mut tx, task_id).await?;
-
-        let cancelled = if should_retry {
-            Vec::new()
-        } else {
-            let message = format!(
-                "Cascade cancelled: upstream task '{task_id}' permanently failed with error: {error}"
-            );
-            self.cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &message, true)
-                .await?
-        };
+        let message = format!(
+            "Cascade cancelled: upstream task '{task_id}' permanently failed with error: {error}"
+        );
+        let cancelled = self
+            .cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &message, true)
+            .await?;
 
         tx.commit()
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
-        Ok((should_retry, cancelled))
+        Ok(cancelled)
     }
 
     async fn dag_cancel_task(
@@ -1911,18 +1713,6 @@ SELECT t.to_state, COUNT(*)::bigint
         task.error = Some(reason.clone());
         task.error_cause = None;
         task.updated_at = Utc::now();
-        if previous == cog_core::TaskStatus::Running {
-            task_ledger::close_attempt(
-                &mut tx,
-                task_id,
-                cog_core::TaskStatus::Cancelled,
-                None,
-                Some(&reason),
-                None,
-                None,
-            )
-            .await?;
-        }
         task_ledger::append_transition(
             &mut tx,
             &task_ledger::Transition {
@@ -1932,13 +1722,12 @@ SELECT t.to_state, COUNT(*)::bigint
                 actor: "executor",
                 cause: "cancel",
                 detail: Some(&reason),
-                not_before: None,
+                result: None,
+                error_cause: None,
                 failure_payer: task.failure_payer,
             },
         )
         .await?;
-        task_ledger::project_incremental(&mut tx, task_id).await?;
-
         let message = format!("Cascade cancelled: upstream task '{task_id}' was cancelled");
         let cancelled = self
             .cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &message, false)
@@ -1948,52 +1737,6 @@ SELECT t.to_state, COUNT(*)::bigint
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
         Ok(cancelled)
-    }
-
-    async fn dag_append_retry(
-        &self,
-        _workspace_id: &str,
-        _task_id: &str,
-        _attempt: &cog_core::RetryAttempt,
-    ) -> SFResult<()> {
-        Ok(())
-    }
-
-    async fn dag_get_retry_history(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-    ) -> SFResult<Vec<cog_core::RetryAttempt>> {
-        // 失败过的尝试就是重试史。按尝试号排，因为调用方读的是「第几次失败、
-        // 为什么」的次序，而账本的行序不是它。
-        let rows: Vec<(i32, Option<String>, Option<DateTime<Utc>>)> = self
-            .retry(|| async {
-                sqlx::query_as(
-                    r#"
-                    SELECT a.attempt_no, a.error_text, a.ended_at
-                      FROM task_attempt_read a
-                     WHERE a.task_id = $3
-                       AND a.outcome = $2
-                       AND EXISTS (SELECT 1 FROM task_definition_read d
-                                    WHERE d.task_id = $3 AND d.workspace_id = $1)
-                     ORDER BY a.attempt_no
-                    "#,
-                )
-                .bind(workspace_id)
-                .bind(cog_core::TaskStatus::Failed.as_str())
-                .bind(task_id)
-                .fetch_all(&self.pool)
-                .await
-            })
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(attempt, error, ended_at)| cog_core::RetryAttempt {
-                attempt: attempt.max(0) as u32,
-                error: error.unwrap_or_default(),
-                timestamp: ended_at.unwrap_or_else(Utc::now),
-            })
-            .collect())
     }
 
     async fn dag_clear_workspace(&self, _workspace_id: &str) -> SFResult<()> {

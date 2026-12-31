@@ -119,15 +119,11 @@ struct ProducerClass<'a> {
 
 /// 这条行自己写着的 agent id，如果有的话。
 ///
-/// 两处（认领与执行）读同一格，所以读法只有这一个：先读**活的认领**
-/// （[`Task::claimed_by`]，`agent_id` 在待接行上不算认领），再读
-/// `input.agent_id`（提交方在材料里点名的那种）。直接读 `agent_id` 会让一条
-/// 回到队里的行被它上一轮的执行者永久占住——那件活名义上待接，实际只有一个
-/// agent 接得到。
-///
-/// 空串与纯空白不算名字——那不是「某个 agent」，是一次没填完的字段。
+/// 行上点名的人优先，其次读提交方在 `input.agent_id` 里点名的人。空串与纯空白
+/// 不算名字——那不是「某个 agent」，是一次没填完的字段。
 fn named_agent(task: &Task) -> Option<&str> {
-    task.claimed_by()
+    task.agent_id
+        .as_deref()
         .or_else(|| task.input.get("agent_id").and_then(|v| v.as_str()))
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -485,7 +481,237 @@ impl CollaborationExecutor {
     }
 
     async fn run_the_task(&self, task: &Task) -> SFResult<TaskResult> {
-        self.execute_atomic_via_squad(task).await
+        match task.orchestration() {
+            cog_core::TaskOrchestration::DirectEmployee => self.execute_direct_employee(task).await,
+            cog_core::TaskOrchestration::Pge => self.execute_atomic_via_squad(task).await,
+        }
+    }
+
+    /// 三格闭合、证据无损、验收可直接验证的任务直接交给常驻员工。
+    ///
+    /// 这里不按任务 kind 或场景名分流：只读 [`Task::orchestration`] 给出的事实
+    /// 判据。员工仍走自己的通用运行循环，读正文载体里的完整证据、改真实 checkout；
+    /// 执行器只负责取材、从工作树回收 diff 并交给已有的 `ChangeSink`。
+    async fn execute_direct_employee(&self, task: &Task) -> SFResult<TaskResult> {
+        let started = std::time::Instant::now();
+        let manager = self.agent_manager.as_ref().ok_or_else(|| {
+            SFError::Agent("direct employee execution requires an agent manager".into())
+        })?;
+        let bodies = self.body_store.as_ref().ok_or_else(|| {
+            SFError::Agent(
+                "direct employee execution requires a body store to read lossless evidence".into(),
+            )
+        })?;
+        let (agent_id, agent) = self
+            .standing_employee_for_task(manager.as_ref(), task)
+            .await?;
+        crate::observable::global_observable().record_work_item_taken(&agent_id);
+        let _taking = TakeNote::new(&self.live_takes, &agent_id);
+
+        let input = Self::direct_employee_input(task, bodies.as_ref()).await?;
+        agent.reset().await?;
+        let answer = match agent.prompt_for_task(&task.id, input).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.archive_direct_failure(task, &agent_id, &error.to_string());
+                return Err(error);
+            }
+        };
+
+        let diff = match agent.workspace_change(&task.id, &[]).await {
+            Ok(diff) => diff.filter(|value| value.contains("diff --git")),
+            Err(error) => {
+                let reason = format!(
+                    "the direct employee's checkout could not be read after the run: {error}"
+                );
+                self.archive_direct_failure(task, &agent_id, &reason);
+                return Err(SFError::Agent(reason));
+            }
+        };
+
+        let mut change_ids = Vec::new();
+        if let Some(content) = diff {
+            let affected_files =
+                cog_core::parse_diff_affected_files(&content).map_err(|error| {
+                    let reason = format!("the direct employee left an unreadable diff: {error}");
+                    self.archive_direct_failure(task, &agent_id, &reason);
+                    SFError::Agent(reason)
+                })?;
+            if affected_files.is_empty() {
+                let reason = "the direct employee left a diff naming no files".to_string();
+                self.archive_direct_failure(task, &agent_id, &reason);
+                return Err(SFError::Agent(reason));
+            }
+            if self.change_sinks.is_empty() {
+                let reason =
+                    "the direct employee produced a change but no ChangeSink is configured"
+                        .to_string();
+                self.archive_direct_failure(task, &agent_id, &reason);
+                return Err(SFError::Agent(reason));
+            }
+            let producer = Self::producer_from(task, Some(&agent_id));
+            let change = cog_core::GeneratedChange {
+                unit_of_work: Some(format!("task:{}", task.id)),
+                change_id: Self::change_id_for(&task.id, &content),
+                goal: task
+                    .input
+                    .get("goal")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or(&task.id)
+                    .to_string(),
+                content,
+                affected_files,
+                rationale: Some(answer.to_string()),
+                pge_mode: "direct_employee".into(),
+                self_review_score: None,
+                issue_number: task.input.get("issue_number").and_then(|v| v.as_u64()),
+                intent: task.evolution_intent(),
+                kind: task.evolution_kind().map(str::to_string),
+                producer: producer.map(str::to_string),
+            };
+            for sink in &self.change_sinks {
+                let artifact_id = sink.submit_change(change.clone()).await.map_err(|error| {
+                    let reason =
+                        format!("the direct employee's change could not be submitted: {error}");
+                    self.archive_direct_failure(task, &agent_id, &reason);
+                    SFError::Agent(reason)
+                })?;
+                info!(task_id=%task.id, %artifact_id, "Submitted direct employee change");
+                change_ids.push(artifact_id);
+            }
+        }
+
+        if task.requires_change() && change_ids.is_empty() {
+            let reason =
+                "the task requires a change but the direct employee left the checkout untouched"
+                    .to_string();
+            self.archive_direct_failure(task, &agent_id, &reason);
+            return Err(SFError::Agent(reason));
+        }
+
+        let result = TaskResult {
+            success: true,
+            output: serde_json::json!({
+                "execution_result": {
+                    "agent_id": agent_id,
+                    "answer": answer,
+                },
+                "change_ids": change_ids,
+            }),
+            metadata: TaskResultMetadata::new("collaboration_direct_employee")
+                .with_execution_time_ms(started.elapsed().as_millis() as u64),
+        };
+        self.archive_execution(task, &result);
+        Ok(result)
+    }
+
+    async fn standing_employee_for_task(
+        &self,
+        manager: &dyn cog_core::AgentManager,
+        task: &Task,
+    ) -> SFResult<(String, Arc<dyn cog_core::Agent>)> {
+        let roster = manager.list_workers().await?;
+        let agent_id = if let Some(id) = named_agent(task) {
+            let standing = roster
+                .iter()
+                .any(|worker| worker.agent_id == id && worker.owner_task.is_none());
+            if !standing {
+                return Err(SFError::Agent(format!(
+                    "the direct employee {id} named by the task is not a standing worker"
+                )));
+            }
+            id.to_string()
+        } else {
+            self.pick_standing_worker(manager)
+                .await
+                .filter(|id| roster.iter().any(|worker| worker.agent_id == *id))
+                .ok_or_else(|| {
+                    SFError::Agent("no standing employee is on the roster to take the task".into())
+                })?
+        };
+        let agent = manager.get_agent(&agent_id).await?.ok_or_else(|| {
+            SFError::Agent(format!(
+                "the standing employee {agent_id} who was picked to take the task is no longer on the roster"
+            ))
+        })?;
+        Ok((agent_id, agent))
+    }
+
+    async fn direct_employee_input(
+        task: &Task,
+        bodies: &dyn cog_core::BodyStore,
+    ) -> SFResult<serde_json::Value> {
+        let mut input = task.input.clone();
+        if !input.is_object() {
+            input = serde_json::json!({});
+        }
+        input["task_id"] = serde_json::json!(task.id);
+        input["task_kind"] =
+            serde_json::to_value(&task.task_type).unwrap_or_else(|_| serde_json::json!("unknown"));
+        input["terminal"] = serde_json::json!(task.terminal);
+        input["now"] = serde_json::json!(task.now);
+        input["gap"] = serde_json::json!(task.gap);
+
+        let items = input
+            .get(cog_core::INPUT_EVIDENCE)
+            .and_then(|value| value.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut resolved = Vec::with_capacity(items.len());
+        for item in items {
+            let body_value = item.get("body").cloned().ok_or_else(|| {
+                SFError::Validation("an evidence item has no body pointer".into())
+            })?;
+            let reference: cog_core::BodyRef =
+                serde_json::from_value(body_value.clone()).map_err(|error| {
+                    SFError::Validation(format!("an evidence body pointer is malformed: {error}"))
+                })?;
+            let raw = bodies.read(reference.oid).await?;
+            if raw.len() as u64 != reference.bytes {
+                return Err(SFError::Validation(format!(
+                    "evidence body {} has {} bytes, the pointer seals {}",
+                    reference.oid,
+                    raw.len(),
+                    reference.bytes
+                )));
+            }
+            use sha2::{Digest, Sha256};
+            let actual = format!("{:x}", Sha256::digest(&raw));
+            if actual != reference.sha256 {
+                return Err(SFError::Validation(format!(
+                    "evidence body {} has sha256 {actual}, the pointer seals {}",
+                    reference.oid, reference.sha256
+                )));
+            }
+            let content = match serde_json::from_slice(&raw) {
+                Ok(value) => value,
+                Err(_) => serde_json::Value::String(String::from_utf8(raw).map_err(|error| {
+                    SFError::Validation(format!(
+                        "evidence body {} is neither JSON nor UTF-8 text: {error}",
+                        reference.oid
+                    ))
+                })?),
+            };
+            resolved.push(serde_json::json!({
+                "source": item.get("source").cloned().unwrap_or(serde_json::Value::Null),
+                "body": body_value,
+                "content": content,
+            }));
+        }
+        input[cog_core::INPUT_EVIDENCE] = serde_json::Value::Array(resolved);
+        Ok(input)
+    }
+
+    fn archive_direct_failure(&self, task: &Task, agent_id: &str, reason: &str) {
+        self.archive_execution(
+            task,
+            &TaskResult {
+                success: false,
+                output: serde_json::json!({ "agent_id": agent_id }),
+                metadata: TaskResultMetadata::new("collaboration_direct_employee")
+                    .with_feedback(reason),
+            },
+        );
     }
 
     /// 放掉一个任务名下的 agent。
@@ -1655,7 +1881,6 @@ mod tests {
             squad_id: "squad-1".into(),
             success: false,
             result: None,
-            retry_count: 1,
             cause: None,
             error: reason.map(str::to_string),
             pge_mode: crate::profile::PgeMode::Pipeline,
@@ -1697,34 +1922,6 @@ mod tests {
             archived.metadata.feedback.as_deref(),
             Some("the planner never produced a task list"),
             "失败模式里的因由来自这一次运行，不能换成调用点编的句子"
-        );
-    }
-
-    /// 走到执行器手里的活，就该被执行器跑——哪怕它行上的 `retry_count` 已经
-    /// 等于 `max_retries`。
-    ///
-    /// 那个数不是执行器算的，它按失败原因在调度器里得出（环境付账的失败根本
-    /// 不进这份账）。预算真的耗尽时，调度器不会再投递这条活；还会到这里来的，
-    /// 就是该跑的那一次。执行器拿这个数替调度器判死，等于让一件从没跑起来过的
-    /// 活被记成「重试预算耗尽」——2026-11-04 实测：连着三次在时限处被截断，第四
-    /// 次还没开始就被这一句判死。
-    #[tokio::test]
-    async fn a_task_at_its_last_retry_is_still_run() {
-        let executor = CollaborationExecutor::new();
-        let mut task = cog_core::Task::new(
-            "task-1",
-            cog_core::TaskType::Generator,
-            serde_json::json!({ "goal": "do the thing" }),
-        );
-        task.retry_count = task.max_retries;
-
-        let err = executor
-            .execute_atomic_via_squad(&task)
-            .await
-            .expect_err("this executor has no planner wired, so the run has to fail");
-        assert!(
-            !err.to_string().contains("Global retry budget"),
-            "执行器不该拿调度器的预算替它判死: {err}"
         );
     }
 
@@ -1860,7 +2057,6 @@ mod tests {
             squad_id: "squad-1".into(),
             success: true,
             result: Some(serde_json::to_value(&pipeline).expect("pipeline result serializes")),
-            retry_count: 0,
             cause: None,
             error: None,
             pge_mode: crate::profile::PgeMode::Pipeline,
@@ -2389,12 +2585,7 @@ mod employee_dispatch_tests {
         assert_eq!(max.seen().len(), 2, "两轮下来 max 该接两件");
     }
 
-    /// 一行被谁认领，它产出的变更就署谁的名。
-    ///
-    /// 中间这个候选从前读的是 `task.agent_id`，那时它记的是「派给了谁」；接活
-    /// 改成认领之后同一格记的是接过这条行的人，于是署名链不必再加候选，但要
-    /// 有一条读数证明它读到的确实是认领写进去的那个名字——否则「认领者就是
-    /// 责任人」在变更账和提交作者那两处仍然可以悄悄退回机器人。
+    /// 一行派给了谁，它产出的变更就署谁的名。
     #[test]
     fn a_change_signs_as_the_employee_that_took_the_row() {
         let mut task = Task::new(
@@ -2407,16 +2598,16 @@ mod employee_dispatch_tests {
             None,
             "哪儿都没有名字时不署名，而不是编一个"
         );
-        task.take_claim("E0455", chrono::Duration::seconds(300), chrono::Utc::now());
+        task.agent_id = Some("E0455".into());
         assert_eq!(
             CollaborationExecutor::producer_from(&task, None),
             Some("E0455"),
-            "认领写下的名字就是责任人，变更账要署他"
+            "派工写下的员工就是责任人，变更账要署他"
         );
         assert_eq!(
             CollaborationExecutor::producer_from(&task, Some("E0456")),
             Some("E0456"),
-            "真正跑完它的那一位优先于行上写着的认领者"
+            "真正跑完它的那一位优先于行上写着的员工"
         );
 
         let seat = cog_core::agent_id_for("work-seat", "generator");

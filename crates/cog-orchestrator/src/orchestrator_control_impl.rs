@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use cog_core::contract::outcome::FailureCause;
 use cog_core::{OrchestratorControl, SFError, SFResult, Task, UpstreamFailure};
 use std::sync::Arc;
 
@@ -113,14 +114,6 @@ impl OrchestratorControl for OrchestratorControlImpl {
         }
     }
 
-    async fn crew_can_retry(&self, task_ids: &[String]) -> bool {
-        self.dag_executor.crew_can_retry(task_ids).await
-    }
-
-    async fn crew_retry_all(&self, task_ids: &[String]) -> usize {
-        self.dag_executor.crew_retry_all(task_ids).await
-    }
-
     /// The task rows that name this change, read off the graph. A graph that
     /// cannot be read stays `None`, and a reader reports the cost as
     /// unmeasurable rather than as zero.
@@ -203,18 +196,6 @@ impl OrchestratorControl for OrchestratorControlImpl {
         }
     }
 
-    async fn push_to_dlq(&self, task_id: &str, error: String) -> SFResult<bool> {
-        self.dag_executor.push_to_dlq(task_id, error).await
-    }
-
-    async fn retry_task(&self, task_id: &str) -> SFResult<()> {
-        self.dag_executor.retry_task(task_id).await
-    }
-
-    async fn dlq_len(&self) -> SFResult<usize> {
-        self.dag_executor.dlq_len().await
-    }
-
     async fn start_task(&self, task_id: &str) -> SFResult<()> {
         self.dag_executor.start_task(task_id).await
     }
@@ -232,19 +213,10 @@ impl OrchestratorControl for OrchestratorControlImpl {
         task_id: &str,
         error: String,
         cause: Option<UpstreamFailure>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
-        self.dag_executor.fail_task(task_id, error, cause).await
-    }
-
-    async fn fail_task_after(
-        &self,
-        task_id: &str,
-        error: String,
-        cause: Option<UpstreamFailure>,
-        retry_after_secs: Option<u64>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
+        payer: Option<FailureCause>,
+    ) -> SFResult<Vec<String>> {
         self.dag_executor
-            .fail_task_after(task_id, error, cause, retry_after_secs)
+            .fail_task(task_id, error, cause, payer)
             .await
     }
 
@@ -268,14 +240,6 @@ impl OrchestratorControl for OrchestratorControlImpl {
 
     async fn get_task_checked(&self, task_id: &str) -> SFResult<Option<Task>> {
         self.dag_executor.get_task_checked(task_id).await
-    }
-
-    async fn schedule_task(&self, task_id: &str) -> SFResult<()> {
-        self.dag_executor.schedule_task(task_id).await
-    }
-
-    async fn claim_task(&self, task_id: &str, claimant: &str) -> SFResult<Task> {
-        self.dag_executor.claim_task(task_id, claimant).await
     }
 
     async fn get_dependents(&self, task_id: &str) -> Option<Vec<Task>> {
@@ -308,10 +272,6 @@ impl OrchestratorControl for OrchestratorControlImpl {
 
     async fn all_completed(&self) -> bool {
         self.dag_executor.all_completed().await
-    }
-
-    async fn replay_dlq(&self, task_id: &str) -> SFResult<bool> {
-        self.dag_executor.replay_dlq(task_id).await
     }
 }
 

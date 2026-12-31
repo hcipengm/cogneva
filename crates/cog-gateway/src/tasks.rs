@@ -1017,19 +1017,6 @@ fn newest_page(mut rows: Vec<Task>, limit: usize) -> Vec<Task> {
     rows
 }
 
-pub async fn schedule_task_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    state
-        .orchestrator
-        .schedule_task(&id)
-        .await
-        .map_err(ApiError::from)?;
-    broadcast_task_status(&state, &id, cog_core::TaskStatus::Scheduled, None);
-    Ok(StatusCode::NO_CONTENT)
-}
-
 pub async fn start_task_handler(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -1079,18 +1066,14 @@ pub async fn fail_task_handler(
     Path(id): Path<String>,
     Json(req): Json<FailTaskRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (retried, cancelled, dlq) = state
+    let cancelled = state
         .orchestrator
         // HTTP 调用方只给了文本，没有传输层信号可依——类型留空，不猜。
-        .fail_task(&id, req.error, None)
+        .fail_task(&id, req.error, None, None)
         .await
         .map_err(|e| ApiError::internal(format!("fail failed: {}", e)))?;
     broadcast_task_status(&state, &id, cog_core::TaskStatus::Failed, None);
-    Ok(Json(serde_json::json!({
-        "retried": retried,
-        "cancelled": cancelled,
-        "dlq_pushed": dlq,
-    })))
+    Ok(Json(serde_json::json!({ "cancelled": cancelled })))
 }
 
 pub async fn cancel_task_handler(
@@ -1104,18 +1087,6 @@ pub async fn cancel_task_handler(
         .map_err(|e| ApiError::internal(format!("cancel failed: {}", e)))?;
     broadcast_task_status(&state, &id, cog_core::TaskStatus::Cancelled, None);
     Ok(Json(cancelled))
-}
-
-pub async fn retry_task_handler(
-    State(state): State<Arc<GatewayState>>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    state
-        .orchestrator
-        .retry_task(&id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 // ─── Bulk backlog purge ────────────────────────────────────────────────
@@ -1715,12 +1686,10 @@ pub async fn save_task_plan_handler(
 /// 该由人再拖一次，或者由派发侧自己走——这两件事都不该藏在一次 PATCH 里。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MoveStep {
-    Schedule,
     Start,
     Complete,
     Fail,
     Cancel,
-    Retry,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1754,12 +1723,10 @@ pub(crate) fn move_step(from: &str, to: &str) -> Result<MoveStep, MoveRefusal> {
         return Err(MoveRefusal::SameColumn);
     }
     match (from, to) {
-        ("pending", "scheduled") => Ok(Schedule),
-        ("scheduled", "running") => Ok(Start),
+        ("pending" | "scheduled", "running") => Ok(Start),
         ("running", "completed") => Ok(Complete),
         ("running", "failed") => Ok(Fail),
         (_, "cancelled") => Ok(Cancel),
-        ("failed", "pending") => Ok(Retry),
         _ => Err(MoveRefusal::NotAdjacent {
             from: from.to_string(),
             to: to.to_string(),
@@ -1824,7 +1791,6 @@ pub async fn move_task_handler(
 
     let actor = claims.map(|c| c.sub.as_str()).unwrap_or("system");
     match step {
-        MoveStep::Schedule => state.orchestrator.schedule_task(&id).await?,
         MoveStep::Start => state.orchestrator.start_task(&id).await?,
         MoveStep::Complete => {
             state
@@ -1839,13 +1805,13 @@ pub async fn move_task_handler(
                     &id,
                     format!("moved to failed from the board by {actor}"),
                     None,
+                    None,
                 )
                 .await?;
         }
         MoveStep::Cancel => {
             state.orchestrator.cancel_task(&id).await?;
         }
-        MoveStep::Retry => state.orchestrator.retry_task(&id).await?,
     }
     broadcast_task_status(&state, &id, target, task.agent_id.clone());
 
@@ -3106,16 +3072,12 @@ mod tests {
         );
     }
 
-    /// 读面丢掉调度器与回收判据真正读的那几列，界面上就只剩一个状态词：
-    /// 「为什么失败」「谁还拿着执行权」「什么时候才许重试」三件事都不在响应里。
+    /// 读面保留执行与归因需要的列；租约和重试列已不在任务模型里。
     #[test]
     fn the_view_keeps_the_columns_the_scheduler_acts_on() {
         let mut t = task("a", cog_core::TaskStatus::Running, "t", 0);
         t.blocks = vec!["b".into()];
         t.error_cause = Some(cog_core::contract::llm::UpstreamFailure::QuotaExhausted);
-        t.lease_owner = Some("gateway-1".into());
-        t.lease_expires_at = Some(chrono::Utc::now() + chrono::Duration::seconds(30));
-        t.retry_not_before = Some(chrono::Utc::now() + chrono::Duration::seconds(60));
         t.started_at = Some(chrono::Utc::now());
         t.declared_duration_seconds = 900;
         t.face_id = Some("face-resources".into());
@@ -3126,9 +3088,6 @@ mod tests {
             view.error_cause,
             Some(cog_core::contract::llm::UpstreamFailure::QuotaExhausted)
         );
-        assert_eq!(view.lease_owner.as_deref(), Some("gateway-1"));
-        assert!(view.lease_expires_at.is_some());
-        assert!(view.retry_not_before.is_some());
         assert!(view.started_at.is_some());
         assert_eq!(view.declared_duration_seconds, 900);
         assert_eq!(view.face_id.as_deref(), Some("face-resources"));
@@ -3205,27 +3164,18 @@ mod tests {
     /// 拖动只有一步时才落状态：两跳的拖动会让一次操作变成两个事件。
     #[test]
     fn a_board_move_is_one_transition_or_a_refusal() {
-        assert_eq!(
-            move_step("pending", "scheduled").unwrap(),
-            MoveStep::Schedule
-        );
         assert_eq!(move_step("scheduled", "running").unwrap(), MoveStep::Start);
         assert_eq!(
             move_step("running", "completed").unwrap(),
             MoveStep::Complete
         );
-        assert_eq!(move_step("failed", "pending").unwrap(), MoveStep::Retry);
+        assert_eq!(move_step("running", "failed").unwrap(), MoveStep::Fail);
         assert_eq!(move_step("running", "cancelled").unwrap(), MoveStep::Cancel);
         assert_eq!(
             move_step("running", "running").unwrap_err(),
             MoveRefusal::SameColumn
         );
-        match move_step("pending", "running") {
-            Err(MoveRefusal::NotAdjacent { from, to }) => {
-                assert_eq!((from.as_str(), to.as_str()), ("pending", "running"));
-            }
-            other => panic!("两跳的拖动必须拒绝，实际 {other:?}"),
-        }
+        assert!(move_step("failed", "pending").is_err(), "终态不能拖回待办");
         assert!(
             move_step("completed", "pending").is_err(),
             "做完的不能靠拖回去重开"

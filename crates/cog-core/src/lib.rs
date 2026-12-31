@@ -118,7 +118,6 @@ pub use contract::context_builder::*;
 pub use contract::conversation::*;
 pub use contract::dataset::*;
 pub use contract::decision_stats::*;
-pub use contract::dlq::*;
 pub use contract::embedding::*;
 pub use contract::employee_events;
 pub use contract::employee_events::*;
@@ -213,9 +212,6 @@ pub mod auth {
 }
 pub mod codec {
     pub use crate::contract::codec::*;
-}
-pub mod dlq {
-    pub use crate::contract::dlq::*;
 }
 pub mod embedding {
     pub use crate::contract::embedding::*;

@@ -2,15 +2,14 @@
  * 「谁刚刚交出了结果」——通信面里由帧折出来的那一半。
  *
  * 交接图是每 15 秒重读一次的快照，而让图长出边的那些事一直在总线上：一个任务
- * `completed`，网关的协作监听器就给它的每个下游各加一条交接边；一个任务 `failed`，
- * 就给自己加一条重试边或死信边。以前这些帧只进了活动流与时间轴，这一面上一条边
- * 都不动：交接要等下一拍轮询才出现，而这一面问的正是「现在这条链走到哪了」。
+ * `completed`，网关的协作监听器就给它的每个下游各加一条交接边。以前这些帧只进了
+ * 活动流与时间轴，这一面上一条边都不动：交接要等下一拍轮询才出现，而这一面问的
+ * 正是「现在这条链走到哪了」。
  *
  * 帧能说的**只有种类，说不出几条**：`completed` 之后会加几条交接边，取决于那个
- * 任务当时有几个下游——那是图知道、帧不知道的事；`failed` 之后是重试边还是死信边，
- * 取决于失败方有没有重试额度，这个判断在服务端，线上的帧把 `retried` 那一位抹掉了。
- * 所以这里折出来的不是边，是「图上马上要多出边」的那几个任务。硬把它画成一条边，
- * 就是替图编一条它还没算出来的线。
+ * 任务当时有几个下游——那是图知道、帧不知道的事。失败是终态，不产生通信边，所以
+ * 这里只折完成帧。折出来的不是边，是「图上马上要多出交接边」的那几个任务。硬把它
+ * 画成一条边，就是替图编一条它还没算出来的线。
  *
  * 这个文件没有 import：它必须能单文件编译、在 node 里按判据跑
  * （`deploy/scripts/check-web-live-comms.sh` 就是这么验的）。
@@ -23,24 +22,24 @@ export interface CommsFrameInput {
   payload: Record<string, unknown>;
 }
 
-/** 一帧能折成什么：一个任务的结局，以及它会在图上带出哪一类边。 */
+/** 一帧能折成什么：一个任务的完成，以及它会在图上带出的交接边。 */
 export interface LiveCommsFrame {
-  /** 同一个任务的同一种结局算同一次：这是它在总线上的身份。 */
+  /** 同一个任务的完成算同一次：这是它在总线上的身份。 */
   key: string;
   taskId: string;
-  status: 'completed' | 'failed';
+  status: 'completed';
   at: string;
   agentId: string | null;
-  /** 这一帧之后图上会出现的那一类边。说不清条数，就不说。 */
-  edge: 'handoff' | 'retry_or_dead_letter';
+  /** 这一帧之后图上会出现交接边。说不清条数，就不说。 */
+  edge: 'handoff';
 }
 
 /** 折叠后的一行。 */
 export interface LiveCommsRow {
   key: string;
   taskId: string;
-  status: 'completed' | 'failed';
-  edge: 'handoff' | 'retry_or_dead_letter';
+  status: 'completed';
+  edge: 'handoff';
   agentId: string | null;
   /** 第一次见到这个结局的时刻。 */
   firstAt: string;
@@ -55,7 +54,7 @@ const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 /**
  * 一帧 → 一条可折的结局；不是结局的帧返回 `null`。
  *
- * 只有 `completed` 与 `failed` 会往图上加边：`running` / `scheduled` / `retried`
+ * 只有 `completed` 会往图上加边：失败是终态，`running` / `scheduled` / `cancelled`
  * 这些状态在图上什么都不产生，折进来只是让这一块在没人交接的时候也在动——那正好
  * 是「这一面是事件流的回音」最容易被做假的地方。`hook_event` 借同一个变体过总线，
  * 它不是任务在换状态，白名单按构造把它挡在外面。
@@ -65,16 +64,15 @@ export function commsFrame(event: CommsFrameInput): LiveCommsFrame | null {
   const p = event.payload ?? {};
   const taskId = str(p.task_id);
   if (!taskId) return null;
-  const status = str(p.status);
-  if (status !== 'completed' && status !== 'failed') return null;
+  if (str(p.status) !== 'completed') return null;
   const agentId = str(p.agent_id);
   return {
-    key: `${taskId}::${status}`,
+    key: `${taskId}::completed`,
     taskId,
-    status,
+    status: 'completed',
     at: event.timestamp,
     agentId: agentId || null,
-    edge: status === 'completed' ? 'handoff' : 'retry_or_dead_letter',
+    edge: 'handoff',
   };
 }
 

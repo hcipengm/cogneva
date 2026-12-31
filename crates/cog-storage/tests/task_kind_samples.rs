@@ -39,13 +39,11 @@ const BUDGET_WS: &str = "ws-samples-budget";
 /// A finished task in one workspace, with the queue time and the work time kept
 /// apart: it waited `queued_days` for a worker and then ran `worked_secs`.
 ///
-/// `started` writes the attempt's start stamp. A task without one is a finished
-/// task whose work time this platform never measured -- the state every task was
-/// in before dispatch started stamping it.
+/// `started` writes the transition into `running`. A task without one is a
+/// finished task whose work time was never measured.
 ///
-/// Three rows, because a task is three: its definition (the kind and when it was
-/// created), its last transition (the completion, which is also the end of the
-/// work), and its attempt (when a worker picked it up).
+/// The definition carries the kind and creation time; transitions carry when
+/// the work started and finished.
 async fn finished(
     pool: &PgPool,
     workspace: &str,
@@ -109,38 +107,31 @@ async fn finished(
     .await
     .expect("write the completion");
 
-    let start = started.then(|| now - Duration::seconds(worked_secs));
-    let attempt_attrs = serde_json::json!({
-        "phase": "ended",
-        "attempt_no": 1,
-        "started_at": start,
-        "ended_at": now,
-        "owner": null,
-        "agent_id": null,
-        "outcome": "completed",
-        "error_code": null,
-        "error_text": null,
-        "result": null,
-        "role": null,
-        "person": null,
-    })
-    .to_string();
-    sqlx::query(
-        "INSERT INTO cogneva_event \
-            (event_id, at, kind, step, payload_version, agent_id, task_id, \
-             idempotency_key, workspace, writer, attributes) \
-         VALUES ($1, $2, 'task.attempted', 'ended', 1, 'probe', $3, $4, $5, 'probe', $6) \
-",
-    )
-    .bind(format!("{id}-attempt"))
-    .bind(start.unwrap_or(now))
-    .bind(id)
-    .bind(format!("{id}:attempt:1:ended"))
-    .bind(workspace)
-    .bind(attempt_attrs)
-    .execute(pool)
-    .await
-    .expect("write the attempt");
+    if started {
+        let running_attrs = serde_json::json!({
+            "from": "pending",
+            "to": "running",
+            "actor": "probe",
+            "cause": "start",
+            "seq": 0,
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO cogneva_event \
+                (event_id, at, kind, step, payload_version, agent_id, task_id, \
+                 idempotency_key, workspace, writer, attributes) \
+             VALUES ($1, $2, 'task.transitioned', 'running', 1, 'probe', $3, $4, $5, 'probe', $6)",
+        )
+        .bind(format!("{id}-start"))
+        .bind(now - Duration::seconds(worked_secs))
+        .bind(id)
+        .bind(format!("{id}:transition:0"))
+        .bind(workspace)
+        .bind(running_attrs)
+        .execute(pool)
+        .await
+        .expect("write the start transition");
+    }
 }
 
 #[tokio::test]

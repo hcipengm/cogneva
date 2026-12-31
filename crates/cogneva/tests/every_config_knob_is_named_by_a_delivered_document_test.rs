@@ -332,11 +332,6 @@ const CODE_ONLY: &[CodeOnly] = &[
          一个扫描周期会把「多久看一次」读成部署的选择",
     ),
     code_only(
-        "dag_executor.max_retries",
-        "重试次数是部署对任务成功的容忍度；平台默认 3 是没人决定时的答案，样例不\
-         替部署定（与 `decomposition_max_attempts` 同理，后者有环境入口，这个没有）",
-    ),
-    code_only(
         "dag_executor.nats.consumer_ack_wait_secs",
         "必须大于最坏单条处理时延（归档 + 两次 LLM + 重试，分钟级），900 秒覆盖\
          它；样例写死一个数会让改处理链路的人看不到这个下界",

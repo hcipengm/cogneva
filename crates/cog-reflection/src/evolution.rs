@@ -601,7 +601,7 @@ impl EvolutionEngine {
              Action outcomes:\n- {}\n\n\
              Generate a hook definition as JSON with these fields:\n\
              - id: unique hook identifier (use only lowercase, numbers, hyphens)\n\
-             - trigger: one of [on_agent_start, on_agent_end, on_task_complete, on_task_fail, on_crew_complete, on_ralph_pass, on_ralph_unrecoverable, on_squad_retry]\n\
+             - trigger: one of [on_agent_start, on_agent_end, on_task_complete, on_task_fail, on_crew_complete, on_ralph_pass, on_ralph_unrecoverable]\n\
              - scope: one of [global, crew, squad] (default: global)\n\
              - action: object with \"type\" and required fields. Types:\n\
                - webhook {{url, headers?}}\n\
@@ -669,7 +669,6 @@ impl EvolutionEngine {
             "on_crew_complete",
             "on_ralph_pass",
             "on_ralph_unrecoverable",
-            "on_squad_retry",
         ];
         if !valid_triggers.contains(&trigger_str) {
             let result = EvolutionResult {

@@ -138,14 +138,6 @@ export function FlowView() {
                 tone={fromFrame > 0 ? 'warn' : 'plain'}
                 note="比这份快照新"
               />
-              {overview.dlq_len > 0 && (
-                <Reading
-                  label="死信队列"
-                  value={overview.dlq_len}
-                  tone="danger"
-                  note="重试用尽，没人接"
-                />
-              )}
             </div>
             </Readings>
             {/* 上面那一排小格是一个漏斗，而漏斗本来是一条：段与段的差就是这一段还
@@ -247,9 +239,6 @@ export function FlowView() {
                       {c.failed_tasks}
                     </span>
                   ) },
-                  { key: 'retry', title: '重试', width: '80px', render: (c) => (
-                    <span className="mono text-[11px] text-[var(--muted)]">{c.crew_retry_count}</span>
-                  ) },
                   { key: 'updated', title: '更新', render: (c) => <Moment iso={c.updated_at} /> },
                 ]}
                 rows={overview.crews}
@@ -340,9 +329,6 @@ function GoalBlock({
             <span className="text-[11px]" style={{ color: t.blocked_by.length ? 'var(--warn)' : 'var(--muted)' }}>
               {t.blocked_by.length ? t.blocked_by.map((id) => id.slice(0, 10)).join(' · ') : '—'}
             </span>
-          ) },
-          { key: 'retry', title: '重试', width: '70px', render: (t) => (
-            <span className="mono text-[11px] text-[var(--muted)]">{t.retry_count}/{t.max_retries}</span>
           ) },
           { key: 'error', title: '结局', render: (t) => (
             <span className="text-[11px]" style={{ color: t.error ? 'var(--danger)' : 'var(--muted)' }}>

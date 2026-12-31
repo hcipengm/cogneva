@@ -1,12 +1,14 @@
 //! N127: Task 存储终态没有物理投影表。
 //!
-//! 升级路径与全新安装都必须落到同一个终态：六张旧表不存在，六个只读 VIEW 存在，
+//! 升级路径与全新安装都必须落到同一个终态：六张旧表不存在，五个只读 VIEW 存在，
 //! `payload_task_id` 生成列被回填后删除。启动 schema 不再建旧表；迁移先建读视图、
 //! 回填流上缺的历史事实，最后把六张表全部 drop。
 
 use cog_storage::postgres::state_backend::ddl;
 
 const VIEWS: &str = include_str!("../migrations/postgres/165_task_read_views.up.sql");
+const FINAL: &str =
+    include_str!("../migrations/postgres/190_drop_task_lease_attempt_read_views.up.sql");
 const BACKFILL: &str = include_str!("../migrations/postgres/166_backfill_task_stream.up.sql");
 const DROP: &str = include_str!("../migrations/postgres/167_drop_task_projection_tables.up.sql");
 const CLEANUP: &str =
@@ -23,11 +25,10 @@ const OLD_TABLES: [&str; 6] = [
     "task_design_docs",
 ];
 
-const READ_VIEWS: [&str; 6] = [
+const READ_VIEWS: [&str; 5] = [
     "task_definition_read",
     "task_current_read",
     "task_transition_read",
-    "task_attempt_read",
     "task_change_identity_read",
     "task_design_docs_read",
 ];
@@ -44,7 +45,7 @@ fn the_startup_schema_no_longer_creates_task_projection_tables() {
 }
 
 #[test]
-fn the_migration_creates_six_read_views_and_drops_all_six_tables() {
+fn the_final_migration_keeps_five_read_views_and_drops_the_retired_ones() {
     for view in READ_VIEWS {
         assert!(
             VIEWS.contains(&format!("CREATE OR REPLACE VIEW {view} AS")),
@@ -68,6 +69,24 @@ fn the_migration_creates_six_read_views_and_drops_all_six_tables() {
     // 回填必须发生在 drop 之前，否则旧表里未进流的历史会丢。
     assert!(BACKFILL.contains("INSERT INTO cogneva_event"));
     assert!(BACKFILL.contains("legacy-task-table-backfill"));
+    for view in READ_VIEWS {
+        assert!(
+            FINAL.contains(&format!("CREATE VIEW \"{view}\" AS")),
+            "终态迁移缺少读视图 {view}"
+        );
+    }
+    for retired in ["task_leases", "task_attempt_read", "task_definition_keys"] {
+        assert!(
+            FINAL.contains(&format!("DROP VIEW IF EXISTS \"{retired}\";")),
+            "终态迁移没有删除退场视图 {retired}"
+        );
+    }
+    for column in ["owner_unit", "bound_by_handover_id", "max_retries"] {
+        assert!(
+            !FINAL.contains(column),
+            "终态 task_definition_read 不应再含退场列 {column}"
+        );
+    }
 }
 
 #[test]

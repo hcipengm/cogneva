@@ -203,25 +203,10 @@ mod tests {
         async fn add_task(&self, _task: Task) -> SFResult<()> {
             unimplemented!("the gate only holds the orchestrator")
         }
-        async fn crew_can_retry(&self, _task_ids: &[String]) -> bool {
-            unimplemented!("the gate only holds the orchestrator")
-        }
-        async fn crew_retry_all(&self, _task_ids: &[String]) -> usize {
-            unimplemented!("the gate only holds the orchestrator")
-        }
         async fn get_ready_tasks(&self) -> Vec<Task> {
             unimplemented!("the gate only holds the orchestrator")
         }
         async fn get_all_tasks(&self) -> Vec<Task> {
-            unimplemented!("the gate only holds the orchestrator")
-        }
-        async fn push_to_dlq(&self, _task_id: &str, _error: String) -> SFResult<bool> {
-            unimplemented!("the gate only holds the orchestrator")
-        }
-        async fn retry_task(&self, _task_id: &str) -> SFResult<()> {
-            unimplemented!("the gate only holds the orchestrator")
-        }
-        async fn dlq_len(&self) -> SFResult<usize> {
             unimplemented!("the gate only holds the orchestrator")
         }
         async fn start_task(&self, _task_id: &str) -> SFResult<()> {
@@ -239,25 +224,14 @@ mod tests {
             _task_id: &str,
             _error: String,
             _cause: Option<UpstreamFailure>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
-            unimplemented!("the gate only holds the orchestrator")
-        }
-        async fn fail_task_after(
-            &self,
-            _task_id: &str,
-            _error: String,
-            _cause: Option<UpstreamFailure>,
-            _retry_after_secs: Option<u64>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
+            _payer: Option<cog_core::contract::outcome::FailureCause>,
+        ) -> SFResult<Vec<String>> {
             unimplemented!("the gate only holds the orchestrator")
         }
         async fn cancel_task(&self, _task_id: &str) -> SFResult<Vec<String>> {
             unimplemented!("the gate only holds the orchestrator")
         }
         async fn get_task(&self, _task_id: &str) -> Option<Task> {
-            unimplemented!("the gate only holds the orchestrator")
-        }
-        async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
             unimplemented!("the gate only holds the orchestrator")
         }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<Task>> {
@@ -273,9 +247,6 @@ mod tests {
             unimplemented!("the gate only holds the orchestrator")
         }
         async fn all_completed(&self) -> bool {
-            unimplemented!("the gate only holds the orchestrator")
-        }
-        async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
             unimplemented!("the gate only holds the orchestrator")
         }
     }

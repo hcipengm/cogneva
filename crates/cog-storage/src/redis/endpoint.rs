@@ -230,7 +230,6 @@ mod tests {
             ("redis/kv.rs", include_str!("kv.rs")),
             ("redis/backend.rs", include_str!("backend.rs")),
             ("redis/registry.rs", include_str!("registry.rs")),
-            ("dlq.rs", include_str!("../dlq.rs")),
             ("plugin.rs", include_str!("../plugin.rs")),
             (
                 "backends/redis_state.rs",

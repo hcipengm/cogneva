@@ -2230,25 +2230,10 @@ mod tests {
         async fn add_task(&self, _task: cog_core::Task) -> cog_core::SFResult<()> {
             unimplemented!()
         }
-        async fn crew_can_retry(&self, _task_ids: &[String]) -> bool {
-            unimplemented!()
-        }
-        async fn crew_retry_all(&self, _task_ids: &[String]) -> usize {
-            unimplemented!()
-        }
         async fn get_ready_tasks(&self) -> Vec<cog_core::Task> {
             unimplemented!()
         }
         async fn get_all_tasks(&self) -> Vec<cog_core::Task> {
-            unimplemented!()
-        }
-        async fn push_to_dlq(&self, _task_id: &str, _error: String) -> cog_core::SFResult<bool> {
-            unimplemented!()
-        }
-        async fn retry_task(&self, _task_id: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
-        }
-        async fn dlq_len(&self) -> cog_core::SFResult<usize> {
             unimplemented!()
         }
         async fn start_task(&self, _task_id: &str) -> cog_core::SFResult<()> {
@@ -2266,25 +2251,14 @@ mod tests {
             _task_id: &str,
             _error: String,
             _cause: Option<cog_core::UpstreamFailure>,
-        ) -> cog_core::SFResult<(bool, Vec<String>, bool)> {
-            unimplemented!()
-        }
-        async fn fail_task_after(
-            &self,
-            _task_id: &str,
-            _error: String,
-            _cause: Option<cog_core::UpstreamFailure>,
-            _retry_after_secs: Option<u64>,
-        ) -> cog_core::SFResult<(bool, Vec<String>, bool)> {
+            _payer: Option<cog_core::contract::outcome::FailureCause>,
+        ) -> cog_core::SFResult<Vec<String>> {
             unimplemented!()
         }
         async fn cancel_task(&self, _task_id: &str) -> cog_core::SFResult<Vec<String>> {
             unimplemented!()
         }
         async fn get_task(&self, _task_id: &str) -> Option<cog_core::Task> {
-            unimplemented!()
-        }
-        async fn schedule_task(&self, _task_id: &str) -> cog_core::SFResult<()> {
             unimplemented!()
         }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<cog_core::Task>> {
@@ -2300,9 +2274,6 @@ mod tests {
             unimplemented!()
         }
         async fn all_completed(&self) -> bool {
-            unimplemented!()
-        }
-        async fn replay_dlq(&self, _task_id: &str) -> cog_core::SFResult<bool> {
             unimplemented!()
         }
     }

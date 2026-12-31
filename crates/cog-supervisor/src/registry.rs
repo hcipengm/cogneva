@@ -70,25 +70,17 @@ pub struct CrewInfo {
     pub crew_id: String,
     pub agent_ids: Vec<String>,
     pub task_ids: Vec<String>,
-    /// Number of completed task retries already attempted at the crew
-    /// level.  Capped at [`Self::MAX_CREW_RETRIES`].
-    pub crew_retry_count: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 impl CrewInfo {
-    // cap: fixed — three crew-level retries before the failure is escalated; a policy cap
-    // keep: 删掉后班组失败被无限重试，升级永远不发生；由「三次之后升级」兜住
-    pub const MAX_CREW_RETRIES: u32 = 3;
-
     pub fn new(crew_id: impl Into<String>) -> Self {
         let now = Utc::now();
         Self {
             crew_id: crew_id.into(),
             agent_ids: Vec::new(),
             task_ids: Vec::new(),
-            crew_retry_count: 0,
             created_at: now,
             updated_at: now,
         }
@@ -475,17 +467,6 @@ impl AgentRegistry {
         crews.get(crew_id).cloned()
     }
 
-    /// Increment the crew retry counter and return the new value.
-    pub fn record_crew_retry(&self, crew_id: &str) -> u32 {
-        let mut crews = self.crews.write().expect("crew registry poisoned");
-        let crew = crews
-            .entry(crew_id.to_string())
-            .or_insert_with(|| CrewInfo::new(crew_id));
-        crew.crew_retry_count = crew.crew_retry_count.saturating_add(1);
-        crew.updated_at = Utc::now();
-        crew.crew_retry_count
-    }
-
     /// Discover the set of agent ids known to the registry.
     pub fn known_agent_ids(&self) -> HashSet<String> {
         let agents = self.agents.read().expect("agent registry poisoned");
@@ -626,7 +607,6 @@ impl cog_core::HeartbeatRegistry for AgentRegistry {
                 crew_id: c.crew_id,
                 agent_ids: c.agent_ids,
                 task_ids: c.task_ids,
-                crew_retry_count: c.crew_retry_count,
                 created_at: c.created_at,
                 updated_at: c.updated_at,
             })

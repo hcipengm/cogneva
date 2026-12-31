@@ -45,7 +45,6 @@ const TRIGGER_LABEL: Record<HookTriggerName, string> = {
   on_crew_complete: '小队完成',
   on_ralph_pass: 'Ralph 一轮通过',
   on_ralph_unrecoverable: 'Ralph 无法恢复',
-  on_squad_retry: '小队重试',
   on_tool_before: '工具调用前',
   on_tool_after: '工具调用后',
 };

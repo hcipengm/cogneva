@@ -1562,6 +1562,12 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
             if alert_source.is_none() {
                 info!("signal watcher: no ActiveAlertSource; persisted-alert channel off");
             }
+            let bodies = ctx.consume_service::<dyn cog_core::BodyStore>();
+            if alert_source.is_some() && bodies.is_none() {
+                warn!(
+                    "signal watcher: no BodyStore; firing alert batches cannot persist their lossless snapshot"
+                );
+            }
             // 外部提交的价值判定落盘在共用库，由持有库的插件发布；本进程只拿读面
             // （加上把读到的那一行的去向写回去，读与写必须落在同一处）。
             let taste_source = ctx.consume_service::<dyn cog_core::TasteIntentSource>();
@@ -1581,6 +1587,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 sw_config,
                 shutdown,
                 alert_source,
+                bodies,
                 taste_source,
                 intent_reader,
                 intent_writer,

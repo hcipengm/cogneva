@@ -46,7 +46,6 @@ impl cog_core::SquadReflection for DefaultSquadReflection {
         squad_id: &str,
         crew_id: &str,
         contributions: &[AgentSquadContribution],
-        retry_count: u32,
     ) -> SFResult<SquadReflectionResult> {
         let mut all_learnings = Vec::new();
         let mut all_errors = Vec::new();
@@ -67,7 +66,6 @@ impl cog_core::SquadReflection for DefaultSquadReflection {
             }
         }
 
-        let _ = retry_count;
         // 2. Detect squad-wide patterns
         let patterns = self.matcher.detect_patterns().await?;
         let squad_patterns: Vec<Pattern> = patterns

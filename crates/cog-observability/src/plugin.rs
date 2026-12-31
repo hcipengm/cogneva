@@ -1201,37 +1201,6 @@ fn supervisor_event_to_alert_events(event: &cog_core::SupervisorEvent) -> Vec<Al
             };
             vec![AlertEvent::Firing(inst)]
         }
-        cog_core::SupervisorEvent::TaskDeadLetter {
-            task_id,
-            agent_id,
-            crew_id,
-            retry_count,
-            timestamp,
-        } => {
-            let mut labels = HashMap::new();
-            labels.insert(crate::LABEL_TASK_ID.into(), task_id.clone());
-            if let Some(aid) = agent_id {
-                labels.insert(crate::LABEL_AGENT_ID.into(), aid.clone());
-            }
-            if let Some(cid) = crew_id {
-                labels.insert(crate::LABEL_CREW_ID.into(), cid.clone());
-            }
-            labels.insert(
-                crate::LABEL_MESSAGE.into(),
-                format!("Task sent to DLQ after {retry_count} retries"),
-            );
-            let inst = AlertInstance {
-                rule_name: "task_dead_letter".into(),
-                labels,
-                state: AlertState::Firing,
-                severity: AlertSeverity::Critical,
-                value: *retry_count as f64,
-                starts_at: *timestamp,
-                ends_at: None,
-                updated_at: now,
-            };
-            vec![AlertEvent::Firing(inst)]
-        }
         cog_core::SupervisorEvent::SquadRespawnRequested {
             crew_id,
             reason,
@@ -1736,7 +1705,6 @@ fn alert_dedup_key(inst: &AlertInstance) -> String {
         "agent_unhealthy" => label("agent_id").to_string(),
         "quota_threshold_breached" => label("workspace_id").to_string(),
         "agent_resource_alert" => format!("{}:{}", label("agent_id"), label("metric")),
-        "task_dead_letter" => label("task_id").to_string(),
         "squad_respawn_requested" => label("crew_id").to_string(),
         _ => String::new(),
     };
@@ -1795,7 +1763,7 @@ fn alert_message(inst: &AlertInstance) -> String {
 /// 「缺面」点名），而不是默认派给某个面。
 fn supervisor_face(rule_name: &str) -> Option<&'static str> {
     match rule_name {
-        "agent_unhealthy" | "task_dead_letter" | "squad_respawn_requested" => Some("任务管理"),
+        "agent_unhealthy" | "squad_respawn_requested" => Some("任务管理"),
         "quota_threshold_breached" | "llm_upstream_pool_down" => Some("token 管理"),
         "agent_resource_alert" => Some("资源管理"),
         _ => None,
@@ -2310,7 +2278,6 @@ mod tests {
     fn every_row_the_bridge_persists_names_the_face_that_acts_on_it() {
         for (rule, face) in [
             ("agent_unhealthy", "任务管理"),
-            ("task_dead_letter", "任务管理"),
             ("squad_respawn_requested", "任务管理"),
             ("quota_threshold_breached", "token 管理"),
             ("llm_upstream_pool_down", "token 管理"),
@@ -2351,7 +2318,6 @@ mod tests {
         // 反向对照：没有第二个写者的规则仍然由这条桥落库。少了这一格，「跳过」
         // 写成「整批都不写」也会绿。
         assert!(owns_the_row("agent_unhealthy"));
-        assert!(owns_the_row("task_dead_letter"));
         // 跳过的是那一行，不是这条告警：通知出口照旧收到它。
         let down = cog_core::SupervisorEvent::LlmUpstreamPoolDown {
             evidenced_recovery_unix: 0,
@@ -2389,13 +2355,6 @@ mod tests {
                 metric: "cpu".into(),
                 threshold: 0.9,
                 current: 0.95,
-                timestamp: Utc::now(),
-            },
-            cog_core::SupervisorEvent::TaskDeadLetter {
-                task_id: "t1".into(),
-                agent_id: None,
-                crew_id: None,
-                retry_count: 3,
                 timestamp: Utc::now(),
             },
             cog_core::SupervisorEvent::SquadRespawnRequested {

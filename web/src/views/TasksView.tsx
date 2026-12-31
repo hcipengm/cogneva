@@ -3,8 +3,6 @@ import {
   cancelTask,
   deleteTask,
   failTask,
-  retryTask,
-  retryFromDlq,
   startTask,
   purgeTasks,
   type PurgeRequest,
@@ -402,9 +400,6 @@ function TaskDetail({
   /** 一次状态迁移发出之后，让外面那三份读数（表头、列表、图）一起重读。 */
   onChanged: () => void;
 }) {
-  const leaseExpired =
-    task.lease_expires_at != null && new Date(task.lease_expires_at).getTime() < Date.now();
-
   return (
     <section className="border-t border-[var(--line)]">
       <div className="flex items-center px-4 py-2">
@@ -460,21 +455,6 @@ function TaskDetail({
             </span>
           ) : (
             '—'
-          )}
-        </Field>
-        <Field label="重试">
-          {task.retry_count ?? 0} / {task.max_retries ?? 0}
-          {task.retry_not_before ? ` · 不早于 ${fmt(task.retry_not_before)}` : ''}
-        </Field>
-        <Field label="执行">
-          {task.lease_owner ? (
-            <span style={{ color: leaseExpired ? 'var(--danger)' : undefined }}>
-              {task.lease_owner}
-              {task.lease_expires_at ? ` · 租约至 ${fmt(task.lease_expires_at)}` : ''}
-              {leaseExpired ? ' · 已过期，持有它的进程可能不在了' : ''}
-            </span>
-          ) : (
-            '没有持有者'
           )}
         </Field>
         <Field label="时间">
@@ -634,11 +614,12 @@ function PurgePanel({ onDone }: { onDone: () => void }) {
 }
 
 /**
- * 一条任务的状态迁移：五个走得通的动作用按钮摆出来，走不通的不画。
+ * 一条任务的状态迁移：走得通的动作用按钮摆出来，走不通的不画。
  *
- * 「走不通」按行上的状态判：开始只在未开始的那些状态上、重试只在失败的上面、
- * 取消在落定之前的都行。判断写在这里而不是交给服务端，是因为服务端答应的是
- * 「迁移非法」这句话，而读者在这一刻要的是「我现在能做什么」。
+ * 「走不通」按行上的状态判：开始只在未开始的那些状态上、取消在落定之前的
+ * 都行。失败是终态：补救必须提交新的意图、产生新的任务行，不在旧行上重试。
+ * 判断写在这里而不是交给服务端，是因为服务端答应的是「迁移非法」这句话，
+ * 而读者在这一刻要的是「我现在能做什么」。
  *
  * 这几个端点在管理员权限组里。界面拿不到角色，所以按钮不按权限藏——藏起来
  * 会让「为什么没有这个按钮」变成一个猜；按下去被 403 挡下时，原文落在输出格。
@@ -671,7 +652,6 @@ function TaskActions({ task, onChanged }: { task: TaskRow; onChanged: () => void
 
   const pendingish = task.status === 'pending' || task.status === 'scheduled';
   const runningish = task.status === 'running';
-  const failed = task.status === 'failed';
 
   return (
     <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
@@ -701,36 +681,6 @@ function TaskActions({ task, onChanged }: { task: TaskRow; onChanged: () => void
         >
           取消
         </Button>
-      )}
-      {failed && (
-        <>
-          <Button
-            disabled={busy !== null}
-            onClick={() => void run('重试任务', () => retryTask(task.id))}
-          >
-            重试
-          </Button>
-          {/* 普通重试不碰死信队列：一条重试用尽、被判进死信的任务，光重试不会把
-              它从队列里取出来，队列长度一直不减。这一条才是「从死信放回去」。 */}
-          <Button
-            disabled={busy !== null}
-            onClick={() =>
-              void run(
-                '从死信重试',
-                () => retryFromDlq(task.id),
-                `从死信队列取出 ${task.id} 并重试？它不在死信里时，这一下只等于一次普通重试。`,
-                (result) => {
-                  const r = result as { replayed_from_dlq?: boolean };
-                  return r.replayed_from_dlq
-                    ? `已从死信取出并重试 ${task.id}`
-                    : `${task.id} 不在死信队列里，已按普通重试发出`;
-                }
-              )
-            }
-          >
-            从死信重试
-          </Button>
-        </>
       )}
       {(pendingish || runningish) && (
         <Button

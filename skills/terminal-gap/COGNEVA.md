@@ -4,7 +4,7 @@
 
 ## 任务事实正本与来源
 
-- **正本**：事件流里的任务事实（当前设计 kind 为 `task.defined` / `task.transitioned` / `task.attempted`，旧拼写只读兼容）承载五格任务（终态 `terminal`、现在 `now`、差距 `gap`、状态等）；物理投影表已退场，读面是 `task_definition_read` / `task_current_read` 等只读视图，任务行/图由事件流现算。取任务从正本取；任何导出快照、索引或队列文件都只是投影，不是第二本正本。
+- **正本**：事件流里的任务事实（当前设计 kind 为 `task.defined` / `task.transitioned` / `task.completion_reviewed` / `task.terminal_revised`，旧拼写只读兼容）承载五格任务（终态 `terminal`、现在 `now`、差距 `gap`、状态等）；物理投影表已退场，读面是 `task_definition_read` / `task_current_read` 等只读视图，任务行/图由事件流现算。取任务从正本取；任何导出快照、索引或队列文件都只是投影，不是第二本正本。
 - **来源文档已全部导入正本**：`imported_from` 指回各自的来源文件；来源文档只是离线输入、交接与证据，不再充当执行状态，需要原文时按 `imported_from` 读原文件。
 - 终态以任务行的 `terminal` 原文和该族设计正本（流程终态族：`specs/flow-end-to-end.md` 与各 living 规格）为准；设计文档由任务行/账行链接，按任务原文里的文档名或链接读取（不在本仓时如实标“设计文档不可达”，不要用代码字面量代当设计）。`SKILL.md` 是规程不是终态正本，与最优设计/存量实现冲突时按最优改代码并同步改规程。
 

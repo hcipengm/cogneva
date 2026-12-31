@@ -10,7 +10,7 @@
 //! that owns them.
 //!
 //! Nothing here keeps a second copy of task state. The queue is a read of the
-//! graph, every transition is a compare-and-swap guarded by the unit named on
+//! graph, every transition is a compare-and-swap guarded by the agent named on
 //! the row, and a result is a message -- never a row written behind the
 //! orchestrator's back. That last rule is what keeps the out-of-band path from
 //! becoming a parallel state machine: if this command completed a task by
@@ -58,18 +58,13 @@ SUBCOMMANDS:
                            name, and its work still has to exist in the graph.
     queue                  List this unit's Pending, Scheduled and Running tasks.
     next                   Print the one task this unit can start right now.
-    claim   --task <id>    Reserve a ready task (Pending -> Scheduled).
-    start   --task <id>    Begin a task and take its lease (Running).
-    heartbeat              Push the leases of this unit's Running tasks forward and
-                           record the unit as alive where the face readings look.
+    start   --task <id>    Begin a ready task assigned to this unit (Running).
     complete --task <id> [--result <json>]
                            Publish the task's result; the DAG completes it,
                            schedules dependents and settles the goal row.
     fail    --task <id> --error <text>
-                           Publish the task's failure; the DAG decides whether
-                           it retries, is cancelled or goes to the dead letter.
-    release --task <id>    Put a claimed or started task back in line without
-                           charging an attempt.
+                           Publish the task's terminal failure; a remedy is a
+                           new task, not a retry of this row.
     inbox                  Print what other agents sent this unit, one message per
                            line as JSON, and acknowledge each after printing it.
                            Runs until interrupted; the unit stays registered as
@@ -77,7 +72,7 @@ SUBCOMMANDS:
 
 OPTIONS:
     --unit <unit>          The unit this caller acts for (required).
-    --task <id>            The task to act on (claim, start, complete, fail, release),
+    --task <id>            The task to act on (start, complete, fail),
                            or the id to file under (file).
     --goal <text>          What the work is, in one statement (file).
     --face <face>          The face the work serves (file); it must be staffed, and
@@ -117,15 +112,11 @@ pub enum Action {
     Next {
         json: bool,
     },
-    Claim {
-        task: String,
-        /// 接活的人为这件活选的拓扑；`None` 是「没表态」，执行时按量到的路走。
-        team: Option<String>,
-    },
     Start {
         task: String,
+        /// 这件活运行时的拓扑；`None` 是「没表态」，执行时按量到的路走。
+        team: Option<String>,
     },
-    Heartbeat,
     Complete {
         task: String,
         result: serde_json::Value,
@@ -133,9 +124,6 @@ pub enum Action {
     Fail {
         task: String,
         error: String,
-    },
-    Release {
-        task: String,
     },
     Inbox,
 }
@@ -260,12 +248,10 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
         }
         Some("queue") => Action::Queue { json },
         Some("next") => Action::Next { json },
-        Some("claim") => Action::Claim {
+        Some("start") => Action::Start {
             task: task()?,
             team,
         },
-        Some("start") => Action::Start { task: task()? },
-        Some("heartbeat") => Action::Heartbeat,
         Some("complete") => Action::Complete {
             task: task()?,
             // A completed task with no payload is legitimate work; the DAG
@@ -276,7 +262,6 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
             task: task()?,
             error: error.ok_or("--error is required for fail")?,
         },
-        Some("release") => Action::Release { task: task()? },
         Some("inbox") => Action::Inbox,
         Some(other) => return Err(format!("unknown work subcommand {other}")),
         None => return Err("work needs a subcommand".into()),
@@ -308,7 +293,6 @@ pub async fn run_from_args() -> Result<(), Box<dyn Error>> {
 /// Where the graph and the transport are, resolved once for every subcommand.
 struct Endpoints {
     workspace: String,
-    lease_secs: u64,
     database_url: String,
     redis_url: String,
     nats_urls: Vec<String>,
@@ -356,7 +340,6 @@ fn endpoints(request: &Request) -> Result<Endpoints, Box<dyn Error>> {
     }
     Ok(Endpoints {
         workspace,
-        lease_secs: config.dag_executor.task_lease_secs,
         database_url,
         redis_url: request
             .redis_url
@@ -425,44 +408,8 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
         }
         Action::Queue { json } => queue(&*backend, workspace, unit, json).await?,
         Action::Next { json } => next(&*backend, workspace, unit, json).await?,
-        Action::Claim { task, team } => {
-            // 接活判定在 `ready_queue::approve_claim`，与派工侧同一个函数：谁能
-            // 接哪件活只有一份答案，两边各判一次，最先漂的总是「已经有人接了」。
-            //
-            // 这里不再要求「这条行属于你」：任务板上待接的活谁都能接，接了的人
-            // 就是责任人——那是这一列的全部意义。只有被人指定给别人的行（面值班
-            // 那种）会拒绝。
-            let mut row = backend
-                .dag_get_task(workspace, &task)
-                .await?
-                .ok_or_else(|| format!("task {task} does not exist"))?;
-            // 拓扑由接活的人定，所以它写在**认领这一次写**里：接走的那一刻
-            // 行上就带着这个决定，此后任何一次运行读到的都是同一条。
-            declare_team(&mut row, team)?;
-            let deps = dependency_state_of(&*backend, workspace, &row).await?;
-            if !row.is_ready(&deps) {
-                return Err(format!(
-                    "task {} is waiting on dependencies that are not completed",
-                    row.id
-                )
-                .into());
-            }
-            let lease = chrono::Duration::seconds(endpoints.lease_secs as i64);
-            let claimed =
-                cog_orchestrator::ready_queue::approve_claim(&row, unit, lease, Utc::now())
-                    .map_err(|refusal| claim_refused_reason(&row.id, unit, refusal))?;
-            backend
-                .dag_claim_task(
-                    workspace,
-                    &row.id,
-                    &[TaskStatus::Pending, TaskStatus::Scheduled],
-                    &claimed,
-                )
-                .await?;
-            println!("{} claimed by {unit}", row.id);
-        }
-        Action::Start { task } => {
-            let task = owned_task(&*backend, workspace, &task, unit).await?;
+        Action::Start { task, team } => {
+            let mut task = owned_task(&*backend, workspace, &task, unit).await?;
             if task.status == TaskStatus::Pending {
                 let deps = dependency_state_of(&*backend, workspace, &task).await?;
                 if !task.is_ready(&deps) {
@@ -473,27 +420,27 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
                     .into());
                 }
             }
-            let lease = chrono::Duration::seconds(endpoints.lease_secs as i64);
+            declare_team(&mut task, team)?;
+            let team_input = task.input.clone();
             transition(
                 &*backend,
                 workspace,
                 &task.id,
                 &[TaskStatus::Pending, TaskStatus::Scheduled],
                 unit,
-                move |t| t.begin_run(unit, lease, Utc::now()),
+                move |t| {
+                    let now = Utc::now();
+                    t.input = team_input;
+                    t.status = TaskStatus::Running;
+                    t.started_at = Some(now);
+                    t.result = None;
+                    t.error = None;
+                    t.error_cause = None;
+                    t.failure_payer = None;
+                },
             )
             .await?;
             println!("{} running", task.id);
-        }
-        Action::Heartbeat => {
-            let renewed = heartbeat(&*backend, workspace, unit, endpoints.lease_secs).await?;
-            // The leases say "this unit still holds these tasks". The registry
-            // says "this unit is alive at all", which is the question the face
-            // readings ask when a face's owner has no work in flight -- without
-            // it a live worker with an empty queue is indistinguishable from a
-            // worker that has died.
-            presence(unit, workspace, &endpoints.redis_url).await?;
-            println!("{renewed} leases renewed");
         }
         Action::Complete { task, result } => {
             let task = owned_task(&*backend, workspace, &task, unit).await?;
@@ -533,22 +480,6 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
             println!("{} failure published", task.id);
         }
         Action::Inbox => inbox(unit, &endpoints).await?,
-        Action::Release { task } => {
-            let task = owned_task(&*backend, workspace, &task, unit).await?;
-            transition(
-                &*backend,
-                workspace,
-                &task.id,
-                &[TaskStatus::Scheduled, TaskStatus::Running],
-                unit,
-                |t| {
-                    t.status = TaskStatus::Pending;
-                    t.clear_run();
-                },
-            )
-            .await?;
-            println!("{} back in line", task.id);
-        }
     }
     Ok(())
 }
@@ -844,10 +775,13 @@ async fn owned_task(
         .dag_get_task(workspace, task_id)
         .await?
         .ok_or_else(|| format!("task {task_id} does not exist"))?;
-    if task.claimed_by() == Some(unit) {
+    if task.agent_id.as_deref() == Some(unit) {
         return Ok(task);
     }
-    Err(format!("task {task_id} is not claimed by {unit}; claim it first with `claim`").into())
+    Err(format!(
+        "task {task_id} is not assigned to {unit}; this worker only runs work assigned to its agent id"
+    )
+    .into())
 }
 
 /// 接活的人把选好的拓扑写进这一行；没选就什么都不写。
@@ -861,32 +795,6 @@ fn declare_team(row: &mut Task, team: Option<String>) -> Result<(), String> {
     cog_collaboration::declared_team(&name).map_err(|e| e.to_string())?;
     row.input[cog_collaboration::INPUT_TEAM] = serde_json::Value::String(name.trim().to_string());
     Ok(())
-}
-
-/// 一次被拒的认领，翻成带派命令行读得懂的一句话。
-fn claim_refused_reason(
-    task_id: &str,
-    unit: &str,
-    refusal: cog_orchestrator::ready_queue::ClaimRefusal,
-) -> String {
-    use cog_orchestrator::ready_queue::ClaimRefusal as Refused;
-    match refusal {
-        Refused::Anonymous => format!("task {task_id} was claimed with no unit name"),
-        Refused::MovedOn(status) => format!(
-            "task {task_id} is {status:?}, so {unit} cannot take it: work that is running or \
-             settled is not taken again"
-        ),
-        // 也叫「你自己」：同一条活的有效认领不接第二次，否则同一条就绪消息
-        // 会被同一双手跑两遍。
-        Refused::HeldByAnother(held) => format!(
-            "task {task_id} is already claimed by {held}, and that claim's lease has not lapsed; \
-             {unit} cannot take it again"
-        ),
-        Refused::NoCriterion => format!(
-            "task {task_id} states no acceptance criterion; taking it would start work nobody \
-             can close"
-        ),
-    }
 }
 
 fn require_running(task: &Task) -> Result<(), Box<dyn Error>> {
@@ -937,11 +845,8 @@ async fn dependency_state(
 /// and the guard can only refuse the stale state if it is checked against the
 /// row as it stands now.
 ///
-/// Which guard applies is read off the row, not chosen here: a designated row is
-/// guarded by its `owner_unit` (a handover that rebinds it between the two reads
-/// must win), and a row this unit took off the board is guarded by its status
-/// transition — the claim already decided whose it is, and the store refuses a
-/// move on a row that has left the expected state.
+/// The row's `agent_id` is the only owner; the store's expected-status check
+/// refuses a move on a row that has already left the state this transition read.
 async fn transition<F>(
     backend: &dyn StateBackend,
     workspace: &str,
@@ -957,8 +862,10 @@ where
         .dag_get_task(workspace, task_id)
         .await?
         .ok_or_else(|| format!("task {task_id} does not exist"))?;
-    if updated.claimed_by() != Some(unit) {
-        return Err(format!("task {task_id} is not claimed by {unit}; refusing to move it").into());
+    if updated.agent_id.as_deref() != Some(unit) {
+        return Err(
+            format!("task {task_id} is not assigned to {unit}; refusing to move it").into(),
+        );
     }
     mutate(&mut updated);
     updated.updated_at = Utc::now();
@@ -966,42 +873,6 @@ where
         .dag_transition_task(workspace, &updated.id, expected, &updated)
         .await?;
     Ok(())
-}
-
-/// Push every lease this unit holds forward.
-///
-/// Renewal is per task because the lease lives on the row: a worker that lost a
-/// task to a reclaim has nothing to renew, and the count it prints is the
-/// answer to "how much work does this unit still hold".
-async fn heartbeat(
-    backend: &dyn StateBackend,
-    workspace: &str,
-    unit: &str,
-    lease_secs: u64,
-) -> Result<usize, Box<dyn Error>> {
-    let tasks = backend.dag_get_all_tasks(workspace).await?;
-    let lease = chrono::Duration::seconds(lease_secs as i64);
-    let mut renewed = 0usize;
-    for task in tasks {
-        if task.claimed_by() != Some(unit) || task.status != TaskStatus::Running {
-            continue;
-        }
-        if task.lease_owner.as_deref() != Some(unit) {
-            // The row is running under a holder this unit cannot renew. That
-            // is not a failure of the heartbeat: a lease that does not name
-            // this unit is one this unit no longer answers for.
-            continue;
-        }
-        let now = Utc::now();
-        let mut updated = task;
-        updated.lease_expires_at = Some(now + lease);
-        updated.updated_at = now;
-        backend
-            .dag_transition_task(workspace, &updated.id, &[TaskStatus::Running], &updated)
-            .await?;
-        renewed += 1;
-    }
-    Ok(renewed)
 }
 
 async fn queue(
@@ -1013,7 +884,7 @@ async fn queue(
     let tasks = backend.dag_get_all_tasks(workspace).await?;
     let mut mine: Vec<Task> = tasks
         .into_iter()
-        .filter(|t| t.claimed_by() == Some(unit))
+        .filter(|t| t.agent_id.as_deref() == Some(unit))
         .filter(|t| {
             matches!(
                 t.status,
@@ -1197,7 +1068,7 @@ fn ready_owned(tasks: Vec<Task>, deps: &HashMap<String, Task>, unit: &str) -> (V
     let mut owned = 0usize;
     let mut ready: Vec<Task> = Vec::new();
     for task in tasks {
-        if task.agent_id.as_deref() != Some(unit) && task.claimed_by() != Some(unit) {
+        if task.agent_id.as_deref() != Some(unit) {
             continue;
         }
         owned += 1;
@@ -1266,16 +1137,13 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    /// A pickup reads the dependencies it checks, not the whole ledger. The
-    /// whole-graph read is `next`'s job; on `claim`/`start` it made one row's
+    /// Starting a task reads the dependencies it checks, not the whole ledger.
+    /// The whole-graph read is `next`'s job; on `start` it made one row's
     /// readiness pay for every row in the graph.
     #[test]
     fn a_pickup_reads_only_the_dependencies_it_checks() {
         let src = include_str!("work.rs");
-        for marker in [
-            "Action::Claim { task, team } =>",
-            "Action::Start { task } =>",
-        ] {
+        for marker in ["Action::Start { task, team } =>"] {
             let body = src.split(marker).nth(1).expect("动作的正文");
             let body = body.split("Action::").next().unwrap_or(body);
             assert!(
@@ -1295,18 +1163,9 @@ mod tests {
         let request = parse_args(&args(&["next", "--unit", "8b"])).unwrap();
         assert_eq!(request.action, Action::Next { json: false });
 
-        let request = parse_args(&args(&["claim", "--unit", "8b", "--task", "t-1"])).unwrap();
-        assert_eq!(
-            request.action,
-            Action::Claim {
-                task: "t-1".into(),
-                team: None
-            }
-        );
-
-        // 接活的人可以顺手把组队方式钉在行上；名字原样交给执行时读的同一格。
+        // 开始干活的人可以顺手把组队方式钉在行上；名字原样交给执行时读的同一格。
         let request = parse_args(&args(&[
-            "claim",
+            "start",
             "--unit",
             "8b",
             "--task",
@@ -1317,14 +1176,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             request.action,
-            Action::Claim {
+            Action::Start {
                 task: "t-1".into(),
                 team: Some("roundtable".into())
             }
         );
-
-        let request = parse_args(&args(&["heartbeat", "--unit", "8b"])).unwrap();
-        assert_eq!(request.action, Action::Heartbeat);
 
         // Listening needs no task: the unit is the whole operand, and a
         // listener that had to name a task would have nothing to listen for.
@@ -1367,7 +1223,7 @@ mod tests {
     #[test]
     fn a_missing_operand_is_refused_at_parse_time() {
         // Each of these would otherwise reach a transition that names no task.
-        assert!(parse_args(&args(&["claim", "--unit", "8b"])).is_err());
+        assert!(parse_args(&args(&["start", "--unit", "8b"])).is_err());
         assert!(parse_args(&args(&["fail", "--unit", "8b", "--task", "t-1"])).is_err());
         assert!(parse_args(&args(&["queue"])).is_err());
         assert!(parse_args(&args(&[])).is_err());
@@ -1451,16 +1307,21 @@ mod tests {
         assert!(err.contains("plan_only"), "{err}");
     }
 
-    /// 从任务板上接来的活，也算这个 unit 手上欠着的。
+    /// 已经在跑的行也算这个 unit 手上欠着的。
     #[test]
-    fn a_row_taken_off_the_board_counts_as_owned_too() {
+    fn a_running_row_counts_as_owned_too() {
         let dag: HashMap<String, Task> = HashMap::new();
-        let mut taken = Task::new("taken", cog_core::TaskType::DagNode, serde_json::json!({}));
-        taken.take_claim("8b", chrono::Duration::seconds(300), chrono::Utc::now());
-        let (picked, owned_count) = ready_owned(vec![taken], &dag, "8b");
+        let mut running = Task::new(
+            "running",
+            cog_core::TaskType::DagNode,
+            serde_json::json!({}),
+        );
+        running.agent_id = Some("8b".into());
+        running.status = TaskStatus::Running;
+        let (picked, owned_count) = ready_owned(vec![running], &dag, "8b");
         assert!(
             picked.is_empty(),
-            "已经接走的行在等 start，不在等下一次挑选"
+            "已经在跑的行等的是报告结果，不在等下一次挑选"
         );
         assert_eq!(
             owned_count, 1,

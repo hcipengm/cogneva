@@ -15,7 +15,7 @@ use crate::contract::STORAGE_PRESSURE_KIND;
 
 /// 一条事件写进流之前的形状：迁移 117/119/129 建出的**每一列**都在这里。
 ///
-/// 此前 `causation_id`/`batch_id` 走 `append_caused` 的旁路参数、`attempt`/
+/// 此前 `causation_id`/`batch_id` 走 `append_caused` 的旁路参数、
 /// `payload_version` 走库默认——于是「这一条的信封是什么」要看两处代码加一条 DDL
 /// 才答得全。现在一处：构造器填，写口只落。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -24,7 +24,7 @@ pub struct EnvelopeFields {
     /// 这条事实被写下的时刻；载荷里的观测时刻是另一件事，不在这里。
     pub at: DateTime<Utc>,
     pub kind: String,
-    /// 同一 kind 里的哪一步（`defined`／`leased`／`triaged`…）。
+    /// 同一 kind 里的哪一步（`defined`／`transitioned`／`triaged`…）。
     pub step: String,
     /// 载荷的版本（与 `event_payload` 的目录对账）。
     pub payload_version: i32,
@@ -78,7 +78,7 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 30] = [
+pub const KINDS: [&str; 28] = [
     "round_opened",
     "round_closed",
     "change_candidate",
@@ -93,13 +93,11 @@ pub const KINDS: [&str; 30] = [
     // PGE 阶段采纳事实：当一个阶段发了不止一次模型调用、或工作树 diff 改写了
     // 交付物时，记录采纳的 call_id 与 harvest 正文指针；正常单调用不写。
     "pge_stage",
-    // 任务事实按 aggregate.fact 写成 task.*：定义、转移、尝试、判词、租约、判据修订。
+    // 任务事实按 aggregate.fact 写成 task.*：定义、转移、判词、判据修订。
     // 旧词（task_defined / task_transition / task）只做读兼容，不再写入。
     "task.defined",
     "task.transitioned",
-    "task.attempted",
     "task.completion_reviewed",
-    "task.leased",
     "task.terminal_revised",
     // 一条原则被判成什么（enforced / unenforced / 只有人能判）。原则账是这条事实
     // 的投影：删掉 `principle_ledger` 表，从流里读得出每条原则最后一次被判成什么。

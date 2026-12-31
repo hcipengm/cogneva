@@ -1,13 +1,13 @@
 //! 任务图的读模型直接从事件流折叠，索引必须建在 `cogneva_event` 上。
 //!
 //! 旧的三张物理投影表已按 N127 退场；读视图要按 `(task_id, seq/rev DESC)` 取每条
-//! 任务的最新定义、最新转移与租约。没有这些部分索引，每一步读都会退化成全流扫描，
+//! 任务的最新定义与最新转移。没有这些部分索引，每一步读都会退化成全流扫描，
 //! 代价随历史增长；而部分索引的谓词必须与写下的 kind 词一致。
 
 use crate::common::routes::repo_root;
 
 const INDEXES: &str = "crates/cog-storage/migrations/postgres/164_task_read_indexes";
-const VIEWS: &str = "crates/cog-storage/migrations/postgres/165_task_read_views";
+const FINAL: &str = "crates/cog-storage/migrations/postgres/190_drop_task_lease_attempt_read_views";
 
 #[test]
 fn the_indexes_match_the_events_and_views_the_readings_ask_for() {
@@ -16,8 +16,8 @@ fn the_indexes_match_the_events_and_views_the_readings_ask_for() {
         .expect("163 的 up 迁移读不到");
     let down = std::fs::read_to_string(root.join(format!("{INDEXES}.down.sql")))
         .expect("163 的 down 迁移读不到");
-    let views = std::fs::read_to_string(root.join(format!("{VIEWS}.up.sql")))
-        .expect("164 的视图迁移读不到");
+    let final_views = std::fs::read_to_string(root.join(format!("{FINAL}.up.sql")))
+        .expect("190 的终态迁移读不到");
 
     for needle in [
         "idx_cogneva_event_task_defined_latest",
@@ -32,9 +32,18 @@ fn the_indexes_match_the_events_and_views_the_readings_ask_for() {
     assert!(up.contains("ON cogneva_event"));
     assert!(up.contains("kind IN ('task_defined', 'task.defined')"));
     assert!(up.contains("kind IN ('task_transition', 'task.transitioned')"));
-    assert!(views.contains("CREATE OR REPLACE VIEW task_definition_read"));
-    assert!(views.contains("ORDER BY task_id, COALESCE(task_rev, 1) DESC"));
-    assert!(views.contains("ORDER BY task_id, seq DESC"));
+    for retired in [
+        "idx_cogneva_event_task_attempt_latest",
+        "idx_cogneva_event_task_lease_latest",
+    ] {
+        assert!(
+            final_views.contains(&format!("DROP INDEX IF EXISTS \"{retired}\";")),
+            "终态迁移没有删除退场索引 {retired}"
+        );
+    }
+    assert!(final_views.contains("CREATE VIEW \"task_definition_read\" AS"));
+    assert!(final_views.contains("ORDER BY task_id, COALESCE(task_rev, 1) DESC, at DESC"));
+    assert!(final_views.contains("ORDER BY task_id, seq DESC, at DESC"));
 }
 
 #[test]

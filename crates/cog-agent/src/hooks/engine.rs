@@ -298,7 +298,7 @@ impl HookEngine {
 
 /// Returns the default broadcast scope for a given trigger.
 /// - Crew scope: OnAgentStart, OnAgentEnd, OnTaskComplete, OnTaskFail, OnCrewComplete
-/// - Squad scope: OnRalphPass, OnRalphUnrecoverable, OnSquadRetry
+/// - Squad scope: OnRalphPass, OnRalphUnrecoverable
 /// - Global scope: everything else (default)
 pub fn trigger_scope(trigger: HookTrigger) -> HookScope {
     match trigger {
@@ -307,9 +307,7 @@ pub fn trigger_scope(trigger: HookTrigger) -> HookScope {
         | HookTrigger::OnTaskComplete
         | HookTrigger::OnTaskFail
         | HookTrigger::OnCrewComplete => HookScope::Crew,
-        HookTrigger::OnRalphPass
-        | HookTrigger::OnRalphUnrecoverable
-        | HookTrigger::OnSquadRetry => HookScope::Squad,
+        HookTrigger::OnRalphPass | HookTrigger::OnRalphUnrecoverable => HookScope::Squad,
         // 工具前后是这一轮自己的事：它没有 Crew / Squad 可广播给，判定也只在
         // 这一次调用上生效。
         HookTrigger::OnToolBefore | HookTrigger::OnToolAfter => HookScope::Global,
@@ -883,14 +881,14 @@ mod tests {
         engine
             .register(make_def(
                 "notify",
-                HookTrigger::OnSquadRetry,
+                HookTrigger::OnRalphPass,
                 HookAction::Notify {
                     user_id: "u-42".into(),
                 },
             ))
             .await;
 
-        let recs = engine.emit(HookEvent::new(HookTrigger::OnSquadRetry)).await;
+        let recs = engine.emit(HookEvent::new(HookTrigger::OnRalphPass)).await;
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].outcome, HookOutcome::Success);
         assert_eq!(publisher.notify_calls.load(Ordering::SeqCst), 1);

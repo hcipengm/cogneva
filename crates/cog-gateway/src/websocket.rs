@@ -1319,24 +1319,19 @@ async fn subscribe_facts<S: OutboundSink + ?Sized>(
                                 "error": "supervisor not configured",
                             }),
                             Some(supervisor) => {
-                                let (pending_handoffs, retry_count, dlq_reading, ready_reading) = tokio::join!(
+                                let (pending_handoffs, ready_reading) = tokio::join!(
                                     supervisor.autonomous_pending_count(),
-                                    supervisor.autonomous_retry_count(),
-                                    supervisor.orchestrator_dlq_len(),
                                     state.orchestrator.get_ready_tasks_checked(),
                                 );
-                                let dlq_count = crate::processes::dlq_len_from_reading(dlq_reading);
                                 let ready_tasks = crate::tasks::task_rows_from_reading(
                                     ready_reading,
                                     "supervisor queue stats",
                                 )
                                 .map(|rows| rows.len());
-                                match (dlq_count, ready_tasks) {
-                                    (Ok(dlq_count), Ok(ready_tasks)) => {
+                                match ready_tasks {
+                                    Ok(ready_tasks) => {
                                         section(Ok(crate::supervisor_control::QueueStats {
                                             pending_handoffs,
-                                            retry_count,
-                                            dlq_count,
                                             ready_tasks,
                                             cycle: state.supervisor_event_cache.cycle(),
                                             scale_recommendation: state
@@ -1345,7 +1340,7 @@ async fn subscribe_facts<S: OutboundSink + ?Sized>(
                                             timestamp: chrono::Utc::now(),
                                         }))
                                     }
-                                    (Err(e), _) | (_, Err(e)) => {
+                                    Err(e) => {
                                         serde_json::json!({ "data": null, "error": e.message })
                                     }
                                 }

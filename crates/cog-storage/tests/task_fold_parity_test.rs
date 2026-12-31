@@ -21,14 +21,11 @@ fn comparable(row: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "id": row.get("id"),
         "status": row.get("status"),
-        "retry_not_before": ts("retry_not_before"),
         "started_at": ts("started_at"),
         "agent_id": row.get("agent_id"),
         "error": row.get("error"),
         "error_cause": row.get("error_cause"),
         "result": row.get("result"),
-        "lease_owner": row.get("lease_owner"),
-        "lease_expires_at": ts("lease_expires_at"),
         "updated_at": ts("updated_at"),
     })
 }
@@ -58,8 +55,7 @@ async fn task_facts_fold_identically_on_server_and_client() {
         .expect("write pending task");
 
     task.status = TaskStatus::Running;
-    task.lease_owner = Some("agent-parity".into());
-    task.lease_expires_at = Some(chrono::Utc::now() + chrono::Duration::minutes(5));
+    task.started_at = Some(chrono::Utc::now());
     task.agent_id = Some("agent-parity".into());
     backend
         .dag_set_task(WORKSPACE, "t-parity-1", &task)

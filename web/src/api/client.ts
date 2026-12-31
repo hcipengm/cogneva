@@ -1281,8 +1281,6 @@ export interface ProcessTask {
   status: string;
   agent_id: string | null;
   blocked_by: string[];
-  retry_count: number;
-  max_retries: number;
   error: string | null;
   created_at: string;
   started_at: string | null;
@@ -1306,7 +1304,6 @@ export interface CrewProgress {
   completed_tasks: number;
   failed_tasks: number;
   progress_pct: number;
-  crew_retry_count: number;
   updated_at: string;
 }
 
@@ -1326,7 +1323,6 @@ export interface ProcessOverview {
   crews: CrewProgress[];
   agents: AgentLoad[];
   health: { healthy: number; suspect: number; stuck: number; dead: number };
-  dlq_len: number;
 }
 
 
@@ -1380,14 +1376,9 @@ export interface TaskRow {
   blocks?: string[];
   /** 失败原因的类型（传输层信号），与给人看的 `error` 文本分开。 */
   error_cause?: string | null;
-  lease_owner?: string | null;
-  lease_expires_at?: string | null;
-  retry_not_before?: string | null;
   started_at?: string | null;
   /** 这一行声明自己会花多久。不是刀：没有东西按它结束行。 */
   declared_duration_seconds?: number;
-  retry_count?: number;
-  max_retries?: number;
   priority?: number;
   parent_task_id?: string | null;
   sink_task_id?: string | null;
@@ -1794,7 +1785,7 @@ export async function downloadProjectCsv(
  */
 
 /** 一条交接边：`source` 的结局引出了 `target`。 */
-export type CollaborationLinkType = 'hand_off' | 'retry' | 'dead_letter' | 'respawn';
+export type CollaborationLinkType = 'hand_off' | 'respawn';
 
 export interface CollaborationLink {
   source_task_id: string;
@@ -1807,8 +1798,6 @@ export interface CollaborationLink {
 export interface CollaborationStats {
   total_links: number;
   handoffs: number;
-  retries: number;
-  dead_letters: number;
   respawns: number;
 }
 
@@ -3893,7 +3882,7 @@ export async function searchPlatform(query: string, limit = 20, index = 'cogneva
 // 那层 `{code, data}` 与别的面不同，按裸数组读会得到一片 `undefined`。
 // ---------------------------------------------------------------------------
 
-/** 钩子触发点。闭集：服务端按这十一个词分发，写错一个不会报错，只是永远不触发。 */
+/** 钩子触发点。闭集：服务端按这几个词分发，写错一个不会报错，只是永远不触发。 */
 export const HOOK_TRIGGERS = [
   'on_agent_start',
   'on_agent_end',
@@ -3902,7 +3891,6 @@ export const HOOK_TRIGGERS = [
   'on_crew_complete',
   'on_ralph_pass',
   'on_ralph_unrecoverable',
-  'on_squad_retry',
   'on_tool_before',
   'on_tool_after',
 ] as const;
@@ -4111,15 +4099,11 @@ export async function cancelTask(id: string): Promise<string[]> {
   return api.post(`/api/v1/tasks/${encodeURIComponent(id)}/cancel`, {});
 }
 
-export async function retryTask(id: string): Promise<void> {
-  await api.post(`/api/v1/tasks/${encodeURIComponent(id)}/retry`, {});
-}
-
 /** 把一条任务判为失败。`error` 是给人看的原因，会记在行上。 */
 export async function failTask(
   id: string,
   error: string
-): Promise<{ retried: unknown; cancelled: unknown; dlq_pushed: unknown }> {
+): Promise<{ cancelled: unknown }> {
   return api.post(`/api/v1/tasks/${encodeURIComponent(id)}/fail`, { error });
 }
 
@@ -4143,12 +4127,12 @@ export async function killAgent(id: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// 主管闸门、死信重试、积压清理、演化变更的放行
+// 主管闸门、积压清理、演化变更的放行
 //
-// 这四个动作都改变平台自己下一步做什么，而不只是改一张表：闸门停掉派发、
-// 死信把一个任务从死信队列里放回去、清理把一批积压判为取消、放行把一条变更
-// 送进构建与切换。所以界面上每一次都先要人确认，且把响应原文念出来——这些
-// 接口的 200 表示「命令执行了」，含义随动作而异。
+// 这三个动作都改变平台自己下一步做什么，而不只是改一张表：闸门停掉派发、
+// 清理把一批积压判为取消、放行把一条变更送进构建与切换。所以界面上每一次都
+// 先要人确认，且把响应原文念出来——这些接口的 200 表示「命令执行了」，含义
+// 随动作而异。
 // ---------------------------------------------------------------------------
 
 /** 主管闸门：停掉 / 恢复派发。返回这一次调用是否真的改变了状态。 */
@@ -4158,15 +4142,6 @@ export async function pauseSupervisorGate(): Promise<{ paused: boolean; was_alre
 
 export async function resumeSupervisorGate(): Promise<{ paused: boolean; was_paused: boolean }> {
   return api.post('/api/v1/supervisor/gate/resume', {});
-}
-
-/** 从死信队列取出一个任务并重试。`replayed_from_dlq` 说它是否真在死信里。 */
-export async function retryFromDlq(taskId: string): Promise<{
-  task_id: string;
-  replayed_from_dlq: boolean;
-  status: string;
-}> {
-  return api.post('/api/v1/dlq/retry', { task_id: taskId });
 }
 
 export interface PurgeRequest {
@@ -4246,11 +4221,9 @@ export interface PlatformSearchResponse {
   results: PlatformSearchHit[];
 }
 
-/** 监管者的队列读数：待交接 / 重试 / 死信 / 就绪任务，以及最近一次扩充建议。 */
+/** 监管者的队列读数：待交接 / 就绪任务，以及最近一次扩充建议。 */
 export interface SupervisorQueueStats {
   pending_handoffs: number;
-  retry_count: number;
-  dlq_count: number;
   ready_tasks: number;
   /** 监管者最近一次巡检轮次；第一拍之前是 0。 */
   cycle: number;

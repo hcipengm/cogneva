@@ -1,20 +1,15 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use chrono::Utc;
-use cog_core::{OrchestratorControl, Task, TaskType};
-use tokio::sync::broadcast;
+use cog_core::OrchestratorControl;
 
 use crate::error::{SupervisorError, SupervisorResult};
 use crate::registry::{AgentRegistry, CrewInfo};
-use cog_core::SupervisorEvent;
 
 /// Outcome of a single Respawner pass.
 #[derive(Debug, Clone, Default)]
 pub struct RespawnReport {
-    /// Crews where retry succeeded (some tasks were re-queued).
-    pub retried_crews: Vec<RespawnAction>,
-    /// Crews that exhausted their retry budget; squad respawn requested.
+    /// Crews whose dead agent needs a replacement; tasks are never retried.
     pub respawn_requested: Vec<RespawnAction>,
 }
 
@@ -23,28 +18,15 @@ pub struct RespawnReport {
 pub struct RespawnAction {
     pub crew_id: String,
     pub task_ids: Vec<String>,
-    pub retried: usize,
-    pub crew_retry_count: u32,
     pub reason: String,
     pub executed: bool,
 }
 
-/// Drives Crew-level retry and Squad-level respawn decisions.
-/// On a Dead Agent (provided by the [`crate::HealthChecker`]) the
-/// Respawner:
-/// 1. Looks up the Crew that owns the failed Agent.
-/// 2. Asks [`cog_core::DagExecutor::crew_can_retry`] whether any tasks in
-///    the crew still have retry budget.
-/// 3. If yes, calls [`cog_core::DagExecutor::crew_retry_all`] to re-queue
-///    the tasks.  Otherwise it requests a Squad respawn.
+/// On a dead agent, groups affected crews and reports that a replacement is
+/// needed. Task failure is terminal; this component never re-queues a task.
 pub struct Respawner {
     registry: Arc<AgentRegistry>,
-    orchestrator: Arc<dyn OrchestratorControl>,
-    event_tx: Option<broadcast::Sender<SupervisorEvent>>,
-    /// Optional root-cause classifier: when a crew's retries are exhausted,
-    /// the failure reason is classified so the recovery recommendation
-    /// matches the cause (retry/backoff, scale, evolve, fix config, alert)
-    /// instead of blindly respawning.
+    _orchestrator: Arc<dyn OrchestratorControl>,
     fault_classifier: Option<Arc<dyn cog_core::FaultClassifier>>,
 }
 
@@ -52,15 +34,9 @@ impl Respawner {
     pub fn new(registry: Arc<AgentRegistry>, orchestrator: Arc<dyn OrchestratorControl>) -> Self {
         Self {
             registry,
-            orchestrator,
-            event_tx: None,
+            _orchestrator: orchestrator,
             fault_classifier: None,
         }
-    }
-
-    pub fn with_event_tx(mut self, tx: broadcast::Sender<SupervisorEvent>) -> Self {
-        self.event_tx = Some(tx);
-        self
     }
 
     pub fn set_fault_classifier(&mut self, classifier: Arc<dyn cog_core::FaultClassifier>) {
@@ -101,114 +77,20 @@ impl Respawner {
 
         for (crew_id, info) in crews {
             let task_ids = info.task_ids.clone();
-
-            if task_ids.is_empty() {
-                // Nothing to retry — directly submit a recovery goal to bring up a fresh Squad.
-                let recovery_task = Task::new(
-                    format!("recovery-{}", crew_id),
-                    TaskType::Planner,
-                    serde_json::json!({"crew_id": crew_id, "reason": "crew has no tracked tasks"}),
-                );
-                let _ = self
-                    .orchestrator
-                    .submit_goal(&format!("recovery-{}", crew_id), vec![recovery_task])
-                    .await;
-
-                report.respawn_requested.push(RespawnAction {
-                    crew_id: crew_id.clone(),
-                    task_ids,
-                    retried: 0,
-                    crew_retry_count: info.crew_retry_count,
-                    reason: "crew has no tracked tasks; respawn executed".into(),
-                    executed: true,
-                });
-
-                if let Some(ref tx) = self.event_tx {
-                    let _ = tx.send(SupervisorEvent::SquadRespawnExecuted {
-                        crew_id: crew_id.clone(),
-                        reason: "crew has no tracked tasks; respawn executed".into(),
-                        timestamp: Utc::now(),
-                    });
-                }
-                continue;
-            }
-
-            // Stop if this crew has already exhausted its supervisor-level retries.
-            if info.crew_retry_count >= CrewInfo::MAX_CREW_RETRIES {
-                let retried = self.orchestrator.crew_retry_all(&task_ids).await;
-
-                let reason = self.annotate(&format!(
-                    "crew exceeded max supervisor retries ({}); respawn executed",
-                    CrewInfo::MAX_CREW_RETRIES
-                ));
-                tracing::warn!(crew_id=%crew_id, %reason, "crew retries exhausted");
-                report.respawn_requested.push(RespawnAction {
-                    crew_id: crew_id.clone(),
-                    task_ids,
-                    retried,
-                    crew_retry_count: info.crew_retry_count,
-                    reason: reason.clone(),
-                    executed: true,
-                });
-
-                if let Some(ref tx) = self.event_tx {
-                    let _ = tx.send(SupervisorEvent::SquadRespawnExecuted {
-                        crew_id: crew_id.clone(),
-                        reason,
-                        timestamp: Utc::now(),
-                    });
-                }
-                continue;
-            }
-
-            if !self.orchestrator.crew_can_retry(&task_ids).await {
-                let retried = self.orchestrator.crew_retry_all(&task_ids).await;
-
-                let reason = self.annotate("all tasks exhausted retry budget; respawn executed");
-                tracing::warn!(crew_id=%crew_id, %reason, "task retry budget exhausted");
-                report.respawn_requested.push(RespawnAction {
-                    crew_id: crew_id.clone(),
-                    task_ids,
-                    retried,
-                    crew_retry_count: info.crew_retry_count,
-                    reason: reason.clone(),
-                    executed: true,
-                });
-
-                if let Some(ref tx) = self.event_tx {
-                    let _ = tx.send(SupervisorEvent::SquadRespawnExecuted {
-                        crew_id: crew_id.clone(),
-                        reason,
-                        timestamp: Utc::now(),
-                    });
-                }
-                continue;
-            }
-
-            let retried = self.orchestrator.crew_retry_all(&task_ids).await;
-
-            let new_count = self.registry.record_crew_retry(&crew_id);
-
-            report.retried_crews.push(RespawnAction {
-                crew_id: crew_id.clone(),
+            let reason = if task_ids.is_empty() {
+                self.annotate("crew has no tracked tasks; squad respawn requested")
+            } else {
+                self.annotate(
+                    "crew agent is dead; task failures are terminal and a remedy needs a new intent",
+                )
+            };
+            tracing::warn!(crew_id=%crew_id, %reason, "dead crew agent");
+            report.respawn_requested.push(RespawnAction {
+                crew_id,
                 task_ids,
-                retried,
-                crew_retry_count: new_count,
-                reason: format!(
-                    "crew retry triggered after {} dead agent(s)",
-                    dead_agent_ids.len()
-                ),
-                executed: true,
+                reason,
+                executed: false,
             });
-
-            if let Some(ref tx) = self.event_tx {
-                let _ = tx.send(SupervisorEvent::CrewRetried {
-                    crew_id,
-                    task_ids: info.task_ids.clone(),
-                    retried,
-                    timestamp: Utc::now(),
-                });
-            }
         }
 
         Ok(report)

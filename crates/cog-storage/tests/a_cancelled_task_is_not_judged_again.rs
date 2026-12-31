@@ -25,8 +25,6 @@
 //!
 //! 它先清空自己那个工作区，跑完把库留在原样。
 
-use std::time::Duration;
-
 use cog_core::{StateBackend, Task, TaskStatus, TaskType};
 use cog_storage::PostgresStateBackend;
 use sqlx::PgPool;
@@ -72,24 +70,11 @@ async fn a_late_failure_leaves_a_cancelled_row_cancelled() {
         .await
         .expect("cancel the task");
 
-    // 预算还有三次没用完：这一路本来会把这一行打回 `Pending` 等下一次。
-    let (retried, cancelled) = backend
-        .dag_fail_task(
-            WORKSPACE,
-            TASK,
-            LATE_FAILURE.to_string(),
-            None,
-            None,
-            3,
-            Duration::ZERO,
-        )
+    let cancelled = backend
+        .dag_fail_task(WORKSPACE, TASK, LATE_FAILURE.to_string(), None, None)
         .await
         .expect("report the late failure");
 
-    assert!(
-        !retried,
-        "一条已经取消的行被记成了「回队列重试」：取消是决定，不是一次可以再试的失败"
-    );
     assert!(
         cancelled.is_empty(),
         "一条已经取消的行被判死又级联取消了别人：{cancelled:?}"
@@ -112,5 +97,4 @@ async fn a_late_failure_leaves_a_cancelled_row_cancelled() {
         "取消的理由被执行的那句话覆盖了——读的人从此只知道「没留下 handle」，\
          不知道这一行是被有意停掉的"
     );
-    assert_eq!(after.retry_count, 0, "一次有意取消不该花掉重试预算");
 }

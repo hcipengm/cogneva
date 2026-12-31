@@ -53,20 +53,6 @@
         "why": "同上一条：写进任务契约的是提交方的预期，平台不按它掐活；交叉验证跑得久只说明它还在跑，放弃等待的是调用方那一侧，而不是把正在复核的东西扔掉。"
       },
       {
-        "id": "retry-matrix",
-        "file": "crates/cog-orchestrator/src/dag_executor/retry_matrix.rs",
-        "symbol": "RetryMatrix::defaults",
-        "value": "1~3 次/类型",
-        "why": "它管的是「这一次尝试已经结束了，要不要再来一次」，不是「一件还在跑的活要不要收走」——所以属主要的「只要没死还在工作就要等」不适用，无上限重试只会把所有确定性失败变成永远转下去的活。真正在跑的那些等待已经不归它管：确定性失败预算直接归零，环境拒绝（池停供、进程被要求停）记在环境头上而不是任务头上。另外它和 Task::max_retries 不是两份各自为政的数：调度器判决读的是这一份，任务上存的那一份在判决点会被写成生效的这一份，所以落库的行里 retry_count 与 max_retries 的比较就是当时真做的那个判决。"
-      },
-      {
-        "id": "task-max-retries",
-        "file": "crates/cog-core/src/types/task.rs",
-        "symbol": "max_retries",
-        "value": "3",
-        "why": "同上一条：账的是已经结束的那次尝试。这个字段在调度器里不是判决输入（判决读 RetryMatrix），它是一份要跟生效值一致的落库副本——台账表的默认值是 0，所以不能简单地拿它去压矩阵的上限，否则一条从没声明过的老行会被读成「一次都不许重试」。消耗完时会落成终态 Failed 并进死信，失败原因看得见，不会被重试盖住。"
-      },
-      {
         "id": "gateway-git-handshake-probe",
         "file": "crates/cog-gateway/src/git_routing.rs",
         "symbol": "HANDSHAKE_TIMEOUT",
@@ -157,7 +143,6 @@
     "COGNEVA_REDIS_URL": "dag_executor.redis_url",
     "COGNEVA_WORKSPACE_ID": "dag_executor.workspace_id",
     "COGNEVA_READY_TASK_POLL_INTERVAL_SECS": "dag_executor.ready_task_poll_interval_secs",
-    "COGNEVA_DAG_TASK_LEASE_SECS": "dag_executor.task_lease_secs",
     "COGNEVA_HTTP_PORT": "gateway.http_port",
     "COGNEVA_WS_PORT": "gateway.ws_port",
     "COGNEVA_METRICS_PORT": "gateway.metrics_port",
@@ -1261,25 +1246,6 @@
           "face": "通信"
         },
         {
-          "name": "dag_task_stalled_after_ready",
-          "promql": "max by (namespace) (increase(cogneva_dag_stalled_scheduled_reclaimed_total[1h]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The scheduler put {value} task(s) back in line in the last hour after they sat in Scheduled past the transport's own reclaim window without ever starting. Scheduled means the task was moved there for a message to carry, and the three ways it stays there are indistinguishable from its row: the message is waiting behind a full claim pool, the message died before anyone ran it, or the write of the message failed after the move was made -- the transport was reloading the dataset, the batch went out one message at a time, and a rolled-back move would have run the ones that did land twice, so the rollback that follows a refused write is this sweep, one stall window later. The pass that fails the write says how many it scheduled, which is the reading that separates a transport that never carried the message from a consumer that took it and did not start the task. The row's age is the same either way, which is what this count is: a symptom, not a cause, and no longer a statement that a message was lost. Every one of these tasks was re-armed with its retry budget untouched, so a recurring count is not paying for the same work twice. What it does say is that tasks are reaching the end of the window without being started at all, and the resource that hands out turns has no reading of its own — this count is the nearest thing to one. The cause has a reading of its own elsewhere: a ready message that died is charged by the consumer that acknowledged it, and that log names the task. The queue reads clean while this happens: a message already acked leaves no pending entry and no lag to notice, and the task is invisible from every other reading because the publisher scans Pending and the timeout checker reclaims Running. The count is read as the largest value any process reports, not as their sum: a reclaim is done by whichever process found the task, but the count is kept in a row that every process sharing the store reads back, so each of them reports the deployment's total and a sum over them would state it once per reader. Read per process, one condition casts one alert per running process, and each of those rows is keyed by a pod that a rollout deletes — so the fault stays put while the subject it was reported under is replaced, and the alert then sits firing with nothing left to evaluate it",
-          "face": "任务管理"
-        },
-        {
-          "name": "dag_task_reclaimed_despite_backlog",
-          "promql": "max by (namespace) (increase(cogneva_dag_stalled_scheduled_reclaimed_with_backlog_total[1h]))",
-          "condition": {
-            "greater_than": 0.0
-          },
-          "severity": "warning",
-          "summary": "The scheduler put {value} task(s) back in line in the last hour even though the queue still reported messages this group had not been handed. That is the wait running out of credit: the message is still in line and may yet be delivered, so re-arming adds a second copy the queue now has to carry, and the task can run twice. It is the half of dag_task_stalled_after_ready that matters most — the total counts every reclaim, this one counts only the reclaims that happened while evidence said the message was not lost. A recurring count is not resolved by the sweep running again; it says the window the sweep waits is shorter than the queue's own delivery time, and the queue's delivery is what has to be read next. Its sibling dag_stalled_scheduled_deferred_for_backlog is the other half: that one growing means the wait is holding, this one growing means it gave up. Read as the largest value any process reports rather than as a sum, for the same reason as the total it is a subset of",
-          "face": "任务管理"
-        },        {
           "name": "unowned_task_untouched_past_pickup",
           "promql": "max by (namespace) (cogneva_task_oldest_untouched_seconds{agent=\"unassigned\"})",
           "condition": {

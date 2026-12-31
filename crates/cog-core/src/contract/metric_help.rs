@@ -966,39 +966,6 @@ const COUNTER_HELP: &[(&str, &str)] = &[
          another's",
     ),
     (
-        "cogneva_dag_stalled_scheduled_reclaimed_total",
-        "Tasks found stalled in Scheduled and put back in line without charging \
-         an attempt, summed over repairs. A counter rather than a gauge, because \
-         the repair empties the state it repairs: a gauge would read zero both \
-         when nothing was ever stuck and when everything had just been unstuck. \
-         It reads the symptom, not the cause: a task reaching the end of the \
-         window without starting looks the same whether its message was queued \
-         behind a full claim pool or lost, and the repair re-arms either way. \
-         Absent until the first such repair",
-    ),
-    (
-        "cogneva_dag_stalled_scheduled_reclaimed_with_backlog_total",
-        "The subset of the reclaims above taken back while the task's queue \
-         still reported undelivered entries. Same repair, opposite reading: \
-         without a backlog the sweep is acting on a message that is gone, with \
-         one it is acting on a message that may still be in line. Kept as its \
-         own total rather than folded into the one above because a single sum \
-         cannot tell a drain from a loss, and the loss is the case the sweep \
-         exists for. Counter for the same reason as its sibling: the state it \
-         repairs clears itself. Absent until the first reclaim with a backlog",
-    ),
-    (
-        "cogneva_dag_stalled_scheduled_deferred_for_backlog_total",
-        "Rows the sweep left in Scheduled because their queue still held \
-         undelivered entries, summed over passes. This is the wait doing its \
-         job, and the other half of the pair above: reclaims with a backlog and \
-         deferrals together say whether the wait is draining a queue or giving \
-         up on it, while either one alone cannot. A counter rather than a gauge \
-         for the same reason as the reclaims -- the state it describes clears \
-         itself, so a gauge would read zero both before and after. Absent until \
-         the first deferral",
-    ),
-    (
         "cogneva_board_column_held_total",
         "Ready tasks held back because one of their project's board columns \
          was at its configured limit, by project (the goal root the task \

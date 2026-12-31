@@ -7,9 +7,9 @@
 //! 器、一个服务注册：同一件事写了七八遍，改一处漏七处。这里把载荷收成一个枚举，信封
 //! 由 [`EventPayload::envelope`] 一处拼，落库只有一个方法 [`EventStore::append`]。
 //!
-//! 变体**不合并**：一次任务的 `defined`/`leased`/`transitioned`/`terminal`/`reclaimed`
-//! 各是一个变体，各带自己那几个字段。把它们并成「整份 Task 快照」一个变体，读的人就
-//! 分不出「这一条改了什么」，而「改了什么」正是流存在的理由。
+//! 变体**不合并**：一次任务的 `defined`/`transitioned`/`completion_reviewed`/
+//! `terminal_revised` 各是一个变体，各带自己那几个字段。把它们并成「整份 Task 快照」
+//! 一个变体，读的人就分不出「这一条改了什么」，而「改了什么」正是流存在的理由。
 //!
 //! 读面（名册、任务、会话、台账）是投影：按载荷的字段查索引重建，不另存副本。
 
@@ -45,15 +45,8 @@ pub enum EventPayload {
     TaskDefined(crate::types::task::TaskDefinedFact),
     /// 一次任务状态转移。
     TaskTransition(crate::types::task::TaskTransitionFact),
-    /// 一次任务尝试的开始或结束。
-    TaskAttempted(crate::types::task::TaskAttemptedFact),
     /// 一次编辑改完验证的作品判词，绑定任务、终态哈希与变更内容指纹。
     TaskCompletionReviewed(crate::types::task::CompletionReviewedFact),
-    /// 一条任务的租约发出去／换到另一个员工手上。
-    ///
-    /// 续租（同一个 owner、只是到期时刻往后挪）不写这一条：租约的到期时刻是读数，
-    /// 「谁接下了这条活」才是事实。
-    TaskLeased(crate::types::task::TaskLeasedFact),
     /// 一个员工注册上来（进程报出自己的身份与所在）。
     ///
     /// 心跳不进流：它是一条**读数**（这个进程此刻还活着），每几十秒一次会让事件流
@@ -157,9 +150,7 @@ impl EventPayload {
             | Self::IntentTriaged(..)
             | Self::TaskDefined(..)
             | Self::TaskTransition(..)
-            | Self::TaskAttempted(..)
             | Self::TaskCompletionReviewed(..)
-            | Self::TaskLeased(..)
             | Self::EmployeeRegistered(..)
             | Self::EmployeeRenamed(..)
             | Self::RoundOpened { .. }
@@ -224,10 +215,7 @@ impl EventPayload {
             EventPayload::IntentTriaged(..) => "intent_triaged",
             EventPayload::TaskDefined(..) => "task.defined",
             EventPayload::TaskTransition(..) => "task.transitioned",
-            EventPayload::TaskAttempted(..) => "task.attempted",
             EventPayload::TaskCompletionReviewed(..) => "task.completion_reviewed",
-            // 聚合词：`step` 说这一步是什么。
-            EventPayload::TaskLeased(..) => "task.leased",
             EventPayload::EmployeeRegistered(..) => "employee",
             EventPayload::EmployeeRenamed(..) => "employee",
             EventPayload::RoundOpened(_) => "round_opened",
@@ -439,24 +427,6 @@ impl EventPayload {
                     .expect("TaskTransitionFact is serializable")
                     .to_string(),
             },
-            EventPayload::TaskAttempted(fact) => Parts {
-                step: fact.phase.clone(),
-                agent_id: fact
-                    .agent_id
-                    .clone()
-                    .or_else(|| fact.owner.clone())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "storage".into()),
-                task_id: Some(fact.task_id.clone()),
-                idempotency_key: format!(
-                    "{}:attempt:{}:{}",
-                    fact.task_id, fact.attempt_no, fact.phase
-                ),
-                workspace: None,
-                attributes: serde_json::to_value(fact)
-                    .expect("TaskAttemptedFact is serializable")
-                    .to_string(),
-            },
             EventPayload::TaskCompletionReviewed(fact) => Parts {
                 step: "reviewed".into(),
                 agent_id: fact.actor.clone(),
@@ -465,21 +435,6 @@ impl EventPayload {
                 workspace: Some(fact.workspace_id.clone()).filter(|w| !w.trim().is_empty()),
                 attributes: serde_json::to_value(fact)
                     .expect("CompletionReviewedFact is serializable")
-                    .to_string(),
-            },
-            EventPayload::TaskLeased(fact) => Parts {
-                step: "leased".into(),
-                agent_id: fact.actor.clone(),
-                task_id: Some(fact.task_id.clone()),
-                idempotency_key: format!(
-                    "{}:leased:{}:{}",
-                    fact.task_id,
-                    fact.owner,
-                    fact.expires_at.timestamp_millis()
-                ),
-                workspace: None,
-                attributes: serde_json::to_value(fact)
-                    .expect("TaskLeasedFact is serializable")
                     .to_string(),
             },
             EventPayload::EmployeeRegistered(fact) => Parts {
@@ -1010,9 +965,8 @@ mod tests {
             "writer",
             "attributes",
         ];
-        const SAME_WORD_DIFFERENT_THING: [(&str, &str); 6] = [
+        const SAME_WORD_DIFFERENT_THING: [(&str, &str); 5] = [
             ("task.defined", "agent_id"),
-            ("task.attempted", "agent_id"),
             ("message_sent", "kind"),
             ("change_candidate", "kind"),
             ("change_judged", "kind"),
@@ -1234,11 +1188,6 @@ mod tests {
             "fbaef03a6e48bf000af977bcabdef4a4517b5573c2528c61fbfd81f48cb5e4ca",
         ),
         (
-            "task.attempted",
-            "started",
-            "f27d83385a9ce6c28073be370fc2aee136a2082a1a2dd9b224b4bb7633142514",
-        ),
-        (
             "task.completion_reviewed",
             "reviewed",
             "366e940e0fb3157992461b62e32a0cafd9c36ea1b08844c822b6b6d2dca46d11",
@@ -1247,11 +1196,6 @@ mod tests {
             "task.defined",
             "defined",
             "8da0285ac5637d643f9ce341b1838030dcfa7a8a2360a9ebfbb1c31bc68ee244",
-        ),
-        (
-            "task.leased",
-            "leased",
-            "5582d430803a2aa7610c89826cda4ab4dfc512adbc06af4d4f71964326454cf4",
         ),
         (
             "task.terminal_revised",
@@ -1317,26 +1261,12 @@ mod tests {
                 from: Some("pending".into()),
                 to: "running".into(),
                 actor: "worker".into(),
-                cause: "leased".into(),
+                cause: "transition".into(),
                 seq: 1,
                 detail: None,
-                not_before: None,
-                failure_payer: None,
-            }),
-            EventPayload::TaskAttempted(crate::types::task::TaskAttemptedFact {
-                phase: "started".into(),
-                attempt_no: 1,
-                started_at: Some(at),
-                ended_at: None,
-                owner: Some("employee:7".into()),
-                agent_id: None,
-                outcome: None,
-                error_code: None,
-                error_text: None,
                 result: None,
-                role: Some("generator".into()),
-                person: Some("employee:7".into()),
-                task_id: "t-1".into(),
+                error_cause: None,
+                failure_payer: None,
             }),
             EventPayload::TaskCompletionReviewed(crate::types::task::CompletionReviewedFact {
                 ok: false,
@@ -1358,12 +1288,6 @@ mod tests {
                 task_id: "t-1".into(),
                 workspace_id: "ws-1".into(),
                 actor: "evaluator".into(),
-            }),
-            EventPayload::TaskLeased(crate::types::task::TaskLeasedFact {
-                task_id: "t-1".into(),
-                owner: "employee:7".into(),
-                expires_at: at,
-                actor: "store".into(),
             }),
             EventPayload::EmployeeRegistered(
                 crate::contract::event_employee::EmployeeRegisteredFact {
@@ -1774,8 +1698,8 @@ mod tests {
             words.difference(&closed).collect::<Vec<_>>(),
             closed.difference(&words).collect::<Vec<_>>()
         );
-        // 一个聚合词下面可以有几个变体（`task` 的 leased/reclaimed），但它们
-        // 的 `(kind, step)` 必须各不相同：同一步两种载荷，读的人就分不出这一条
+        // 一个聚合词下面可以有几个变体（`task` 的 completion_reviewed /
+        // terminal_revised），但它们的 `(kind, step)` 必须各不相同：同一步两种载荷，读的人就分不出这一条
         // 是哪一种。
         let steps: std::collections::BTreeSet<(String, String)> = samples()
             .iter()

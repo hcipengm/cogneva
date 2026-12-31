@@ -69,16 +69,6 @@ fn set_agent_tasks_updates_listing() {
     assert_eq!(reg.get_agent("a-1").unwrap().task_ids.len(), 2);
 }
 
-#[test]
-fn record_crew_retry_increments() {
-    let reg = AgentRegistry::new();
-    reg.register_crew(CrewInfo::new("crew-1"));
-    let count = reg.record_crew_retry("crew-1");
-    assert_eq!(count, 1);
-    let count = reg.record_crew_retry("crew-1");
-    assert_eq!(count, 2);
-}
-
 // -- Heartbeat tests --
 
 #[tokio::test]

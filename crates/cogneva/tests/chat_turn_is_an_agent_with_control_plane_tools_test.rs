@@ -10,7 +10,7 @@
 //!   它的生命周期，名字与 id 由会话纯函数推出，跨轮、跨重启不变——实例可换，
 //!   员工不换，账上也不能出现 unknown。
 //!
-//! 所以这里判：网关里没有循环只有交接；控制面五只装在唯一那条循环上；工具表来自
+//! 所以这里判：网关里没有循环只有交接；控制面四只装在唯一那条循环上；工具表来自
 //! 进程；每一轮的 agent_id 是这段会话的员工；句柄在插件起来前发布、起来后填上；
 //! 系统自己那三本账（变更、原则、告警）它读得到，而且只读。
 
@@ -71,13 +71,7 @@ fn the_control_plane_tools_ride_on_the_system_s_own_loop() {
         "工具集没有装到循环上：定义了却从不传出去的工具集与没有工具是同一种能力"
     );
 
-    for name in [
-        "dispatch_goal",
-        "list_tasks",
-        "get_task",
-        "retry_task",
-        "cancel_task",
-    ] {
+    for name in ["dispatch_goal", "list_tasks", "get_task", "cancel_task"] {
         assert!(
             text.contains(&format!("\"{name}\"")),
             "缺 {name}：这段对话读得到系统或改得动系统的能力缺了一半"

@@ -7667,10 +7667,7 @@ tests:
     },
     ObservabilityFile {
         path: r#"tests/cogneva-json-dag-skill-restore-upgrade.test.yaml"#,
-        contents: r#"# DAG 卡死回收、技能热重载、恢复核对、升级路径、活镜像那十二条读数的单测夹具。
-#
-# dag 两条是同一件事的两面：回收了（`stalled_after_ready`）与「明明还有积压也回收了」
-# （`reclaimed_despite_backlog`）。后者更重，所以它自己一条。
+        contents: r#"# 技能热重载、恢复核对、升级路径、活镜像那十条读数的单测夹具。
 #
 # skill 两条：`passes_all_failed` 是「失败 unless 非失败」，第二格让一个非失败结局同时出现，
 # 删掉 `unless` 那半这一格会响；`failing_every_scan` 只认 `reload_failed` 这一个结局。
@@ -7692,8 +7689,6 @@ tests:
 rule_files:
   - ../../../../deploy/assets/files/cogneva.json
 
-# rule: dag_task_stalled_after_ready
-# rule: dag_task_reclaimed_despite_backlog
 # rule: skill_hot_reload_passes_all_failed
 # rule: skill_reload_failing_every_scan
 # rule: restore_loaded_version_is_not_the_packages
@@ -7708,14 +7703,10 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # 一切正常：没有 DAG 任务被回收、热重载没失败、恢复读到的版本与决策证据与包里一致、
-  # 升级后自报已对齐、活镜像一小时前合的、布线读数在。十二条全静。
+  # 一切正常：热重载没失败、恢复读到的版本与决策证据与包里一致、
+  # 升级后自报已对齐、活镜像一小时前合的、布线读数在。十条全静。
   - interval: 1m
     input_series:
-      - series: 'cogneva_dag_stalled_scheduled_reclaimed_total{namespace="cogneva"}'
-        values: '0x60'
-      - series: 'cogneva_dag_stalled_scheduled_reclaimed_with_backlog_total{namespace="cogneva"}'
-        values: '0x60'
       - series: 'cogneva_skill_hot_reload_total{outcome="failed",job="skills"}'
         values: '0x60'
       - series: 'cogneva_skill_hot_reload_total{outcome="reloaded",job="skills"}'
@@ -7754,12 +7745,6 @@ tests:
         values: '3500x60'
     alert_rule_test:
       - eval_time: 60m
-        alertname: dag_task_stalled_after_ready
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: dag_task_reclaimed_despite_backlog
-        exp_alerts: []
-      - eval_time: 60m
         alertname: skill_hot_reload_passes_all_failed
         exp_alerts: []
       - eval_time: 60m
@@ -7790,16 +7775,12 @@ tests:
         alertname: buildah_store_live_refs_empty
         exp_alerts: []
 
-  # 都在说坏消息：DAG 回收了三个（其中两个是明知有积压还回收）、热重载全部失败且有两个
-  # `reload_failed`、恢复读到的版本是 4 而包里是 5、决策证据读进来 30 条而包里 40 条、
+  # 都在说坏消息：热重载全部失败且有两个 `reload_failed`、
+  # 恢复读到的版本是 4 而包里是 5、决策证据读进来 30 条而包里 40 条、
   # 升级后自报值 0、活镜像七小时前合的（年龄 25200）、构建存储唯一活镜像数掉到 0。
   # 十一条全亮（`reading_stopped` 静——读数都在写）。
   - interval: 1m
     input_series:
-      - series: 'cogneva_dag_stalled_scheduled_reclaimed_total{namespace="cogneva"}'
-        values: '0x40 3x20'
-      - series: 'cogneva_dag_stalled_scheduled_reclaimed_with_backlog_total{namespace="cogneva"}'
-        values: '0x45 2x15'
       - series: 'cogneva_skill_hot_reload_total{outcome="failed",job="skills"}'
         values: '0x56 1x4'
       - series: 'cogneva_policy_store_readings{readout="restore_loaded_active_version",store="default",data_dir="/var/policy"}'
@@ -7829,18 +7810,6 @@ tests:
       - series: 'cogneva_buildah_store_live_images_observed_timestamp_seconds{job="buildah"}'
         values: '3500x60'
     alert_rule_test:
-      - eval_time: 60m
-        alertname: dag_task_stalled_after_ready
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              namespace: cogneva
-      - eval_time: 60m
-        alertname: dag_task_reclaimed_despite_backlog
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              namespace: cogneva
       - eval_time: 60m
         alertname: skill_hot_reload_passes_all_failed
         exp_alerts:

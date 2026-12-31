@@ -20,7 +20,6 @@ struct MemoryStore {
     events: HashMap<String, Vec<Event>>,
     boards: HashMap<String, ContextBoard>,
     dag_tasks: HashMap<String, HashMap<String, cog_core::Task>>,
-    dag_retries: HashMap<String, HashMap<String, Vec<cog_core::RetryAttempt>>>,
     promotions: Vec<cog_core::PromotionRecord>,
 }
 
@@ -235,49 +234,12 @@ impl StateBackend for MemoryStateBackend {
         Ok(())
     }
 
-    async fn dag_claim_task(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-        expected: &[cog_core::TaskStatus],
-        updated: &cog_core::Task,
-    ) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        let tasks = store.dag_tasks.entry(workspace_id.into()).or_default();
-        let current = tasks.get(task_id).ok_or_else(|| SFError::TaskFailed {
-            task_id: task_id.into(),
-            reason: "Task not found".into(),
-        })?;
-        if !expected.contains(&current.status) {
-            return Err(SFError::Conflict(format!(
-                "task {task_id} is in {:?} state, not one of the states a claim accepts",
-                current.status
-            )));
-        }
-        // 守卫读存储里那一行自己的认领，不读调用方的快照：两个人拿同一份「待接」
-        // 去认领时，后到的那一次写必须落不下来。只拦租约还活着的认领——过期的
-        // 认领是「那个人不在了」，与 `approve_claim` 同一个口径。
-        if let Some(held) = current.claim_held_now(chrono::Utc::now()) {
-            return Err(SFError::Conflict(format!(
-                "task {task_id} is already claimed by {held}"
-            )));
-        }
-        tasks.insert(task_id.into(), updated.clone());
-        Ok(())
-    }
-
     async fn dag_remove_task(&self, workspace_id: &str, task_id: &str) -> SFResult<()> {
         let mut store = self
             .store
             .write()
             .map_err(|_| SFError::Agent("lock poisoned".into()))?;
         if let Some(m) = store.dag_tasks.get_mut(workspace_id) {
-            m.remove(task_id);
-        }
-        if let Some(m) = store.dag_retries.get_mut(workspace_id) {
             m.remove(task_id);
         }
         Ok(())
@@ -391,9 +353,7 @@ impl StateBackend for MemoryStateBackend {
                 })
                 .unwrap_or(false);
             if all_ready {
-                // 只报告就绪，不翻转状态：Scheduled 的单一含义是"已发布到
-                // ready 流"，翻转由发布方（publish_ready_tasks → schedule_task）
-                // 完成，否则下游会卡在 Scheduled 永远不被发布。
+                // 只报告就绪，不翻转状态：执行循环直接让 Pending 进入 Running。
                 ready.push(dep_id);
             }
         }
@@ -408,9 +368,7 @@ impl StateBackend for MemoryStateBackend {
         error: String,
         cause: Option<UpstreamFailure>,
         payer: Option<FailureCause>,
-        max_retries: u32,
-        retry_delay: std::time::Duration,
-    ) -> SFResult<(bool, Vec<String>)> {
+    ) -> SFResult<Vec<String>> {
         let mut store = self
             .store
             .write()
@@ -426,28 +384,14 @@ impl StateBackend for MemoryStateBackend {
         // `dag_fail_task` 的夹具副本，必须与它们同一条规矩——否则编排层的用例在
         // 夹具上绿、在真后端上红，而红的那一侧正是生产走的那条路。
         if task.status == cog_core::TaskStatus::Cancelled {
-            return Ok((false, Vec::new()));
+            return Ok(Vec::new());
         }
 
         task.error = Some(error.clone());
         task.error_cause = cause;
         task.failure_payer = payer;
-        // 与两份真后端同一个判据：行上存的是这次判决真正用的预算，不是提交时
-        // 声明的那一个数。
-        task.max_retries = max_retries;
         task.updated_at = chrono::Utc::now();
-
-        if task.retry_count < max_retries {
-            task.retry_count += 1;
-            task.status = cog_core::TaskStatus::Pending;
-            task.retry_not_before = chrono::Duration::from_std(retry_delay)
-                .ok()
-                .map(|d| chrono::Utc::now() + d);
-            return Ok((true, Vec::new()));
-        }
-
         task.status = cog_core::TaskStatus::Failed;
-        task.retry_not_before = None;
         let downstream = collect_downstream_derived(tasks, task_id);
         let mut cancelled = Vec::new();
         for dep_id in downstream {
@@ -469,7 +413,7 @@ impl StateBackend for MemoryStateBackend {
                 }
             }
         }
-        Ok((false, cancelled))
+        Ok(cancelled)
     }
 
     async fn dag_cancel_task(
@@ -529,49 +473,12 @@ impl StateBackend for MemoryStateBackend {
         Ok(cancelled)
     }
 
-    async fn dag_append_retry(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-        attempt: &cog_core::RetryAttempt,
-    ) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        store
-            .dag_retries
-            .entry(workspace_id.into())
-            .or_default()
-            .entry(task_id.into())
-            .or_default()
-            .push(attempt.clone());
-        Ok(())
-    }
-
-    async fn dag_get_retry_history(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-    ) -> SFResult<Vec<cog_core::RetryAttempt>> {
-        let store = self
-            .store
-            .read()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        Ok(store
-            .dag_retries
-            .get(workspace_id)
-            .and_then(|m| m.get(task_id).cloned())
-            .unwrap_or_default())
-    }
-
     async fn dag_clear_workspace(&self, workspace_id: &str) -> SFResult<()> {
         let mut store = self
             .store
             .write()
             .map_err(|_| SFError::Agent("lock poisoned".into()))?;
         store.dag_tasks.remove(workspace_id);
-        store.dag_retries.remove(workspace_id);
         Ok(())
     }
 }

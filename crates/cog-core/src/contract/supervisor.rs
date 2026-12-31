@@ -91,8 +91,6 @@ pub struct CrewSummary {
     pub crew_id: String,
     pub agent_ids: Vec<String>,
     pub task_ids: Vec<String>,
-    /// Crew-level retries already attempted (capped by the supervisor).
-    pub crew_retry_count: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -129,12 +127,6 @@ pub trait Supervisor: Send + Sync {
 
     /// Number of pending autonomous handoffs.
     async fn autonomous_pending_count(&self) -> usize;
-
-    /// Number of autonomous retries.
-    async fn autonomous_retry_count(&self) -> usize;
-
-    /// Length of the dead-letter queue.
-    async fn orchestrator_dlq_len(&self) -> crate::SFResult<usize>;
 
     /// Optional control-plane URL.
     fn control_plane_url(&self) -> Option<String>;
@@ -696,33 +688,10 @@ pub enum SupervisorEvent {
         timestamp: DateTime<Utc>,
     },
 
-    /// Crew retry was triggered for a set of failed task ids.
-    CrewRetried {
-        crew_id: String,
-        task_ids: Vec<String>,
-        retried: usize,
-        timestamp: DateTime<Utc>,
-    },
-
-    /// Unfinished tasks owned by a dead agent node were reclaimed and
-    /// re-queued for reassignment to surviving agents (issue #62).
-    AgentTasksReclaimed {
-        agent_id: String,
-        task_ids: Vec<String>,
-        timestamp: DateTime<Utc>,
-    },
-
-    /// Crew exhausted its retry budget; Squad respawn requested.
+    /// A dead agent's crew needs a replacement; failed tasks are not retried.
     SquadRespawnRequested {
         crew_id: String,
         squad_id: Option<String>,
-        reason: String,
-        timestamp: DateTime<Utc>,
-    },
-
-    /// Squad respawn was directly executed by the Respawner.
-    SquadRespawnExecuted {
-        crew_id: String,
         reason: String,
         timestamp: DateTime<Utc>,
     },
@@ -811,30 +780,12 @@ pub enum SupervisorEvent {
         timestamp: DateTime<Utc>,
     },
 
-    /// Task retry triggered by the autonomous collaborator.
-    TaskRetry {
-        task_id: String,
-        agent_id: Option<String>,
-        crew_id: Option<String>,
-        retry_count: u32,
-        timestamp: DateTime<Utc>,
-    },
-
     /// Agent proactively reported a resource threshold breach.
     AgentResourceAlert {
         agent_id: String,
         metric: String,
         threshold: f64,
         current: f64,
-        timestamp: DateTime<Utc>,
-    },
-
-    /// Task sent to dead-letter queue after max retries exceeded.
-    TaskDeadLetter {
-        task_id: String,
-        agent_id: Option<String>,
-        crew_id: Option<String>,
-        retry_count: u32,
         timestamp: DateTime<Utc>,
     },
 

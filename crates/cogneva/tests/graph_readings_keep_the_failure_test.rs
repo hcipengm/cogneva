@@ -140,12 +140,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     (
         PROCESSES,
         "pub async fn read_overview",
-        "dlq_len_from_reading(",
-        "死信队列画成一只干净的队列",
-    ),
-    (
-        PROCESSES,
-        "pub async fn read_overview",
         "registry_from_reading(",
         "agent 一栏答成「一个 agent 都没注册」",
     ),
@@ -184,12 +178,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "async fn count_running_tasks_for_agent",
         "get_all_tasks_checked",
         "每个 agent 都读成 0 条在跑，负载永远平衡，谁也不让谁",
-    ),
-    (
-        DAG_EXECUTOR,
-        "pub async fn find_stalled_scheduled_tasks",
-        "all_tasks_checked",
-        "清扫读成「没有停住的行」，一整轮什么都没收也算完",
     ),
     (
         DAG_EXECUTOR,

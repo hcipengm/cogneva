@@ -195,23 +195,6 @@ pub fn spawn_collaboration_listener(
                                             }).await;
                                         }
                                     }
-                                    cog_core::TaskEvent::TaskFailed { task_id, retried, timestamp, .. } => {
-                                        let link_type = if retried {
-                                            crate::collaboration::CollaborationLinkType::Retry
-                                        } else {
-                                            crate::collaboration::CollaborationLinkType::DeadLetter
-                                        };
-                                        // 失败边记的是「谁把它跑挂的」：同一条任务行上
-                                        // 交结果的人和被指定的人，取得到哪个算哪个。
-                                        let agent_id = owner_from_graph(&state, &task_id).await;
-                                        graph.add_link(crate::collaboration::CollaborationLink {
-                                            source_task_id: task_id.clone(),
-                                            target_task_id: task_id.clone(),
-                                            link_type,
-                                            agent_id,
-                                            timestamp,
-                                        }).await;
-                                    }
                                     _ => {}
                                     }
                                 }
@@ -351,7 +334,6 @@ impl cog_core::TaskExecutionCallback for GatewayTaskRunner {
             Err(e) => {
                 let error = e.to_string();
                 let cause = e.upstream_failure();
-                let retry_after_secs = e.retry_after_secs();
                 warn!("Task {} failed: {}", task_id, error);
                 if let Some(ref engine) = self.state.hook_engine {
                     engine.emit_detached(
@@ -360,18 +342,14 @@ impl cog_core::TaskExecutionCallback for GatewayTaskRunner {
                             .with_payload(serde_json::json!({"error": &error})),
                     );
                 }
-                let (_retried, _cancelled, _dlq) = match self
+                if let Err(e) = self
                     .state
                     .orchestrator
-                    .fail_task_after(&task_id, error, cause, retry_after_secs)
+                    .fail_task(&task_id, error, cause, None)
                     .await
                 {
-                    Ok(r) => r,
-                    Err(e) => {
-                        warn!("TaskRunner failed to fail task {}: {}", task_id, e);
-                        (false, Vec::new(), false)
-                    }
-                };
+                    warn!("TaskRunner failed to fail task {}: {}", task_id, e);
+                }
             }
         }
 

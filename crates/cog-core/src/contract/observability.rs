@@ -162,7 +162,6 @@ pub enum SquadStatus {
     Running,
     Complete,
     Failed,
-    Retrying,
 }
 
 /// Summarized view of an agent within a squad.
@@ -191,7 +190,6 @@ pub struct SquadState {
     pub status: SquadStatus,
     pub agents: Vec<AgentSummary>,
     pub completion_pct: f32,
-    pub retry_count: u32,
     pub snapshot_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

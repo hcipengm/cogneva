@@ -95,7 +95,6 @@ pub struct LedgerRow {
     pub running_seconds: Option<i64>,
     /// 这一行自己声明要花多久。读数不替它判过没过，只把两个数一起给出来。
     pub declared_duration_seconds: u64,
-    pub retry_count: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
 }
@@ -311,7 +310,6 @@ fn row_of(task: &cog_core::Task, now: DateTime<Utc>) -> LedgerRow {
         started_at: task.started_at,
         running_seconds: task.started_at.map(|started| (now - started).num_seconds()),
         declared_duration_seconds: task.declared_duration_seconds,
-        retry_count: task.retry_count,
         event_id: task.event_id.clone(),
     }
 }

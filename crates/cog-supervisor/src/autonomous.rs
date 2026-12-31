@@ -1,7 +1,7 @@
 //! Autonomous collaboration engine for the Supervisor.
 //! Watches AgentEvents and automatically triggers downstream actions:
 //! - Task hand-off (Agent A completes → Agent B starts)
-//! - Failure recovery (retry / dead-letter / migration)
+//! - Terminal failure observation
 //! - Load-based squad scaling
 
 use std::collections::HashMap;
@@ -24,17 +24,9 @@ const LOAD_RATIO_THRESHOLD: f64 = 0.8;
 /// Configuration for autonomous collaboration decisions.
 #[derive(Debug, Clone)]
 pub struct AutonomousConfig {
-    /// Max retries before a task is sent to the dead-letter queue.
-    pub max_task_retries: u32,
     /// Interval between autonomous decision passes.
     pub decision_interval_secs: u64,
 }
-
-// 三次重试后进死信：自治编排里一次失败可能是调度冲突（会自己过去），三次都失败
-// 说明这件活需要人看一眼；再多轮只是把同一个坏任务在队列里来回搬。
-// cap: fixed — 三次：调度冲突会自己过去，三次都失败就需要人看
-// keep: 删掉后调度冲突被反复重试，或三次都失败也无人看；由「三次都失败就需要人看」兜住
-const AUTONOMOUS_MAX_TASK_RETRIES: u32 = 3;
 
 // 五秒一拍：编排决策读的是队列与 agent 的当前状态，一拍的下限要短于一次交接的
 // 往返，否则决策看到的是上一拍的现场。
@@ -45,7 +37,6 @@ const AUTONOMOUS_DECISION_INTERVAL_SECS: u64 = 5;
 impl Default for AutonomousConfig {
     fn default() -> Self {
         Self {
-            max_task_retries: AUTONOMOUS_MAX_TASK_RETRIES,
             decision_interval_secs: AUTONOMOUS_DECISION_INTERVAL_SECS,
         }
     }
@@ -53,17 +44,12 @@ impl Default for AutonomousConfig {
 
 /// AutonomousCollaborator makes编排 decisions without human intervention.
 pub struct AutonomousCollaborator {
-    config: AutonomousConfig,
     _gate: Arc<SchedulerGate>,
     _state_backend: Arc<dyn StateBackend>,
     orchestrator: Arc<dyn OrchestratorControl>,
     event_tx: broadcast::Sender<SupervisorEvent>,
     /// Pending downstream tasks waiting for a predecessor to complete.
     pending_handoffs: tokio::sync::Mutex<HashMap<String, Vec<cog_core::Task>>>,
-    /// Retry counter per task_id.
-    retry_counts: tokio::sync::Mutex<HashMap<String, u32>>,
-    /// Optional meta-learning engine for strategy optimisation.
-    meta_learning: Option<Arc<dyn cog_core::MetaLearning>>,
 }
 
 /// 循环名：自主协作环，报在 `cogneva_loop_*` 的 `loop` 标签上。
@@ -122,27 +108,18 @@ pub async fn run_autonomous_event_loop(
 
 impl AutonomousCollaborator {
     pub fn new(
-        config: AutonomousConfig,
         gate: Arc<SchedulerGate>,
         state_backend: Arc<dyn StateBackend>,
         orchestrator: Arc<dyn OrchestratorControl>,
         event_tx: broadcast::Sender<SupervisorEvent>,
     ) -> Self {
         Self {
-            config,
             _gate: gate,
             _state_backend: state_backend,
             orchestrator,
             event_tx,
             pending_handoffs: tokio::sync::Mutex::new(HashMap::new()),
-            retry_counts: tokio::sync::Mutex::new(HashMap::new()),
-            meta_learning: None,
         }
-    }
-
-    pub fn with_meta_learning(mut self, meta: Arc<dyn cog_core::MetaLearning>) -> Self {
-        self.meta_learning = Some(meta);
-        self
     }
 
     /// Register a task hand-off: when `predecessor_task_id` completes,
@@ -239,139 +216,15 @@ impl AutonomousCollaborator {
                 timestamp: Utc::now(),
             });
         }
-
-        // Record success to meta-learning if the task was previously retried.
-        let had_retries = {
-            let retries = self.retry_counts.lock().await;
-            retries.contains_key(task_id)
-        };
-        if had_retries {
-            if let Some(ref meta) = self.meta_learning {
-                if let Some(group) = self.decision_group_or_skip(task_id).await {
-                    let _ = meta
-                        .record(
-                            cog_core::DecisionCategory::RetryPolicy,
-                            &group,
-                            "identical_retry",
-                            cog_core::DecisionOutcome::Success,
-                        )
-                        .await;
-                }
-            }
-        }
-
-        // Clear retry count on success.
-        let mut retries = self.retry_counts.lock().await;
-        retries.remove(task_id);
     }
 
     async fn on_task_fail(&self, task_id: &str, agent_id: Option<&str>, crew_id: Option<&str>) {
-        let mut retries = self.retry_counts.lock().await;
-        let count = retries.entry(task_id.into()).or_insert(0);
-        *count += 1;
-
-        // Build task features and query meta-learning for retry strategy.
-        let ml_recommendation = if let Some(ref meta) = self.meta_learning {
-            if let Some(group) = self.decision_group_or_skip(task_id).await {
-                let decision = meta
-                    .recommend(cog_core::DecisionCategory::RetryPolicy, &group)
-                    .await;
-                if let Some(ref d) = decision {
-                    info!(
-                        task_id = %task_id,
-                        recommendation = %d,
-                        "Meta-learning retry recommendation"
-                    );
-                }
-                decision
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let strategy = ml_recommendation.as_deref().unwrap_or("identical_retry");
-
-        if *count > self.config.max_task_retries {
-            warn!(
-                "Autonomous: task {} failed {} times, sending to dead-letter queue",
-                task_id, count
-            );
-
-            // Direct execution: push to dead-letter queue in orchestrator
-            if let Err(e) = self
-                .orchestrator
-                .push_to_dlq(
-                    task_id,
-                    format!(
-                        "exceeded max retries ({}) after {} attempts",
-                        self.config.max_task_retries, count
-                    ),
-                )
-                .await
-            {
-                warn!("Autonomous: failed to push task {} to DLQ: {}", task_id, e);
-            }
-
-            let _ = self.event_tx.send(SupervisorEvent::TaskDeadLetter {
-                task_id: task_id.into(),
-                agent_id: agent_id.map(|s| s.into()),
-                crew_id: crew_id.map(|s| s.into()),
-                retry_count: *count,
-                timestamp: Utc::now(),
-            });
-
-            // Record failed outcome to meta-learning.
-            if let Some(ref meta) = self.meta_learning {
-                if let Some(group) = self.decision_group_or_skip(task_id).await {
-                    let _ = meta
-                        .record(
-                            cog_core::DecisionCategory::RetryPolicy,
-                            &group,
-                            strategy,
-                            cog_core::DecisionOutcome::Failed,
-                        )
-                        .await;
-                }
-            }
-
-            retries.remove(task_id);
-        } else {
-            info!(
-                "Autonomous: task {} failed, retry {}/{} (strategy={})",
-                task_id, count, self.config.max_task_retries, strategy
-            );
-
-            // Direct execution: retry task in orchestrator
-            if let Err(e) = self.orchestrator.retry_task(task_id).await {
-                warn!("Autonomous: failed to retry task {}: {}", task_id, e);
-            } else {
-                info!("Autonomous: task {} retried in orchestrator", task_id);
-            }
-
-            let _ = self.event_tx.send(SupervisorEvent::TaskRetry {
-                task_id: task_id.into(),
-                agent_id: agent_id.map(|s| s.into()),
-                crew_id: crew_id.map(|s| s.into()),
-                retry_count: *count,
-                timestamp: Utc::now(),
-            });
-
-            // Record retry decision to meta-learning.
-            if let Some(ref meta) = self.meta_learning {
-                if let Some(group) = self.decision_group_or_skip(task_id).await {
-                    let _ = meta
-                        .record(
-                            cog_core::DecisionCategory::RetryPolicy,
-                            &group,
-                            strategy,
-                            cog_core::DecisionOutcome::Escalated,
-                        )
-                        .await;
-                }
-            }
-        }
+        warn!(
+            task_id = %task_id,
+            agent_id = ?agent_id,
+            crew_id = ?crew_id,
+            "Autonomous: task reached a terminal failure; a remedy must be filed as a new intent"
+        );
     }
 
     async fn on_agent_start(&self, agent_id: &str, crew_id: Option<&str>, squad_id: Option<&str>) {
@@ -394,12 +247,6 @@ impl AutonomousCollaborator {
     pub async fn pending_count(&self) -> usize {
         let map = self.pending_handoffs.lock().await;
         map.values().map(|v| v.len()).sum()
-    }
-
-    /// Return the total number of tracked retry entries.
-    pub async fn retry_count(&self) -> usize {
-        let map = self.retry_counts.lock().await;
-        map.len()
     }
 
     /// Run a periodic decision pass (independent of events).
@@ -447,52 +294,17 @@ impl AutonomousCollaborator {
             );
         }
     }
-
-    /// Look up a task in the orchestrator and name the group its retry
-    /// decision belongs to.
-    ///
-    /// The group is the task *kind*: a goal string or a task id is unique per
-    /// task, so every group would hold a single observation, never reach the
-    /// sample floor, and the retry decision would stay unlearnable no matter
-    /// how many tasks run.
-    async fn decision_group_for(
-        &self,
-        task_id: &str,
-    ) -> cog_core::SFResult<Option<cog_core::DecisionGroupKey>> {
-        let tasks = self.orchestrator.get_all_tasks_checked().await?;
-        Ok(tasks
-            .into_iter()
-            .find(|t| t.id == task_id)
-            .map(|task| cog_core::DecisionGroupKey::by_task_type(format!("{:?}", task.task_type))))
-    }
-
-    /// 读不到分组时**不把观察记进那一组**，并把读失败说出来：那与「任务不在图里」
-    /// 是两件事，而后者才是一次正当的跳过（CC27）。
-    async fn decision_group_or_skip(&self, task_id: &str) -> Option<cog_core::DecisionGroupKey> {
-        match self.decision_group_for(task_id).await {
-            Ok(group) => group,
-            Err(e) => {
-                warn!(
-                    task_id = %task_id,
-                    error = %e,
-                    "Autonomous: could not read the task graph for a decision group; skipping this observation"
-                );
-                None
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 任务重试上限与决策节拍各只有一处声明：默认值读常量，源码面
-    /// `impl Default` 的字段里不再有数字（下一笔写回裸字面量就红）。
+    /// 决策节拍只有一处声明：默认值读常量，源码面 `impl Default` 的字段里不再有
+    /// 数字（下一笔写回裸字面量就红）。
     #[test]
     fn the_autonomous_default_reads_its_names() {
         let cfg = AutonomousConfig::default();
-        assert_eq!(cfg.max_task_retries, AUTONOMOUS_MAX_TASK_RETRIES);
         assert_eq!(
             cfg.decision_interval_secs,
             AUTONOMOUS_DECISION_INTERVAL_SECS

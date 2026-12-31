@@ -338,32 +338,12 @@ impl cog_core::OrchestratorControl for HandoverGraph {
         Ok(())
     }
 
-    async fn crew_can_retry(&self, _task_ids: &[String]) -> bool {
-        false
-    }
-
-    async fn crew_retry_all(&self, _task_ids: &[String]) -> usize {
-        0
-    }
-
     async fn get_ready_tasks(&self) -> Vec<cog_core::Task> {
         Vec::new()
     }
 
     async fn get_all_tasks(&self) -> Vec<cog_core::Task> {
         self.tasks.lock().unwrap().values().cloned().collect()
-    }
-
-    async fn push_to_dlq(&self, _task_id: &str, _error: String) -> SFResult<bool> {
-        Ok(false)
-    }
-
-    async fn retry_task(&self, _task_id: &str) -> SFResult<()> {
-        Ok(())
-    }
-
-    async fn dlq_len(&self) -> SFResult<usize> {
-        Ok(0)
     }
 
     async fn start_task(&self, _task_id: &str) -> SFResult<()> {
@@ -383,18 +363,9 @@ impl cog_core::OrchestratorControl for HandoverGraph {
         _task_id: &str,
         _error: String,
         _cause: Option<cog_core::UpstreamFailure>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
-        Ok((false, Vec::new(), false))
-    }
-
-    async fn fail_task_after(
-        &self,
-        _task_id: &str,
-        _error: String,
-        _cause: Option<cog_core::UpstreamFailure>,
-        _retry_after_secs: Option<u64>,
-    ) -> SFResult<(bool, Vec<String>, bool)> {
-        Ok((false, Vec::new(), false))
+        _payer: Option<cog_core::contract::outcome::FailureCause>,
+    ) -> SFResult<Vec<String>> {
+        Ok(Vec::new())
     }
 
     async fn cancel_task(&self, _task_id: &str) -> SFResult<Vec<String>> {
@@ -403,10 +374,6 @@ impl cog_core::OrchestratorControl for HandoverGraph {
 
     async fn get_task(&self, task_id: &str) -> Option<cog_core::Task> {
         self.tasks.lock().unwrap().get(task_id).cloned()
-    }
-
-    async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
-        Ok(())
     }
 
     async fn get_dependents(&self, _task_id: &str) -> Option<Vec<cog_core::Task>> {
@@ -427,10 +394,6 @@ impl cog_core::OrchestratorControl for HandoverGraph {
 
     async fn all_completed(&self) -> bool {
         false
-    }
-
-    async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
-        Ok(false)
     }
 }
 

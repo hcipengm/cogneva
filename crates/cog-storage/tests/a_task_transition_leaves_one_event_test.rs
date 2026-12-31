@@ -26,7 +26,8 @@ async fn a_task_transition_leaves_one_event() {
             cause: "start".into(),
             seq: 1,
             detail: Some("first move".into()),
-            not_before: None,
+            result: None,
+            error_cause: None,
             failure_payer: None,
         });
     let fields = payload.envelope("TT000000000000000000000001", "storage", Utc::now());

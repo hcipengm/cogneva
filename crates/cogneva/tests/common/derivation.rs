@@ -79,18 +79,6 @@ pub const METRIC_DERIVATIONS: &[(&str, MetricDerivation)] = &[
         MetricDerivation::Store,
     ),
     ("cogneva_change_tier_total", MetricDerivation::Store),
-    (
-        "cogneva_dag_stalled_scheduled_deferred_for_backlog_total",
-        MetricDerivation::Store,
-    ),
-    (
-        "cogneva_dag_stalled_scheduled_reclaimed_total",
-        MetricDerivation::Store,
-    ),
-    (
-        "cogneva_dag_stalled_scheduled_reclaimed_with_backlog_total",
-        MetricDerivation::Store,
-    ),
     // Two processes report it and they report the same number, which is what
     // decided this row. On 2026-10-30 both `cogneva` pods (`evolution` and the
     // main app) answered 667, byte-identical and non-zero, for the whole family

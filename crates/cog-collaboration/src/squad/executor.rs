@@ -60,8 +60,6 @@ pub struct Squad {
     pub config: SquadConfig,
     pub status: SquadStatus,
     pub result: Option<serde_json::Value>,
-    /// 当前 Squad 已被替换过几次（0 = 首次运行）。
-    pub retry_count: u32,
 }
 
 /// 单个 Squad 执行结果。
@@ -70,7 +68,6 @@ pub struct SquadResult {
     pub squad_id: String,
     pub success: bool,
     pub result: Option<serde_json::Value>,
-    pub retry_count: u32,
     pub error: Option<String>,
     /// The typed reason the environment denied this run, when it did.
     ///
@@ -315,7 +312,6 @@ impl SquadExecutor {
             config,
             status: SquadStatus::Pending,
             result: None,
-            retry_count: 0,
         };
 
         let hook_engine = self.hook_engine.clone();
@@ -363,7 +359,7 @@ impl SquadExecutor {
             workspace_id: self.workspace_id.clone(),
             change_ledger: self.change_ledger.clone(),
         };
-        let result = Self::run_squad_with_retries(squad, deps).await;
+        let result = Self::run_squad_execution(squad, deps).await;
         let squad_latency_ms = squad_start.elapsed().as_millis() as u64;
         crate::observable::global_observable()
             .record_turnaround(&result.squad_id, squad_latency_ms)
@@ -542,9 +538,8 @@ impl SquadExecutor {
     }
 
     /// 运行单个 Squad。
-    /// Ralph Loop 由配置面的迭代预算与停滞窗口止损（默认 50 轮/5 轮停滞窗），
-    /// Squad 层不再做无意义重试。
-    async fn run_squad_with_retries(mut squad: Squad, deps: SquadDeps) -> SquadResult {
+    /// Ralph Loop 由配置面的迭代预算与停滞窗口止损（默认 50 轮/5 轮停滞窗）。
+    async fn run_squad_execution(mut squad: Squad, deps: SquadDeps) -> SquadResult {
         let hook_engine = &deps.hook_engine;
         let squad_reflection = &deps.squad_reflection;
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
@@ -587,7 +582,6 @@ impl SquadExecutor {
                 squad_id: squad.id,
                 success: false,
                 result: None,
-                retry_count: 0,
                 cause: Some(cause),
                 error: Some(reason.clone()),
                 pge_mode: squad.config.pge_mode,
@@ -604,7 +598,6 @@ impl SquadExecutor {
                     .with_squad_id(&squad.id)
                     .with_payload(serde_json::json!({
                         "squad_id": squad.id,
-                        "retry_count": 0,
                         "result": result,
                     }));
                 let engine = engine.clone();
@@ -617,7 +610,6 @@ impl SquadExecutor {
                 squad_id: squad.id,
                 success: true,
                 result: squad.result,
-                retry_count: 0,
                 cause: None,
                 error: None,
                 pge_mode: squad.config.pge_mode,
@@ -636,7 +628,6 @@ impl SquadExecutor {
                 .with_squad_id(&squad.id)
                 .with_payload(serde_json::json!({
                     "squad_id": squad.id,
-                    "retry_count": 0,
                     "reason": match &verdict {
                         RalphVerdict::Unrecoverable { reason, .. } => reason,
                         _ => "unknown",
@@ -651,7 +642,6 @@ impl SquadExecutor {
             squad_id: squad.id,
             success: false,
             result: None,
-            retry_count: 0,
             cause: None,
             error: match verdict {
                 RalphVerdict::Unrecoverable { reason, .. } => Some(reason),
@@ -890,7 +880,7 @@ async fn run_squad_reflection(
     }
     let contributions = build_contributions_from_verdict(verdict, &squad.id);
     match reflection
-        .reflect(&squad.id, &squad.task_id, &contributions, squad.retry_count)
+        .reflect(&squad.id, &squad.task_id, &contributions)
         .await
     {
         Ok(r) => Some(r),

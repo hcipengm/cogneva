@@ -19,15 +19,11 @@ import { Strip, type Tone } from '@/ui/plots';
 
 const LINK_LABELS: Record<CollaborationLinkType, string> = {
   hand_off: '交接',
-  retry: '重试',
-  dead_letter: '死信',
   respawn: '重启',
 };
 
 const LINK_TONES: Record<CollaborationLinkType, string> = {
   hand_off: 'var(--paper-dim)',
-  retry: 'var(--warn)',
-  dead_letter: 'var(--danger)',
   respawn: 'var(--live)',
 };
 
@@ -42,7 +38,7 @@ function LinkType({ value }: { value: CollaborationLinkType }) {
 /**
  * 一条边的两端。
  *
- * 重试与死信是任务指向自己的自环——「它又跑了一次」没有第二个任务可指。把它们画成
+ * 重启是任务指向自己的自环——「执行者被打断后接着做」没有第二个任务可指。把它画成
  * 「A → A」会读成数据错了，所以写成「同一任务」。
  */
 function TwoEnds({ link, onPick }: { link: CollaborationLink; onPick: (id: string) => void }) {
@@ -78,7 +74,7 @@ function TwoEnds({ link, onPick }: { link: CollaborationLink; onPick: (id: strin
  * 一条边的「智能体」：谁干的。
  *
  * 三种来路，各说各的，因为它们是三件事：
- * - 边上记着（重启边，以及新的交接/重试/死信边）：加边那一刻谁干的。之后任务换了
+ * - 边上记着（重启边，以及新的交接边）：加边那一刻谁干的。之后任务换了
  *   人，这一格不变。
  * - 边没记（这条边是写入者补上之前加的）：退回任务行现在的归属——交过结果的人优先，
  *   其次是被指定的人。它答的是「这条任务现在归谁」，不是「当时谁干的」。
@@ -109,7 +105,7 @@ function AgentCell({
             source: '同源派生投影 state@cursor(collaboration_graph)',
             computedAt: link.timestamp,
             caveat:
-              '这个执行者是加边那一刻记在边上的：之后任务换了人，这一格不变。重启边记的是「谁被重启」，交接与失败边记的是「结果是谁交的／谁指定来做」。',
+              '这个执行者是加边那一刻记在边上的：之后任务换了人，这一格不变。重启边记的是「谁被重启」，交接边记的是「结果是谁交的」。',
           })
         }
       >
@@ -156,7 +152,7 @@ function AgentCell({
  * 一个任务的两侧：谁把它交出来的，它在完成后又把活交给了谁。
  *
  * 这里说的是「交接」，不是「依赖」：依赖关系在任务图里，是排程读的那份；这里的边
- * 只记下真的发生过的完成与失败，所以一个还没跑完的任务在这里两侧都是空的。
+ * 只记下真的发生过的交接与重启，所以一个还没跑完的任务在这里两侧都是空的。
  */
 function TaskLinks({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const { clientRef } = useServices();
@@ -249,32 +245,25 @@ function TaskLinks({ taskId, onClose }: { taskId: string; onClose: () => void })
 }
 
 /**
- * 总线刚说有了结局、而交接图还没画出来的那几个任务。
+ * 总线刚说完成了、而交接图还没画出来的那几个任务。
  *
  * 这一块不是边的一份更快拷贝：帧能说「这个任务完成了，图要给它的每个下游各加一条
- * 交接边」，却说不出它当时有几个下游；失败时也分不清是重试边还是死信边——那位
- * `retried` 标志在线上被抹掉了。所以这里只写自己知道的：谁、什么结局、会带出哪一类
- * 边，并且明写「表里还没有」，免得读者去数一个帧报不出的条数。
+ * 交接边」，却说不出它当时有几个下游。所以这里只写自己知道的：谁完成了、会带出
+ * 哪一类边，并且明写「表里还没有」，免得读者去数一个帧报不出的条数。
  */
 function FreshOutcomes({ rows }: { rows: LiveCommsRow[] }) {
   return (
     <section className="border-b border-[var(--line)] bg-[color-mix(in_srgb,var(--brass)_8%,transparent)]">
       <div className="px-4 py-2 text-[11px] text-[var(--paper-dim)]">
-        总线刚说 {rows.length} 个任务有了结局（比这张图更晚，图还没画）：
+        总线刚说 {rows.length} 个任务完成了（比这张图更晚，图还没画）：
       </div>
       <ul className="px-4 pb-2">
         {rows.map((row) => (
           <li key={row.key} className="flex flex-wrap items-baseline gap-2 py-0.5 text-[11px]">
             <span className="mono text-[var(--paper)]">{row.taskId}</span>
-            <span
-              className={row.status === 'failed' ? 'text-[var(--danger)]' : 'text-[var(--ok)]'}
-            >
-              {row.status === 'failed' ? '失败' : '完成'}
-            </span>
+            <span className="text-[var(--ok)]">完成</span>
             <span className="text-[var(--muted)]">
-              {row.edge === 'handoff'
-                ? '图上要给它每个下游各加一条交接边（几条这一帧没说）'
-                : '图上要给它自己加一条重试边或死信边（哪一种这一帧没说）'}
+              图上要给它每个下游各加一条交接边（几条这一帧没说）
             </span>
             {row.agentId && <span className="mono text-[var(--muted)]">agent {row.agentId}</span>}
             <span className="text-[var(--muted)]">
@@ -297,8 +286,7 @@ function FreshOutcomes({ rows }: { rows: LiveCommsRow[] }) {
  * 通信面：任务之间的交接是怎么发生的，以及这条链断在哪里。
  *
  * 这张图不是依赖图的副本。任务图记的是「谁该在谁之后跑」——排程靠它；这里记的是
- * 「谁跑完了、于是谁被放出来」「谁失败了、于是重试还是进死信」，由网关里那条任务
- * 事件监听器一条一条加上去。
+ * 「谁跑完了、于是谁被放出来」，由网关里那条任务事件监听器一条一条加上去。
  */
 export function CommsView() {
   const { clientRef } = useServices();
@@ -372,12 +360,6 @@ export function CommsView() {
         <div className="flex flex-wrap border-b border-[var(--line)] py-2">
           <Reading label="边总数" value={stats.total_links} />
           <Reading label="交接" value={stats.handoffs} tone={stats.handoffs > 0 ? 'ok' : 'plain'} />
-          <Reading label="重试" value={stats.retries} tone={stats.retries > 0 ? 'warn' : 'plain'} />
-          <Reading
-            label="死信"
-            value={stats.dead_letters}
-            tone={stats.dead_letters > 0 ? 'danger' : 'plain'}
-          />
           <Reading
             label="重启"
             value={stats.respawns}
@@ -390,21 +372,19 @@ export function CommsView() {
       <section className="border-b border-[var(--line)]">
         <h2 className="px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">边的来路</h2>
         <p className="px-4 pb-3 text-[11px] text-[var(--muted)]">
-          一次任务完成，会给它的每个下游各加一条交接边；一次任务失败，会给它自己加一条
-          重试边或死信边；一个执行者被重启且手上还有在跑的任务，会给那个任务加一条指向自己的
-          重启边——被打断的是这个任务的执行，重启后接着做，所以两端是同一行。空转的执行者
-          被重启不产生边。
+          一次任务完成，会给它的每个下游各加一条交接边；一个执行者被重启且手上还有在跑的
+          任务，会给那个任务加一条指向自己的重启边——被打断的是这个任务的执行，重启后接着
+          做，所以两端是同一行。空转的执行者被重启不产生边。
         </p>
         <p className="px-4 pb-3 text-[11px] text-[var(--muted)]">
           这张图存在网关进程的内存里：重启之后从空开始。空图不读作「没有过交接」，读作
-          「这个进程还没见过一次完成或失败」。要跨重启看交接，得看任务自己的结局与任务图。
+          「这个进程还没见过一次完成或重启」。要跨重启看交接，得看任务自己的结局与任务图。
           「智能体」那一列记的是加边那一刻谁干的：重启边记「谁被重启」，交接边记「结果
-          是谁交的」，失败边记「谁把它跑挂的」。写入者补上之前加的老边没有这一格，退回任务
-          行看到的是「这条任务现在归谁」，那一格标着「现」。
+          是谁交的」。写入者补上之前加的老边没有这一格，退回任务行看到的是「这条任务现在
+          归谁」，那一格标着「现」。
         </p>
       </section>
-      {/* 五种计数并排时看不出「这些边里几成是正常交接、几成是出事」。分成几段排开，
-          一眼看见这条进程见过的通信里有多少是坏的。名字照抄线的写法，与表里那一列同一套。 */}
+      {/* 两种计数并排：交接与重启。名字照抄线的写法，与表里那一列同一套。 */}
       {stats && stats.total_links > 0 && (
         <div className="border-b border-[var(--line)]">
           <Strip
@@ -412,8 +392,6 @@ export function CommsView() {
             note="按 stats 那一栏数（同源派生投影 collaboration_graph）；重启边只数「手上还有在跑的任务」的那些"
             segments={[
               { label: LINK_LABELS.hand_off, value: stats.handoffs, tone: 'magnitude' as Tone },
-              { label: LINK_LABELS.retry, value: stats.retries, tone: 'warn' as Tone },
-              { label: LINK_LABELS.dead_letter, value: stats.dead_letters, tone: 'danger' as Tone },
               { label: LINK_LABELS.respawn, value: stats.respawns, tone: 'magnitude' as Tone },
             ]}
           />
@@ -426,8 +404,8 @@ export function CommsView() {
         <Loading what="交接图" />
       ) : ordered.length === 0 ? (
         <Empty>
-          这个进程还没记到任何一条边。任务完成、失败，或执行者带着在跑的任务被重启，都会在这里
-          留下一条；如果这三件事明明发生过，那要去问网关是不是重启过。
+          这个进程还没记到任何一条边。任务完成，或执行者带着在跑的任务被重启，都会在这里
+          留下一条；如果这两件事明明发生过，那要去问网关是不是重启过。
         </Empty>
       ) : (
         <Table

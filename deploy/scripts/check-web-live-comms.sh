@@ -2,7 +2,7 @@
 # 「这一面是事件流的回音，不是每 15 秒拍一张照片」——通信面的消费者门禁。
 #
 # 坏起来没有症状：交接图照样读得到，边照样画得出，只是它比真相旧最多 15 秒。而让图
-# 长出边的那些事——任务完成、任务失败——一直在总线上走，到了这一面却一条边都不动。
+# 长出边的那些事——任务完成——一直在总线上走，到了这一面却一条边都不动。
 # 这一面问的正是「这条链现在走到哪了」，晚一拍就是把「刚交出去的活」显示成还没交。
 #
 # 判据：
@@ -13,8 +13,8 @@
 #   3. 画面真的读它：`views/CommsView.tsx` 从 live store 取行、按
 #      `outcomesSinceSnapshot(graph.at, …)` 判「这一帧是不是比这张图晚」、把那些
 #      结局渲染出来，并且标出来路——不标的话，读者会去数一个帧报不出的条数。
-#   4. 语义按判据实跑：不是结局的状态不折、`hook_event` 不折、重连重放的旧帧不许把
-#      时刻翻回去、比快照早的帧不算「图里还没有」。
+#   4. 语义按判据实跑：完成帧折成交接边、失败帧不折边、`hook_event` 不折、重连重放
+#      的旧帧不许把时刻翻回去、比快照早的帧不算「图里还没有」。
 #
 # 用法：bash deploy/scripts/check-web-live-comms.sh [仓库根目录]
 set -euo pipefail
@@ -97,17 +97,17 @@ const ev = (type, payload, at = T(0)) => ({ type, timestamp: at, payload });
 const outcome = (task, status, at = T(0), extra = {}) =>
   ev('task_status_change', { task_id: task, status, ...extra }, at);
 
-// 1. 两种结局各折成什么边
+// 1. 完成折成交接边；失败是终态，不产生通信边
 let f = commsFrame(outcome('t1', 'completed', T(1)));
 if (!f) fail('一条完成帧没折出来');
 if (f.key !== 't1::completed') fail(`结局的身份错了：${f.key}`);
 if (f.edge !== 'handoff') fail(`完成该带出交接边，折成了 ${f.edge}`);
 if (f.agentId !== null) fail('没带 agent_id 时不该编一个出来');
 f = commsFrame(outcome('t1', 'failed', T(1)));
-if (f.edge !== 'retry_or_dead_letter') fail(`失败该带出重试/死信边，折成了 ${f.edge}`);
+if (f !== null) fail(`失败帧不该折成通信边，折出了 ${f.key}`);
 
 // 2. 不产生边的状态一律不折——折了只会让这一块在没人交接时也在动
-for (const s of ['pending', 'scheduled', 'running', 'retried', 'cancelled', 'timeout', 'lease_expired']) {
+for (const s of ['pending', 'scheduled', 'running', 'retried', 'failed', 'cancelled', 'timeout', 'lease_expired']) {
   if (commsFrame(outcome('t1', s, T(1))) !== null) fail(`状态 ${s} 不该折成「图上要长边」`);
 }
 if (commsFrame(outcome('t1', 'hook_event', T(1))) !== null) fail('hook_event 借这个变体过总线，不是任务在换状态');
@@ -133,12 +133,9 @@ const replayed = foldCommsFrame(r, commsFrame(outcome('t1', 'completed', T(0))))
 if (replayed.lastAt !== T(2)) fail('旧帧把「最近一次」的时刻拉回去了');
 if (replayed.frames !== 2) fail('重放不算新的一帧，帧数却不该动');
 
-// 5. 同一个任务的两种结局是两行：它们带来的是两种不同的边
-const both = {
-  ...{ [r.key]: r },
-  ...{ 't1::failed': foldCommsFrame(undefined, commsFrame(outcome('t1', 'failed', T(3)))) },
-};
-if (Object.keys(both).length !== 2) fail('完成与失败被并成了一行');
+// 5. 同一个任务完成之后再失败也不长出第二行：失败没有边可画
+const failed = commsFrame(outcome('t1', 'failed', T(3)));
+if (failed !== null) fail('同一个任务失败后不该再折出一行');
 
 // 6. 裁剪按「最近一次」留
 const many = {};
@@ -153,7 +150,7 @@ if (!kept['t4::completed'] || !kept['t3::completed']) fail(`裁掉的不是最�
 // 7. 「比这张图更晚」才是「图里还没有」
 const rows = {
   't1::completed': foldCommsFrame(undefined, commsFrame(outcome('t1', 'completed', T(5)))),
-  't2::failed': foldCommsFrame(undefined, commsFrame(outcome('t2', 'failed', T(1)))),
+  't2::completed': foldCommsFrame(undefined, commsFrame(outcome('t2', 'completed', T(1)))),
 };
 let fresh = outcomesSinceSnapshot(T(3), rows);
 if (fresh.length !== 1 || fresh[0].key !== 't1::completed') {
@@ -167,7 +164,7 @@ if (fresh[0].key !== 't1::completed') fail('没有快照时刻时应按最近一
 fresh = outcomesSinceSnapshot('不是时间', rows);
 if (fresh.length !== 2) fail('快照时刻读不出来时应按「帧更晚」算，而不是把帧扔掉');
 
-console.log('ok   - 两种结局、不产边的状态不折、重放不清旧、两种结局分行、来路判据都成立');
+console.log('ok   - 完成折成交接边、失败不折、重放不清旧、单行、来路判据都成立');
 JS
 
 echo "check-web-live-comms: 通过"

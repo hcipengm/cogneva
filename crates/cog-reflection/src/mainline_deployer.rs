@@ -20285,12 +20285,6 @@ exec {real} "$@"
         async fn add_task(&self, _task: cog_core::Task) -> SFResult<()> {
             unimplemented!("the hold submits through submit_goal_auto")
         }
-        async fn crew_can_retry(&self, _task_ids: &[String]) -> bool {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
-        async fn crew_retry_all(&self, _task_ids: &[String]) -> usize {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
         async fn get_ready_tasks(&self) -> Vec<cog_core::Task> {
             unimplemented!("the hold submits through submit_goal_auto")
         }
@@ -20301,15 +20295,6 @@ exec {real} "$@"
                 self.graph.lock().unwrap().values().cloned().collect();
             all.sort_by(|a, b| a.id.cmp(&b.id));
             all
-        }
-        async fn push_to_dlq(&self, _task_id: &str, _error: String) -> SFResult<bool> {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
-        async fn retry_task(&self, _task_id: &str) -> SFResult<()> {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
-        async fn dlq_len(&self) -> SFResult<usize> {
-            unimplemented!("the hold submits through submit_goal_auto")
         }
         async fn start_task(&self, _task_id: &str) -> SFResult<()> {
             unimplemented!("the hold submits through submit_goal_auto")
@@ -20326,16 +20311,8 @@ exec {real} "$@"
             _task_id: &str,
             _error: String,
             _cause: Option<cog_core::UpstreamFailure>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
-        async fn fail_task_after(
-            &self,
-            _task_id: &str,
-            _error: String,
-            _cause: Option<cog_core::UpstreamFailure>,
-            _retry_after_secs: Option<u64>,
-        ) -> SFResult<(bool, Vec<String>, bool)> {
+            _payer: Option<cog_core::contract::outcome::FailureCause>,
+        ) -> SFResult<Vec<String>> {
             unimplemented!("the hold submits through submit_goal_auto")
         }
         async fn cancel_task(&self, task_id: &str) -> SFResult<Vec<String>> {
@@ -20359,9 +20336,6 @@ exec {real} "$@"
         async fn get_task(&self, task_id: &str) -> Option<cog_core::Task> {
             self.graph.lock().unwrap().get(task_id).cloned()
         }
-        async fn schedule_task(&self, _task_id: &str) -> SFResult<()> {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
         async fn get_dependents(&self, _task_id: &str) -> Option<Vec<cog_core::Task>> {
             unimplemented!("the hold submits through submit_goal_auto")
         }
@@ -20375,9 +20349,6 @@ exec {real} "$@"
             unimplemented!("the hold submits through submit_goal_auto")
         }
         async fn all_completed(&self) -> bool {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
-        async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
             unimplemented!("the hold submits through submit_goal_auto")
         }
     }

@@ -15,8 +15,6 @@ pub struct ProcessTask {
     pub status: String,
     pub agent_id: Option<String>,
     pub blocked_by: Vec<String>,
-    pub retry_count: u32,
-    pub max_retries: u32,
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
@@ -79,7 +77,6 @@ pub struct CrewProgress {
     pub completed_tasks: usize,
     pub failed_tasks: usize,
     pub progress_pct: f32,
-    pub crew_retry_count: u32,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -102,19 +99,6 @@ pub struct HealthCounts {
     pub suspect: usize,
     pub stuck: usize,
     pub dead: usize,
-}
-
-/// 死信队列的长度：读失败留成 503。
-///
-/// 这一格是「有多少件活压在死信里等人清」。读不出来时折成 0，画出来正是一个干净
-/// 的队列——与真的没人压活同形，而清死信这件事只有这一页会叫人来干。队列统计
-/// 那一页（`crate::supervisor_queue_stats_handler`）读的是同一格，走同一条映射。
-pub(crate) fn dlq_len_from_reading(reading: cog_core::SFResult<usize>) -> Result<usize, ApiError> {
-    reading.map_err(|e| {
-        ApiError::service_unavailable(format!(
-            "the dead-letter queue length could not be read: {e}"
-        ))
-    })
 }
 
 /// agent 注册表那一格：读失败留成 503。
@@ -148,7 +132,6 @@ pub struct ProcessOverview {
     pub crews: Vec<CrewProgress>,
     pub agents: Vec<AgentLoad>,
     pub health: HealthCounts,
-    pub dlq_len: usize,
 }
 
 /// 流程总览的同源派生投影：与事实流同一份任务行现算，WS `state@cursor(processes)` 与
@@ -177,8 +160,6 @@ pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiE
                 status: t.status.as_str().to_string(),
                 agent_id: t.agent_id.clone(),
                 blocked_by: t.blocked_by.clone(),
-                retry_count: t.retry_count,
-                max_retries: t.max_retries,
                 error: t.error.clone(),
                 created_at: t.created_at,
                 started_at: t.started_at,
@@ -317,7 +298,6 @@ pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiE
                         } else {
                             0.0
                         },
-                        crew_retry_count: c.crew_retry_count,
                         updated_at: c.updated_at,
                     }
                 })
@@ -326,15 +306,12 @@ pub async fn read_overview(state: &GatewayState) -> Result<ProcessOverview, ApiE
         .unwrap_or_default();
     crews.sort_by(|a, b| a.crew_id.cmp(&b.crew_id));
 
-    let dlq_len = dlq_len_from_reading(state.orchestrator.dlq_len().await)?;
-
     Ok(ProcessOverview {
         timestamp: Utc::now(),
         goals: goal_groups,
         crews,
         agents,
         health,
-        dlq_len,
     })
 }
 
@@ -344,23 +321,6 @@ mod tests {
 
     fn index(tasks: &[cog_core::Task]) -> HashMap<&str, &cog_core::Task> {
         tasks.iter().map(|t| (t.id.as_str(), t)).collect()
-    }
-
-    /// 死信队列读不出来时，这一页要答 503，而不是「队列空着」。
-    ///
-    /// 判据：把 `dlq_len_from_reading` 换回 `unwrap_or(0)`，第一条断言会红。
-    #[test]
-    fn an_unreadable_dead_letter_queue_is_not_an_empty_one() {
-        use axum::response::IntoResponse;
-        let error =
-            dlq_len_from_reading(Err(cog_core::SFError::Database("store unavailable".into())))
-                .expect_err("读失败不许折成 0");
-        let response = error.into_response();
-        assert_eq!(
-            response.status(),
-            axum::http::StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert_eq!(dlq_len_from_reading(Ok(7)).expect("读到了就是那个数"), 7);
     }
 
     /// agent 注册表读不出来时，这一页要答 503，而不是「一个 agent 都没注册」。
@@ -406,8 +366,6 @@ mod tests {
             status: status.to_string(),
             agent_id: None,
             blocked_by: vec![],
-            retry_count: 0,
-            max_retries: 0,
             error: None,
             created_at: chrono::Utc::now(),
             started_at: None,

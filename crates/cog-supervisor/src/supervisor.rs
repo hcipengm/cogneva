@@ -354,7 +354,7 @@ impl Supervisor {
         gateway: Arc<dyn ObservabilityGateway>,
         gate: Arc<SchedulerGate>,
         agent_events: broadcast::Sender<AgentEvent>,
-        meta_learning: Option<Arc<dyn cog_core::MetaLearning>>,
+        _meta_learning: Option<Arc<dyn cog_core::MetaLearning>>,
     ) -> Self {
         // Subscribed here rather than by the caller: the supervisor needs the
         // sender anyway -- the lifecycle coordinator announces state
@@ -368,8 +368,7 @@ impl Supervisor {
         );
 
         let (event_tx, _rx) = broadcast::channel(config.broadcast_capacity);
-        let respawner =
-            Respawner::new(registry.clone(), orchestrator.clone()).with_event_tx(event_tx.clone());
+        let respawner = Respawner::new(registry.clone(), orchestrator.clone());
 
         let quota_enforcer = QuotaEnforcer::new(quota, config.quota_threshold, gate.clone());
 
@@ -384,16 +383,12 @@ impl Supervisor {
         let aggregator =
             Arc::new(EventAggregator::new(agent_event_rx).with_gateway(gateway.clone()));
 
-        let mut autonomous_builder = AutonomousCollaborator::new(
-            config.autonomous.clone(),
+        let autonomous_builder = AutonomousCollaborator::new(
             gate.clone(),
             state_backend.clone(),
             orchestrator.clone(),
             event_tx.clone(),
         );
-        if let Some(ref meta) = meta_learning {
-            autonomous_builder = autonomous_builder.with_meta_learning(meta.clone());
-        }
         let autonomous = Arc::new(autonomous_builder);
 
         let lifecycle =
@@ -569,14 +564,6 @@ impl Supervisor {
         if !report.dead.is_empty() {
             let dead_ids = report.dead_ids();
             let respawn = self.respawner.handle_dead_agents(&dead_ids).await?;
-            for action in &respawn.retried_crews {
-                let _ = self.event_tx.send(SupervisorEvent::CrewRetried {
-                    crew_id: action.crew_id.clone(),
-                    task_ids: action.task_ids.clone(),
-                    retried: action.retried,
-                    timestamp: Utc::now(),
-                });
-            }
             for action in &respawn.respawn_requested {
                 let _ = self.event_tx.send(SupervisorEvent::SquadRespawnRequested {
                     crew_id: action.crew_id.clone(),
@@ -1131,17 +1118,6 @@ impl cog_core::Supervisor for Supervisor {
 
     async fn autonomous_pending_count(&self) -> usize {
         self.autonomous.pending_count().await
-    }
-
-    async fn autonomous_retry_count(&self) -> usize {
-        self.autonomous.retry_count().await
-    }
-
-    async fn orchestrator_dlq_len(&self) -> cog_core::SFResult<usize> {
-        self.orchestrator
-            .dlq_len()
-            .await
-            .map_err(|e| cog_core::SFError::IO(e.to_string()))
     }
 
     fn control_plane_url(&self) -> Option<String> {

@@ -27,7 +27,7 @@ async fn delete_events(
 
 /// 任务这一族全部 kind（含旧拼写）。
 const TASK_KINDS_SQL: &str = "'task_defined','task_transition','task',\
-    'task.defined','task.transitioned','task.attempted','task.leased','task.terminal_revised'";
+    'task.defined','task.transitioned','task.terminal_revised'";
 
 /// 清掉整个任务账本（所有任务事件）。
 pub async fn clear_task_ledger(pool: &PgPool) -> Result<(), sqlx::Error> {

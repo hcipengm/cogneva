@@ -1,0 +1,2 @@
+-- 190 down: the retired lease, attempt and retry read surfaces are not
+-- recreated; the task facts they projected no longer exist in the write path.
