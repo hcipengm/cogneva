@@ -24,9 +24,17 @@ check() { # check <描述> <期望> <实际>
 cat > "$FAKE/curl" <<'EOF'
 #!/bin/sh
 url=""
+proto=""
+want_proto=""
 for a in "$@"; do
     case "$a" in http*) url="$a" ;; esac
+    if [ "$want_proto" = 1 ]; then proto="$a"; want_proto=0; fi
+    [ "$a" = "--proto" ] && want_proto=1
 done
+case "$url" in
+    http://*) [ -z "$proto" ] || [ "$proto" = "=http" ] || exit 2 ;;
+    https://*) [ -z "$proto" ] || [ "$proto" = "=https" ] || exit 2 ;;
+esac
 for h in ${BLOCKED:-}; do
     case "$url" in *"$h"*) echo 000; exit 0 ;; esac
 done
@@ -109,6 +117,11 @@ check "debian-security 走 -security 后缀" \
     "deb $DMIRROR-security bookworm-security main" \
     "$(printf '%s\n' 'deb http://security.debian.org/debian-security bookworm-security main' | rewrite_apt_sources "$DMIRROR")"
 
+check "apt 测速按 URL 的 HTTP 协议走（与镜像内 apt 消费一致）" \
+    200 "$(measure_download_bps http://mirrors.example.test/ubuntu/dists/noble/Release)"
+check "HTTPS 探针仍只走 HTTPS" \
+    200 "$(measure_download_bps https://mirrors.example.test/ubuntu/dists/noble/Release)"
+
 # ---------- npm registry 候选 ----------
 # 单个镜像站可能测速最快却在后续大请求上重置连接，所以元启动必须交出完整候选；
 # 首选仍由测速决定，其余保留声明顺序作为回退。
@@ -119,6 +132,9 @@ check "受限网络给完整 npm 候选，首个测速最优，其余按声明�
 check "构建参数带完整 npm 候选列表" \
     "NPM_REGISTRIES=$EXPECTED_NPM" \
     "$( (COGNEVA_CN_MIRROR=1; meta_bootstrap_build_mirror_args 2>/dev/null) | grep '^NPM_REGISTRIES=' )"
+check "构建参数带实测选出的 apt 镜像主机" \
+    "APT_MIRROR_HOST=mirrors.tuna.tsinghua.edu.cn" \
+    "$( (COGNEVA_CN_MIRROR=1; meta_bootstrap_build_mirror_args 2>/dev/null) | grep '^APT_MIRROR_HOST=' )"
 
 # ---------- git 选路（实测优先 + 策略表兜底） ----------
 # 假 git：ls-remote 的成败与耗时由 GIT_TEST_* 注入，clone 只记一次调用。

@@ -240,7 +240,12 @@ MIRROR_PROBE_CONNECT_TIMEOUT="${COGNEVA_MIRROR_PROBE_CONNECT_TIMEOUT:-4}"
 MIRROR_PROBE_MAX_TIME="${COGNEVA_MIRROR_PROBE_MAX_TIME:-10}"
 
 measure_download_bps() {
-    raw="$(curl --proto '=https' --tlsv1.2 -sSL -o /dev/null --connect-timeout "$MIRROR_PROBE_CONNECT_TIMEOUT" --max-time "$MIRROR_PROBE_MAX_TIME" -w '%{speed_download}' "$1" 2>/dev/null || true)"
+    case "$1" in
+        https://*) scheme=https ;;
+        http://*) scheme=http ;;
+        *) printf '0'; return 0 ;;
+    esac
+    raw="$(curl --proto "=$scheme" --proto-redir "=$scheme" --tlsv1.2 -sSL -o /dev/null --connect-timeout "$MIRROR_PROBE_CONNECT_TIMEOUT" --max-time "$MIRROR_PROBE_MAX_TIME" -w '%{speed_download}' "$1" 2>/dev/null || true)"
     case "$raw" in ''|*[!0-9.]*) raw=0 ;; esac
     printf '%s' "$raw"
 }
@@ -329,14 +334,17 @@ meta_bootstrap_image_proxy_hosts() {
     esac
 }
 
-# apt 镜像候选基址（CN）：每行一个 "https://host"（不含发行版路径）。
+# apt 镜像候选基址（CN）：每行一个 "http://host"（不含发行版路径）。
+# 镜像内 ubuntu 基础源是 http，且安装 ca-certificates 之前无法走 https；测速必须
+# 与 apt 实际消费的协议一致，否则会挑中 HTTPS 快而 HTTP 极慢的镜像。
+# apt 元数据由 Release.gpg / InRelease 签名校验，协议本身不是信任边界。
 # 这张表只在这里定义；WSL 预装 curl 之前的 Windows 入口也通过它取候选。
 meta_bootstrap_apt_mirror_candidates() {
     printf '%s\n' \
-        "https://mirrors.tuna.tsinghua.edu.cn" \
-        "https://mirrors.ustc.edu.cn" \
-        "https://mirrors.aliyun.com" \
-        "https://mirrors.huaweicloud.com"
+        "http://mirrors.tuna.tsinghua.edu.cn" \
+        "http://mirrors.ustc.edu.cn" \
+        "http://mirrors.aliyun.com" \
+        "http://mirrors.huaweicloud.com"
 }
 
 # Alpine minirootfs 镜像基址（CN）：按顺序探活，返回第一个可达的基址。

@@ -64,6 +64,10 @@ mod tests {
             .expect("run bootstrap.sh function");
         assert!(out.success, "stderr: {}", out.stderr);
         assert_eq!(out.stdout.lines().count(), 4);
-        assert!(out.stdout.lines().all(|line| line.starts_with("https://")));
+        assert!(
+            out.stdout.lines().all(|line| line.starts_with("http://")),
+            "apt 镜像测速必须走镜像内 apt 实际消费的 http 协议: {}",
+            out.stdout
+        );
     }
 }
