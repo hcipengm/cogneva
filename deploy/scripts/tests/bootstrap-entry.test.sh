@@ -141,6 +141,7 @@ check "构建参数带实测选出的 apt 镜像主机" \
 # 这样测的是真实的候选次序判据，而不是把脚本里的常量抄一遍。
 cat > "$FAKE/git" <<'EOF'
 #!/bin/sh
+while [ "$1" = "-c" ]; do shift 2; done
 case "$1" in
     ls-remote)
         url=""
@@ -196,15 +197,20 @@ export CN_MIRROR=1 GIT_TEST_SSH_OK=0 GIT_TEST_HTTPS_MS=0.05
 check "SSH 不可达 → HTTPS 优先（SSH 仍在候选里兜底）" \
     "$REPO_URL $SSH_URL $GITEE_REPO_URL" "$(cands)"
 
-# 两条都测不到：实测没有信息量 → 退回策略表（受限网络 SSH 优先）
+# 两条都测不到：受限网络不再盲试已被探活判不通的 GitHub，先走区域镜像 Gitee
 export CN_MIRROR=1 GIT_TEST_SSH_OK=0 GIT_TEST_HTTPS_OK=0
-check "两条都没测通 → 按策略表（受限网络 SSH 优先）" \
-    "$SSH_URL $REPO_URL $GITEE_REPO_URL" "$(cands)"
+check "两条 GitHub 通道都没测通 → 受限网络先走 Gitee" \
+    "$GITEE_REPO_URL $SSH_URL $REPO_URL" "$(cands)"
 
 # 没有部署密钥：SSH 不进候选（结构上不可用，不是排后面）
-export CN_MIRROR=1 COGNEVA_GIT_SSH_KEY="$KEYDIR/absent"
+export CN_MIRROR=1 GIT_TEST_HTTPS_OK=1 GIT_TEST_HTTPS_MS=0.05 COGNEVA_GIT_SSH_KEY="$KEYDIR/absent"
 check "无部署密钥 → 候选里只有 HTTPS（即便 SSH 测得通）" \
     "$REPO_URL $GITEE_REPO_URL" "$(cands)"
+
+# 无密钥且 GitHub HTTPS 也不通时，仍不能拿 GitHub HTTPS 当前导；受限网络先走 Gitee
+export CN_MIRROR=1 GIT_TEST_SSH_OK=0 GIT_TEST_HTTPS_OK=0 COGNEVA_GIT_SSH_KEY="$KEYDIR/absent"
+check "无部署密钥且 GitHub 都不通 → 受限网络先走 Gitee" \
+    "$GITEE_REPO_URL $REPO_URL" "$(cands)"
 export COGNEVA_GIT_SSH_KEY="$KEYDIR/id_ed25519"
 unset GIT_TEST_SSH_MS GIT_TEST_HTTPS_MS GIT_TEST_SSH_OK GIT_TEST_HTTPS_OK CN_MIRROR
 

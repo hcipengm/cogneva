@@ -422,10 +422,10 @@ git_ssh_key() {
     return 0
 }
 
-# SSH 传输命令：与网关/引导器逐字同款。BatchMode 让任何需要交互的提示直接失败，
-# 而不是在无人值守的元启动里挂住等输入。
+# SSH 传输命令：BatchMode 让任何需要交互的提示直接失败。建连 10s 与网关/kubespray
+# 同值；建连后 10s×3 无保活回包即判这条通道失败，不把无人值守装机挂到 TCP 自己放弃。
 git_ssh_command() {
-    printf 'ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes' "$1"
+    printf 'ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3' "$1"
 }
 
 # 当前时刻（毫秒）。优先纳秒时钟；不支持 %N 的 date 退回秒级。
@@ -471,9 +471,8 @@ git_handshake_ms() {
 #   没有部署密钥时 SSH 不进候选（不是排后面，而是结构上不可用）。
 # 实测只决定"先用哪个"，测不到就退回策略表——一次握手的耗时**不预测**大流量下的
 # 吞吐，所以两条通道始终都在候选里，先选的失败了就轮下一个。
-# 末尾恒定补一个 Gitee：它不在传输层的候选里，而是引导链自己的区域镜像（恒定
-# HTTPS），只在 GitHub 两条通道都不通时才轮到——它的 main 是对齐基线的同步点，
-# 不是基线本身。
+# Gitee 是引导链自己的区域镜像（恒定 HTTPS）：开放网络放末尾兜底；受限网络且
+# GitHub 两条通道都已探不通时直接先走它——它的 main 是对齐基线的同步点。
 git_candidates() {
     ssh_url="git@github.com:hcipengm/cogneva.git"
     key="$(git_ssh_key)"
@@ -492,8 +491,13 @@ git_candidates() {
         why="实测仅 HTTPS 可达（${https_ms}ms）"
     else
         # 两条都没测到：实测给不出结论，按部署期画像（策略表）
-        if [ "$CN_MIRROR" = "1" ]; then first=ssh; else first=https; fi
-        why="两条通道均未测通，按策略表（CN_MIRROR=$CN_MIRROR）"
+        if [ "$CN_MIRROR" = "1" ]; then
+            first=gitee
+            why="两条 GitHub 通道均未测通，受限网络直接先走区域镜像 Gitee"
+        else
+            first=https
+            why="两条通道均未测通，按策略表（CN_MIRROR=$CN_MIRROR）"
+        fi
     fi
     # 没有部署密钥时 SSH 即便被排在前面也走不通（不是"慢"，是结构上不可用）
     if [ -z "$key" ] && [ "$first" = "ssh" ]; then
@@ -501,7 +505,13 @@ git_candidates() {
     fi
     echo "[bootstrap] git 选路: $why" >&2
 
-    if [ "$first" = "ssh" ]; then
+    if [ "$first" = "gitee" ]; then
+        if [ -n "$key" ]; then
+            printf '%s\n' "$GITEE_REPO_URL" "$ssh_url" "$REPO_URL"
+        else
+            printf '%s\n' "$GITEE_REPO_URL" "$REPO_URL"
+        fi
+    elif [ "$first" = "ssh" ]; then
         printf '%s\n' "$ssh_url" "$REPO_URL" "$GITEE_REPO_URL"
     elif [ -n "$key" ]; then
         printf '%s\n' "$REPO_URL" "$ssh_url" "$GITEE_REPO_URL"
@@ -521,7 +531,10 @@ clone_repo() {
                 git clone --depth 1 "$url" "$REPO_ROOT"
             ;;
         *)
-            GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$url" "$REPO_ROOT"
+            # 传输故障判据，不是整次传输上界：HTTPS 连续 20s 低于 1B/s 就判这条
+            # 通道沉默并换下一个候选，正常传输再慢也不会被一个总时长截断。
+            GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=20 \
+                clone --depth 1 "$url" "$REPO_ROOT"
             ;;
     esac
 }
