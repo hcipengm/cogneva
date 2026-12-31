@@ -1688,13 +1688,18 @@ mod forward_event_tests {
 
 /// The command that reads a run's change back out of its checkout.
 ///
-/// `git add -N` before the diff, so a file the run created is part of it rather
-/// than an untracked leftover `git diff` would silently omit; `--no-pager`,
-/// because the executor has no terminal and a pager would hang the read.
-/// `--no-color` for the same reason the pager is named: the answer is bytes
-/// another program compares, not something a human reads.
+/// The checkout's work may be uncommitted or committed on its lane branch. The
+/// diff therefore runs from the merge base with `main`, not from `HEAD`: a run
+/// that followed a "commit the fix" instruction must not vanish from the
+/// recovery step. `main` is the branch every task worktree is cut from, so its
+/// merge base is the task baseline even after `main` moves ahead. `git add -N`
+/// first, so a file the run created is part of it rather than an untracked
+/// leftover `git diff` would silently omit; `--no-pager`, because the executor
+/// has no terminal and a pager would hang the read. `--no-color` for the same
+/// reason the pager is named: the answer is bytes another program compares, not
+/// something a human reads.
 const WORKSPACE_CHANGE_COMMAND: &str =
-    "git add -N . >/dev/null 2>&1; git --no-pager diff --no-color";
+    "git add -N . >/dev/null 2>&1; base=$(git merge-base main HEAD 2>/dev/null || git rev-parse HEAD); git --no-pager diff --no-color \"$base\"";
 
 /// The command that reads a run's change back out of its checkout, with the
 /// files the caller named left out.
@@ -1721,7 +1726,7 @@ fn workspace_change_command(exclude: &[String]) -> Option<String> {
         pathspecs.push_str(&format!(" ':(exclude,literal){name}'"));
     }
     Some(format!(
-        "git add -N .{pathspecs} >/dev/null 2>&1; git --no-pager diff --no-color -- .{pathspecs}"
+        "git add -N .{pathspecs} >/dev/null 2>&1; base=$(git merge-base main HEAD 2>/dev/null || git rev-parse HEAD); git --no-pager diff --no-color \"$base\" -- .{pathspecs}"
     ))
 }
 
@@ -1978,7 +1983,7 @@ mod workspace_change_tests {
         let exclude = "':(exclude,literal)changes.diff'";
         assert_eq!(
             command,
-            format!("git add -N . {exclude} >/dev/null 2>&1; git --no-pager diff --no-color -- . {exclude}")
+            format!("git add -N . {exclude} >/dev/null 2>&1; base=$(git merge-base main HEAD 2>/dev/null || git rev-parse HEAD); git --no-pager diff --no-color \"$base\" -- . {exclude}")
         );
     }
 
@@ -1989,6 +1994,71 @@ mod workspace_change_tests {
         assert_eq!(
             workspace_change_command(&[]),
             Some(WORKSPACE_CHANGE_COMMAND.to_string())
+        );
+    }
+
+    #[test]
+    fn the_read_includes_commits_made_on_the_lane_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["checkout", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("a.txt"), "base\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ]);
+        git(&["checkout", "-q", "-b", "work/task-test"]);
+        std::fs::write(dir.path().join("a.txt"), "committed\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "fix",
+        ]);
+        std::fs::write(dir.path().join("untracked.txt"), "working\n").unwrap();
+
+        let out = std::process::Command::new("sh")
+            .current_dir(dir.path())
+            .args(["-c", WORKSPACE_CHANGE_COMMAND])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let diff = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            diff.contains("committed"),
+            "committed work was lost: {diff}"
+        );
+        assert!(
+            diff.contains("untracked.txt"),
+            "working work was lost: {diff}"
         );
     }
 

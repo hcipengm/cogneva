@@ -922,6 +922,9 @@ impl CollaborationExecutor {
         input["terminal"] = serde_json::json!(task.terminal);
         input["now"] = serde_json::json!(task.now);
         input["gap"] = serde_json::json!(task.gap);
+        input["change_delivery"] = serde_json::json!(
+            "在 checkout 里改文件即可；执行器会相对任务基线回收 diff 并交给 ChangeSink 提交，不要在 checkout 内自行 commit。"
+        );
 
         let items = input
             .get(cog_core::INPUT_EVIDENCE)
@@ -3414,6 +3417,12 @@ mod employee_dispatch_tests {
         assert_eq!(
             seen[0]["evidence"][0]["content"]["log"], "error: could not compile",
             "the employee reads the decoded evidence, not only the body pointer"
+        );
+        assert!(
+            seen[0]["change_delivery"]
+                .as_str()
+                .is_some_and(|text| text.contains("ChangeSink")),
+            "the direct employee is told not to commit because the executor delivers its diff"
         );
         let stored = state
             .dag_get_task("ws-test", &task.id)
