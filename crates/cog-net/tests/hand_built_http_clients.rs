@@ -75,6 +75,8 @@ const COUNTED: &[(&str, usize)] = &[
     ("crates/cog-gateway/src/llm_admin.rs", 5),
     ("crates/cog-gateway/src/security_gateway.rs", 3),
     ("crates/cog-observability/src/probes.rs", 1),
+    // 恢复 Job 是独立进程，早于装配层交出 `dyn HttpClient`，只做一次带 60 秒上界的内部指纹写回。
+    ("crates/cogneva/src/backup_restore.rs", 1),
 ];
 
 /// 仓库根：一份算法，全仓共用（本文件按路径把那一份编进来）。

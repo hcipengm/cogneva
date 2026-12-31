@@ -20,6 +20,7 @@ use crate::backup::{
 // cap: fixed — polling cadence for Kubernetes convergence; no total-time cap is applied here.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 // cap: fixed — 一次写密钥短交换的上界：内部调用只写一个键，超时即失败重试，不是可调容量
+// wall: 在等一次向安全网关写回实例指纹的内部 POST 往返 / 等不到返回 Err，让恢复 Job 失败并把原因写进恢复状态 / 不能续跑，重跑整趟恢复 Job 会重新写指纹
 const GATEWAY_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub async fn run_orchestrated(
