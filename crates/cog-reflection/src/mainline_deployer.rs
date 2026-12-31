@@ -5043,9 +5043,7 @@ impl MainlineDeployer {
             self.set_upstream_note(&upstream_note_with("diverged", &unreachable_platforms));
             return None;
         }
-        let Some((platform, rev)) = best else {
-            return None;
-        };
+        let (platform, rev) = best?;
         if rev == current {
             self.set_upstream_note(&upstream_note_with(
                 &format!("up-to-date({})", rev12(current)),
