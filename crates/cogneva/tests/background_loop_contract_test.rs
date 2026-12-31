@@ -76,6 +76,13 @@ const NOT_REGISTERED: &[(&str, &str)] = &[
         "not-a-loop: a probe-sweep helper with no production call site",
     ),
     (
+        "crates/cog-storage/src/migrate/mod.rs",
+        "not-a-loop: the ticker only samples pg_locks during one bounded startup \
+         migration attempt; it ends with the attempt and the migration result is \
+         the health signal, with a blocked start failing loudly rather than \
+         publishing a cadence series that means nothing after startup",
+    ),
+    (
         "crates/cog-storage/src/raw/logger.rs",
         "not-a-loop: the flush ticker bounds flush latency inside the writer task, \
          whose only exit is its channel closing — the logger being shut down, not \

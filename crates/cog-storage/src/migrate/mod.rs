@@ -276,6 +276,7 @@ impl Migrator {
                         loop {
                             tokio::select! {
                                 outcome = &mut attempt_future => break outcome.map(|_| ()),
+                                // select-sleep: pace — 取消的是等待本身：一拍只采样一次 pg_locks，重来即可
                                 _ = ticker.tick() => {
                                     for waited in migration_unheld_locks(pool.clone()).await {
                                         if !waited_on.contains(&waited) {

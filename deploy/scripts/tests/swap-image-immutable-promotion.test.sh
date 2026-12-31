@@ -45,9 +45,7 @@ before() { # $1=desc $2=line_a $3=line_b
   fi
 }
 
-render_img="$(line_of 'COGNEVA_IMAGE="localhost:30500/cogneva:${NEW_TAG}"')"
 push_new="$(line_of 'buildah push --tls-verify=false "${IMAGE}:${NEW_TAG}" "localhost:30500/cogneva:${NEW_TAG}"')"
-push_local="$(line_of 'buildah push --tls-verify=false "${IMAGE}:${NEW_TAG}" "localhost:30500/cogneva:local"')"
 render_block="$(line_of 'echo "==> 现场渲染本次交付清单"')"
 verify_line="$(line_of 'echo "==> 换镜像面的容器均运行 localhost:30500/cogneva:${NEW_TAG}')"
 promote_line="$(line_of 'echo "==> 晋级 :local（registry + 节点暖缓存）"')"

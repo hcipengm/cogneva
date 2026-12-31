@@ -1,0 +1,1 @@
+-- 192 down: the audit table belonged to a retired migration and is not recreated.
