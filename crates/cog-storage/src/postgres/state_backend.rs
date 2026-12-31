@@ -253,6 +253,14 @@ pub fn ddl() -> String {
     cog_core::fill_slots(DDL_TEMPLATE, &slots)
 }
 
+/// How a cascade cancellation is recorded on every dependent it reaches.
+struct CascadeCancel<'a> {
+    message: &'a str,
+    clear_cause: bool,
+    actor: &'a str,
+    cause: &'a str,
+}
+
 pub struct PostgresStateBackend {
     pool: PgPool,
 }
@@ -375,10 +383,7 @@ impl PostgresStateBackend {
         conn: &mut sqlx::PgConnection,
         workspace_id: &str,
         root_task_id: &str,
-        message: &str,
-        clear_cause: bool,
-        actor: &str,
-        cause: &str,
+        cascade: &CascadeCancel<'_>,
     ) -> SFResult<Vec<String>> {
         let mut cancelled = Vec::new();
         let mut stack = vec![root_task_id.to_string()];
@@ -403,8 +408,8 @@ impl PostgresStateBackend {
                 }
                 let previous = t.status;
                 t.status = cog_core::TaskStatus::Cancelled;
-                t.error = Some(message.to_string());
-                if clear_cause {
+                t.error = Some(cascade.message.to_string());
+                if cascade.clear_cause {
                     t.error_cause = None;
                 }
                 t.updated_at = Utc::now();
@@ -414,8 +419,8 @@ impl PostgresStateBackend {
                         task_id: &child,
                         from: Some(previous),
                         to: cog_core::TaskStatus::Cancelled,
-                        actor,
-                        cause,
+                        actor: cascade.actor,
+                        cause: cascade.cause,
                         detail: t.error.as_deref(),
                         result: None,
                         error_cause: t.error_cause,
@@ -1674,16 +1679,14 @@ SELECT t.to_state, COUNT(*)::bigint
         let message = format!(
             "Cascade cancelled: upstream task '{task_id}' permanently failed with error: {error}"
         );
+        let cascade = CascadeCancel {
+            message: &message,
+            clear_cause: true,
+            actor: "orchestrator",
+            cause: "upstream_failed",
+        };
         let cancelled = self
-            .cancel_dependents_in_tx(
-                &mut tx,
-                workspace_id,
-                task_id,
-                &message,
-                true,
-                "orchestrator",
-                "upstream_failed",
-            )
+            .cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &cascade)
             .await?;
 
         tx.commit()
@@ -1742,16 +1745,14 @@ SELECT t.to_state, COUNT(*)::bigint
             "Cascade cancelled: upstream task '{task_id}' was cancelled: {}",
             cancellation.reason
         );
+        let cascade = CascadeCancel {
+            message: &message,
+            clear_cause: false,
+            actor: &cancellation.actor,
+            cause: &cancellation.source,
+        };
         let cancelled = self
-            .cancel_dependents_in_tx(
-                &mut tx,
-                workspace_id,
-                task_id,
-                &message,
-                false,
-                &cancellation.actor,
-                &cancellation.source,
-            )
+            .cancel_dependents_in_tx(&mut tx, workspace_id, task_id, &cascade)
             .await?;
 
         tx.commit()

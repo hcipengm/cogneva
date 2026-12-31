@@ -6299,12 +6299,9 @@ pub mod builtins {
                         ));
                     }
 
-                    let whole_text = match std::str::from_utf8(&raw) {
-                        Ok(text) => Some(text),
-                        Err(_) => None,
-                    };
-                    let whole_is_utf8 = whole_text.is_some();
-                    if let Some(text) = whole_text {
+                    let whole_text = std::str::from_utf8(&raw);
+                    let whole_is_utf8 = whole_text.is_ok();
+                    if let Ok(text) = whole_text {
                         if !text.is_char_boundary(offset) {
                             return Err(SFError::Validation(format!(
                                 "offset {offset} is not on a UTF-8 character boundary"
