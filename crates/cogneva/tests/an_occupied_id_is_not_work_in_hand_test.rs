@@ -8,7 +8,7 @@
 //! meets it in:
 //!
 //! - the collision is refused, and the refusal names the row it collided with
-//!   -- id, status and owner -- because "that id is taken" without saying whose
+//!   -- id, status and agent -- because "that id is taken" without saying whose
 //!   it is leaves a caller unable to tell a retry of its own work from a
 //!   collision with someone else's;
 //! - a blocker that is not in the graph is refused too: readiness is computed
@@ -38,7 +38,7 @@ fn held(id: &str, status: TaskStatus, owner: Option<&str>) -> Task {
         serde_json::json!({ "goal": "carry the step forward" }),
     );
     row.status = status;
-    row.owner_unit = owner.map(str::to_string);
+    row.agent_id = owner.map(str::to_string);
     row
 }
 
@@ -190,7 +190,7 @@ async fn the_refusal_leaves_the_row_it_collided_with_as_it_was() {
         "a refusal must not move the row it refused"
     );
     assert_eq!(
-        after.owner_unit.as_deref(),
+        after.agent_id.as_deref(),
         Some("unit-a"),
         "a refusal must not take the row it refused away from its owner"
     );

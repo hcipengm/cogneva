@@ -200,9 +200,6 @@ mod tests {
         async fn submit_goal_auto(&self, _goal: &str, _tasks: Vec<Task>) -> SFResult<Vec<String>> {
             unimplemented!("the gate only holds the orchestrator")
         }
-        async fn assign_task(&self, _task_id: &str, _agent_id: &str) -> SFResult<()> {
-            unimplemented!("the gate only holds the orchestrator")
-        }
         async fn add_task(&self, _task: Task) -> SFResult<()> {
             unimplemented!("the gate only holds the orchestrator")
         }

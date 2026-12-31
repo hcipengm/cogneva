@@ -843,10 +843,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             axum::routing::delete(tasks::delete_task_handler),
         )
         .route("/api/v1/tasks/{id}/retry", post(tasks::retry_task_handler))
-        .route(
-            "/api/v1/tasks/{id}/assign",
-            post(tasks::assign_task_handler),
-        )
         .route("/api/v1/tasks/purge", post(tasks::purge_tasks_handler))
         .route("/api/v1/agents/register", post(agents::register_handler))
         .route(

@@ -148,8 +148,6 @@ pub(crate) struct LedgerRow {
     pub sink_task_id: Option<String>,
     pub face_id: Option<String>,
     pub venue: Option<String>,
-    pub owner_unit: Option<String>,
-    pub bound_by_handover_id: Option<String>,
     pub submitted_by: Option<String>,
     pub planner_verified: Option<bool>,
     pub planner_version: Option<String>,
@@ -244,8 +242,6 @@ impl LedgerRow {
             sink_task_id: self.sink_task_id,
             face_id: self.face_id,
             venue: self.venue,
-            owner_unit: self.owner_unit,
-            bound_by_handover_id: self.bound_by_handover_id,
             submitted_by: self.submitted_by,
         })
     }
@@ -316,7 +312,7 @@ SELECT
     d."workspace_id", d."task_id", d."kind", d."input", d."terminal", d."now", d."gap",
     d."design_docs", d."created_at", d."priority", d."max_retries", d."declared_duration_seconds",
     d."blocked_by", d."agent_id", d."event_id", d."parent_task_id", d."sink_task_id", d."face_id",
-    d."venue", d."owner_unit", d."bound_by_handover_id", d."submitted_by", d."planner_verified",
+    d."venue", d."submitted_by", d."planner_verified",
     d."planner_version", d."planner_note", d."planner_source", d."planner_confidence", d."planner_at",
     th."to_state", th."at" AS "state_at", th."not_before",
     a."started_at", l."lease_owner", l."lease_expires_at",
@@ -413,8 +409,6 @@ SELECT t.workspace_id       AS workspace_id,
        t.sink_task_id       AS sink_task_id,
        t.face_id            AS face_id,
        t.venue              AS venue,
-       t.owner_unit         AS owner_unit,
-       t.bound_by_handover_id AS bound_by_handover_id,
        t.submitted_by       AS submitted_by,
        t.planner_verified   AS planner_verified,
        t.planner_version    AS planner_version,
@@ -530,17 +524,15 @@ pub(crate) async fn save_definition(
                    AND sink_task_id IS NOT DISTINCT FROM $13
                    AND face_id IS NOT DISTINCT FROM $14
                    AND venue IS NOT DISTINCT FROM $15
-                   AND owner_unit IS NOT DISTINCT FROM $16
-                   AND bound_by_handover_id IS NOT DISTINCT FROM $17
-                   AND submitted_by IS NOT DISTINCT FROM $18
-                   AND planner_verified IS NOT DISTINCT FROM $19
-                   AND planner_source IS NOT DISTINCT FROM $20
-                   AND planner_version IS NOT DISTINCT FROM $21
-                   AND planner_note IS NOT DISTINCT FROM $22
-                   AND planner_confidence IS NOT DISTINCT FROM $23
-                   AND planner_at IS NOT DISTINCT FROM $24
-                   AND terminal = $25 AND now = $26 AND gap = $27
-                   AND design_docs::jsonb = $28::jsonb
+                   AND submitted_by IS NOT DISTINCT FROM $16
+                   AND planner_verified IS NOT DISTINCT FROM $17
+                   AND planner_source IS NOT DISTINCT FROM $18
+                   AND planner_version IS NOT DISTINCT FROM $19
+                   AND planner_note IS NOT DISTINCT FROM $20
+                   AND planner_confidence IS NOT DISTINCT FROM $21
+                   AND planner_at IS NOT DISTINCT FROM $22
+                   AND terminal = $23 AND now = $24 AND gap = $25
+                   AND design_docs::jsonb = $26::jsonb
                ), FALSE)
           FROM task_definition_read
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_definition_read WHERE task_id = $1)
@@ -561,8 +553,6 @@ pub(crate) async fn save_definition(
     .bind(&task.sink_task_id)
     .bind(&task.face_id)
     .bind(&task.venue)
-    .bind(&task.owner_unit)
-    .bind(&task.bound_by_handover_id)
     .bind(&task.submitted_by)
     .bind(task.action_planner_meta.as_ref().map(|m| m.verified))
     .bind(task.action_planner_meta.as_ref().and_then(|m| {
@@ -1251,13 +1241,7 @@ pub(crate) async fn write_task_as(
     if current != Some(task.status) {
         match (current, task.status) {
             (_, TaskStatus::Running) => {
-                open_attempt(
-                    tx,
-                    &task.id,
-                    task.lease_owner.as_deref(),
-                    task.owner_unit.as_deref(),
-                )
-                .await?;
+                open_attempt(tx, &task.id, task.lease_owner.as_deref(), None).await?;
             }
             (Some(TaskStatus::Running), landed) => {
                 close_attempt(

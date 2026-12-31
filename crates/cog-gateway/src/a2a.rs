@@ -1104,7 +1104,6 @@ async fn accept_a2a_message(
         .filter(|workspace| !workspace.is_empty());
     let said_by = caller.map(|claims| claims.sub.trim()).unwrap_or("");
     if !said_by.is_empty() {
-        task.owner_unit = Some(said_by.to_string());
         task.submitted_by = Some(said_by.to_string());
     }
     task.action_planner_meta = Some(cog_core::ActionPlannerMeta {

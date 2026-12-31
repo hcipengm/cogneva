@@ -335,7 +335,7 @@ async fn rebalance_pass_does_not_bind_pending_tasks_to_agents() {
 
     let task = orchestrator.get_task("t-owned").await.unwrap();
     assert_eq!(
-        task.owner_unit, None,
+        task.agent_id, None,
         "the rebalance pass must leave the shared ready queue to offer the row"
     );
 }

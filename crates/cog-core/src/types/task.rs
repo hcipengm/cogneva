@@ -314,8 +314,7 @@ pub struct Task {
     pub face_id: Option<String>,
     /// 这道活落在**哪个场地**上：memory、wiki、eval…
     ///
-    /// 三个问题是分开的：`owner_unit` / `agent_id` 回答「谁在做」，这一列回答
-    /// 「在哪儿做」，`acceptance` 回答「怎么算做完」。合成一列就会长出「memory
+    /// 两个问题是分开的：`agent_id` 回答「谁在做」，这一列回答「在哪儿做」，`acceptance` 回答「怎么算做完」。合成一列就会长出「memory
     /// 员工」这种角色——同一个通用员工今天在这个场地、明天在另一个，场地跟着活
     /// 走，不跟着身份走。
     ///
@@ -324,24 +323,10 @@ pub struct Task {
     /// （平台内部任务、旧行），读面不得把「没填」读成某个默认场地。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub venue: Option<String>,
-    /// 这道任务指定由谁执行。
-    ///
-    /// 与 `agent_id` 的区别是答的问题不同：`agent_id` 是「结果是谁交的」，
-    /// `owner_unit` 是「谁被指定来做」。带归属的任务只有该 unit 能开工与完成，
-    /// 所以它不能停在共享就绪队列里等人抢——认领必须在写入时就按这一列裁决。
-    /// 面节点上它表示面主。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_unit: Option<String>,
-    /// 这次归属是由哪张交接单签过来的。
-    ///
-    /// 没有交接单的归属变化是漂移，不是改派；留下这一条引用，读面才不必比较
-    /// 两份快照去猜谁先谁后。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bound_by_handover_id: Option<String>,
     /// 这件活是**谁交上来的**。
     ///
-    /// 与 `owner_unit` 和 `agent_id` 答的是三个不同的问题：`owner_unit` 是「指定谁
-    /// 来做」，`agent_id` 是「结果谁交的」，这一列是「谁为这件活付钱」。它只由提交
+    /// 与 `agent_id` 答的是两个不同的问题：`agent_id` 是「结果谁交的」，这一列是
+    /// 「谁为这件活付钱」。它只由提交
     /// 口在验过令牌之后写，调用方在请求体里自报的名字不算——那一格决定人的当日额度，
     /// 一个能自己填它的调用方等于能把自己的花销记到别人头上。
     ///
@@ -1150,8 +1135,6 @@ impl Task {
             sink_task_id: None,
             venue: None,
             face_id: None,
-            owner_unit: None,
-            bound_by_handover_id: None,
             submitted_by: None,
         }
     }

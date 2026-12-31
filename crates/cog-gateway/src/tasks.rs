@@ -465,26 +465,6 @@ pub fn estimated_goal_tokens(goal: &str, payload_chars: usize) -> u64 {
     (((goal.len() + payload_chars) / 4) as u64).max(1)
 }
 
-async fn resolve_bindings(
-    _state: &GatewayState,
-    items: &mut [Task],
-    _intent_kind: IntentKind,
-) -> Result<(), ApiError> {
-    for item in items.iter() {
-        if item
-            .owner_unit
-            .as_deref()
-            .is_some_and(|unit| unit.trim().is_empty())
-        {
-            return Err(ApiError::owner_mismatch(format!(
-                "task {} names an empty unit; a row held by nobody in particular has no owner",
-                item.id
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// The first row in this submission that states a duration of zero seconds.
 ///
 /// Zero is not "no limit". A duration of zero declares that this work is
@@ -666,16 +646,6 @@ pub async fn create_task_handler(
              no time at all; say how long the row declares it will take"
         ))
         .with_code("duration_required"));
-    }
-
-    // A row that names a face or a unit is checked against the roster here,
-    // before anything is queued: the drift pass would otherwise be the first
-    // reader to notice a mismatch, and its verdict would describe work that
-    // already ran under the wrong owner.
-    let mut req = req;
-    let intent_kind = req.intent_kind;
-    if let Some(items) = req.tasks.as_mut() {
-        resolve_bindings(&state, items, intent_kind).await?;
     }
 
     // 按任务配额执法（审计 3.6）：创建前经 5 级 HierarchyManager 检查。
@@ -1134,47 +1104,6 @@ pub async fn cancel_task_handler(
         .map_err(|e| ApiError::internal(format!("cancel failed: {}", e)))?;
     broadcast_task_status(&state, &id, cog_core::TaskStatus::Cancelled, None);
     Ok(Json(cancelled))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct AssignTaskRequest {
-    pub agent_id: String,
-}
-
-/// POST /api/v1/tasks/{id}/assign -- name the executor a task belongs to.
-///
-/// Assignment is a step of its own: the planner says what the steps are, this
-/// says who carries one out. It binds the owner column the ready queue reads,
-/// so the task stops being offered to whoever is idle and waits for the unit
-/// named here. Only a task still `Pending` can be bound: one already offered to
-/// the shared queue may have been picked up, and a binding made after that
-/// would be refused by the completion path rather than honoured.
-pub async fn assign_task_handler(
-    State(state): State<Arc<GatewayState>>,
-    claims: Option<axum::Extension<cog_core::Claims>>,
-    Path(id): Path<String>,
-    Json(req): Json<AssignTaskRequest>,
-) -> Result<StatusCode, ApiError> {
-    // Checked before the write: a task outside the caller's scope is answered
-    // "not found" so the route does not confirm which ids exist elsewhere.
-    // A store that failed to answer is a different sentence -- it is a 503,
-    // not a claim that this id is absent.
-    let claims = claims.as_ref().map(|axum::Extension(c)| c);
-    // 读失败不是「没有这条任务」：404 会让调用方以为这个 id 不存在，而一次读
-    // 不出来的库完全可能压着它（CC21）。读到了才轮到「有没有这一行」。
-    match task_from_reading(state.orchestrator.get_task_checked(&id).await)? {
-        Some(task) if visible_to_claims(claims, &task) => {}
-        _ => return Err(ApiError::not_found(format!("task '{id}' not found"))),
-    }
-    if req.agent_id.trim().is_empty() {
-        return Err(ApiError::bad_request("agent_id must not be empty"));
-    }
-    state
-        .orchestrator
-        .assign_task(&id, req.agent_id.trim())
-        .await
-        .map_err(|e| ApiError::bad_request(format!("assign failed: {}", e)))?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn retry_task_handler(
@@ -2919,12 +2848,11 @@ mod tests {
         task
     }
     /// 绑定过的字段要真的落到行上；否则校验通过、提交成功，而任务图里仍是一张没有
-    /// 归属的行，下一拍又被读成漂移。
+    /// 面的行，下一拍又被读成漂移。
     #[test]
-    fn a_bound_row_carries_its_face_and_owner_onto_the_task() {
+    fn a_bound_row_carries_its_face_onto_the_task() {
         let mut item = task_item("t1", Some(true));
         item.face_id = Some("task-management".into());
-        item.owner_unit = Some("worker".into());
         let req = CreateTaskRequest {
             tasks: Some(vec![item]),
             workspace_id: "ws".into(),
@@ -2932,7 +2860,6 @@ mod tests {
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(tasks[0].face_id.as_deref(), Some("task-management"));
-        assert_eq!(tasks[0].owner_unit.as_deref(), Some("worker"));
     }
 
     /// 声明为 task 且自称已验证的提交，逐行带上 `verified`：这是协调器直注分支
@@ -3192,7 +3119,6 @@ mod tests {
         t.started_at = Some(chrono::Utc::now());
         t.declared_duration_seconds = 900;
         t.face_id = Some("face-resources".into());
-        t.bound_by_handover_id = Some("handover-7".into());
 
         let view = t;
         assert_eq!(view.blocks, vec!["b".to_string()]);
@@ -3206,7 +3132,6 @@ mod tests {
         assert!(view.started_at.is_some());
         assert_eq!(view.declared_duration_seconds, 900);
         assert_eq!(view.face_id.as_deref(), Some("face-resources"));
-        assert_eq!(view.bound_by_handover_id.as_deref(), Some("handover-7"));
     }
 
     /// 一条不属于任何 workspace 的任务，对一个有 workspace 范围的读者不可见。

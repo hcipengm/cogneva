@@ -3397,7 +3397,6 @@ impl GitHubDiscoveryLoop {
                 |row| matches!(&row.task_type, TaskType::Custom(kind) if kind == CI_FIX_TASK_TYPE),
             )
             .filter(|row| matches!(row.status, TaskStatus::Pending | TaskStatus::Scheduled))
-            .filter(|row| row.owner_unit.is_none())
             .collect();
         if candidates.is_empty() {
             return settled;
@@ -4372,9 +4371,6 @@ pub(crate) mod tests {
                 ids.push(task.id);
             }
             Ok(ids)
-        }
-        async fn assign_task(&self, _t: &str, _a: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
         }
         async fn add_task(&self, _t: Task) -> cog_core::SFResult<()> {
             unimplemented!()
@@ -5788,67 +5784,14 @@ pub(crate) mod tests {
         std::env::remove_var("COGNEVA_DATA_DIR");
     }
 
-    /// 已经归属到某个 unit 的单不结：那是它手上的活，收尾该由它自己写下。
-    #[tokio::test]
-    async fn a_ci_fix_claimed_by_a_unit_is_left_to_that_unit() {
-        // 这一轮会读写状态文件，而状态目录是进程级的 `COGNEVA_DATA_DIR`：
-        // 不占这把锁、不给自己一份临时目录，就会把并发跑的另一个测试的
-        // `discovery-guards.json` 覆盖掉（吞掉它刚写的答案，或把它的守卫带进来）。
-        let _guard = crate::identity::ENV_LOCK.lock().await;
-        let data_dir = tempfile::tempdir().unwrap();
-        std::env::set_var("COGNEVA_DATA_DIR", data_dir.path());
-
-        let provider = Arc::new(MockProvider {
-            issues: vec![],
-            comments: Mutex::new(vec![]),
-            ci_logs: vec![],
-            ci_runs: Mutex::new(vec![]),
-            ci_green_runs: Mutex::new(vec![(
-                "main".into(),
-                "CI".into(),
-                CiRunSummary {
-                    run_id: 2002,
-                    head_sha: "def5678".into(),
-                    conclusion: "success".into(),
-                },
-            )]),
-            prs: vec![],
-            pr_details: HashMap::new(),
-        });
-        let orchestrator = Arc::new(MockOrchestrator::holding(vec![ci_fix_row(
-            "gh-ci-run-1001",
-            "main",
-            "CI",
-            1001,
-            Some("f5".into()),
-        )]));
-        let mut loop_ = GitHubDiscoveryLoop::new(
-            provider,
-            IssueTriage::rules_only(),
-            config(),
-            Some(orchestrator.clone()),
-            None,
-        )
-        .with_work_handoff(orchestrator.clone());
-
-        loop_.run_once().await.unwrap();
-
-        assert!(
-            orchestrator.cancelled().is_empty(),
-            "有归属的行被平台自己结掉了：{:?}",
-            orchestrator.cancelled()
-        );
-        std::env::remove_var("COGNEVA_DATA_DIR");
-    }
-
     fn ci_fix_row(
         id: &str,
         branch: &str,
         workflow: &str,
         run_id: u64,
-        owner_unit: Option<String>,
+        _owner_unit: Option<String>,
     ) -> Task {
-        let mut row = Task::new(
+        let row = Task::new(
             id,
             TaskType::Custom("platform_ci_fix".into()),
             serde_json::json!({
@@ -5859,7 +5802,6 @@ pub(crate) mod tests {
                 "head_branch": branch,
             }),
         );
-        row.owner_unit = owner_unit;
         row
     }
 

@@ -99,10 +99,6 @@ impl OrchestratorControl for TaskGraphStub {
         Ok(tasks.into_iter().map(|task| task.id).collect())
     }
 
-    async fn assign_task(&self, _task_id: &str, _agent_id: &str) -> SFResult<()> {
-        Ok(())
-    }
-
     async fn add_task(&self, task: Task) -> SFResult<()> {
         self.tasks.lock().unwrap().push(task);
         Ok(())

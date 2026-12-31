@@ -264,9 +264,7 @@ pub struct PostgresStateBackend {
 /// parameters because a call site reading `Some(unit), true` says nothing about
 /// what the `true` guards, and the two answers here are never both in play.
 #[derive(Default, Clone, Copy)]
-struct TransitionGuard<'a> {
-    /// The row's `owner_unit` must be this unit, and `updated` must still name it.
-    owner: Option<&'a str>,
+struct TransitionGuard {
     /// The row must be unclaimed: 接活只能成功一次。
     claim: bool,
 }
@@ -505,7 +503,7 @@ impl PostgresStateBackend {
         task_id: &str,
         expected: &[cog_core::TaskStatus],
         updated: &cog_core::Task,
-        guard: TransitionGuard<'_>,
+        guard: TransitionGuard,
     ) -> SFResult<()> {
         let mut tx = self
             .pool
@@ -521,33 +519,6 @@ impl PostgresStateBackend {
                 reason: "Task not found".into(),
             });
         };
-
-        if let Some(owner) = guard.owner {
-            let row: Option<(Option<String>,)> = sqlx::query_as(
-                "SELECT owner_unit FROM task_definition_read WHERE task_id = $1 \
-                 ORDER BY rev DESC LIMIT 1",
-            )
-            .bind(task_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| SFError::Database(e.to_string()))?;
-            let stored = row.and_then(|(o,)| o);
-            if stored.as_deref() != Some(owner) {
-                return Err(SFError::Conflict(format!(
-                    "task {task_id} is owned by {}, not {owner}",
-                    stored.as_deref().unwrap_or("nobody")
-                )));
-            }
-            // Moving the owner is a handover's decision, not a transition's:
-            // a payload that names somebody else would write a second answer
-            // to "whose is this" beside the one the handover wrote.
-            if updated.owner_unit.as_deref() != Some(owner) {
-                return Err(SFError::Conflict(format!(
-                    "task {task_id} cannot be moved to owner {} by a state transition",
-                    updated.owner_unit.as_deref().unwrap_or("nobody")
-                )));
-            }
-        }
 
         if guard.claim {
             // 接活只能成功一次。守卫读的是库里这一行自己的认领，不是调用方读到
@@ -592,15 +563,16 @@ impl PostgresStateBackend {
             //
             // 接活走的是前一种：一次没接上（别人先接了）不是这条活坏了，是这次
             // 读取过期了。
-            return Err(match (guard.owner, guard.claim) {
-                (Some(_), _) | (_, true) => SFError::Conflict(format!(
+            return Err(if guard.claim {
+                SFError::Conflict(format!(
                     "task {task_id} is in {:?} state, not one of the states this transition accepts",
                     current
-                )),
-                (None, false) => SFError::TaskFailed {
+                ))
+            } else {
+                SFError::TaskFailed {
                     task_id: task_id.into(),
                     reason: format!("Cannot transition task in {current:?} state"),
-                },
+                }
             });
         }
 
@@ -618,7 +590,7 @@ impl PostgresStateBackend {
                         &mut tx,
                         task_id,
                         updated.lease_owner.as_deref(),
-                        updated.owner_unit.as_deref(),
+                        None,
                     )
                     .await?;
                 }
@@ -1149,31 +1121,7 @@ impl StateBackend for PostgresStateBackend {
             task_id,
             expected,
             updated,
-            TransitionGuard {
-                claim: true,
-                ..TransitionGuard::default()
-            },
-        )
-        .await
-    }
-
-    async fn dag_transition_owned_task(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-        expected: &[cog_core::TaskStatus],
-        updated: &cog_core::Task,
-        owner: &str,
-    ) -> SFResult<()> {
-        self.transition_task(
-            workspace_id,
-            task_id,
-            expected,
-            updated,
-            TransitionGuard {
-                owner: Some(owner),
-                ..TransitionGuard::default()
-            },
+            TransitionGuard { claim: true },
         )
         .await
     }

@@ -163,7 +163,6 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
                 TaskType::DagNode,
                 serde_json::json!({ "goal": goal, "unit": unit }),
             );
-            body.owner_unit = Some(unit.clone());
             body.submitted_by = Some(unit);
             body.workspace_id = Some(workspace.clone());
             body.terminal = terminal;

@@ -1,6 +1,6 @@
 //! 「负责人」这一列填着名字，不等于那个人还在。
 //!
-//! 现场：任务图里 2413 行未结，其中 3448 行连 `owner_unit` 都没有，而剩下的那些
+//! 现场：任务图里 2413 行未结，其中 3448 行连 `agent_id` 都没有，而剩下的那些
 //! 名字里有的早已退场。按状态数行数的读面把这两件事都读成一片安静——那一列填着
 //! 名字，看起来有人。进度读数存在的理由就是把这一列拆成两个问题：谁名下有什么，
 //! 以及那个人还答不答话。
@@ -10,7 +10,7 @@
 //!   2. 有未结活、这一拍根本没问过在岗 → `unreadable`。它与 `absent` 指往相反的
 //!      处置（前者去查在岗账，后者派人接手），压成一档会把一次读不动的在岗账画成
 //!      「所有人都走了」；
-//!   3. 没有 `owner_unit` 的未结活单独计数，不摊进任何一个 unit，也不进「其他」；
+//!   3. 没有 `agent_id` 的未结活单独计数，不摊进任何一个 unit，也不进「其他」；
 //!   4. 已经结束的无主行不算欠账；
 //!   5. `returned_to_line` 只数「还是 pending、行上却带着错」的那一批：它在状态上
 //!      与排得好好的活逐字同形，而这个数说的正是「被放回队里、从未开工」；
@@ -25,7 +25,7 @@ use cog_gateway::progress::{task_progress, Presence};
 fn task(id: &str, status: TaskStatus, owner: Option<&str>) -> Task {
     let mut task = Task::new(id, TaskType::Custom("work".into()), serde_json::json!({}));
     task.status = status;
-    task.owner_unit = owner.map(str::to_string);
+    task.agent_id = owner.map(str::to_string);
     task
 }
 

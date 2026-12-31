@@ -20282,9 +20282,6 @@ exec {real} "$@"
                 .push((goal.to_string(), ids, fresh.clone()));
             Ok(fresh)
         }
-        async fn assign_task(&self, _task_id: &str, _agent_id: &str) -> SFResult<()> {
-            unimplemented!("the hold submits through submit_goal_auto")
-        }
         async fn add_task(&self, _task: cog_core::Task) -> SFResult<()> {
             unimplemented!("the hold submits through submit_goal_auto")
         }

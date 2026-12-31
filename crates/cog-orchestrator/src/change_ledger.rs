@@ -6698,9 +6698,6 @@ mod tests {
             self.handed.lock().unwrap().extend(tasks);
             Ok(ids)
         }
-        async fn assign_task(&self, _task_id: &str, _agent_id: &str) -> SFResult<()> {
-            Ok(())
-        }
         async fn add_task(&self, task: Task) -> SFResult<()> {
             self.tasks.lock().unwrap().insert(task.id.clone(), task);
             Ok(())

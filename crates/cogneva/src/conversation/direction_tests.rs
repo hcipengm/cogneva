@@ -333,10 +333,6 @@ impl cog_core::OrchestratorControl for HandoverGraph {
         Ok(added)
     }
 
-    async fn assign_task(&self, _task_id: &str, _agent_id: &str) -> SFResult<()> {
-        Ok(())
-    }
-
     async fn add_task(&self, task: cog_core::Task) -> SFResult<()> {
         self.tasks.lock().unwrap().insert(task.id.clone(), task);
         Ok(())

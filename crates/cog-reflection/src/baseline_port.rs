@@ -2249,9 +2249,6 @@ mod tests {
             }
             Ok(ids)
         }
-        async fn assign_task(&self, _t: &str, _a: &str) -> SFResult<()> {
-            unimplemented!()
-        }
         async fn add_task(&self, _t: Task) -> SFResult<()> {
             unimplemented!()
         }

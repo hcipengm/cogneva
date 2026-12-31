@@ -578,21 +578,13 @@ impl CollaborationExecutor {
         Some(picked)
     }
 
-    /// 这条活该交给谁——与派工侧认领时问的是同一个函数。
-    ///
-    /// 行上写了负责人（`owner_unit`，派工写下的工号）就是那个人；行上写了名字
-    /// 就是那个人（名册上得真有这个活对象）；没写名字时挑手头活最少的常驻员工，
-    /// 一样少时按游标轮流。
+    /// 这条活该交给谁：行上写了名字就是那个人（名册上得真有这个活对象）；
+    /// 没写名字时挑手头活最少的常驻员工，一样少时按游标轮流。
     async fn claimant_for(
         &self,
         manager: &dyn cog_core::AgentManager,
         task: &Task,
     ) -> Option<String> {
-        if let Some(owner) = task.owner_unit.as_deref().map(str::trim) {
-            if !owner.is_empty() && matches!(manager.get_agent(owner).await, Ok(Some(_))) {
-                return Some(owner.to_string());
-            }
-        }
         if let Some(id) = named_agent(task) {
             return match manager.get_agent(id).await {
                 Ok(Some(_)) => Some(id.to_string()),

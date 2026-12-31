@@ -51,33 +51,6 @@ pub fn stop_the_line_ready_stream(workspace_id: &str) -> String {
     format!("orchestrator:ready:{workspace_id}:stop-the-line")
 }
 
-/// Whether this task names the unit that must run it.
-///
-/// A task with an owner is not offered to the shared queue. The queue is a
-/// competing-consumer stream: the first worker to read an entry runs it, so
-/// publishing an owned task there hands it to whoever is idle rather than to
-/// the unit that was named, and the owner only finds out afterwards. It stays
-/// `Pending` until its owner asks for it, which is the same state a task
-/// waiting on a dependency sits in -- the ready scan offers it again on every
-/// pass, so nothing has to remember that it was held.
-///
-/// The stop-the-line lane is the one exception, and it is named here rather
-/// than in each caller because the three places that read ownership -- the
-/// publisher, the consumer that finds an owned payload on a shared stream, and
-/// the check that refuses a result from a unit other than the owner -- have to
-/// answer the same way or the row is stranded in a new way at each. That lane
-/// exists to run while everything else waits, and an owner is a routing
-/// preference, not a lock: whichever deployment is free runs the row, and its
-/// result is that deployment's to report. Measured 2026-11-05: the face
-/// restaffing pass stamped the CI face's owner onto every open row of that
-/// face, including the `-fix` row the deployer had just filed in the
-/// stop-the-line lane; the publisher then held that row out of every queue for
-/// ten hours while the dedicated lane sat drained, and the rollout stayed
-/// stopped on the revision it was filed for.
-pub fn carries_an_owner(task: &Task) -> bool {
-    task.owner_unit.is_some() && !is_stop_the_line(task)
-}
-
 /// Whether this row travels in the lane that runs ahead of the ordinary queue.
 ///
 /// One definition because the publisher's routing, the consumer's refusal and
@@ -144,8 +117,6 @@ pub enum ClaimRefusal {
     MovedOn(cog_core::TaskStatus),
     /// 已经有人认领，而且那个人的租约还没到期（那个人也可能是发起认领的人自己）。
     HeldByAnother(String),
-    /// 这条行指定了另一个人来做。
-    NamesAnotherOwner(String),
     /// 这条行不是一个能执行的体力活（面值班行、图节点）。
     /// 这条行没说怎么算做完。接走它只会让一件谁也关不掉的行看起来有人在干。
     NoCriterion,
@@ -158,7 +129,6 @@ impl ClaimRefusal {
             ClaimRefusal::Anonymous => "anonymous",
             ClaimRefusal::MovedOn(_) => "moved_on",
             ClaimRefusal::HeldByAnother(_) => "held_by_another",
-            ClaimRefusal::NamesAnotherOwner(_) => "names_another_owner",
             ClaimRefusal::NoCriterion => "no_criterion",
         }
     }
@@ -183,25 +153,6 @@ pub fn approve_claim(
     lease: chrono::Duration,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Task, ClaimRefusal> {
-    approve_claim_for(task, claimant, None, lease, now)
-}
-
-/// 同上，外加「认领者代表谁」。
-///
-/// 任务行上写的负责人是一个**工号**（人），来的可能是那个人自己，也可能是
-/// 他这一段的座位（`squad:<任务>-<座位>`）——同一个人的两把椅子。后者只有
-/// 每个 agent_id 本身就是一个名册员工的身份，由调用方传进来：这一层是判据，
-/// 不是读面，它判的是「这个 agent 是不是行上那位」。
-///
-/// `claimant_person` 为 `None` 时退回旧口径（认领者就是行上那个名字）：没有
-/// 名册的实现、旧行（`owner_unit` 里写的是座位）都按这一条走。
-pub fn approve_claim_for(
-    task: &Task,
-    claimant: &str,
-    claimant_person: Option<&str>,
-    lease: chrono::Duration,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<Task, ClaimRefusal> {
     let claimant = claimant.trim();
     if claimant.is_empty() {
         return Err(ClaimRefusal::Anonymous);
@@ -213,22 +164,9 @@ pub fn approve_claim_for(
         cog_core::TaskStatus::Pending | cog_core::TaskStatus::Scheduled => {}
         moved => return Err(ClaimRefusal::MovedOn(moved)),
     }
-    // 认领已经成立、租约还没到期，就不再批——**包括认领者自己再问一次**。
-    // 再写一次不会让认领更成立，却会让同一条就绪消息被同一双手跑第二遍：
-    // 认领是一次迁移，不是一个可以反复确认的状态。
     if let Some(held) = task.claimed_by() {
         if task.claim_is_live(lease, now) {
             return Err(ClaimRefusal::HeldByAnother(held.to_string()));
-        }
-    }
-    // 指定的归属是一次路由决定，不是一把锁——只对普通队列成立。急件那一列是
-    // 「谁空谁跑」，它上面留着的归属不拦人（见 [`carries_an_owner`]）。
-    if carries_an_owner(task) {
-        if let Some(owner) = task.owner_unit.as_deref() {
-            let acts_for_owner = owner == claimant || claimant_person == Some(owner);
-            if !acts_for_owner {
-                return Err(ClaimRefusal::NamesAnotherOwner(owner.to_string()));
-            }
         }
     }
     let mut claimed = task.clone();
@@ -247,74 +185,6 @@ pub fn ready_stream_for(task: &Task, workspace_id: &str) -> String {
         ready_stream(workspace_id)
     }
 }
-
-/// 计划预算这一道准入在读数里用的原因值。
-///
-/// 与 [`hold_reason`] 的三个值同一个 `reason` 轴：那一轴上的每个值都回答
-/// 「哪个闸门说了零」。这道闸门的零不是池子给的，也不是这一拍的切片给的，
-/// 是这个任务自己的计划基线给的——把它记进前两个里的任何一个，读它的人会去
-/// 调池子的额度，而额度不是这里的约束。
-pub const BUDGET_SPENT_REASON: &str = "budget_spent";
-
-/// 队列还没被读走时，这一步准入在读数里用的原因值。
-///
-/// 与 [`hold_reason`] 的三个值和 [`BUDGET_SPENT_REASON`] 同一个 `reason` 轴：
-/// 这道闸门的零既不是池子给的，也不是这一拍的切片给的，更不是任务自己的预算
-/// 给的——是这条队列里已经躺着消费组还没拿走的条目。把它记进前三个里的任何
-/// 一个，读它的人会去调额度/预算，而这两样都不是这里的约束。
-///
-/// 它必须和另外几个值分开记，因为它的代价形状不同：额度拦下的是「现在不能
-/// 多花」，队列拦下的是「已经给出去还没人拿」。后者继续投只会把队列变长，
-/// 而队列越长，每一条到达的时间越晚——这是实测出来的正反馈：2026-11-05
-/// `default:local` 里 2,314 条任务占了 69,012 条消息（同一条最多 34 份），
-/// 队列以约 86 条/分钟增长，而消费者同一时间在跑 2 条。
-pub const QUEUE_STILL_UNREAD_REASON: &str = "queue_still_unread";
-
-/// 门类变更在任务行上的身份：台账里由原则账（principle ledger）产出的那一路。
-///
-/// 认的是 `change_sources` 这个**结构字段**，不是目标文本里的某个词：同一批
-/// 门类任务的句式会变（有的带标题、有的只有规则本身），而写进这个数组的来源
-/// 是产出它们的那个 intake 自己的签名，改它等于改那一侧的合同。
-pub const PRINCIPLE_LEDGER_SOURCE: &str = "principle_ledger";
-
-/// 门类在账上那条身份的字面前缀。
-///
-/// 原则账写进账行的身份是 `principle: <规则名>`，而任务行上的
-/// [`PRINCIPLE_LEDGER_SOURCE`] 是同一个 intake 写下的另一处签名。两处都要认，
-/// 因为两个问题是在两个地方问的：任务行回答「这一条活是不是门类」，账行回答
-/// 「这一类落下过多少」——后者没有任务行可读，门类的活跑完之后任务行已经不
-/// 说明它落没落地。
-pub const PRINCIPLE_LEDGER_PREFIX: &str = "principle:";
-
-/// 这一类之间的先后在读数里用的原因值。
-///
-/// 与 [`hold_reason`] 的三个值、[`BUDGET_SPENT_REASON`]
-/// 和 [`QUEUE_STILL_UNREAD_REASON`] 同一个 `reason` 轴：拦下这几条的既不是
-/// 池子、也不是这一拍的切片、更不是任务自己的预算，而是**这一类在队列里的
-/// 占比**。把它记进前几个里的任何一个，读它的人会去调额度，而额度不是这里的
-/// 约束。它必须和 `queue_still_unread` 分开记：那个的修法是等消费者，这个的
-/// 修法是让另一类先走。
-pub const GATE_SHARE_REASON: &str = "gate_share";
-
-/// 少于这么多条落地样本时不给占比。
-///
-/// 这一道闸门判的是整整一类活的先后，几条样本算出来的占比是噪声；而噪声在
-/// 这里不是中性值——它会把一类活按一个当天的偶然数排队。样本不够就是没有
-/// 读数，没有读数不设界，与池子、预算两道闸门同一条规矩。
-// cap: fixed — 这是「噪声与读数的分界」，不是容量：样本下限只该由两类占比要多细才能分开来定
-// keep: 删掉后噪声与读数分不开，占比在十几个样本上就被当成读数；由「样本下限由两类占比要多细决定」兜住
-pub const MIN_GATE_SHARE_SAMPLES: u64 = 20;
-
-/// 门类多久没拿到过座位就算「等过界」，下一拍插一次队。
-///
-/// 它量的是**这一类从何时起没被放行过**，不是一条任务从何时起在排队：
-/// 2026-11-06 排队最久的那几条门类任务已经等了十几天，用它们的年龄当这一
-/// 个判据，插队会从第一拍起就永远开着——那等于没有闸门。这个数由调用方
-/// 拿一个进程内的时刻算，进程一滚就从此刻重新开始：那是「这个部署有多久
-/// 没给过这一类座位」，重启之后没有人欠过任何一类。
-// cap: fixed — 这是插队的节流间隔，不是给某一类活的容量：调小会让插队变成常开，调大就是把等过界的类再饿半小时
-// keep: 删掉后插队要么常开、要么把等过界的类再饿半小时；由「插队的节流间隔」兜住
-pub const GATE_WAIT_BOUND_SECS: i64 = 30 * 60;
 
 /// Which queue this is, as the label an admission reading carries.
 ///
@@ -460,50 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn a_task_naming_its_owner_is_not_offered_to_the_shared_queue() {
-        let plain = task("t5", TaskType::DagNode, serde_json::json!({}));
-        assert!(!carries_an_owner(&plain));
-
-        let mut owned = task("t6", TaskType::DagNode, serde_json::json!({}));
-        owned.owner_unit = Some("8b".into());
-        assert!(
-            carries_an_owner(&owned),
-            "an owned task on the shared queue would be run by whoever read it \
-             first, and its owner would only learn that afterwards"
-        );
-    }
-
-    /// The lane that runs while everything else waits must not be held by an
-    /// owner. Measured on 2026-11-05: the restaffing pass wrote the CI face's
-    /// owner onto the deployer's just-filed `-fix` row, the publisher held it
-    /// out of both queues, and the rollout stayed stopped for ten hours while
-    /// the stop-the-line stream sat drained.
-    #[test]
-    fn an_owned_row_in_the_stop_the_line_lane_is_still_offered() {
-        let mut owned = task(
-            "t7",
-            TaskType::Custom("ci_hold_fix".into()),
-            serde_json::json!({ (cog_core::INPUT_READY_LANE): cog_core::READY_LANE_STOP_THE_LINE }),
-        );
-        owned.owner_unit = Some("f5".into());
-        assert!(
-            !carries_an_owner(&owned),
-            "the lane outranks ownership: an owner is who the row is for, not a \
-             lock on who may run it, and holding it here strands the row in a \
-             lane nothing else can serve"
-        );
-        assert_eq!(
-            ready_stream_for(&owned, "ws"),
-            stop_the_line_ready_stream("ws")
-        );
-
-        // Everything else keeps the rule: the same owner, no lane, still held.
-        let mut ordinary = task("t8", TaskType::DagNode, serde_json::json!({}));
-        ordinary.owner_unit = Some("f5".into());
-        assert!(carries_an_owner(&ordinary));
-    }
-
-    #[test]
     fn only_the_executor_role_reads_the_process_local_queue() {
         let worker = consumed_ready_streams("ws", false);
         assert_eq!(worker, vec![ready_stream("ws")]);
@@ -579,70 +405,5 @@ mod tests {
         let retaken =
             approve_claim(&claimed, "E0455", lease, later).expect("租约过期的认领不再拦人");
         assert_eq!(retaken.claimed_by(), Some("E0455"));
-    }
-    /// 指定了归属的行只归那个人——急件那一列例外，它是「谁空谁跑」。
-    ///
-    /// 两处的答案必须与 [`carries_an_owner`] 同源：若这里绕过它自己判一次，
-    /// 2026-11-05 那次事故（面主被盖到急件行上，行在队列里等了十小时）会从
-    /// 另一个门再发生一遍。
-    #[test]
-    fn a_designated_row_belongs_to_its_owner_except_in_the_stop_the_line_lane() {
-        let now = chrono::Utc::now();
-        let lease = chrono::Duration::seconds(300);
-
-        let mut designated = task("t1", TaskType::DagNode, serde_json::json!({}));
-        designated.terminal = ["the build passes"].join("；");
-        designated.owner_unit = Some("ci-face".into());
-        assert_eq!(
-            approve_claim(&designated, "E0412", lease, now),
-            Err(ClaimRefusal::NamesAnotherOwner("ci-face".into()))
-        );
-        assert!(approve_claim(&designated, "ci-face", lease, now).is_ok());
-
-        let mut urgent = designated.clone();
-        urgent.input = serde_json::json!({
-            cog_core::INPUT_READY_LANE: cog_core::READY_LANE_STOP_THE_LINE
-        });
-        assert!(
-            !carries_an_owner(&urgent),
-            "急件行上的归属是一次路由偏好，不是锁"
-        );
-        assert!(approve_claim(&urgent, "E0412", lease, now).is_ok());
-    }
-
-    /// 行上的负责人是工号，来认领的是那个人这一段坐的椅子。
-    ///
-    /// 座位名（`squad:<任务>-<座位>`）里没有工号，所以判据不能只比名字：判据
-    /// 收的是调用方读完名册后说的「这个认领者代表谁」。代表的正是行上那位时
-    /// 认；代表另一个人、或者读不到时（`None`），退回旧口径按名字比。
-    #[test]
-    fn a_seat_claims_for_the_person_its_roster_row_names() {
-        let now = chrono::Utc::now();
-        let lease = chrono::Duration::seconds(300);
-        let mut designated = task("t1", TaskType::DagNode, serde_json::json!({}));
-        designated.terminal = ["the build passes"].join("；");
-        designated.owner_unit = Some("E0412".into());
-        let seat = cog_core::agent_id_for("t1", cog_core::roles::PLANNER);
-
-        assert!(
-            approve_claim_for(&designated, &seat, Some("E0412"), lease, now).is_ok(),
-            "同一个人换一把椅子坐下，接的仍是他的活"
-        );
-        assert_eq!(
-            approve_claim_for(&designated, &seat, Some("E0455"), lease, now),
-            Err(ClaimRefusal::NamesAnotherOwner("E0412".into())),
-            "另一个人的椅子接不走这条行"
-        );
-        assert_eq!(
-            approve_claim_for(&designated, &seat, None, lease, now),
-            Err(ClaimRefusal::NamesAnotherOwner("E0412".into())),
-            "读不到名册不是「是他」：退回旧口径，名字要比得一模一样"
-        );
-        assert_eq!(
-            approve_claim_for(&designated, "E0412", None, lease, now)
-                .map(|claimed| claimed.claimed_by().map(str::to_string)),
-            Ok(Some("E0412".to_string())),
-            "工号本人认领照旧走名字这一条"
-        );
     }
 }

@@ -28,17 +28,12 @@ async fn recv_supervisor(
 /// 会把「这个任务被重来过」说成一件没发生的事；也正因为只算 Running，一个空转
 /// 的执行者被重启不会产生边——界面上「重启」为 0 说的是「没有在跑的任务被重启
 /// 打断」，不是「没有重启过执行者」。
-/// 一条边的「谁干的」：结果是谁交的（`agent_id`），没有就用「谁被指定来做」
-/// （`owner_unit`）。
-///
-/// 两列答的不是同一个问题，所以按这个顺序取：交过结果的人一定经手过，被指定的人
-/// 可能还没开工。都空就留空——把「没人指定、也没人交」写成某个默认值，会把一条
-/// 无主的边说成有主，而那一列存在的全部意义就是回答谁干的。
+/// 一条边的「谁干的」：结果是谁交的（`agent_id`）；没人交过就留空。
 pub fn owner_of_task(tasks: &[cog_core::Task], task_id: &str) -> Option<String> {
     tasks
         .iter()
         .find(|task| task.id == task_id)
-        .and_then(|task| task.agent_id.clone().or_else(|| task.owner_unit.clone()))
+        .and_then(|task| task.agent_id.clone())
 }
 
 /// 同一条规则，从编排器现读一遍任务图。任务行是这条信息的正本：加边的时候去读，
@@ -415,20 +410,14 @@ mod restart_interrupts_tests {
         );
     }
 
-    /// 交过结果的人优先于被指定的人：两列答的不是同一个问题，而边上那一格问的是
-    /// 「谁干的」。
+    /// 边上的「谁干的」只取交过结果的人；没人交过就留空。
     #[test]
-    fn an_edge_names_the_deliverer_before_the_designee() {
-        let mut delivered = task("done", TaskStatus::Completed, Some("deliverer"));
-        delivered.owner_unit = Some("designee".to_string());
-        let mut designated = task("queued", TaskStatus::Pending, None);
-        designated.owner_unit = Some("designee".to_string());
+    fn an_edge_names_the_deliverer() {
+        let delivered = task("done", TaskStatus::Completed, Some("deliverer"));
         let unowned = task("unowned", TaskStatus::Pending, None);
-        let tasks = vec![delivered, designated, unowned];
+        let tasks = vec![delivered, unowned];
 
         assert_eq!(owner_of_task(&tasks, "done").as_deref(), Some("deliverer"));
-        assert_eq!(owner_of_task(&tasks, "queued").as_deref(), Some("designee"));
-        // 既没人指定也没人交：边上是空的，不是某个默认的「某个人」。
         assert_eq!(owner_of_task(&tasks, "unowned"), None);
         assert_eq!(owner_of_task(&tasks, "not-in-the-graph"), None);
     }

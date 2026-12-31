@@ -92,10 +92,6 @@ impl OrchestratorControl for OrchestratorControlImpl {
         Ok(added)
     }
 
-    async fn assign_task(&self, task_id: &str, agent_id: &str) -> SFResult<()> {
-        self.dag_executor.assign_task(task_id, agent_id).await
-    }
-
     async fn add_task(&self, task: Task) -> SFResult<()> {
         self.dag_executor.add_task(task).await
     }

@@ -302,12 +302,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "get_task_checked",
         "读不到被读成「任务已不在」，这一等静默结束而对端以为等到了终局",
     ),
-    (
-        TASKS,
-        "pub async fn assign_task_handler",
-        "get_task_checked",
-        "派工预检把读失败答成 404，调用者分不出「读不到」与「id 不存在」",
-    ),
     // CC22–CC24：提交前的幂等检查。
     (
         LANDING,

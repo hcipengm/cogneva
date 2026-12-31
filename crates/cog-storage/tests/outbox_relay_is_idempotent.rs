@@ -37,7 +37,6 @@ async fn a_relayed_definition_lands_once_and_the_cursor_tracks_it() {
         TaskType::DagNode,
         serde_json::json!({ "goal": "relay this once" }),
     );
-    task.owner_unit = Some("agent-a".into());
     task.submitted_by = Some("agent-a".into());
     task.workspace_id = Some(workspace.into());
     task.terminal = "one task_defined row and one event".into();

@@ -25,9 +25,6 @@ pub trait OrchestratorControl: Send + Sync {
     /// task, in which case nothing is running and the returned set is empty.
     async fn submit_goal_auto(&self, goal: &str, tasks: Vec<Task>) -> SFResult<Vec<String>>;
 
-    /// Assign a pending/scheduled task to a specific agent.
-    async fn assign_task(&self, task_id: &str, agent_id: &str) -> SFResult<()>;
-
     /// Add a single task to the existing graph.
     async fn add_task(&self, task: Task) -> SFResult<()>;
 
@@ -422,9 +419,6 @@ pub trait DagExecutor: Send + Sync {
             "claim_task: this DAG implementation cannot record who took a row".into(),
         ))
     }
-
-    /// Assign a task to a specific agent.
-    async fn assign_task(&self, task_id: &str, agent_id: &str) -> SFResult<()>;
 
     /// Mark a scheduled task as running.
     async fn start_task(&self, task_id: &str) -> SFResult<()>;

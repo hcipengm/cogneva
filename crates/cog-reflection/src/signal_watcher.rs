@@ -2728,9 +2728,6 @@ mod tests {
         async fn submit_goal(&self, _goal: &str, _tasks: Vec<Task>) -> cog_core::SFResult<()> {
             unimplemented!()
         }
-        async fn assign_task(&self, _t: &str, _a: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
-        }
         async fn add_task(&self, task: Task) -> cog_core::SFResult<()> {
             let mut held = self.tasks.lock().unwrap();
             if !held.iter().any(|t| t.id == task.id) {

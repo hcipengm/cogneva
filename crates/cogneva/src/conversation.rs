@@ -4356,8 +4356,6 @@ mod tests {
                 sink_task_id: None,
                 face_id: None,
                 venue: None,
-                owner_unit: None,
-                bound_by_handover_id: None,
             }
         };
         // 差距还写着：完成也仍是未落——跑完了不等于世界变了。

@@ -6,7 +6,7 @@
 //! 不属于任何一个瞬间，谁也没法说它是哪一刻的读数。这条读数在同一个时刻取
 //! 三份账，所以它说得出「这一刻」。
 //!
-//! 任务这一段按 `owner_unit` 摊开，并且**读出责任人还在不在**。账上有归属、
+//! 任务这一段按 `agent_id` 摊开，并且**读出责任人还在不在**。账上有归属、
 //! 人已经不在了，是「责任到人」唯一会失败的方式，而只数行数的读面会把它读成
 //! 一片安静：那一列填着名字，看起来有人。在岗与否只对真的持有未结活的 unit
 //! 去问，所以这条读数的代价随「有多少个在干活的 unit」增长，不随账的体量增长。
@@ -78,7 +78,7 @@ pub struct OwnerProgress {
 pub struct TaskProgress {
     pub rows: u64,
     pub open: u64,
-    /// 开着的、行上没有 `owner_unit`、而且本来该有人领的活。它们不在任何一个
+    /// 开着的、行上没有 `agent_id`、而且本来该有人领的活。它们不在任何一个
     /// `owners` 条目里。
     pub unowned_open: u64,
     /// 状态还是 pending、行上却带着一段错的活。
@@ -193,7 +193,7 @@ pub fn task_progress(
                 returned_to_line += 1;
             }
         }
-        match task.owner_unit.as_deref() {
+        match task.agent_id.as_deref() {
             Some(unit) => owned
                 .entry(unit.to_string())
                 .or_default()
@@ -294,7 +294,7 @@ async fn read_presence(
     let mut units: Vec<&str> = tasks
         .iter()
         .filter(|task| !task.status.is_terminal())
-        .filter_map(|task| task.owner_unit.as_deref())
+        .filter_map(|task| task.agent_id.as_deref())
         .collect();
     units.sort_unstable();
     units.dedup();

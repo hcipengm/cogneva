@@ -37,9 +37,6 @@ pub struct ReadyWork {
     pub ready: Vec<Task>,
     /// How many tasks each ready queue already owes, by ready stream.
     pub in_flight: HashMap<String, usize>,
-    /// How many active tasks each owner already has. An owner's stream moves
-    /// one task at a time: a second row waits behind the one it already has.
-    pub owner_in_flight: HashMap<String, usize>,
     /// How many tasks each stream is actually running right now.
     pub running: HashMap<String, usize>,
     /// Per project, how many unfinished tasks stand in each board column.
@@ -83,23 +80,14 @@ pub struct DagExecutor {
     /// retires nothing and the roster keeps growing — which is the state this
     /// field exists to end, so it is wired in the same place the pool is.
     agent_manager: std::sync::RwLock<Option<Arc<dyn cog_core::AgentManager>>>,
-    /// 员工名册：座位背后坐着谁，只有名册行答得出来。
-    ///
-    /// 任务行的 `owner_unit` 写的是**工号**；来认领或交活的可能是那个人这一
-    /// 段的座位（`squad:<任务>-<座位>`），而座位名里没有工号。判「这一手是不是
-    /// 行上那位」要它，所以它和池子挂在一起：池子建的都是座位，座位背后的人
-    /// 写在名册上。没挂的时候座位形认领按旧口径判（名字要比得一模一样），
-    /// 那是这个进程读不到名册，不是判据说「不行」。
     /// 测试用：读到这些 id 的那一问答不上来。它交出的正是存储坏掉时的形状，
     /// 让「读不到」与「没有这一行」在测试里分得开；生产构建里没有这一格。
     #[cfg(test)]
     unreadable_tasks: std::sync::Mutex<std::collections::HashSet<String>>,
     /// 看板每一列的在制品上限。
     ///
-    /// 发布侧（`DagExecutorRuntime::publish_ready_tasks`）拿它拦「进 `scheduled`」，
-    /// 这里拿它拦「进 `running`」。两处判的是同一列上的同一件事，所以读的是同一个
-    /// 环境变量、同一个解析器（[`cog_core::BoardWipLimits::from_env`]）——两份解析
-    /// 就是两把尺，看板上印的上限迟早不是拦住派发的那个数。
+    /// 这里拿它拦「进 `running`」，读的是同一个环境变量、同一个解析器
+    /// （[`cog_core::BoardWipLimits::from_env`]）。
     ///
     /// 构造时就从环境读，而不是等谁记得来注入：一个要靠调用方接上才生效的上限，
     /// 接漏的那天与「这台不限流」在读数上同形，而那正是这个字段要结束的状态。
@@ -239,19 +227,6 @@ impl DagExecutor {
             .agent_manager
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(manager);
-    }
-
-    /// 一个名字代表的工号：人形 id 就是他自己，座位形问同一张图上的那件活。
-    ///
-    /// 座位背后坐谁不是名册上的字段——座位会换人，把它写进名册行就得第二名
-    /// 写者去改同一行。座位地址由任务与职务推出（`assignment_of`），所以这里
-    /// 反查图里的任务，读那一行写着的负责人。
-    ///
-    /// `None` 是读数：座位还没派给人、图里没有这把座位、或者负责人不是人形
-    /// 地址。都让调用方退回旧口径，而不是把「读不到」当成「不是他」。
-    pub(crate) async fn claimant_person(&self, claimant: &str) -> Option<String> {
-        let claimant = claimant.trim();
-        (!claimant.is_empty()).then(|| claimant.to_string())
     }
 
     /// Attach the metrics backend the DAG's own repairs report to. Called once
@@ -2015,8 +1990,6 @@ impl DagExecutor {
         let now = chrono::Utc::now();
         let mut in_flight: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
-        let mut owner_in_flight: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
         let mut running: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         // Occupancy is a count of work somebody holds, and a row nobody holds
@@ -2041,14 +2014,6 @@ impl DagExecutor {
             *in_flight.entry(stream.clone()).or_default() += 1;
             if t.status == TaskStatus::Running {
                 *running.entry(stream).or_default() += 1;
-            }
-            if let Some(owner) = t
-                .owner_unit
-                .as_deref()
-                .map(str::trim)
-                .filter(|o| !o.is_empty())
-            {
-                *owner_in_flight.entry(owner.to_string()).or_default() += 1;
             }
         }
         let by_id: std::collections::HashMap<&str, &Task> =
@@ -2079,7 +2044,6 @@ impl DagExecutor {
         ReadyWork {
             ready,
             in_flight,
-            owner_in_flight,
             running,
             columns,
         }
@@ -2311,19 +2275,12 @@ impl DagExecutor {
         let now = chrono::Utc::now();
         let lease = self.task_lease;
         let expected = [TaskStatus::Pending, TaskStatus::Scheduled];
-        let person = self.claimant_person(claimant).await;
 
         if self.fg().is_some() {
             let be = self.fg().expect("store mode");
             let task = self.store_task(task_id).await?;
-            let claimed = crate::ready_queue::approve_claim_for(
-                &task,
-                claimant,
-                person.as_deref(),
-                lease,
-                now,
-            )
-            .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
+            let claimed = crate::ready_queue::approve_claim(&task, claimant, lease, now)
+                .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
             be.dag_claim_task(&self.workspace_id, task_id, &expected, &claimed)
                 .await?;
             if claimed.status != task.status {
@@ -2345,9 +2302,8 @@ impl DagExecutor {
                 task_id: task_id.into(),
                 reason: "Task not found".into(),
             })?;
-        let claimed =
-            crate::ready_queue::approve_claim_for(task, claimant, person.as_deref(), lease, now)
-                .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
+        let claimed = crate::ready_queue::approve_claim(task, claimant, lease, now)
+            .map_err(|refusal| claim_refusal_as_error(task_id, claimant, refusal))?;
         let was_pending = task.status == TaskStatus::Pending;
         *task = claimed.clone();
         drop(inner);
@@ -2402,65 +2358,6 @@ impl DagExecutor {
             timestamp: chrono::Utc::now(),
         })
         .await;
-        self.persist_task_fine_grained(&task_snapshot).await;
-        Ok(())
-    }
-
-    /// Bind a task to the unit that has to run it.
-    ///
-    /// The name goes on `owner_unit`, not `agent_id`. The two columns answer
-    /// different questions -- `agent_id` is who delivered the result, a
-    /// designation is who was told to -- and only the owner column takes a task
-    /// off the shared ready queue. Writing the designation into `agent_id`
-    /// reads back as assigned while the task still sits in the queue every
-    /// worker competes for, which is the one thing a designation has to change.
-    ///
-    /// Only a task that has not been offered yet can be bound. `Scheduled`
-    /// means the row has been handed to the ready queue, so the run that
-    /// happens may already be somebody else's; binding it now would make that
-    /// result unacceptable, because completion refuses a sender that is not the
-    /// owner, and the row would stay unfinished with nothing to show why.
-    ///
-    /// No event is emitted. The status does not move: the task waits for its
-    /// owner in `Pending`, so announcing `task_scheduled` would tell every
-    /// reader it had been handed to a worker when nobody had picked it up.
-    pub async fn assign_task(&self, task_id: &str, agent_id: &str) -> SFResult<()> {
-        if self.fg().is_some() {
-            return self
-                .store_transition(
-                    task_id,
-                    &[TaskStatus::Pending],
-                    "Cannot assign task in {} state: it has already been offered to the \
-                     shared ready queue, and a binding made now could not be honoured",
-                    |t| t.owner_unit = Some(agent_id.into()),
-                    None,
-                )
-                .await;
-        }
-        self.ensure_task_present(task_id).await?;
-        let mut inner = self.inner.write().await;
-        let task = inner
-            .tasks
-            .get_mut(task_id)
-            .ok_or_else(|| cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: "Task not found".into(),
-            })?;
-
-        if task.status != TaskStatus::Pending {
-            return Err(cog_core::SFError::TaskFailed {
-                task_id: task_id.into(),
-                reason: format!(
-                    "Cannot assign task in {:?} state: it has already been offered to the \
-                     shared ready queue, and a binding made now could not be honoured",
-                    task.status
-                ),
-            });
-        }
-
-        task.owner_unit = Some(agent_id.into());
-        let task_snapshot = task.clone();
-        drop(inner);
         self.persist_task_fine_grained(&task_snapshot).await;
         Ok(())
     }
@@ -3761,12 +3658,6 @@ fn missing_enrichment(held: &Task, incoming: &Task) -> Vec<&'static str> {
     if held.face_id.is_none() && incoming.face_id.is_some() {
         missing.push("face_id");
     }
-    if held.owner_unit.is_none() && incoming.owner_unit.is_some() {
-        missing.push("owner_unit");
-    }
-    if held.bound_by_handover_id.is_none() && incoming.bound_by_handover_id.is_some() {
-        missing.push("bound_by_handover_id");
-    }
     if !held.states_how_it_ends() && incoming.states_how_it_ends() {
         missing.push("terminal");
     }
@@ -3855,12 +3746,6 @@ fn carry_enrichment(held: &mut Task, incoming: &Task) {
     }
     if held.face_id.is_none() {
         held.face_id = incoming.face_id.clone();
-    }
-    if held.owner_unit.is_none() {
-        held.owner_unit = incoming.owner_unit.clone();
-    }
-    if held.bound_by_handover_id.is_none() {
-        held.bound_by_handover_id = incoming.bound_by_handover_id.clone();
     }
     if !held.states_how_it_ends() {
         held.terminal = incoming.terminal.clone();
@@ -3965,10 +3850,6 @@ impl cog_core::DagExecutor for DagExecutor {
 
     async fn claim_task(&self, task_id: &str, claimant: &str) -> SFResult<Task> {
         DagExecutor::claim_task(self, task_id, claimant).await
-    }
-
-    async fn assign_task(&self, task_id: &str, agent_id: &str) -> SFResult<()> {
-        self.assign_task(task_id, agent_id).await
     }
 
     async fn start_task(&self, task_id: &str) -> SFResult<()> {
@@ -4167,11 +4048,6 @@ fn name_unclosable_kinds(unclosable: &std::collections::BTreeMap<String, Vec<Str
     }
 }
 
-/// 一次被拒的认领，翻成调用方要分得清的那两种错。
-///
-/// 「别人先接了」「这条行已经跑起来了」是竞争，不是坏掉：读的人该重读一次或者
-/// 放手，而不是把这条活判成失败。「不归你」「没验收标准」「不是活」是这条行对
-/// 这个请求者的拒绝，重读多少次答案都不变。
 fn claim_refusal_as_error(
     task_id: &str,
     claimant: &str,
@@ -4190,9 +4066,6 @@ fn claim_refusal_as_error(
         )),
         Refused::HeldByAnother(held) => SFError::Conflict(format!(
             "task {task_id} was taken by {held} before {claimant} could"
-        )),
-        Refused::NamesAnotherOwner(owner) => SFError::Conflict(format!(
-            "task {task_id} names {owner} as the unit that runs it; {claimant} is not that unit"
         )),
         Refused::NoCriterion => SFError::Validation(format!(
             "task {task_id} states no acceptance criterion, so taking it would start work \
@@ -4962,30 +4835,6 @@ mod tests {
         task
     }
 
-    /// 工号不同就是另一个人：座位形认领按名册判，不按名字长得像判。
-    #[tokio::test]
-    async fn a_seat_of_another_person_cannot_take_an_owned_row() {
-        let task_id = "t-owned";
-        // 另一件活上的椅子，负责人是 E0455——不是行上那位 E0412。
-        let other_task = "t-foreign";
-        let other = cog_core::agent_id_for(other_task, cog_core::roles::EVALUATOR);
-
-        let dag = DagExecutor::new("ws-owned".into());
-        let mut elsewhere = claimable(other_task);
-        elsewhere.agent_id = Some("E0455".into());
-        dag.add_task(elsewhere).await.unwrap();
-        let mut task = claimable(task_id);
-        task.agent_id = Some("E0412".into());
-        task.owner_unit = Some("E0412".to_string());
-        dag.add_task(task).await.unwrap();
-
-        let err = dag.claim_task(task_id, &other).await.unwrap_err();
-        assert!(
-            err.to_string().contains("E0412"),
-            "拒绝里要点名行上的那个人，实得 {err}"
-        );
-    }
-
     /// 名册上还没有这一把座位时，不写负责人：读不到不是「他不是那个人」。
     #[tokio::test]
     async fn a_seat_without_a_person_leaves_the_row_unowned() {
@@ -4997,10 +4846,6 @@ mod tests {
         dag.add_task(claimable(task_id)).await.unwrap();
 
         let claimed = dag.claim_task(task_id, &seat).await.unwrap();
-        assert_eq!(
-            claimed.owner_unit, None,
-            "名册答不出这一把座位背后是谁时，行上不写一个猜出来的人"
-        );
         assert_eq!(claimed.claimed_by(), Some(seat.as_str()));
     }
 
@@ -5020,7 +4865,6 @@ mod tests {
         assert!(retried, "第一次失败还有重试预算，行必须回到待接");
         let again = dag.claim_task("t-pad", "E0412").await.unwrap();
         assert_eq!(again.claimed_by(), Some("E0412"));
-        assert_eq!(again.owner_unit, None, "认领不会再反写指定负责人格");
     }
 
     /// 终态双副本：两个 DagExecutor 共享一个支持细粒度 dag_* 的后端，

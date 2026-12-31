@@ -2227,9 +2227,6 @@ mod tests {
             self.tasks.lock().await.extend(tasks);
             Ok(Vec::new())
         }
-        async fn assign_task(&self, _task_id: &str, _agent_id: &str) -> cog_core::SFResult<()> {
-            unimplemented!()
-        }
         async fn add_task(&self, _task: cog_core::Task) -> cog_core::SFResult<()> {
             unimplemented!()
         }

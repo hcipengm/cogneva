@@ -269,46 +269,6 @@ impl StateBackend for MemoryStateBackend {
         Ok(())
     }
 
-    async fn dag_transition_owned_task(
-        &self,
-        workspace_id: &str,
-        task_id: &str,
-        expected: &[cog_core::TaskStatus],
-        updated: &cog_core::Task,
-        owner: &str,
-    ) -> SFResult<()> {
-        let mut store = self
-            .store
-            .write()
-            .map_err(|_| SFError::Agent("lock poisoned".into()))?;
-        let tasks = store.dag_tasks.entry(workspace_id.into()).or_default();
-        let current = tasks.get(task_id).ok_or_else(|| SFError::TaskFailed {
-            task_id: task_id.into(),
-            reason: "Task not found".into(),
-        })?;
-        if current.owner_unit.as_deref() != Some(owner) {
-            return Err(SFError::Conflict(format!(
-                "task {task_id} is owned by {}, not {owner}",
-                current.owner_unit.as_deref().unwrap_or("nobody")
-            )));
-        }
-        if !expected.contains(&current.status) {
-            return Err(SFError::Conflict(format!(
-                "task {task_id} is in {:?} state, not one of the states this transition accepts",
-                current.status
-            )));
-        }
-        // 交接才改归属；一次状态迁移顺手把 owner 换掉，等于那次决定被悄悄做了。
-        if updated.owner_unit.as_deref() != Some(owner) {
-            return Err(SFError::Conflict(format!(
-                "task {task_id}: the updated row names owner {}, not {owner}",
-                updated.owner_unit.as_deref().unwrap_or("nobody")
-            )));
-        }
-        tasks.insert(task_id.into(), updated.clone());
-        Ok(())
-    }
-
     async fn dag_remove_task(&self, workspace_id: &str, task_id: &str) -> SFResult<()> {
         let mut store = self
             .store

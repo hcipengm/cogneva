@@ -57,7 +57,7 @@ pub const DEFAULT_OLDEST: usize = 20;
 pub struct LedgerQuery {
     /// 只数落在这个场地上的活，精确匹配行上的标签。
     pub venue: Option<String>,
-    /// 只数指定给这个人的活：匹配 `owner_unit`（指定谁来做）或 `agent_id`（结果谁交的）。
+    /// 只数这个人经手的活（`agent_id`）。
     pub owner: Option<String>,
     /// 只数这个状态（`pending` / `scheduled` / `running` / `completed` / `failed` / `cancelled`）。
     pub status: Option<String>,
@@ -81,9 +81,6 @@ pub struct LedgerRow {
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub venue: Option<String>,
-    /// 指定谁来做；没指定时是 `None`，不是空串。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner_unit: Option<String>,
     /// 结果谁交的。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -136,8 +133,7 @@ pub struct LedgerReading {
     /// 还没到终态的行按场地分。没有场地标签的行不进这一格——「没填」不等于
     /// 「属于某个默认场地」，与场地那一面同一条判据。
     pub by_venue: BTreeMap<String, usize>,
-    /// 还没到终态的行按人分。`owner_unit` 优先，没指定时退到 `agent_id`；
-    /// 两者都没有的行不计入任何一个人。
+    /// 还没到终态的行按人分（`agent_id`）；没有的行不计入任何一个人。
     pub by_owner: BTreeMap<String, usize>,
     /// 还没到终态的行里最老的若干条，按建行时刻升序。
     pub oldest_open: Vec<LedgerRow>,
@@ -259,18 +255,12 @@ fn matches_kind(task: &cog_core::Task, want: Option<&str>) -> bool {
     }
 }
 
-/// 指定先于交付：`owner_unit` 是「指定谁来做」，`agent_id` 是「结果谁交的」。
+/// 一条活由谁交手完成（`agent_id`）。
 fn owner_of(task: &cog_core::Task) -> Option<&str> {
-    task.owner_unit
+    task.agent_id
         .as_deref()
         .map(str::trim)
         .filter(|o| !o.is_empty())
-        .or_else(|| {
-            task.agent_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|o| !o.is_empty())
-        })
 }
 
 fn matches_owner(task: &cog_core::Task, want: Option<&str>) -> bool {
@@ -310,12 +300,6 @@ fn row_of(task: &cog_core::Task, now: DateTime<Utc>) -> LedgerRow {
         status: task.status.as_str().to_string(),
         kind: task.task_type.kind_key(),
         venue: labeled(task.venue.as_deref()).map(str::to_string),
-        owner_unit: task
-            .owner_unit
-            .as_deref()
-            .map(str::trim)
-            .filter(|o| !o.is_empty())
-            .map(str::to_string),
         agent_id: task
             .agent_id
             .as_deref()
@@ -375,7 +359,7 @@ mod tests {
     fn the_reading_separates_open_work_from_what_is_already_done() {
         let now = Utc::now();
         let mut running = row("r1", TaskStatus::Running, 30);
-        running.owner_unit = Some("employee:abc".into());
+        running.agent_id = Some("employee:abc".into());
         let mut pending = row("p1", TaskStatus::Pending, 90);
         pending.venue = Some("memory".into());
         let mut done = row("d1", TaskStatus::Completed, 10);
@@ -548,13 +532,13 @@ mod tests {
         assert!(reading.truncated);
     }
 
-    /// 筛选条件各筛各的，且 `owner` 两条来源都认：指定谁来做，或结果谁交的。
+    /// 筛选条件各筛各的，`owner` 按 `agent_id` 筛。
     #[test]
     fn the_filters_narrow_the_reading_without_inventing_rows() {
         let now = Utc::now();
         let mut a = row("a", TaskStatus::Pending, 5);
         a.venue = Some("wiki".into());
-        a.owner_unit = Some("employee:1".into());
+        a.agent_id = Some("employee:1".into());
         let mut b = row("b", TaskStatus::Running, 6);
         b.venue = Some("memory".into());
         b.agent_id = Some("employee:1".into());
@@ -580,23 +564,20 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(
-            by_owner.matched, 2,
-            "指定给他做的与结果是他交的，都算在他名下"
-        );
+        assert_eq!(by_owner.matched, 2, "两条同一经手人的行都算在他名下");
     }
 
     /// 一个人接两条任务：账上两行，按人汇总是一格两件。
     ///
-    /// R17 阶段 0 的判据要的是「两条任务行 `owner_unit` 同一人」——按人汇总
+    /// R17 阶段 0 的判据要的是「两条任务行 `agent_id` 同一人」——按人汇总
     /// 时，同一个人手上的活不能因为挂在两件活上就被拆成两个人。
     #[test]
     fn two_tasks_held_by_one_person_are_counted_under_that_person() {
         let now = Utc::now();
         let mut a = row("a", TaskStatus::Running, 20);
-        a.owner_unit = Some("employee:1".into());
+        a.agent_id = Some("employee:1".into());
         let mut b = row("b", TaskStatus::Running, 10);
-        b.owner_unit = Some("employee:1".into());
+        b.agent_id = Some("employee:1".into());
         let reading = read_task_ledger(&[a, b], now, &LedgerQuery::default());
         assert_eq!(reading.by_owner.get("employee:1"), Some(&2));
         assert_eq!(reading.by_owner.len(), 1, "同一个人不该在账上被拆成两行");

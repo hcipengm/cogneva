@@ -679,8 +679,8 @@ fn filing_body(filing: &Filing, unit: &str, workspace: &str) -> Result<serde_jso
     task.terminal = stated.join("；");
     task.blocked_by = blocked_by.to_vec();
     task.priority = priority;
-    task.owner_unit = Some(unit.to_string());
     task.declared_duration_seconds = declared_secs;
+    task.submitted_by = Some(unit.to_string());
     // The role name is read from its one declaration: a second spelling here keeps
     // working after a rename while every reader that picks a schema or a checkpoint
     // by role answers `None` and proceeds without one.
@@ -814,10 +814,10 @@ pub async fn preflight(
 ) -> Result<(), Box<dyn Error>> {
     if let Some(held) = backend.dag_get_task(workspace, id).await? {
         return Err(format!(
-            "task {id} is already in the graph as {:?} (owner {}); file under a different id, \
+            "task {id} is already in the graph as {:?} (agent {}); file under a different id, \
              or act on it with queue, next or claim",
             held.status,
-            held.owner_unit.as_deref().unwrap_or("nobody")
+            held.agent_id.as_deref().unwrap_or("nobody")
         )
         .into());
     }
@@ -844,23 +844,10 @@ async fn owned_task(
         .dag_get_task(workspace, task_id)
         .await?
         .ok_or_else(|| format!("task {task_id} does not exist"))?;
-    // 两种说法都算「这件活是这个人的」：提交方把它指定给了这个 unit，或者这个
-    // unit 在任务板上把它接走了。只认第一种，等于接活接不成的活；只认第二种，
-    // 等于指定的活没法开工——两句话都在同一个行上说，读它的人得能读到两处。
-    let designated = task.owner_unit.as_deref() == Some(unit);
-    let taken = task.claimed_by() == Some(unit);
-    if let Some(owner) = task.owner_unit.as_deref() {
-        if !designated && !taken {
-            return Err(format!("task {task_id} is owned by {owner}, not {unit}").into());
-        }
-    }
-    if designated || taken {
+    if task.claimed_by() == Some(unit) {
         return Ok(task);
     }
-    Err(format!(
-        "task {task_id} names no owner and nobody has taken it; claim it first with `claim`"
-    )
-    .into())
+    Err(format!("task {task_id} is not claimed by {unit}; claim it first with `claim`").into())
 }
 
 /// 接活的人把选好的拓扑写进这一行；没选就什么都不写。
@@ -894,10 +881,6 @@ fn claim_refused_reason(
         Refused::HeldByAnother(held) => format!(
             "task {task_id} is already claimed by {held}, and that claim's lease has not lapsed; \
              {unit} cannot take it again"
-        ),
-        Refused::NamesAnotherOwner(owner) => format!(
-            "task {task_id} is designated to {owner}; {unit} can only take work nobody is \
-             designated for"
         ),
         Refused::NoCriterion => format!(
             "task {task_id} states no acceptance criterion; taking it would start work nobody \
@@ -974,23 +957,14 @@ where
         .dag_get_task(workspace, task_id)
         .await?
         .ok_or_else(|| format!("task {task_id} does not exist"))?;
-    if updated.owner_unit.as_deref() != Some(unit) && updated.claimed_by() != Some(unit) {
-        return Err(format!(
-            "task {task_id} is neither designated to {unit} nor taken by it; refusing to move it"
-        )
-        .into());
+    if updated.claimed_by() != Some(unit) {
+        return Err(format!("task {task_id} is not claimed by {unit}; refusing to move it").into());
     }
     mutate(&mut updated);
     updated.updated_at = Utc::now();
-    if updated.owner_unit.as_deref() == Some(unit) {
-        backend
-            .dag_transition_owned_task(workspace, &updated.id, expected, &updated, unit)
-            .await?;
-    } else {
-        backend
-            .dag_transition_task(workspace, &updated.id, expected, &updated)
-            .await?;
-    }
+    backend
+        .dag_transition_task(workspace, &updated.id, expected, &updated)
+        .await?;
     Ok(())
 }
 
@@ -1009,9 +983,7 @@ async fn heartbeat(
     let lease = chrono::Duration::seconds(lease_secs as i64);
     let mut renewed = 0usize;
     for task in tasks {
-        // 两种说法都算这个人的：提交方指定给他，或者他在任务板上接走的。
-        let designated = task.owner_unit.as_deref() == Some(unit);
-        if (!designated && task.claimed_by() != Some(unit)) || task.status != TaskStatus::Running {
+        if task.claimed_by() != Some(unit) || task.status != TaskStatus::Running {
             continue;
         }
         if task.lease_owner.as_deref() != Some(unit) {
@@ -1024,21 +996,9 @@ async fn heartbeat(
         let mut updated = task;
         updated.lease_expires_at = Some(now + lease);
         updated.updated_at = now;
-        if designated {
-            backend
-                .dag_transition_owned_task(
-                    workspace,
-                    &updated.id,
-                    &[TaskStatus::Running],
-                    &updated,
-                    unit,
-                )
-                .await?;
-        } else {
-            backend
-                .dag_transition_task(workspace, &updated.id, &[TaskStatus::Running], &updated)
-                .await?;
-        }
+        backend
+            .dag_transition_task(workspace, &updated.id, &[TaskStatus::Running], &updated)
+            .await?;
         renewed += 1;
     }
     Ok(renewed)
@@ -1053,9 +1013,7 @@ async fn queue(
     let tasks = backend.dag_get_all_tasks(workspace).await?;
     let mut mine: Vec<Task> = tasks
         .into_iter()
-        // 两种说法都算「这件活是我的」：提交方指定给我，或者我在任务板上接走了。
-        // 只读第一种，接来的活就从这个人的队列里消失——他接了却看不到它。
-        .filter(|t| t.owner_unit.as_deref() == Some(unit) || t.claimed_by() == Some(unit))
+        .filter(|t| t.claimed_by() == Some(unit))
         .filter(|t| {
             matches!(
                 t.status,
@@ -1239,10 +1197,7 @@ fn ready_owned(tasks: Vec<Task>, deps: &HashMap<String, Task>, unit: &str) -> (V
     let mut owned = 0usize;
     let mut ready: Vec<Task> = Vec::new();
     for task in tasks {
-        let designated = task.owner_unit.as_deref() == Some(unit);
-        // 「还欠我几件活」这个读数必须把接来的也算进去：只数指定的，一个人从
-        // 任务板上接得越多，他看上去越闲。
-        if !designated && task.claimed_by() != Some(unit) {
+        if task.agent_id.as_deref() != Some(unit) && task.claimed_by() != Some(unit) {
             continue;
         }
         owned += 1;
@@ -1422,7 +1377,7 @@ mod tests {
 
     fn owned(id: &str, owner: &str) -> Task {
         let mut task = Task::new(id, cog_core::TaskType::DagNode, serde_json::json!({}));
-        task.owner_unit = Some(owner.into());
+        task.agent_id = Some(owner.into());
         task
     }
 
@@ -1638,7 +1593,7 @@ mod tests {
         assert_eq!(row["id"], "close-the-ci-gap");
         assert_eq!(row["task_type"], UNIT_WORK_KIND);
         assert_eq!(row["face_id"], "CI/构建/部署");
-        assert_eq!(row["owner_unit"], "8b");
+        assert_eq!(row["submitted_by"], "8b");
         assert_eq!(row["priority"], 1);
         assert_eq!(row["declared_duration_seconds"], UNIT_WORK_DECLARED_SECS);
         assert_eq!(
@@ -1696,7 +1651,6 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "close-the-ci-gap");
         assert_eq!(rows[0].face_id.as_deref(), Some("CI/构建/部署"));
-        assert_eq!(rows[0].owner_unit.as_deref(), Some("8b"));
         assert_eq!(rows[0].declared_duration_seconds, UNIT_WORK_DECLARED_SECS);
         assert!(
             rows[0]
@@ -1727,14 +1681,12 @@ mod tests {
             rows[0].get("face_id").is_none(),
             "no face is absent, not a name the roster would be asked about"
         );
-        assert_eq!(rows[0]["owner_unit"], "89");
 
         let read: CreateTaskRequest =
             serde_json::from_value(body).expect("the door's own type must accept this body");
         assert_eq!(read.intent_kind, IntentKind::Task);
         let rows = read.tasks.expect("one row");
         assert_eq!(rows[0].face_id, None);
-        assert_eq!(rows[0].owner_unit.as_deref(), Some("89"));
 
         let mut blank = filing("own-work", "do the thing", &stated);
         blank.face = Some("   ");
