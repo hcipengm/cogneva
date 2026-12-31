@@ -1,8 +1,8 @@
 //! Locating a project's kind declaration on its tree.
 //!
-//! What the declaration means is a contract and lives in the contract crate
-//! (`cog_core::project_kind`); the file access is here, so that no crate which
-//! merely passes the type around inherits a filesystem dependency from it.
+//! The declaration and its parsing live beside their only reader; the file
+//! access is here too, so that no crate which merely passes a type around
+//! inherits a filesystem dependency from it.
 //!
 //! A document that is not there and a document that could not be read are two
 //! different answers and are kept apart. Only `NotFound` is absence; every
@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use cog_core::{project_kind_declaration, ProjectKindDeclaration, PROJECT_KIND_DOCUMENT};
+pub use crate::project_kind_contract::*;
 
 /// The kind the project rooted at `project_root` declares, if any.
 pub(crate) fn declaration_in(project_root: &Path) -> ProjectKindDeclaration {
@@ -48,7 +48,7 @@ mod tests {
         .expect("write");
         assert_eq!(
             declaration_in(root.path()),
-            ProjectKindDeclaration::Declared(cog_core::ProjectKind::Rust)
+            ProjectKindDeclaration::Declared(ProjectKind::Rust)
         );
     }
 

@@ -12,7 +12,7 @@
 //! it lands -- and a second reader written for the second consumer is how the two
 //! would drift into disagreeing about the same commit.
 
-use cog_core::contract::version::{
+use crate::version::{
     Clause, ContractReport, DeclarationChange, Evidence, ReleaseTag, TagSet, Verdict,
 };
 use cog_core::{SFError, SFResult};
@@ -71,7 +71,7 @@ async fn declared_version_at(git_dir: &str, rev: &str) -> Option<String> {
     let manifest = git_out(git_dir, &["show", &format!("{rev}:Cargo.toml")])
         .await
         .ok()?;
-    cog_core::contract::version::declared_version(&manifest).map(|v| v.to_string())
+    crate::version::declared_version(&manifest).map(|v| v.to_string())
 }
 
 /// Whether `older` is an ancestor of `newer`.
@@ -279,7 +279,7 @@ pub fn ci_failure(report: &ContractReport, chain_complete: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cog_core::contract::version::judge;
+    use crate::version::judge;
     /// A repository with no commits is not a repository whose shape is known, so
     /// the reading has to come back incomplete rather than complete-by-accident.
     #[tokio::test]

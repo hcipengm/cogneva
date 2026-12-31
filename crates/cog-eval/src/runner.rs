@@ -2,7 +2,7 @@
 
 use crate::dataset::{EvalCase, EvalDataset};
 use crate::metric::{EvalMetric, EvalResult, MetricValue, StepRecord};
-use cog_core::{cosine_similarity, AgentRuntime, EmbeddingProvider};
+use cog_core::{AgentRuntime, EmbeddingProvider};
 use std::sync::Arc;
 use tokio::sync::{Mutex, Semaphore};
 
@@ -31,6 +31,23 @@ fn default_max_concurrency() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
+}
+
+fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let dot: f64 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(x, y)| (*x as f64) * (*y as f64))
+        .sum();
+    let norm_a: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+    let norm_b: f64 = b.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+    if norm_a == 0.0 || norm_b == 0.0 {
+        return 0.0;
+    }
+    (dot / (norm_a * norm_b)).clamp(-1.0, 1.0)
 }
 
 /// 一例重跑一次：一次失败可能是环境抖动（镜像、网络），两次都失败就把它记成

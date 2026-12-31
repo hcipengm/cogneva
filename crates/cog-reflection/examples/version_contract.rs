@@ -10,7 +10,7 @@
 //!
 //! usage: version_contract [--repo <git-dir>] [--rev <rev>] [--point <name>]...
 
-use cog_core::contract::version::{judge, Clause, Verdict};
+use cog_reflection::version::{judge, Clause, Verdict};
 use cog_reflection::version_contract::{ci_failure, evidence_at};
 use std::process::ExitCode;
 

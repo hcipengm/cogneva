@@ -2967,8 +2967,8 @@ impl ChangePipeline {
     /// fallback this surface exists to make visible.
     async fn report_project_kind(
         &self,
-        project_kind: cog_core::ProjectKind,
-        source: cog_core::ProjectKindSource,
+        project_kind: crate::project_kind::ProjectKind,
+        source: crate::project_kind::ProjectKindSource,
     ) {
         info!(
             kind = project_kind.as_str(),
@@ -2982,8 +2982,8 @@ impl ChangePipeline {
             .project_kind_cells_seeded
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            for kind in cog_core::ProjectKind::ALL {
-                for source in cog_core::ProjectKindSource::ALL {
+            for kind in crate::project_kind::ProjectKind::ALL {
+                for source in crate::project_kind::ProjectKindSource::ALL {
                     let mut labels = std::collections::HashMap::new();
                     labels.insert(
                         crate::verification_budget::KIND_LABEL.to_string(),
@@ -9298,8 +9298,8 @@ index 1111111..2222222 100644\n\
 
         pipeline
             .report_project_kind(
-                cog_core::ProjectKind::Rust,
-                cog_core::ProjectKindSource::Declared,
+                crate::project_kind::ProjectKind::Rust,
+                crate::project_kind::ProjectKindSource::Declared,
             )
             .await;
 
@@ -9317,7 +9317,8 @@ index 1111111..2222222 100644\n\
             .collect();
         assert_eq!(
             cells.len(),
-            cog_core::ProjectKind::ALL.len() * cog_core::ProjectKindSource::ALL.len(),
+            crate::project_kind::ProjectKind::ALL.len()
+                * crate::project_kind::ProjectKindSource::ALL.len(),
             "播种的是全叉积，且只播一次"
         );
         assert_eq!(cells["rust/declared"], 1.0, "项目自己声明的那一跳");
@@ -9342,7 +9343,7 @@ index 1111111..2222222 100644\n\
             .await
             .unwrap();
         tokio::fs::write(
-            root.path().join(cog_core::PROJECT_KIND_DOCUMENT),
+            root.path().join(crate::project_kind::PROJECT_KIND_DOCUMENT),
             r#"{"kind": "cobol"}"#,
         )
         .await
@@ -9395,7 +9396,7 @@ index 1111111..2222222 100644\n\
         git_ok(root.path(), &["config", "user.email", "t@t.com"]).await;
         git_ok(root.path(), &["config", "user.name", "t"]).await;
         tokio::fs::write(
-            root.path().join(cog_core::PROJECT_KIND_DOCUMENT),
+            root.path().join(crate::project_kind::PROJECT_KIND_DOCUMENT),
             "{\"kind\": \"cobol\"}\n",
         )
         .await
@@ -9417,7 +9418,7 @@ index 1111111..2222222 100644\n\
                  @@ -1 +1 @@\n\
                  -{{\"kind\": \"cobol\"}}\n\
                  +{{\"kind\": \"rust\"}}\n",
-                doc = cog_core::PROJECT_KIND_DOCUMENT
+                doc = crate::project_kind::PROJECT_KIND_DOCUMENT
             ),
             status: EvolutionStatus::CompileChecked,
             created_at: chrono::Utc::now(),

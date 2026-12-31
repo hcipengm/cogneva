@@ -34,10 +34,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::version::VersionId;
 use chrono::{DateTime, Utc};
 use cog_core::contract::observability::METRICS_PATH;
 use cog_core::contract::resource_ledger::{ResourceEvent, ResourceEventKind, ResourceEventOutcome};
-use cog_core::contract::version::VersionId;
 use cog_core::{SFError, SFResult, ShutdownSignal};
 // One owner for the media types a manifest request declares: the read side of
 // the same registry API declares them too, and a second copy that lost the OCI
@@ -4757,10 +4757,7 @@ impl MainlineDeployer {
     /// The reading itself is shared with the CI judgement over a checkout, so
     /// both consumers gather the same evidence with the same code instead of
     /// re-deriving it.
-    async fn version_evidence(
-        &self,
-        main: &str,
-    ) -> (cog_core::contract::version::Evidence, VersionReadings) {
+    async fn version_evidence(&self, main: &str) -> (crate::version::Evidence, VersionReadings) {
         let points: Vec<String> = self
             .cfg
             .upstreams
@@ -4780,7 +4777,7 @@ impl MainlineDeployer {
     /// this history plus CI. Judging here covers the first two; the same code
     /// judged over a checkout in CI covers the third.
     pub async fn report_version_contract(&self, main: &str) {
-        use cog_core::contract::version::{judge, Clause, Verdict};
+        use crate::version::{judge, Clause, Verdict};
         use cog_core::metric_names::{
             VERSION_COMMITS_SINCE_RELEASE, VERSION_CONTRACT_CHECKS_TOTAL,
             VERSION_CONTRACT_VIOLATIONS, VERSION_DECLARED_INFO,
@@ -33822,7 +33819,7 @@ exit 0
 
     // --- The version contract: the judgement runs on real git ---
 
-    use cog_core::contract::version::{judge, Clause, DeclarationChange, Verdict};
+    use crate::version::{judge, Clause, DeclarationChange, Verdict};
     use cog_core::metric_names::{
         VERSION_COMMITS_SINCE_RELEASE, VERSION_CONTRACT_CHECKS_TOTAL, VERSION_CONTRACT_VIOLATIONS,
         VERSION_DECLARED_INFO,
