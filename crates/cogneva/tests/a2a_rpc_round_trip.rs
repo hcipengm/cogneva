@@ -1256,7 +1256,7 @@ async fn a_peer_that_lost_its_ids_can_list_the_tasks_it_created() {
 
 #[tokio::test]
 async fn a_scoped_a2a_peer_only_sees_and_stops_its_own_workspace_work() {
-    let state = router_state::stateless();
+    let (state, _events) = router_state::with_intent_events();
     let app = create_router(state.clone());
     let token_a = router_state::admin_bearer_scoped_to(&state, "a2a-tenant-a", &["ws-a"]).await;
     let token_b = router_state::admin_bearer_scoped_to(&state, "a2a-tenant-b", &["ws-b"]).await;
