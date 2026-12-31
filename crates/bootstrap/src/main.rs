@@ -2415,25 +2415,26 @@ const GIT_REMOTE_SUBDIR: &str = "git-remote";
 /// Pod 直接 FailedMount，而空白机上还没有任何东西往这个目录里放过权重，于是
 /// 「权重还没落地」长成了「装不上」。
 ///
-/// 这里先把目录建出来，但**建出空目录不等于有权重**：加载器在目录里找不到 ONNX
-/// 时明确拒绝并写下原因（`crates/cog-memory/tests/mounted_cache_dir_requires_weights.rs`），
-/// 向量能力缺席、进程照常起来。权重本身由 `deploy/scripts/fetch-model-weights.sh`
-/// 落地（bge-m3 与 reranker 各跑一次）。
+/// 单节点 profile 默认启用 BGE-M3（dense + sparse）与 BGE reranker，因此空白机
+/// 安装必须把两份权重装齐；空目录只会让进程静默降级成没有向量与精排。下载与
+/// 哈希校验只保留在 `deploy/scripts/fetch-model-weights.sh` 一处，引导器在部署
+/// 清单之前调用它，失败即停，重跑由脚本自己的缓存校验续上。
+const MODEL_WEIGHTS_FETCHER: &str = "deploy/scripts/fetch-model-weights.sh";
 const MODEL_WEIGHTS_HOST_DIR: &str = "/srv/cogneva/models/fastembed";
+const MODEL_WEIGHT_MODELS: &[&str] = &["bge-m3", "reranker"];
 
-fn ensure_model_weights_dir() -> Result<()> {
+async fn ensure_model_weights() -> Result<()> {
     let dir = Path::new(MODEL_WEIGHTS_HOST_DIR);
     std::fs::create_dir_all(dir)
         .with_context(|| format!("建不出权重挂载目录 {}", dir.display()))?;
-    let empty = std::fs::read_dir(dir)
-        .map(|mut entries| entries.next().is_none())
-        .unwrap_or(true);
-    if empty {
-        info!(
-            dir = %dir.display(),
-            "权重目录是空的：这个部署没有向量检索与精排；要启用就跑 \
-             deploy/scripts/fetch-model-weights.sh（bge-m3 与 reranker 各一次）"
-        );
+    let script = repo_root().join(MODEL_WEIGHTS_FETCHER);
+    let script = script.to_string_lossy().into_owned();
+    let dest = dir.to_string_lossy().into_owned();
+    for model in MODEL_WEIGHT_MODELS {
+        info!(model, dest = %dir.display(), "安装模型权重");
+        run_with_env("bash", &[&script, "--model", model, "--dest", &dest], &[])
+            .await
+            .with_context(|| format!("安装模型权重 {model} 失败"))?;
     }
     Ok(())
 }
@@ -4726,7 +4727,7 @@ async fn main() -> Result<()> {
         ensure_git_remote().await?;
         // 单节点 profile 打开模型权重挂载（多节点 profile 关闭），hostPath 容量
         // 不存在时网关 Pod 会 FailedMount。目录在、权重不在是另一回事，见函数注释。
-        ensure_model_weights_dir()?;
+        ensure_model_weights().await?;
     }
     ensure_runtime_image(decision.multi).await?;
     deploy_manifests(cluster_existed, &namespace).await?;

@@ -92,11 +92,16 @@ async fn run_outer(
 
     write_instance_fingerprint(&client, &namespace, &manifest.instance_fingerprint).await?;
 
-    let app_deployments = discover_app_deployments(&client, &namespace).await?;
-    if app_deployments.is_empty() {
-        return Err("没有发现运行本项目镜像的 Deployment；恢复会把内存态写者留在旧状态".into());
+    let restore_writers = discover_restore_writers(&client, &namespace).await?;
+    if restore_writers.is_empty() {
+        return Err(format!(
+            "没有发现带 {}={} 的 Deployment；恢复拒绝猜测写者集合",
+            cog_core::topology::RESTORE_QUIESCE_LABEL,
+            cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE
+        )
+        .into());
     }
-    for deployment in &app_deployments {
+    for deployment in &restore_writers {
         let name = deployment["metadata"]["name"]
             .as_str()
             .ok_or("Deployment 没有名字")?;
@@ -110,7 +115,7 @@ async fn run_outer(
     }
     if state.original_replicas.is_empty() {
         return Err(
-            "所有本项目 Deployment 当前都是 0 副本，原始副本数未知；请先恢复集群正常运行态再重试"
+            "所有恢复到写者 Deployment 当前都是 0 副本，原始副本数未知；请先恢复集群正常运行态再重试"
                 .into(),
         );
     }
@@ -118,13 +123,13 @@ async fn run_outer(
 
     suspend_standby(&client, &namespace, &mut state).await?;
 
-    for deployment in &app_deployments {
+    for deployment in &restore_writers {
         let name = deployment["metadata"]["name"]
             .as_str()
             .ok_or("Deployment 没有名字")?;
         scale_deployment(&client, &namespace, name, 0).await?;
     }
-    for deployment in &app_deployments {
+    for deployment in &restore_writers {
         let name = deployment["metadata"]["name"]
             .as_str()
             .ok_or("Deployment 没有名字")?;
@@ -282,58 +287,29 @@ async fn write_instance_fingerprint(
     Ok(())
 }
 
-async fn discover_app_deployments(
+fn restore_writer_selector() -> String {
+    percent_encode(&format!(
+        "{}={}",
+        cog_core::topology::RESTORE_QUIESCE_LABEL,
+        cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE
+    ))
+}
+
+async fn discover_restore_writers(
     client: &KubeClient,
     namespace: &str,
 ) -> Result<Vec<Value>, String> {
     let list = client
-        .get_json(&format!("/apis/apps/v1/namespaces/{namespace}/deployments"))
+        .get_json(&format!(
+            "/apis/apps/v1/namespaces/{namespace}/deployments?labelSelector={}",
+            restore_writer_selector()
+        ))
         .await?;
     let items = list
         .get("items")
         .and_then(Value::as_array)
         .ok_or("apiserver 的 Deployment 列表里没有 items")?;
-
-    let image = match std::env::var(cog_core::env::IMAGE_REF)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-    {
-        Some(image) => image,
-        None => items
-            .iter()
-            .find(|deployment| deployment.pointer("/metadata/name") == Some(&json!("cogneva")))
-            .and_then(|deployment| deployment.pointer("/spec/template/spec/containers/0/image"))
-            .and_then(Value::as_str)
-            .ok_or("读不到当前项目镜像引用")?
-            .to_string(),
-    };
-    let repository = image_repository(&image);
-    Ok(items
-        .iter()
-        .filter(|deployment| {
-            deployment
-                .pointer("/spec/template/spec/containers")
-                .and_then(Value::as_array)
-                .is_some_and(|containers| {
-                    containers.iter().any(|container| {
-                        container
-                            .get("image")
-                            .and_then(Value::as_str)
-                            .is_some_and(|candidate| image_repository(candidate) == repository)
-                    })
-                })
-        })
-        .cloned()
-        .collect())
-}
-
-fn image_repository(image: &str) -> &str {
-    let without_digest = image.split('@').next().unwrap_or(image);
-    let segment_start = without_digest.rfind('/').map(|at| at + 1).unwrap_or(0);
-    match without_digest[segment_start..].rfind(':') {
-        Some(colon) => &without_digest[..segment_start + colon],
-        None => without_digest,
-    }
+    Ok(items.to_vec())
 }
 
 async fn scale_deployment(
@@ -539,15 +515,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn image_repository_strips_both_tag_and_digest() {
+    fn restore_writers_are_selected_by_the_declared_label() {
         assert_eq!(
-            image_repository("localhost:30500/cogneva:local"),
-            "localhost:30500/cogneva"
-        );
-        assert_eq!(image_repository("ghcr.io/a/b@sha256:abc"), "ghcr.io/a/b");
-        assert_eq!(
-            image_repository("registry:5000/ns/app:rev-1"),
-            "registry:5000/ns/app"
+            restore_writer_selector(),
+            "cogneva.io%2Frestore-quiesce%3Dtrue"
         );
     }
 

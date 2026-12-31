@@ -6,6 +6,7 @@ use tracing::{info, warn};
 /// Wiki plugin that self-assembles and publishes the wiki backend.
 pub struct WikiPlugin {
     initialized: bool,
+    wiki: Option<Arc<crate::WikiManager>>,
     brain_docs: Option<Arc<crate::brain_docs::BrainDocsWriteback>>,
 }
 
@@ -14,6 +15,7 @@ impl WikiPlugin {
     pub fn new() -> Self {
         Self {
             initialized: false,
+            wiki: None,
             brain_docs: None,
         }
     }
@@ -39,7 +41,9 @@ impl cog_core::SystemPlugin for WikiPlugin {
         let config = ctx.config();
         let wiki_adapter = build_wiki_adapter(config, ctx).await?;
 
-        if let Some(ref backend) = wiki_adapter {
+        if let Some(ref manager) = wiki_adapter {
+            self.wiki = Some(manager.clone());
+            let backend: Arc<dyn cog_core::WikiBackend> = manager.clone();
             ctx.publish_service(backend.clone());
             info!("WikiPlugin wiki backend published");
 
@@ -125,6 +129,15 @@ impl cog_core::SystemPlugin for WikiPlugin {
     }
 
     async fn start(&self, _ctx: &cog_core::PluginContext) -> cog_core::SFResult<()> {
+        if let Some(ref wiki) = self.wiki {
+            let rebuilt = wiki.rebuild_semantic_index_if_empty().await?;
+            if rebuilt > 0 {
+                info!(
+                    documents = rebuilt,
+                    "semantic wiki index rebuilt from canonical object store"
+                );
+            }
+        }
         if let Some(service) = self.brain_docs.as_ref() {
             match crate::brain_docs::sync_brain_docs(
                 &service.remote_url,
@@ -172,7 +185,7 @@ fn build_vector_index(ctx: &cog_core::PluginContext) -> Option<Arc<crate::WikiVe
 async fn build_wiki_adapter(
     config: &cog_core::Config,
     ctx: &cog_core::PluginContext,
-) -> cog_core::SFResult<Option<Arc<dyn cog_core::WikiBackend>>> {
+) -> cog_core::SFResult<Option<Arc<crate::WikiManager>>> {
     let strict = config.system.strict_persistence;
     let vector_index = build_vector_index(ctx);
     // Read once here, before either branch moves the index into the backend:

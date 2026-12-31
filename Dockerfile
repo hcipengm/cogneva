@@ -104,6 +104,7 @@ COPY bootstrap.sh ./bootstrap.sh
 COPY config ./config
 COPY prompts ./prompts
 COPY deploy/scripts/init-secrets.sh ./deploy/scripts/init-secrets.sh
+COPY deploy/scripts/fetch-model-weights.sh ./deploy/scripts/fetch-model-weights.sh
 
 # The build width is a node-derived value injected at build time.
 ARG CARGO_BUILD_JOBS

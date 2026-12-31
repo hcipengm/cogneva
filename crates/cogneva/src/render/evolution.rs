@@ -29,6 +29,7 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     )
     .ok_or_else(|| RenderError::Stateful("evolution shape missing for this profile".into()))?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
+    super::mark_restore_quiesce(&mut doc);
     set_images(&mut doc, &inputs.image);
     set_config_checksum(&mut doc, inputs)?;
     Ok(doc)

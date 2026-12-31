@@ -2,9 +2,10 @@
 //! principle: feedback_a_rotation_ranked_by_never_proven_must_exclude_the_always_picked_one
 //! `cogneva backup` / `cogneva restore`：把权威数据面打成可搬运备份包。
 //!
-//! 权威面 = 关系数据（逻辑导出）+ 向量索引（服务端一致性快照）+ 对象 raw 层
-//! （文件级复制）+ 非凭证的实例身份。其余状态（NATS/Redis/Meilisearch/registry/
-//! 进化克隆）全部可重建，不进包。
+//! 权威面 = 关系数据（逻辑导出）+ 对象 raw 层（文件级复制）+ 产物层 +
+//! 非凭证的实例身份。Qdrant 向量集合是 PostgreSQL `summary_entries` 与
+//! 对象存储 wiki 文档的派生索引，与 NATS/Redis/Meilisearch/registry/进化克隆
+//! 一样在恢复后由应用启动重建，不进包。
 //!
 //! 凭证材料**永远不进包**：内部密钥与带外凭证由各自的归属方在恢复时重新生成或
 //! 签发。包本身是公开格式的 `tar.zst`，卷上按属主独占保存，异地副本由 restic 加密。
@@ -14,7 +15,6 @@
 //! <pkg>/manifest.json                 版本/rev/实例指纹/时间/各段内容清单
 //! <pkg>/pg/public.<table>.csv         COPY ... TO STDOUT CSV（分区父表含全分区）
 //! <pkg>/pg/sequences.sql              全部序列的 setval 语句
-//! <pkg>/qdrant/<collection>.snapshot  服务端一致性快照
 //! <pkg>/objects/storage/...           cogneva-data-pvc 的 storage 子树原样
 //! <pkg>/artifacts/<root>/policies/... 每个数据根的产物级进化策略库
 //! <pkg>/artifacts/<root>/meta_learning/decision_stats.json  调参证据
@@ -70,7 +70,6 @@ const BACKUP_OFFSITE_DIR_ENV: &str = cog_core::env::BACKUP_OFFSITE_DIR;
 ///
 /// 界本身不在这里：它是这个作业类上一次运行量到的最长间隔（`progress_bounds`），
 /// 开工时采纳（[`load_measured_bound`]）。量不到就不判停。
-const QDRANT_HTTP_URL_ENV: &str = cog_core::env::QDRANT_HTTP_URL;
 const IMAGE_REF_ENV: &str = cog_core::env::IMAGE_REF;
 
 /// 一次运行开出来时记下的期限：只落进账本，不杀任何东西。
@@ -120,18 +119,6 @@ const DISCOVER_TABLES_SQL: &str = r#"
 pub struct TableReport {
     pub name: String,
     pub rows: i64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CollectionReport {
-    pub name: String,
-    pub snapshot: String,
-    /// 这个集合里有多少点，`None` 是「数不出来」。
-    ///
-    /// 快照已经下下来了，数不出来只影响这一格读数，所以它不让整趟备份失败；但它
-    /// 也不能写成 0：0 读作「这个集合是空的」，那是另一个事实，而清单正是读这份
-    /// 包覆盖了什么的地方。
-    pub points: Option<u64>,
 }
 
 /// 一段正文在包里的读数：oid 与字节数。
@@ -245,8 +232,6 @@ pub struct BackupManifest {
     #[serde(default)]
     pub postgres: PostgresReport,
     #[serde(default)]
-    pub qdrant: Vec<CollectionReport>,
-    #[serde(default)]
     pub objects: ObjectsReport,
     /// SeaweedFS 卷上的对象元数据与旧对象。`None` = 这个包没带（旧包，或备份
     /// Pod 没挂到独立海洋卷），出包时会在 `lossy_surfaces` 点名。
@@ -335,7 +320,7 @@ pub struct PgBasebackupReport {
     pub generated_at: String,
 }
 
-/// 一段数据被取走的时刻。名字用段的身份（`postgres`／`qdrant`／`objects`／
+/// 一段数据被取走的时刻。名字用段的身份（`postgres`／`objects`／
 /// `artifacts`），不用文件路径：恢复端按段名说「是哪两段相隔太久」。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SegmentStamp {
@@ -369,7 +354,7 @@ pub struct LossySurface {
     pub lost: String,
     pub acceptable_because: String,
     /// 换机之后这一面靠谁长回来。恢复端按它决定收尾那句要点谁的名：全部照列
-    /// （nats / redis / meilisearch 每次恢复都缺席）会让那句话退化成每次都亮的
+    /// （nats / redis / meilisearch / qdrant 每次恢复都缺席）会让那句话退化成每次都亮的
     /// 告警；全部不列则「对象层没带」与「什么都带回来了」又是同一句话。
     ///
     /// 老包没有这一格，缺省按 [`SurfaceRecovery::NeedsFollowUp`] 算——没声明的
@@ -392,8 +377,6 @@ pub enum SurfaceRecovery {
 /// 备份配置。集群 CronJob 全部由 env 注入；测试直接构造。
 pub struct BackupConfig {
     pub database_url: String,
-    /// Qdrant HTTP 端点（快照 API 只在 REST 6333 上，gRPC 端口不行）。
-    pub qdrant_http_url: String,
     pub backup_dir: PathBuf,
     /// cogneva-data-pvc 挂载根；对象子树按约定取其下 `storage/`。
     ///
@@ -520,8 +503,6 @@ impl BackupConfig {
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         let database_url = std::env::var(cog_core::env::DATABASE_URL)
             .map_err(|_| "COGNEVA_DATABASE_URL is required for backup")?;
-        let qdrant_http_url = std::env::var(QDRANT_HTTP_URL_ENV)
-            .map_err(|_| "COGNEVA_QDRANT_HTTP_URL is required for backup")?;
         let keep_count = parsed_env_or(
             BACKUP_KEEP_ENV,
             std::env::var(BACKUP_KEEP_ENV).ok().as_deref(),
@@ -535,7 +516,6 @@ impl BackupConfig {
         }
         Ok(Self {
             database_url,
-            qdrant_http_url,
             backup_dir: env_path_or(BACKUP_DIR_ENV, "/backups"),
             data_dir: PathBuf::from(cog_core::paths::data_dir()),
             extra_data_roots: parse_extra_data_roots(
@@ -1530,230 +1510,6 @@ pub fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<(u64, u64)> {
         }
     }
     Ok((files, bytes))
-}
-
-struct QdrantHttp {
-    client: reqwest::Client,
-    base: String,
-}
-
-impl QdrantHttp {
-    /// 出站设置读一次 `http_client` 段：代理、连接池、user-agent、连接超时都在那里，
-    /// 不再从这里自己造一份的设置里来。
-    ///
-    /// 走流式那条而不是 `build_client`：整卷快照的上传与下载是一段可能跑几分钟的传输，
-    /// `timeout_secs` 那条总截止期会在半路上切断一份大集合的快照，而
-    /// `build_streaming_client` 恰好只丢这一个、别的设置都在。
-    fn new(base: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let config = cog_net::HttpClientConfig::load().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "http_client 段读不到，Qdrant 快照用内置默认");
-            cog_net::HttpClientConfig::default()
-        });
-        Ok(Self {
-            client: cog_net::build_streaming_client(&config)?,
-            base: base.trim().trim_end_matches('/').to_string(),
-        })
-    }
-
-    async fn get_json(&self, path: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        let resp = self
-            .client
-            .get(format!("{}{path}", self.base))
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(format!("qdrant GET {path} -> {}", resp.status()).into());
-        }
-        Ok(resp.json().await?)
-    }
-
-    /// 列出要快照的集合。
-    ///
-    /// 两种「没读到」都不折成空表：答了 200 却没有 `result.collections`，是这份
-    /// 清单坏了，不是这个部署没有向量数据；一个没有 `name` 的条目也一样——丢掉
-    /// 它，包就会从它的实体层里少一整个集合，而清单上写着这份包覆盖了什么。
-    /// 空数组仍然是合法的：一个真的没有集合的部署，没有什么可快照的。
-    async fn collection_names(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let body = self.get_json("/collections").await?;
-        let entries = body["result"]["collections"]
-            .as_array()
-            .ok_or_else(|| format!("qdrant /collections has no result.collections: {body}"))?;
-        let mut names = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let name = entry["name"]
-                .as_str()
-                .ok_or_else(|| format!("qdrant /collections entry has no name: {entry}"))?;
-            names.push(name.to_string());
-        }
-        Ok(names)
-    }
-
-    async fn points_count(&self, collection: &str) -> Result<u64, Box<dyn std::error::Error>> {
-        let body = self.get_json(&format!("/collections/{collection}")).await?;
-        // 少了这一格是「没读到」，不是「0 个点」：把两者折在一起，清单就会替一个
-        // 数不出来的集合作证说它是空的。
-        body["result"]["points_count"].as_u64().ok_or_else(|| {
-            format!("qdrant collection {collection} info has no result.points_count: {body}").into()
-        })
-    }
-
-    /// 服务端一致性快照：创建（wait=true 阻塞到落盘）→ 下载 → 删服务端副本
-    /// （快照累积占磁盘，下载成功后服务端那份没有保留价值）。
-    async fn snapshot_collection(
-        &self,
-        collection: &str,
-        out_dir: &Path,
-    ) -> Result<CollectionReport, Box<dyn std::error::Error>> {
-        if !valid_qdrant_collection_name(collection) {
-            return Err(format!(
-                "qdrant collection name {collection:?} is not a safe path segment"
-            )
-            .into());
-        }
-        let resp = self
-            .client
-            .post(format!(
-                "{}/collections/{collection}/snapshots?wait=true",
-                self.base
-            ))
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(format!("qdrant snapshot {collection} -> {}", resp.status()).into());
-        }
-        let body: serde_json::Value = resp.json().await?;
-        let snap_name = body["result"]["name"]
-            .as_str()
-            .ok_or("qdrant snapshot response missing result.name")?
-            .to_string();
-        if !valid_qdrant_segment(&snap_name) {
-            return Err(
-                format!("qdrant snapshot name {snap_name:?} is not a safe path segment").into(),
-            );
-        }
-
-        let mut resp = self
-            .client
-            .get(format!(
-                "{}/collections/{collection}/snapshots/{snap_name}",
-                self.base
-            ))
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(format!("qdrant download {snap_name} -> {}", resp.status()).into());
-        }
-        // 一个集合的快照可以有几百 MB，整段读进 `bytes()` 是一次没有中间的等待：外面
-        // 看得见的就是「这一跑很久没动了」，而它其实一直在收字节。按块落盘、按块记拍，
-        // 下载多久只要还在进数据，就不是停住。
-        let path = out_dir.join(format!("{collection}.snapshot"));
-        let partial = out_dir.join(format!(".{collection}.snapshot.partial"));
-        let mut file = std::fs::File::create(&partial)?;
-        {
-            use std::io::Write;
-            loop {
-                let chunk = match resp.chunk().await {
-                    Ok(Some(chunk)) => chunk,
-                    Ok(None) => break,
-                    Err(error) => {
-                        drop(file);
-                        cog_core::ignore_lost!(std::fs::remove_file(&partial));
-                        return Err(error.into());
-                    }
-                };
-                if let Err(error) = file.write_all(&chunk) {
-                    drop(file);
-                    cog_core::ignore_lost!(std::fs::remove_file(&partial));
-                    return Err(error.into());
-                }
-                cog_core::progress::beat(DATA_PROGRESS_TASK);
-            }
-            if let Err(error) = file.flush() {
-                drop(file);
-                cog_core::ignore_lost!(std::fs::remove_file(&partial));
-                return Err(error.into());
-            }
-        }
-        drop(file);
-        if let Err(error) = std::fs::rename(&partial, &path) {
-            cog_core::ignore_lost!(std::fs::remove_file(&partial));
-            return Err(error.into());
-        }
-
-        let resp = self
-            .client
-            .delete(format!(
-                "{}/collections/{collection}/snapshots/{snap_name}",
-                self.base
-            ))
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            tracing::warn!(
-                collection,
-                snap_name,
-                status = %resp.status(),
-                "qdrant server-side snapshot cleanup failed"
-            );
-        }
-
-        let points = match self.points_count(collection).await {
-            Ok(points) => Some(points),
-            Err(error) => {
-                tracing::warn!(
-                    collection,
-                    error = %error,
-                    "快照已经下下来了，但这个集合的点数没读到：清单里这一格记作「数不出来」，不记 0——0 读作「这个集合是空的」"
-                );
-                None
-            }
-        };
-        Ok(CollectionReport {
-            name: collection.to_string(),
-            snapshot: snap_name,
-            points,
-        })
-    }
-
-    async fn upload_snapshot(
-        &self,
-        collection: &str,
-        file: &Path,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let length = std::fs::metadata(file)?.len();
-        let initial = tokio::fs::File::open(file).await?;
-        let stream = futures::stream::try_unfold(initial, |mut file| async move {
-            let mut chunk = vec![0u8; SNAPSHOT_UPLOAD_CHUNK_BYTES];
-            let read = tokio::io::AsyncReadExt::read(&mut file, &mut chunk).await?;
-            if read == 0 {
-                Ok::<Option<(Vec<u8>, tokio::fs::File)>, std::io::Error>(None)
-            } else {
-                chunk.truncate(read);
-                Ok(Some((chunk, file)))
-            }
-        });
-        let part = reqwest::multipart::Part::stream_with_length(
-            reqwest::Body::wrap_stream(stream),
-            length,
-        )
-        .file_name(format!("{collection}.snapshot"));
-        let form = reqwest::multipart::Form::new().part("snapshot", part);
-        let resp = self
-            .client
-            .post(format!(
-                "{}/collections/{collection}/snapshots/upload?priority=snapshot",
-                self.base
-            ))
-            .multipart(form)
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = cog_core::logged_default!(resp.text().await);
-            return Err(format!("qdrant upload {collection} -> {status}: {body}").into());
-        }
-        Ok(())
-    }
 }
 
 /// 目录里现存的备份包，按包名排序即按时间排序。
@@ -3013,15 +2769,6 @@ async fn run_backup_into(
     }
 
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
-    let qdrant = QdrantHttp::new(&cfg.qdrant_http_url)?;
-    let qdrant_dir = staging.join(QDRANT_DIR);
-    std::fs::create_dir_all(&qdrant_dir)?;
-    let mut collections = Vec::new();
-    for name in qdrant.collection_names().await? {
-        collections.push(qdrant.snapshot_collection(&name, &qdrant_dir).await?);
-    }
-    segments.push(segment_stamp("qdrant"));
-    cog_core::progress::beat(BACKUP_PROGRESS_TASK);
 
     // 对象层：备份进程只拿到 `data_dir`，读不到 `providers.storage.options.base_path`，
     // 所以按约定找 `<data_dir>/storage`。约定之外的部署——chart 默认的 seaweedfs 把对象
@@ -3131,7 +2878,6 @@ async fn run_backup_into(
         // 凭证永不进包；保留字段只为读旧包时的形状兼容。
         secrets_keys: Vec::new(),
         postgres,
-        qdrant: collections,
         objects: ObjectsReport { files, bytes },
         seaweedfs,
         artifacts,
@@ -3151,22 +2897,6 @@ async fn run_backup_into(
 /// 改名只会让其中一侧找不到东西，而「找不到」在几处读起来就是「这个包没有这一段」。
 pub(crate) const MANIFEST_FILE: &str = "manifest.json";
 const SECRETS_DIR: &str = "secrets";
-const QDRANT_DIR: &str = "qdrant";
-// cap: fixed — streaming multipart upload chunk size; bounds memory while the bytes sent stay identical
-const SNAPSHOT_UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
-
-fn valid_qdrant_collection_name(name: &str) -> bool {
-    valid_qdrant_segment(name)
-}
-
-fn valid_qdrant_segment(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-}
 const ARTIFACTS_DIR: &str = "artifacts";
 const GIT_DIR: &str = "git";
 const EVOLUTION_BUNDLE_FILE: &str = "evolution.bundle";
@@ -3479,9 +3209,6 @@ pub fn authoritative_surface_gaps(manifest: &BackupManifest) -> Vec<String> {
     {
         push_gap("postgres", "no PostgreSQL table/sequence exported".into());
     }
-    if manifest.qdrant.is_empty() {
-        push_gap("qdrant", "no Qdrant collection snapshot in package".into());
-    }
     let objects_present = manifest.objects.files > 0
         || manifest
             .seaweedfs
@@ -3547,6 +3274,7 @@ pub fn self_rebuilding_surface_plan(manifest: &BackupManifest) -> Result<Vec<Str
             "nats" => "nats: rebuild via consumers reconnect/replay from PG/object layer; verify NATS ready".to_string(),
             "redis" => "redis: rebuild via restart and re-derive leases/caches; verify Sentinel quorum and clients".to_string(),
             "meilisearch" => "meilisearch: empty derived index refilled from canonical objects at startup; non-empty index left alone".to_string(),
+            "qdrant" => "qdrant: summaries rebuilt from PostgreSQL summary_entries and wiki from canonical object storage at startup; verify collection point counts and semantic search".to_string(),
             "cluster-registry" => "cluster-registry: rebuild via re-pull/rebuild images by digest/rev; verify workload rollout ready".to_string(),
             other => match subdir_policy(other) {
                 Some(row) if row.class == SubdirClass::Discardable => {
@@ -3596,6 +3324,12 @@ fn lossy_surfaces(
             "meilisearch",
             "搜索索引",
             "索引由权威对象存储重建；空白索引在启动时从规范对象补齐，非空索引不扫描",
+            SurfaceRecovery::SelfRebuilding,
+        ),
+        (
+            "qdrant",
+            "summary 与 wiki 的向量索引",
+            "Qdrant 是派生索引，正本分别在 PostgreSQL summary_entries 与对象存储 wiki 文档；恢复后由应用启动重建",
             SurfaceRecovery::SelfRebuilding,
         ),
         (
@@ -4391,55 +4125,6 @@ fn verify_package_against_manifest_with_streamed(
         }
     }
 
-    // qdrant：声明的集合集与包内 `qdrant/<集合>.snapshot` 集相等。快照的
-    // 服务端名字（`snapshot`）落进文件后无从复算，只核文件在不在。
-    if !manifest.qdrant.is_empty() {
-        let qdrant_dir = pkg_dir.join(QDRANT_DIR);
-        let mut found: BTreeMap<String, ()> = BTreeMap::new();
-        if qdrant_dir.is_dir() {
-            for entry in std::fs::read_dir(&qdrant_dir)? {
-                let entry = entry?;
-                if !entry.file_type()?.is_file() {
-                    continue;
-                }
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if let Some(collection) = name.strip_suffix(".snapshot") {
-                    found.insert(collection.to_string(), ());
-                }
-            }
-        }
-        let mut seen_qdrant = std::collections::BTreeSet::new();
-        for report in &manifest.qdrant {
-            if !seen_qdrant.insert(report.name.as_str()) {
-                problems.push(format!(
-                    "qdrant: collection {:?} is declared more than once",
-                    report.name
-                ));
-                continue;
-            }
-            if !valid_qdrant_collection_name(&report.name) {
-                problems.push(format!(
-                    "qdrant: collection name {:?} is not a safe path segment",
-                    report.name
-                ));
-                continue;
-            }
-            if !found.contains_key(&report.name) {
-                problems.push(format!(
-                    "qdrant: declared collection {:?} has no {}.snapshot in the package",
-                    report.name, report.name
-                ));
-            }
-        }
-        for collection in found.keys() {
-            if !manifest.qdrant.iter().any(|r| &r.name == collection) {
-                problems.push(format!(
-                    "qdrant: package holds a {collection}.snapshot the manifest does not declare"
-                ));
-            }
-        }
-    }
-
     // objects：声明的文件数与字节数与包内实测一致。两个数都为 0 视作没有这一段
     // （旧格式），跳过——不然一个真有对象的包会拿默认值去撞一次误报。
     if manifest.objects.files != 0 || manifest.objects.bytes != 0 {
@@ -4846,58 +4531,11 @@ pub async fn run_restore_with_options(
         }
     }
 
-    let qdrant_dir = pkg_dir.join(QDRANT_DIR);
-    if qdrant_dir.exists() {
-        let qdrant_http_url = std::env::var(QDRANT_HTTP_URL_ENV)
-            .map_err(|_| "package has qdrant snapshots but COGNEVA_QDRANT_HTTP_URL is unset")?;
-        let qdrant = QdrantHttp::new(&qdrant_http_url)?;
-        let mut restored_collections = 0usize;
-        let mut restored_points = 0u64;
-        for entry in std::fs::read_dir(&qdrant_dir)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                continue;
-            }
-            let path = entry.path();
-            if let Some(name) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".snapshot"))
-            {
-                if !valid_qdrant_collection_name(name) {
-                    return Err(format!(
-                        "qdrant snapshot file name {name:?} is not a safe collection name"
-                    )
-                    .into());
-                }
-                qdrant.upload_snapshot(name, &path).await?;
-                let points = qdrant.points_count(name).await?;
-                if let Some(declared) = manifest
-                    .qdrant
-                    .iter()
-                    .find(|report| report.name == name)
-                    .and_then(|report| report.points)
-                {
-                    if points != declared {
-                        return Err(format!(
-                            "qdrant collection {name} holds {points} point(s) after restore, manifest declared {declared}"
-                        )
-                        .into());
-                    }
-                }
-                restored_collections += 1;
-                restored_points += points;
-                tracing::info!(
-                    collection = name,
-                    points,
-                    "qdrant collection restored and read back"
-                );
-            }
-        }
-        tracing::info!(
-            collections = restored_collections,
-            points = restored_points,
-            "qdrant restored and read back"
+    // 旧包可能带 qdrant 快照；那是旧拓扑的派生拷贝，既不权威也不能跨拓扑搬运。
+    // 忽略它，恢复后由应用从 PostgreSQL summary_entries 与对象存储 wiki 正本重建。
+    if pkg_dir.join("qdrant").exists() {
+        tracing::warn!(
+            "legacy Qdrant snapshots in package were ignored; Qdrant is derived and will be rebuilt at application startup"
         );
     }
 
@@ -5788,10 +5426,8 @@ const DRILL_LOCK_KEY: i64 = 0x636f_675f_6472_696c;
 
 /// 演练配置。只要库、卷与迁移目录。
 ///
-/// 不复用 [`BackupConfig`]：它要求 qdrant 端点，而演练不碰向量与对象层——那两段
-/// 要真恢复就得有一个空白目标环境，这一趟要证明的是「包里的关系数据与它自己的账
-/// 能装回一个跑完迁移的空库」。让演练 Job 为此背上一个 qdrant 地址，是把一个能
-/// 跑的进程挡在一个它用不上的依赖后面。
+/// 不复用 [`BackupConfig`]：演练不碰对象层，只证明「包里的关系数据与它自己的账
+/// 能装回一个跑完迁移的空库」。
 #[derive(Clone)]
 pub struct DrillConfig {
     pub database_url: String,
@@ -6167,10 +5803,9 @@ fn package_digest(path: &Path) -> std::io::Result<String> {
 /// 读数：两种都是几百字节到几百 MB、都收尾 ok、都装得回去。清单说出了差在哪，而它躺在
 /// 包里面，不开一份包就读不到。
 ///
-/// 段名与清单里的段名一致（postgres／qdrant／objects／artifacts／secrets），空数组读作
+/// 段名与清单里的段名一致（postgres／objects／artifacts／secrets），空数组读作
 /// 「这一段一份都没有」，与「这一段没声明」分开：旧包的清单里本来就没有 artifacts 段，
-/// 而今天一段都没有是事实。qdrant 那一格的点数同理分三态：一个数、`null`（数不出来）、
-/// 以及集合不在单子上——`null` 不许折成 0，0 读作「这个集合是空的」。
+/// 而今天一段都没有是事实。
 fn package_coverage(manifest: &BackupManifest) -> String {
     serde_json::json!({
         "secrets": manifest.secrets_keys,
@@ -6183,11 +5818,6 @@ fn package_coverage(manifest: &BackupManifest) -> String {
                 .collect::<Vec<_>>(),
             "sequences": manifest.postgres.sequences,
         },
-        "qdrant": manifest
-            .qdrant
-            .iter()
-            .map(|c| serde_json::json!([c.name, c.points]))
-            .collect::<Vec<_>>(),
         "objects": {"files": manifest.objects.files, "bytes": manifest.objects.bytes},
         "postgres_wal": manifest.postgres_wal.as_ref().map(|w| serde_json::json!({
             "files": w.files,
@@ -7096,8 +6726,8 @@ async fn drill_once(
         return Err(reason.into());
     }
     watch.step("按清单核产物");
-    // 清单说这个包里有什么，此刻盘上是事实。这一段覆盖的是 qdrant 与对象层：
-    // 它们不进空库，能核的就是「清单声明的字节与文件数是不是真的在包里」。
+    // 清单说这个包里有什么，此刻盘上是事实。对象层不进空库，能核的就是
+    // 「清单声明的字节与文件数是不是真的在包里」。
     verify_package_against_manifest(&pkg_dir, &manifest)?;
     // 恢复端会拒收的包，演练不能判绿：演练要说的是「今晚这份装得回去」，而不
     // 是「包能解开」。跨段偏差是恢复端的第一道拒绝，这里先问同一句话。
@@ -8246,19 +7876,6 @@ mod tests {
             },
         ];
         manifest.postgres.sequences = 3;
-        manifest.qdrant = vec![
-            CollectionReport {
-                name: "code".into(),
-                snapshot: "code.snapshot".into(),
-                points: Some(1024),
-            },
-            // 数不出来的集合也在单子上，读作 `null`：与「空的」（0）分开。
-            CollectionReport {
-                name: "drafts".into(),
-                snapshot: "drafts.snapshot".into(),
-                points: None,
-            },
-        ];
         manifest.objects = ObjectsReport {
             files: 7,
             bytes: 2048,
@@ -8289,9 +7906,9 @@ mod tests {
             serde_json::json!([["public.backup_runs", 42], ["public.empty_table", 0]])
         );
         assert_eq!(value["postgres"]["sequences"], 3);
-        assert_eq!(
-            value["qdrant"],
-            serde_json::json!([["code", 1024], ["drafts", null]])
+        assert!(
+            value.get("qdrant").is_none(),
+            "Qdrant 是派生面，不在包覆盖清单里"
         );
         assert_eq!(
             value["objects"],
@@ -8315,7 +7932,6 @@ mod tests {
         )
         .expect("最小清单能读出来");
         let value: serde_json::Value = serde_json::from_str(&package_coverage(&bare)).unwrap();
-        assert_eq!(value["qdrant"], serde_json::json!([]));
         assert_eq!(value["artifacts"], serde_json::json!([]));
         assert_eq!(value["postgres"]["tables"], serde_json::json!([]));
     }
@@ -9296,11 +8912,6 @@ mod tests {
                 sequences: 1,
                 large_objects: Vec::new(),
             },
-            qdrant: vec![CollectionReport {
-                name: "c1".into(),
-                snapshot: "c1-123.snapshot".into(),
-                points: Some(7),
-            }],
             objects: ObjectsReport { files: 1, bytes: 5 },
             seaweedfs: None,
             artifacts: Vec::new(),
@@ -9346,7 +8957,6 @@ mod tests {
 
     fn write_package_like(manifest: &BackupManifest, dir: &Path) {
         std::fs::create_dir_all(dir.join("pg")).unwrap();
-        std::fs::create_dir_all(dir.join("qdrant")).unwrap();
         std::fs::create_dir_all(dir.join("objects/storage")).unwrap();
         std::fs::create_dir_all(dir.join("secrets")).unwrap();
         std::fs::write(dir.join("manifest.json"), manifest_for(manifest)).unwrap();
@@ -9356,7 +8966,6 @@ mod tests {
             b"SELECT setval('t_id_seq', 2, true);\n",
         )
         .unwrap();
-        std::fs::write(dir.join("qdrant/c1.snapshot"), b"snap").unwrap();
         std::fs::write(dir.join("objects/storage/x.bin"), b"12345").unwrap();
         std::fs::write(
             dir.join("secrets/cogneva-secrets.yaml"),
@@ -9537,28 +9146,20 @@ mod tests {
         write_package_like(&manifest, dir.path());
         manifest.objects.bytes = 6;
         assert!(verify_package_against_manifest(dir.path(), &manifest).is_err());
-
-        // 声明的集合缺快照文件。
-        let dir = tempfile::tempdir().unwrap();
-        let manifest = sample_manifest();
-        write_package_like(&manifest, dir.path());
-        std::fs::remove_file(dir.path().join("qdrant/c1.snapshot")).unwrap();
-        assert!(verify_package_against_manifest(dir.path(), &manifest).is_err());
     }
 
     #[test]
     fn an_older_manifest_missing_a_section_is_not_an_error() {
-        // 旧格式的包：manifest 里没有 qdrant / objects / postgres 段。按原设计
+        // 旧格式的包：manifest 里没有 objects / postgres 段。按原设计
         // 缺段不是错——解析要能过（serde default），核包要跳过该段而不是当成
         // 「声明为零」去拦。
         let json = r#"{"version":"0.1.0","revision":"old","instance_fingerprint":"fp",
                        "namespace":"cogneva","created_at":"2026-01-01T00:00:00Z"}"#;
         let manifest: BackupManifest = serde_json::from_str(json).unwrap();
-        assert!(manifest.qdrant.is_empty());
         assert!(manifest.postgres.tables.is_empty());
         assert_eq!(manifest.objects.files, 0);
 
-        // 一个空目录（没有 pg/qdrant/objects/secrets）不该被判非零。
+        // 一个空目录（没有 pg/objects/secrets）不该被判非零。
         let dir = tempfile::tempdir().unwrap();
         verify_package_against_manifest(dir.path(), &manifest).unwrap();
     }
@@ -9615,7 +9216,7 @@ mod tests {
             url_password("postgres://cog_user:@postgres:5432/cogneva"),
             None
         );
-        assert_eq!(url_password("http://qdrant:6333"), None);
+        assert_eq!(url_password("http://vector:6333"), None);
         assert_eq!(url_password("not a url"), None);
     }
 
@@ -9624,7 +9225,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = BackupConfig {
             database_url: "postgres://cog_user:s3cret@postgres:5432/cogneva".into(),
-            qdrant_http_url: "http://qdrant:6333".into(),
             backup_dir: dir.path().to_path_buf(),
             data_dir: dir.path().to_path_buf(),
             extra_data_roots: Vec::new(),
@@ -9832,7 +9432,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_refuses_duplicate_declared_qdrant_collections() {
+    fn legacy_qdrant_snapshots_do_not_block_a_package() {
         let dir = tempfile::tempdir().unwrap();
         let manifest: BackupManifest = serde_json::from_value(serde_json::json!({
             "version": "test",
@@ -9841,23 +9441,17 @@ mod tests {
             "namespace": "cogneva",
             "created_at": "2026-01-01T00:00:00Z",
             "qdrant": [
-                {"name": "notes", "snapshot": "a.snapshot", "points": 1},
-                {"name": "notes", "snapshot": "b.snapshot", "points": 2}
+                {"name": "notes", "snapshot": "a.snapshot", "points": 1}
             ]
         }))
         .unwrap();
-        let error = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
-        assert!(error.to_string().contains("more than once"), "{error}");
-    }
-
-    #[test]
-    fn qdrant_collection_names_must_be_safe_path_segments() {
-        assert!(valid_qdrant_collection_name("notes_v2"));
-        assert!(!valid_qdrant_collection_name("../escape"));
-        assert!(!valid_qdrant_collection_name("name?query"));
-        assert!(!valid_qdrant_collection_name("name with space"));
-        assert!(valid_qdrant_segment("notes_v2-2026.snapshot"));
-        assert!(!valid_qdrant_segment("snap?x"));
+        assert!(serde_json::to_value(&manifest)
+            .unwrap()
+            .get("qdrant")
+            .is_none());
+        std::fs::create_dir_all(dir.path().join("qdrant")).unwrap();
+        std::fs::write(dir.path().join("qdrant/notes.snapshot"), b"old").unwrap();
+        verify_package_against_manifest(dir.path(), &manifest).unwrap();
     }
 
     #[test]
@@ -10071,7 +9665,6 @@ mod tests {
             created_at: "2026-10-19T00:00:00Z".into(),
             secrets_keys: Vec::new(),
             postgres: PostgresReport::default(),
-            qdrant: Vec::new(),
             objects: ObjectsReport::default(),
             seaweedfs: None,
             artifacts,
@@ -10268,7 +9861,7 @@ mod tests {
             .find("seaweedfs")
             .unwrap_or_else(|| panic!("{summary}"));
         assert!(objects < seaweedfs, "{summary}");
-        for rebuilt in ["nats", "redis", "meilisearch", "cluster-registry"] {
+        for rebuilt in ["nats", "redis", "meilisearch", "qdrant", "cluster-registry"] {
             assert!(
                 !summary.contains(rebuilt),
                 "{rebuilt} 自己长回来，不该进收尾：{summary}"
@@ -11294,186 +10887,6 @@ mod tests {
         assert!(doc["groups"][0]["counts"].get("broken").is_none());
     }
 
-    /// 只会说 Qdrant 快照接口那几句话的端点：建快照、下载、删快照，外加一个集合
-    /// 信息——最后这句的正文由用例给，要测的正是「数不出来」与「0 个点」分不分得开。
-    async fn serve_qdrant(info: &'static str) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                tokio::spawn(async move {
-                    let mut head = Vec::new();
-                    let mut chunk = [0u8; 512];
-                    loop {
-                        match socket.read(&mut chunk).await {
-                            Ok(0) | Err(_) => return,
-                            Ok(n) => head.extend_from_slice(&chunk[..n]),
-                        }
-                        if head.windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
-                        }
-                    }
-                    let request = String::from_utf8_lossy(&head);
-                    let line = request.lines().next().unwrap_or_default();
-                    let body = if line.starts_with("POST ") {
-                        r#"{"result":{"name":"c1.snap"}}"#
-                    } else if line.starts_with("GET ") && line.contains("/snapshots/") {
-                        "snapshot-bytes"
-                    } else if line.starts_with("DELETE ") {
-                        r#"{"result":true}"#
-                    } else {
-                        info
-                    };
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    cog_core::ignore_lost!(socket.write_all(response.as_bytes()).await);
-                    cog_core::ignore_lost!(socket.shutdown().await);
-                });
-            }
-        });
-        (format!("http://{addr}"), handle)
-    }
-
-    /// 收一条 warn 的消息正文：这一格读不到时，屏幕上是哪句话。
-    #[derive(Clone, Default)]
-    struct WarnText(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-
-    struct MessageField(String);
-
-    impl tracing::field::Visit for MessageField {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                self.0 = format!("{value:?}");
-            }
-        }
-    }
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnText {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            if *event.metadata().level() != tracing::Level::WARN {
-                return;
-            }
-            let mut field = MessageField(String::new());
-            event.record(&mut field);
-            self.0.lock().unwrap().push(field.0);
-        }
-    }
-
-    /// 集合信息里没有 `points_count`：快照仍然是一份好快照（包不该为这一格丢掉），
-    /// 但清单里这一格必须记作「数不出来」，而且在屏幕上说得出是哪一件没读到。
-    ///
-    /// 没有这一条，`unwrap_or(0)` 会把「没读到」写成「这个集合是空的」——读这份包
-    /// 覆盖了什么的人，会以为向量层本来就没有数据。
-    #[test]
-    fn a_collection_whose_point_count_could_not_be_read_is_not_recorded_as_empty() {
-        use tracing_subscriber::layer::SubscriberExt as _;
-        let warns = WarnText::default();
-        let captured = warns.clone();
-        let subscriber = tracing_subscriber::registry().with(warns);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let report = tracing::subscriber::with_default(subscriber, || {
-            runtime.block_on(async {
-                let (base, server) = serve_qdrant(r#"{"result":{"status":"green"}}"#).await;
-                let dir = tempfile::tempdir().unwrap();
-                let qdrant = QdrantHttp::new(&base).unwrap();
-                let report = qdrant
-                    .snapshot_collection("c1", dir.path())
-                    .await
-                    .expect("快照本身是好的，数不出来只影响那一格");
-                assert!(
-                    dir.path().join("c1.snapshot").exists(),
-                    "快照已经下下来了，不该因为点数没读到就丢掉"
-                );
-                server.abort();
-                report
-            })
-        });
-        assert_eq!(report.points, None, "读不到的点数不许折成 0");
-        let said = captured.0.lock().unwrap().clone();
-        assert!(
-            said.iter().any(|m| m.contains("点数没读到")),
-            "数不出来这件事没有在日志里说出名字：{said:?}"
-        );
-    }
-
-    /// 反例：0 个点是量到的读数，不是「量不到」。一个永远记 `None` 的「修法」
-    /// 也必须在这里红，否则这条改动把一次真空集合读成了读不到。
-    #[tokio::test]
-    async fn an_empty_collection_is_still_counted_as_zero() {
-        let (base, server) = serve_qdrant(r#"{"result":{"points_count":0}}"#).await;
-        let dir = tempfile::tempdir().unwrap();
-        let qdrant = QdrantHttp::new(&base).unwrap();
-        let report = qdrant.snapshot_collection("c1", dir.path()).await.unwrap();
-        assert_eq!(report.points, Some(0));
-        server.abort();
-    }
-
-    /// 集合清单读不到：答了 200 却没有 `result.collections`，这一趟备份必须停下，
-    /// 而不是打出一个「qdrant 是空的」的包——清单会把这句话抄进这一跑的账里，读的人
-    /// 会以为这个部署没有向量数据，而真相是它一份都没备到。
-    ///
-    /// 没有这一条，`unwrap_or_default()` 会把「没问到」写成「一个集合都没有」。
-    #[tokio::test]
-    async fn a_collection_list_nobody_could_read_refuses_the_backup() {
-        let (base, server) = serve_qdrant(r#"{"result":{"status":"green"}}"#).await;
-        let qdrant = QdrantHttp::new(&base).unwrap();
-        let error = qdrant
-            .collection_names()
-            .await
-            .expect_err("没有 result.collections 不是「没有集合」");
-        assert!(error.to_string().contains("result.collections"), "{error}");
-        server.abort();
-    }
-
-    /// 条目没有名字：丢掉它，包里就少一整个集合，而清单还写着这份包覆盖了什么。
-    #[tokio::test]
-    async fn a_collection_entry_without_a_name_refuses_the_backup() {
-        let (base, server) =
-            serve_qdrant(r#"{"result":{"collections":[{"name":"kept"},{"id":7}]}}"#).await;
-        let qdrant = QdrantHttp::new(&base).unwrap();
-        let error = qdrant
-            .collection_names()
-            .await
-            .expect_err("没有名字的条目不是一个能快照的集合");
-        assert!(error.to_string().contains("has no name"), "{error}");
-        server.abort();
-    }
-
-    /// 反例：真的一个集合都没有时备份照常跑。一个永远报错的「修法」也必须在这里红，
-    /// 否则这条改动让任何部署都备不成份。
-    #[tokio::test]
-    async fn a_deployment_with_no_collections_still_backs_up() {
-        let (base, server) = serve_qdrant(r#"{"result":{"collections":[]}}"#).await;
-        let qdrant = QdrantHttp::new(&base).unwrap();
-        let names = qdrant.collection_names().await.unwrap();
-        assert!(names.is_empty(), "{names:?}");
-        server.abort();
-    }
-
-    /// 顺序按服务端给的来：清单里排出来的是同一份，读的人按它对账。
-    #[tokio::test]
-    async fn the_collection_list_keeps_the_servers_order() {
-        let (base, server) =
-            serve_qdrant(r#"{"result":{"collections":[{"name":"beta"},{"name":"alpha"}]}}"#).await;
-        let qdrant = QdrantHttp::new(&base).unwrap();
-        let names = qdrant.collection_names().await.unwrap();
-        assert_eq!(names, vec!["beta".to_string(), "alpha".to_string()]);
-        server.abort();
-    }
     /// 空库的演练照常；非空且没有显式接受时点名将被覆盖的表与行数。
     #[test]
     fn a_restore_over_filled_tables_is_refused_until_accepted() {
@@ -11531,7 +10944,6 @@ mod tests {
             ("workspace", "workspace"),
             ("evolution", "evolution-bare-repo"),
             ("postgres", "postgres"),
-            ("qdrant", "qdrant"),
         ] {
             let mut broken = manifest.clone();
             match remove {
@@ -11542,7 +10954,6 @@ mod tests {
                 }
                 "evolution" => broken.evolution_bundle = None,
                 "postgres" => broken.postgres = PostgresReport::default(),
-                "qdrant" => broken.qdrant.clear(),
                 _ => unreachable!(),
             }
             let gaps = authoritative_surface_gaps(&broken);
@@ -11668,6 +11079,7 @@ mod tests {
             "nats",
             "redis",
             "meilisearch",
+            "qdrant",
             "cluster-registry",
             "git-mirror",
             "raw-logs",

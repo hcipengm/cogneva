@@ -87,18 +87,28 @@ impl WikiVectorIndex {
         }
     }
 
-    /// Create the collection on first write.
+    /// Create or reconcile the collection before writing.
     ///
     /// The dimension comes from the provider, which is why this runs at the
     /// first index rather than at construction: the provider may be resolved
-    /// from the registry only after every plugin's `init` has returned.
+    /// from the registry only after every plugin's `init` has returned. The
+    /// backend's create path is idempotent: a restored collection can carry an
+    /// old topology (for example a replication factor from the source cluster),
+    /// and calling create reconciles it instead of writing into a collection the
+    /// current members cannot acknowledge.
     async fn ensure_collection(&self, dimension: usize) -> SFResult<()> {
-        if self.vector.collection_exists(&self.collection).await? {
-            return Ok(());
-        }
         self.vector
             .create_collection(&self.collection, dimension)
             .await
+    }
+
+    /// Points currently in the collection, or `None` when the backend cannot
+    /// report a cheap count.
+    pub async fn points_count(&self) -> SFResult<Option<u64>> {
+        if !self.vector.collection_exists(&self.collection).await? {
+            return Ok(Some(0));
+        }
+        self.vector.collection_points_count(&self.collection).await
     }
 
     /// Index one document so it can be found by meaning.

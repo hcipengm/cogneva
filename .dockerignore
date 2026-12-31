@@ -58,6 +58,7 @@ deploy/*
 !deploy/scripts
 deploy/scripts/*
 !deploy/scripts/init-secrets.sh
+!deploy/scripts/fetch-model-weights.sh
 
 # Local data
 /var/lib/sf-data

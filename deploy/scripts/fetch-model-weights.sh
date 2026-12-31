@@ -67,7 +67,8 @@ usage() {
 
   --model      要抓哪个模型的权重，缺省 reranker；可用的见下面
   --dest       写出的缓存目录，缺省 /srv/cogneva/models/fastembed
-  --endpoint   镜像地址，缺省取 $HF_ENDPOINT，没有则按来源取默认
+  --endpoint   镜像地址，缺省取 $HF_ENDPOINT；受限网络（COGNEVA_CN_MIRROR=1）
+               的 HuggingFace 源自动走 https://hf-mirror.com，海外源走 huggingface.co
   --source     指定 hub 形状（hf / modelscope / auto）；缺省 auto：同时探测
                ModelScope 与 HuggingFace，哪个网络快且清单完整就从哪个下
   --repo       覆盖该模型缺省的仓库（同时用于两个来源）
@@ -160,7 +161,13 @@ source_endpoint_for() {
   if [ -n "$endpoint" ]; then
     printf '%s' "$endpoint"
   elif [ "$src" = "hf" ]; then
-    printf '%s' "${HF_ENDPOINT:-https://huggingface.co}"
+    if [ -n "${HF_ENDPOINT:-}" ]; then
+      printf '%s' "$HF_ENDPOINT"
+    elif [ "${COGNEVA_CN_MIRROR:-}" = "1" ]; then
+      printf '%s' "https://hf-mirror.com"
+    else
+      printf '%s' "https://huggingface.co"
+    fi
   else
     printf '%s' "${MODELSCOPE_ENDPOINT:-https://www.modelscope.cn}"
   fi

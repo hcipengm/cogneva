@@ -48,6 +48,11 @@ pub(crate) fn labels_with_managed_by(_name: &str, component: &str) -> Value {
     configmaps::helm_labels(component)
 }
 
+pub(crate) fn mark_restore_quiesce(doc: &mut Value) {
+    doc["metadata"]["labels"][cog_core::topology::RESTORE_QUIESCE_LABEL] =
+        json!(cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE);
+}
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -1003,6 +1008,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn restore_quiesce_is_declared_by_the_database_writers_alone() {
+        use std::collections::BTreeSet;
+
+        let single = render(&inputs(Profile::Single, 1)).expect("render");
+        let single_marked: BTreeSet<String> = single
+            .iter()
+            .filter(|doc| {
+                doc.pointer("/metadata/labels")
+                    .and_then(|labels| labels.get(cog_core::topology::RESTORE_QUIESCE_LABEL))
+                    .and_then(Value::as_str)
+                    == Some(cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE)
+            })
+            .filter_map(|doc| doc["metadata"]["name"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            single_marked,
+            BTreeSet::from([
+                "cogneva".to_string(),
+                "cogneva-evolution".to_string(),
+                "cogneva-security-gateway".to_string(),
+            ])
+        );
+
+        let multi = render(&inputs(Profile::Multi, 2)).expect("render");
+        let multi_marked: BTreeSet<String> = multi
+            .iter()
+            .filter(|doc| {
+                doc.pointer("/metadata/labels")
+                    .and_then(|labels| labels.get(cog_core::topology::RESTORE_QUIESCE_LABEL))
+                    .and_then(Value::as_str)
+                    == Some(cog_core::topology::RESTORE_QUIESCE_LABEL_VALUE)
+            })
+            .filter_map(|doc| doc["metadata"]["name"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            multi_marked,
+            BTreeSet::from([
+                "cogneva".to_string(),
+                "cogneva-edge".to_string(),
+                "cogneva-evolution".to_string(),
+                "cogneva-security-gateway".to_string(),
+                "evolution-standby".to_string(),
+            ])
+        );
+        assert!(!multi_marked.contains("cogneva-registry"));
+        assert!(!multi_marked.contains("cogneva-sandbox-executor"));
     }
 
     fn replicas_of(docs: &[Value], name: &str) -> usize {
