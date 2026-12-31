@@ -2900,6 +2900,13 @@ struct CiPick {
     /// 挑版本时已经把这一问问过了，带出来给状态文件那一格用：`ci_hold_end` 判
     /// 「这次扣住是按哪种结局结束的」要读它，没有这一问它就永远是空的。
     head_verdict: Option<bool>,
+    /// 这一轮到底有没有向头上那一版问过判词。
+    ///
+    /// `head_verdict == None` 同时装着「问过，答案是没证据」与「根本没问」；把
+    /// 后者当成前者写进状态，就是拿一次没发生的提问去结束一条扣住——2027-01-01
+    /// 现场：远端历史重写后 `floor` 不再在新 main 的祖先里，挑版本在第一版就退出，
+    /// 每轮把扣住以 `no_evidence` 结束并退休修复行，再在构建前重开一行。
+    head_asked: bool,
     /// 头上那一版被放行的那几条取消，原因格（`platform:cancelled_waived`）原样带出。
     head_waived_reasons: Vec<String>,
 }
@@ -4075,10 +4082,33 @@ impl MainlineDeployer {
             )
             .await
             .ok()?;
+        // `floor` 是集群上跑着的那一版，它只约束**与它在同一条历史上**的候选。
+        // 上游历史被重写之后，旧 floor 不在新 main 的祖先里：拿它当边界就是
+        // 第一版就停、什么都不问。分开三种情形：
+        // - floor 是 tip 的祖先：正常边界，走到它就收工；
+        // - tip 是 floor 的祖先：集群跑着的比主线还新，这一路全是回滚，不挑；
+        // - 两者互不包含（历史被重写）：floor 已经不属于这条主线，不再拿它当界；
+        // - 祖先关系读不出来（git 失败）：不猜，这一轮不选。
+        let mut floor = floor;
+        if let Some(f) = floor {
+            if f != tip {
+                match self.is_ancestor_checked(f, tip).await {
+                    Some(true) => {}
+                    Some(false) => {
+                        if self.is_ancestor_checked(tip, f).await == Some(true) {
+                            return None;
+                        }
+                        floor = None;
+                    }
+                    None => return None,
+                }
+            }
+        }
         let mut fallback: Option<String> = None;
         let mut waived: Option<String> = None;
         let mut newest_red: Option<String> = None;
         let mut head_verdict: Option<bool> = None;
+        let mut head_asked = false;
         let mut head_waived_reasons: Vec<String> = Vec::new();
         let mut candidates = 0usize;
         let now_unix = chrono::Utc::now().timestamp();
@@ -4106,6 +4136,9 @@ impl MainlineDeployer {
             } else {
                 CiAsk::PickTarget
             };
+            if rev == tip {
+                head_asked = true;
+            }
             let (verdict, failed_checks, reasons, _, cancelled_checks) =
                 self.ci_verdict_with_reasons(rev, ask).await;
             let held_verdict = verdict;
@@ -4167,6 +4200,7 @@ impl MainlineDeployer {
                                 waived,
                                 newest_red,
                                 head_verdict,
+                                head_asked,
                                 head_waived_reasons,
                             })
                         }
@@ -4213,11 +4247,18 @@ impl MainlineDeployer {
             // 这一轮不是没得滚，而是没有要**追**的东西——要做的只剩把它收敛回去
             // （清单被打回浮动签后重 pin、Job 被清掉后重派），而那是
             // `evaluate_advance` 按集群现状判的事，不是版选择的事。目标就是头自己。
+            //
+            // 只有「边界恰好就是头」才走这一支。别的零候选来自读不出来或边界
+            // 不可判，那些不是「没有要追的」，是没读成——这一轮必须停着。
+            if floor != Some(tip) {
+                return None;
+            }
             return Some(CiPick {
                 target: Some(tip.to_string()),
                 waived,
                 newest_red,
                 head_verdict,
+                head_asked,
                 head_waived_reasons,
             });
         }
@@ -4232,6 +4273,7 @@ impl MainlineDeployer {
                 waived: None,
                 newest_red,
                 head_verdict,
+                head_asked,
                 head_waived_reasons,
             });
         }
@@ -4240,6 +4282,7 @@ impl MainlineDeployer {
             waived,
             newest_red,
             head_verdict,
+            head_asked,
             head_waived_reasons,
         })
     }
@@ -9415,17 +9458,19 @@ impl MainlineDeployer {
                 // 落进状态**：`ci_hold_end` 判「这次扣住是按哪种结局结束的」读的
                 // 就是这一格。挑版本时已经问过了，这里只是把它记下来，不再问一遍。
                 if let Some(pick) = pick.as_ref() {
-                    let rev = bare.clone();
-                    // 原因格一起写下去：头上那一版的红是「取消」而被放行时，这里是
-                    // 那一次放行的唯一记录，`ci_hold_end` 读的就是它。
-                    self.record_ci_verdict_in_state(
-                        &mut state,
-                        &rev,
-                        pick.head_verdict,
-                        pick.head_waived_reasons.clone(),
-                        Vec::new(),
-                        Vec::new(),
-                    )?;
+                    if pick.head_asked {
+                        let rev = bare.clone();
+                        // 原因格一起写下去：头上那一版的红是「取消」而被放行时，这里是
+                        // 那一次放行的唯一记录，`ci_hold_end` 读的就是它。
+                        self.record_ci_verdict_in_state(
+                            &mut state,
+                            &rev,
+                            pick.head_verdict,
+                            pick.head_waived_reasons.clone(),
+                            Vec::new(),
+                            Vec::new(),
+                        )?;
+                    }
                 }
             }
         }
@@ -9501,7 +9546,14 @@ impl MainlineDeployer {
         // `rev_no_longer_tracked`，连带把那条修复行退掉——而它正被需要。
         if holding_a_red_revision {
             self.save_state(&state)?;
-        } else if let Some(held) = state.ci_hold.take() {
+        }
+        // 这一轮没问过 CI 就不动扣住：没有新证据时结束它是拿旧状态冒充答案。
+        let held_to_end = if holding_a_red_revision || !pick.head_asked {
+            None
+        } else {
+            state.ci_hold.take()
+        };
+        if let Some(held) = held_to_end {
             // 结局要在 take 的同时落下来：状态里的 `ci_hold` 一清，这一次扣住就只剩
             // 这一行日志——而日志随滚动消失。问法是上面那一步刚更新过的判词，所以
             // 这里读到的是"结束这一轮问出的东西"，不是扣住开始时的那一份。
@@ -12081,9 +12133,12 @@ fn ci_hold_end(
         ("rev_no_longer_tracked", Vec::new())
     } else {
         match verdict {
-            Some(v) if v.verdict == "pass" => ("pass", v.reasons.clone()),
-            Some(v) => ("no_evidence", v.reasons.clone()),
+            // 判词必须是被扣的那一版自己的。别的版本的 pass 不是这一版的答案：
+            // 拿它收尾等于把一次没问过的事写成「判过了」。
+            Some(v) if v.rev == held.rev && v.verdict == "pass" => ("pass", v.reasons.clone()),
+            Some(v) if v.rev == held.rev => ("no_evidence", v.reasons.clone()),
             None => ("no_evidence", Vec::new()),
+            Some(_) => ("no_evidence", Vec::new()),
         }
     };
     CiHoldEnd {
@@ -15983,6 +16038,19 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
             unread.failed_checks,
             vec!["github:Deploy Parity".to_string()]
         );
+
+        // 别的版本的 pass 不是这一版的答案：不能拿它把这次扣住记成 pass。
+        let foreign = CiVerdictRecord {
+            rev: "bbbb2222cccc".into(),
+            verdict: "pass".into(),
+            reasons: vec!["github:pending".into()],
+            failed_checks: Vec::new(),
+            excluded_checks: Vec::new(),
+            decided_unix: 190,
+        };
+        let stale = ci_hold_end(&held, "aaaa1111bbbb", Some(&foreign), 200, false);
+        assert_eq!(stale.outcome, "no_evidence");
+        assert!(stale.reasons.is_empty(), "{:?}", stale.reasons);
     }
 
     /// 环境类失败不占证据面，`failed_rev` 与 `failed_loci=0` 会同时出现：
@@ -19371,6 +19439,7 @@ exit 0
                 target: Some(rev_b.clone()),
                 newest_red: None,
                 head_verdict: None,
+                head_asked: true,
             }),
             "头上的检查还在跑，就该滚它后面那一版已经绿了的"
         );
@@ -19386,6 +19455,7 @@ exit 0
                 target: Some(rev_c.clone()),
                 newest_red: None,
                 head_verdict: None,
+                head_asked: true,
             }),
             "集群已经在 B 上：往回是回滚，只能退到 C 这一版「还没被判红」的"
         );
@@ -19402,6 +19472,7 @@ exit 0
                 target: Some(rev_c.clone()),
                 newest_red: None,
                 head_verdict: None,
+                head_asked: false,
             }),
             "头就是集群上跑着的那一版：目标是它自己，不是「没有可滚的」"
         );
@@ -19411,6 +19482,85 @@ exit 0
                 .await,
             None,
             "深度为零的搜索没有候选，不能当成「找到了一版」"
+        );
+    }
+
+    /// 上游历史被重写后，旧 `last_good_rev` 不在新 main 的祖先里：它不再是这条
+    /// 主线的边界，必须照样问 CI，不能在第一版就退出并交出一个没问过的 `target=tip`。
+    ///
+    /// 2027-01-01 现场：`newest_ci_green_revision` 在 `is_ancestor_checked(floor, tip)`
+    /// 为假时直接 `break`，零候选分支把 `target=tip, head_verdict=None` 交出去；
+    /// 调用方把 `None` 写进状态当 `no_evidence`，每轮把刚开的 CI 修复行退休掉。
+    #[tokio::test]
+    async fn a_rewritten_history_ignores_a_floor_from_the_previous_lineage() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, rev_b) = setup_repos(root).await;
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let buildah = fake_buildah(&bin_dir, "");
+        let deployed = main_image("localhost:30500", &rev_a);
+        let kubectl = fake_kubectl(&bin_dir, &deployed);
+
+        // 旧历史里的一版（不是新 main 的祖先）：它就是被重写掉的 floor。
+        real_git(&work, &["checkout", "-B", "old", &rev_a]).await;
+        std::fs::write(work.join("lib.rs"), "fn old() {}\n").unwrap();
+        real_git(&work, &["add", "."]).await;
+        real_git(&work, &["commit", "-m", "old"]).await;
+        let rev_old = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+        real_git(&work, &["push", "local", "old:old"]).await;
+
+        // 重写后的 main：C 接在 B 后面。
+        real_git(&work, &["checkout", "-B", "main", &rev_b]).await;
+        std::fs::write(work.join("lib.rs"), "fn c() {}\n").unwrap();
+        real_git(&work, &["add", "."]).await;
+        real_git(&work, &["commit", "-m", "c"]).await;
+        real_git(&work, &["push", "local", "HEAD:main"]).await;
+        let rev_c = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+
+        let ci = move |path: &str| -> String {
+            if path.contains("/status ") {
+                return HTTP_404.to_string();
+            }
+            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"failure"}]}"#)
+        };
+        let (endpoint, _seen) = fake_ci_by_rev(ci).await;
+        let mut cfg = test_config(root, &bare, &buildah, &kubectl);
+        cfg.upstreams = vec![crate::config::UpstreamTrackConfig {
+            platform: crate::config::CodePlatform::Github,
+            repo: "owner/repo".into(),
+            api_base: Some(format!("http://{endpoint}/github")),
+        }];
+        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+
+        assert_eq!(
+            deployer
+                .newest_ci_green_revision(&rev_c, Some(&rev_old), 12, None)
+                .await,
+            Some(CiPick {
+                waived: None,
+                head_waived_reasons: Vec::new(),
+                target: None,
+                newest_red: Some(rev_c.clone()),
+                head_verdict: Some(false),
+                head_asked: true,
+            }),
+            "floor 不在新 main 的祖先里时不是边界：头上的红必须照样被问到并带出来"
+        );
+        assert_eq!(
+            deployer
+                .newest_ci_green_revision(&rev_c, Some(&rev_c), 12, None)
+                .await,
+            Some(CiPick {
+                waived: None,
+                head_waived_reasons: Vec::new(),
+                target: Some(rev_c.clone()),
+                newest_red: None,
+                head_verdict: None,
+                head_asked: false,
+            }),
+            "新 main 里 floor 就是头时仍然不问 CI，把目标交回给 evaluate_advance"
         );
     }
 
@@ -19550,6 +19700,7 @@ exit 0
                 target: Some(rev_b.clone()),
                 newest_red: Some(rev_c.clone()),
                 head_verdict: Some(false),
+                head_asked: true,
             }),
             "滚 B，但要把 C 红着这件事一起带出去"
         );
@@ -19564,6 +19715,7 @@ exit 0
                 target: None,
                 newest_red: Some(rev_c.clone()),
                 head_verdict: Some(false),
+                head_asked: true,
             }),
             "B 就是集群上正跑着的那一版：没有可滚的，但 C 红着要带出去"
         );
@@ -19697,6 +19849,7 @@ exit 0
                 target: None,
                 newest_red: Some(rev_b.clone()),
                 head_verdict: None,
+                head_asked: true,
             }),
             "窗口里有红、没有绿：这一轮没有一版能滚，不能拿没验过的头去顶"
         );
@@ -19815,6 +19968,7 @@ exit 0
                 target: Some(rev_b.clone()),
                 newest_red: None,
                 head_verdict: None,
+                head_asked: true,
             }),
             "C 读不到时仍要滚更旧的明确绿 B，不能因一次读失败停住"
         );
@@ -19828,6 +19982,7 @@ exit 0
                 target: None,
                 newest_red: None,
                 head_verdict: None,
+                head_asked: true,
             }),
             "只有读不到的 C 可挑时这一轮不滚，不能把读失败当「没判红」"
         );
