@@ -279,11 +279,11 @@ pick_fastest_sample() {
 pick_cn_crates_mirror() {
     best=""; best_bps=0; first=""
     for spec in \
-        "https://rsproxy.cn/index|https://rsproxy.cn/api/v1/crates/itoa/1.0.15/download" \
-        "https://mirrors.ustc.edu.cn/crates.io-index|https://mirrors.ustc.edu.cn/crates.io/api/v1/crates/itoa/1.0.15/download"; do
+        "https://rsproxy.cn/index/|https://rsproxy.cn/api/v1/crates/itoa/1.0.15/download" \
+        "https://mirrors.ustc.edu.cn/crates.io-index/|https://mirrors.ustc.edu.cn/crates.io/api/v1/crates/itoa/1.0.15/download"; do
         index="${spec%%|*}"; sample="${spec#*|}"
         [ -n "$first" ] || first="$index"
-        index_bps="$(measure_download_bps "$index/config.json")"
+        index_bps="$(measure_download_bps "${index}config.json")"
         crate_bps="$(measure_download_bps "$sample")"
         echo "[bootstrap] crates 镜像测速 $index: index=${index_bps}B/s crate=${crate_bps}B/s" >&2
         [ "$index_bps" != "0" ] && [ "$crate_bps" != "0" ] || continue

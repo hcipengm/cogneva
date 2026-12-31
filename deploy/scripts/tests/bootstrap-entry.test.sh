@@ -135,7 +135,7 @@ check "半截下载（curl 非零退出）不计作可用速度" \
 export BLOCKED="mirrors.ustc.edu.cn/crates.io-index/config.json"
 export FAST_URL="mirrors.ustc.edu.cn/crates.io/api/v1/crates"
 check "crates 索引不可达的镜像不因 crate 文件快被选中" \
-    "https://rsproxy.cn/index" "$(pick_cn_crates_mirror 2>/dev/null)"
+    "https://rsproxy.cn/index/" "$(pick_cn_crates_mirror 2>/dev/null)"
 unset BLOCKED FAST_URL
 
 # ---------- npm registry 候选 ----------
