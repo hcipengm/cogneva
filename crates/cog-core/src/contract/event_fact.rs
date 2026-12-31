@@ -1195,7 +1195,7 @@ mod tests {
         (
             "task.defined",
             "defined",
-            "8da0285ac5637d643f9ce341b1838030dcfa7a8a2360a9ebfbb1c31bc68ee244",
+            "051993cd62e62272b7c5006dc956c0817fe6f11f354d8fd6b29c29a9c6b49250",
         ),
         (
             "task.terminal_revised",
@@ -1205,7 +1205,7 @@ mod tests {
         (
             "task.transitioned",
             "running",
-            "b7f156cd8bc840570be6c5a743d3cb4f4e4cf357ed1bd909146577552bc92428",
+            "2498cc01ea3be516badafa4d17a7706e6f8109f9dee3f9f9701a4d294b0c6dca",
         ),
         (
             "tool_call",

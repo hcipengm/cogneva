@@ -15,13 +15,9 @@
 //!    surface) — runtime reflection cannot see static code properties.
 //! 4. **Persisted alerts**: firing rows in the alert state machine (infra
 //!    watcher, supervisor bridge) are faults something already judged
-//!    alert-worthy; each becomes an intent keyed by its dedup key. Two of those
-//!    writers report the observing side instead of the observed one — a rule
-//!    that cannot be evaluated, a configuration that is not the one deployed —
-//!    and their rows arrive through this same door. They are named as their own
-//!    sources (`rule_evaluation`, `config_defect`) rather than filed as ordinary
-//!    faults: an observer told to find "the root cause of this alert" looks at
-//!    the system, which is the one thing that was not being read.
+//!    alert-worthy. The complete firing set becomes one fixed batch keyed by its
+//!    dedup keys, so a flood of alert rows is repaired together rather than one
+//!    task at a time.
 //! 5. **Taste intents**: judgements submitted from outside the pipeline
 //!    (whether a claimed result holds up, which direction is worth more, what
 //!    the standard of good should be). This is the one channel here whose
@@ -274,16 +270,6 @@ const CLEARED_ALERT_REASON: &str =
     "the alert this row was filed for is no longer firing and the row \
      never started: the condition it was filed for is gone, so it is retired rather than run";
 
-/// 第四条通道里那两类「读数没读到」的自报，各自的名字。
-///
-/// 普通告警说的都是系统里的一件真事：资源紧了、进程不在了、队列堵了。这两类
-/// 说的不是那件事，而是**观察本身**缺了一格——规则求值失败是这条规则/它选的
-/// 那个指标坏了，配置缺陷是这份进程跑的文档不是部署声明的那个。把两者交给同一句
-/// 「去查这个告警的根因」，接活的人会去查系统，而系统此刻恰恰没有被看见过；
-/// 查到的任何结论都是猜的。名字分开，判据、目标、项目分组才分得开。
-const RULE_EVALUATION_KIND: &str = "rule_evaluation";
-const CONFIG_DEFECT_KIND: &str = "config_defect";
-
 /// The face the alert behind this signal declared, if it declared one.
 ///
 /// An alert row says which face moves when it fires — that is the cell the
@@ -529,7 +515,6 @@ async fn build_alert_batch_task(
         },
         (cog_core::INPUT_REQUIRES_CHANGE): true,
         "alert_dedup_keys": keys,
-        (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
     });
     let mut task = Task::new(task_id, TaskType::Custom(SIGNAL_TASK_TYPE.into()), input);
     task = task.with_cells(terminal, now, gap);
@@ -883,24 +868,6 @@ fn signal_acceptance(detail: &serde_json::Value, project: Option<&str>) -> Strin
             .and_then(|value| value.as_u64())
             .unwrap_or(0)
     };
-    // 两类自报的止损条件和普通告警同一形状——行离开 firing 集合——但说出来的话不同。
-    // 普通告警是「那件事过去了」，这两类是「这一格读数回来了」。读到这句话的人拿它
-    // 判断还要不要等，两种含义压成一句，就是把「系统好了」与「又能看见系统了」写成
-    // 同一件事，而这正是它们要分开的理由。
-    if kind == RULE_EVALUATION_KIND {
-        return format!(
-            "告警「{}」不再处于 firing：这条自报说的是求值这一格恢复了——同一规则重新被\
-             求值之后，存储里这一行由写它的那一侧关掉",
-            text("rule")
-        );
-    }
-    if kind == CONFIG_DEFECT_KIND {
-        return format!(
-            "告警「{}」不再处于 firing：进程跑的配置回到了部署声明的那个修订，行由做这项\
-             检查的那一侧自己关掉",
-            text("rule")
-        );
-    }
     match kind {
         "persisted_alert_batch" => {
             "本批固定的 dedup_key 全部不再处于 firing：下一轮读取完整告警存储时，这一批没有任何一条还在 firing 集合里".to_string()
@@ -1199,10 +1166,6 @@ async fn submit_intent(
         (cog_core::INPUT_TASK_KIND): task_kind,
         (cog_core::INPUT_SIGNAL): detail,
     });
-    if task_kind != cog_core::CHAT_INTENT_TASK_KIND {
-        use cog_core::{EVOLUTION_MODE_GENERATE_CHANGE, INPUT_EVOLUTION_MODE};
-        input[INPUT_EVOLUTION_MODE] = serde_json::json!(EVOLUTION_MODE_GENERATE_CHANGE);
-    }
     let mut task = Task::new(task_id, TaskType::Custom(task_kind.into()), input);
     if let Some(intent) = intent_id {
         task.input["intent_id"] = serde_json::json!(intent);
@@ -1219,12 +1182,16 @@ async fn submit_intent(
 /// 证据指针与验收条件进入同一条提交路径，不必再复制一份读取、重驱和重提交逻辑。
 async fn submit_task_attempt(
     orch: &Arc<dyn OrchestratorControl>,
-    task: Task,
+    mut task: Task,
     goal: String,
     may_redrive: bool,
     intent_id: Option<&str>,
     writer: Option<&Arc<dyn cog_core::EventStore>>,
 ) -> IntentOutcome {
+    if !task.is_chat_intent_batch() {
+        task.input[cog_core::INPUT_EVOLUTION_MODE] =
+            serde_json::json!(cog_core::EVOLUTION_MODE_GENERATE_CHANGE);
+    }
     let task_id = task.id.clone();
     // Submitting without this read is what the idempotence exists to prevent:
     // if the store still holds the row, the submission raises on the duplicate

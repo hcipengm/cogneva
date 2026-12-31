@@ -32,6 +32,7 @@ use std::path::Path;
 use common::lex::{blank, Dialect};
 use common::routes::{read, read_repo, repo_root};
 use common::rust_production::{production_sources, production_text, relative_name};
+use common::rust_text::is_ident;
 
 /// A census that named fewer members than this has read the wrong thing, and
 /// both rules below would then be judging an empty set.
@@ -248,12 +249,6 @@ fn a_crate_of_reexports_is_reported_and_a_crate_with_an_item_is_not() {
         declares_its_own_code(owner),
         "a crate with a `fn` of its own has to count as owning something"
     );
-}
-
-fn is_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
-        && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// Every module path `cog-core` exposes, read out of its own `pub mod` tree.

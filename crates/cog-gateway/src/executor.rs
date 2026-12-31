@@ -158,8 +158,12 @@ pub fn spawn_collaboration_listener(
                                         1,
                                     )
                                     .await;
-                                    match event {
-                                    cog_core::TaskEvent::TaskCompleted { task_id, timestamp, .. } => {
+                                    if let cog_core::TaskEvent::TaskCompleted {
+                                        task_id,
+                                        timestamp,
+                                        ..
+                                    } = event
+                                    {
                                         let dependents: Vec<String> = match state
                                             .orchestrator
                                             .get_dependents_checked(&task_id)
@@ -194,8 +198,6 @@ pub fn spawn_collaboration_listener(
                                                 timestamp,
                                             }).await;
                                         }
-                                    }
-                                    _ => {}
                                     }
                                 }
                                 // 落后说明这个消费者没跟上，不是它坏了：丢掉的几环补不回来，

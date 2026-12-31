@@ -1071,17 +1071,14 @@ mod tests {
                 if to == terminal {
                     continue;
                 }
-                if terminal == TaskStatus::Failed {
-                    // 失败可以重试回调度，其余失败边仍要合法
-                    continue;
-                }
                 assert!(
                     !terminal.can_transition_to(to),
                     "{terminal:?} -> {to:?} must not be a legal edge"
                 );
             }
         }
-        assert!(TaskStatus::Pending.can_transition_to(TaskStatus::Scheduled));
+        assert!(TaskStatus::Pending.can_transition_to(TaskStatus::Running));
+        assert!(!TaskStatus::Pending.can_transition_to(TaskStatus::Scheduled));
         assert!(TaskStatus::Scheduled.can_transition_to(TaskStatus::Running));
         assert!(TaskStatus::Running.can_transition_to(TaskStatus::Completed));
         assert!(TaskStatus::Running.can_transition_to(TaskStatus::Failed));

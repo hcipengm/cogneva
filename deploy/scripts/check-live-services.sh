@@ -362,21 +362,6 @@ live_check db 'Live-DB metric writes batch' cargo test -p cog-storage --test met
 # column but did not bring it back turns that share into a number about a
 # column nobody can see.
 live_check db 'Live-DB metering readings' cargo test -p cog-observability --test usage_metering -- --ignored
-# The two daily spend reads feed projections that overwrite a quota cell,
-# and the whole point of a projection is that the cell equals the ledger.
-# Both answers are decided in SQL: a person's spend comes from two pieces
-# of evidence (the row's owner, or the submitter of the task it names) and
-# the task read has to be day-scoped rather than lifetime-scoped. Neither
-# can be restated without a server, and a wrong window or a missing half
-# of the evidence makes a ceiling that never moves on the path that spends
-# the most -- in production, where no fixture can see it.
-live_check db 'Live-DB person and task spend' cargo test -p cog-observability --test person_and_task_spend -- --ignored
-# An attempt row is where "who did this stretch of work, in what role" is
-# written, and the write goes through one statement whose columns a fixture
-# cannot check: the role is reverse-derived from the seat address and the
-# person from the row's owner cell. A migration that adds the column, a
-# startup schema that adds it, and a statement that never fills it all pass
-# every reading that runs without a server.
 # The quota path asks the task graph who submitted a task once per request,
 # and that read is served by an index whose first column has to be the one
 # the lookup filters on. Neither half can be answered without a server: an

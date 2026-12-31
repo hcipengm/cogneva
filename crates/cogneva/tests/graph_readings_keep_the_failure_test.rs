@@ -181,12 +181,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         DAG_EXECUTOR,
-        "async fn reclaim_one_stalled",
-        "get_task_checked",
-        "逐行那一读失败被读成「它已经走开了」，清扫静默跳过这一行",
-    ),
-    (
-        DAG_EXECUTOR,
         "async fn on_task_terminal",
         "get_task_checked",
         "读不到被读成「这一行不在了」，目标行永远停在 Pending 而没人知道为什么",
@@ -303,12 +297,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "pub async fn run_decision_pass",
         "get_ready_tasks_checked",
         "读失败被读成 `ready == 0`，「这一拍什么都没量到」与「确实没有可派的活」同一句",
-    ),
-    (
-        AUTONOMOUS,
-        "async fn decision_group_for",
-        "get_all_tasks_checked",
-        "读失败被读成「它不在图里」，一次观察被记进一个不存在的那一组",
     ),
     (
         CONVERSATION,

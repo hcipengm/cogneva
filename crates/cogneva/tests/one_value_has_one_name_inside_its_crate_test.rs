@@ -158,6 +158,12 @@ const SAME_VALUE_DIFFERENT_THING: &[(&str, &str, &str)] = &[
     ),
     (
         "cog-reflection",
+        "kind",
+        "`KIND_LABEL` 是验证耗时指标上的标签键，`PROJECT_KIND_KEY` 是项目声明文档\
+         里的字段名：一个是读数的轴，一个是项目文档的字段，改一个不该牵动另一个",
+    ),
+    (
+        "cog-reflection",
         "unmeasured",
         "`DIM_UNMEASURED` 是资源维度那一格的取值，`OUTCOME_UNMEASURED` 是读数\
          结局那一格的取值：两族读数各自的「没量过」，谁也不读对方的",

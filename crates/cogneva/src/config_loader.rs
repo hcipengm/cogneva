@@ -798,7 +798,7 @@ async fn resolve_secret_ref(reference: &str) -> cog_core::SFResult<Option<String
         "file" => {
             // file 引用使用绝对路径：secret://file//var/run/secrets/x → /var/run/secrets/x
             let abs = format!("/{path}");
-            let root = std::path::Path::new("/");
+            let root = std::path::Path::new(std::path::MAIN_SEPARATOR_STR);
             crate::secrets::FileSecretProvider::new(root)
                 .get(abs.trim_start_matches('/'))
                 .await

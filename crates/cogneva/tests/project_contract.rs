@@ -262,7 +262,7 @@ async fn project_contract_the_board_returns_the_cards_it_counts() {
         "POST",
         &format!("/api/v1/tasks/{child_id}/move"),
         &token,
-        Some(serde_json::json!({ "status": "scheduled" })),
+        Some(serde_json::json!({ "status": "running" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {moved}");
@@ -273,19 +273,19 @@ async fn project_contract_the_board_returns_the_cards_it_counts() {
             .expect("the board projection reads after the move"),
     )
     .expect("board serializes");
-    let scheduled = after["columns"]
+    let running = after["columns"]
         .as_array()
         .expect("columns")
         .iter()
-        .find(|c| c["status"] == "scheduled")
-        .expect("scheduled column");
+        .find(|c| c["status"] == "running")
+        .expect("running column");
     assert!(
-        scheduled["cards"]
+        running["cards"]
             .as_array()
             .expect("cards")
             .iter()
             .any(|c| c["id"] == child_id.as_str()),
-        "挪过去的卡片要在新的一列里: {scheduled}"
+        "挪过去的卡片要在新的一列里: {running}"
     );
     let still_pending = after["columns"]
         .as_array()
@@ -599,13 +599,13 @@ async fn project_contract_every_write_leaves_a_row_the_timeline_can_return() {
         "POST",
         &format!("/api/v1/tasks/{child_id}/move"),
         &token,
-        Some(serde_json::json!({ "status": "scheduled" })),
+        Some(serde_json::json!({ "status": "running" })),
     )
     .await;
     assert_eq!(
         status,
         StatusCode::OK,
-        "待办挪到排期是相邻的一步，必须落地: {moved}"
+        "待办挪到运行是相邻的一步，必须落地: {moved}"
     );
 
     let rows = recorder.0.lock().unwrap();

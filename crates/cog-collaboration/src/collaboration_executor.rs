@@ -646,7 +646,7 @@ impl CollaborationExecutor {
             input = serde_json::json!({});
         }
         input["task_id"] = serde_json::json!(task.id);
-        input["task_kind"] =
+        input[cog_core::INPUT_TASK_KIND] =
             serde_json::to_value(&task.task_type).unwrap_or_else(|_| serde_json::json!("unknown"));
         input["terminal"] = serde_json::json!(task.terminal);
         input["now"] = serde_json::json!(task.now);

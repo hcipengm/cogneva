@@ -50,6 +50,13 @@ pub fn is_lower_word(value: &str) -> bool {
         })
 }
 
+/// Whether a string has the shape of a Rust identifier.
+pub fn is_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// 从 `i` 起的原始字符串（`r"…"`、`r#"…"#`、带 `b`/`c` 前缀的）到哪儿结束。
 ///
 /// `None` 表示这里不是一个原始字符串的开头。井号的个数必须两边相等才算收尾——

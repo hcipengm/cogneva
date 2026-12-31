@@ -21,12 +21,13 @@ ok() { echo "ok   - $1"; }
 
 mk_tree() { # <dir> — 一棵能判的最小树
     local dir="$1"
-    mkdir -p "${dir}/crates/a/src" "${dir}/deploy"
+    mkdir -p "${dir}/crates/a/src" "${dir}/crates/bootstrap" "${dir}/deploy"
     cat >"${dir}/Cargo.toml" <<'TOML'
 [workspace]
 members = ["crates/a"]
 TOML
     printf '[package]\nname = "a"\nversion = "0.0.0"\n' >"${dir}/crates/a/Cargo.toml"
+    : >"${dir}/crates/bootstrap/build.rs"
     : >"${dir}/.dockerignore"
     cat >"${dir}/Dockerfile" <<'DOCKER'
 FROM rust:1 AS build
@@ -84,12 +85,13 @@ out="$(run_gate "${tree}")" && rc=0 || rc=$?
 # 5) Dockerfile COPY 的单文件在上下文里但被 .dockerignore 排除 ⇒ 红
 #（该文件由 build.rs 生成进 OUT_DIR 再内嵌，不在 include_str! 的扫描面里）。
 tree="${work}/copied-file-ignored"
-mkdir -p "${tree}/crates/a/src" "${tree}/config" "${tree}/deploy/scripts"
+mkdir -p "${tree}/crates/a/src" "${tree}/crates/bootstrap" "${tree}/config" "${tree}/deploy/scripts"
 cat >"${tree}/Cargo.toml" <<'TOML'
 [workspace]
 members = ["crates/a"]
 TOML
 printf '[package]\nname = "a"\nversion = "0.0.0"\n' >"${tree}/crates/a/Cargo.toml"
+: >"${tree}/crates/bootstrap/build.rs"
 cat >"${tree}/crates/a/src/lib.rs" <<'RS'
 pub const CONFIG: &str = include_str!("../../../config/x.json");
 RS

@@ -57,6 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::common;
+use common::rust_text::is_ident;
 
 use common::lex::{blank, strip, Dialect};
 use common::rust_production::{
@@ -277,12 +278,6 @@ fn declared_names(code: &str) -> BTreeSet<String> {
         }
     }
     out
-}
-
-fn is_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
-        && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// The workspace's crate directories, and the production code of each.
