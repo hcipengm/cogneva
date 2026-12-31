@@ -9,11 +9,10 @@ use sqlx::PgPool;
 
 use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};
 
-const VIEWS: [&str; 6] = [
+const VIEWS: [&str; 5] = [
     "task_definition_read",
     "task_current_read",
     "task_transition_read",
-    "task_attempt_read",
     "task_change_identity_read",
     "task_design_docs_read",
 ];
@@ -82,6 +81,12 @@ async fn uninstalling_and_reinstalling_the_read_views_round_trips_a_task() {
     .execute(&pool)
     .await
     .expect("reinstall the read views");
+    sqlx::raw_sql(include_str!(
+        "../migrations/postgres/190_drop_retired_task_read_views.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("reapply the retired read-view cleanup");
     let read_back = backend
         .dag_get_task("ws-reinstall", "t-survives-uninstall")
         .await

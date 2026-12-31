@@ -790,12 +790,37 @@ impl LlmUsageStore {
                   WHERE e.kind = 'llm_call'
                     AND e.at >= to_timestamp($1::DOUBLE PRECISION)
              ),
+             attempt_facts AS (
+                 SELECT e.task_id,
+                        (e.attr_attempt_no)::integer AS attempt_no,
+                        e.seq AS event_seq, e.event_id,
+                        e.attr_started_at AS started_at,
+                        e.attr_ended_at AS ended_at,
+                        e.attr_person AS person
+                   FROM cogneva_event e
+                  WHERE e.kind = 'task.attempted'
+                    AND e.task_id IN (
+                        SELECT DISTINCT task_id FROM calls WHERE task_id IS NOT NULL
+                    )
+             ),
+             attempts AS (
+                 SELECT task_id, attempt_no,
+                        (array_agg(NULLIF(started_at, '')::timestamptz ORDER BY event_seq DESC, event_id DESC)
+                         FILTER (WHERE NULLIF(started_at, '') IS NOT NULL))[1] AS started_at,
+                        (array_agg(NULLIF(ended_at, '')::timestamptz ORDER BY event_seq DESC, event_id DESC)
+                         FILTER (WHERE NULLIF(ended_at, '') IS NOT NULL))[1] AS ended_at,
+                        (array_agg(NULLIF(person, '') ORDER BY event_seq DESC, event_id DESC)
+                         FILTER (WHERE NULLIF(person, '') IS NOT NULL))[1] AS person
+                   FROM attempt_facts
+                  WHERE task_id IS NOT NULL AND attempt_no IS NOT NULL
+                  GROUP BY task_id, attempt_no
+             ),
              attempted AS (
                  SELECT DISTINCT ON (c.event_id)
                         c.event_id, c.task_id, c.owner_name, c.tokens,
                         NULLIF(a.person, '') AS attempt_person
                    FROM calls c
-                   LEFT JOIN task_attempt_read a
+                   LEFT JOIN attempts a
                      ON a.task_id = c.task_id
                     AND a.started_at IS NOT NULL
                     AND c.at >= a.started_at
@@ -863,11 +888,39 @@ impl LlmUsageStore {
                   WHERE e.kind = 'llm_call'
                     AND e.at >= to_timestamp($1::DOUBLE PRECISION)
              ),
+             attempt_facts AS (
+                 SELECT e.task_id,
+                        (e.attr_attempt_no)::integer AS attempt_no,
+                        e.seq AS event_seq, e.event_id,
+                        e.attr_started_at AS started_at,
+                        e.attr_ended_at AS ended_at,
+                        e.attr_person AS person,
+                        e.attr_role AS role
+                   FROM cogneva_event e
+                  WHERE e.kind = 'task.attempted'
+                    AND e.task_id IN (
+                        SELECT DISTINCT task_id FROM calls WHERE task_id IS NOT NULL
+                    )
+             ),
+             attempts AS (
+                 SELECT task_id, attempt_no,
+                        (array_agg(NULLIF(started_at, '')::timestamptz ORDER BY event_seq DESC, event_id DESC)
+                         FILTER (WHERE NULLIF(started_at, '') IS NOT NULL))[1] AS started_at,
+                        (array_agg(NULLIF(ended_at, '')::timestamptz ORDER BY event_seq DESC, event_id DESC)
+                         FILTER (WHERE NULLIF(ended_at, '') IS NOT NULL))[1] AS ended_at,
+                        (array_agg(NULLIF(person, '') ORDER BY event_seq DESC, event_id DESC)
+                         FILTER (WHERE NULLIF(person, '') IS NOT NULL))[1] AS person,
+                        (array_agg(NULLIF(role, '') ORDER BY event_seq DESC, event_id DESC)
+                         FILTER (WHERE NULLIF(role, '') IS NOT NULL))[1] AS role
+                   FROM attempt_facts
+                  WHERE task_id IS NOT NULL AND attempt_no IS NOT NULL
+                  GROUP BY task_id, attempt_no
+             ),
              attributed AS (
                  SELECT DISTINCT ON (c.event_id)
                         NULLIF(a.person, '') AS person, a.role, c.tokens
                    FROM calls c
-                   JOIN task_attempt_read a
+                   JOIN attempts a
                      ON a.task_id = c.task_id
                     AND a.started_at IS NOT NULL
                     AND c.at >= a.started_at

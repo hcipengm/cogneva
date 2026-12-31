@@ -838,12 +838,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "task_projection_migration_audit",
-        class: CensusClass::Config {
-            why: "167 迁移的旧投影全字段对拍审计记录：一次性现场快照，不参与任务读写。",
-        },
-    },
-    CensusRow {
         table: "task_plan",
         class: CensusClass::Legacy {
             successor: None,

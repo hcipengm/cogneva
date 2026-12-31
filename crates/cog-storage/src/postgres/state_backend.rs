@@ -531,7 +531,16 @@ impl PostgresStateBackend {
             // `Pending` 行上的名字同样不算认领（那是上一轮交付的人）。
             let row: Option<(Option<String>, Option<chrono::DateTime<chrono::Utc>>)> =
                 sqlx::query_as(
-                    "SELECT d.agent_id, c.lease_expires_at \
+                    "SELECT d.agent_id, \
+                            CASE WHEN c.state = 'running' THEN ( \
+                                SELECT NULLIF(le.attr_expires_at, '')::timestamptz \
+                                  FROM cogneva_event le \
+                                 WHERE le.task_id = $1 \
+                                   AND le.kind IN ('task', 'task.leased') \
+                                   AND le.step = 'leased' \
+                                 ORDER BY le.seq DESC, le.at DESC, le.event_id DESC \
+                                 LIMIT 1 \
+                            ) ELSE NULL END AS lease_expires_at \
                        FROM (SELECT agent_id FROM task_definition_read \
                               WHERE task_id = $1 AND workspace_id = $2 \
                               ORDER BY rev DESC LIMIT 1) d \
@@ -1970,13 +1979,33 @@ SELECT t.to_state, COUNT(*)::bigint
             .retry(|| async {
                 sqlx::query_as(
                     r#"
-                    SELECT a.attempt_no, a.error_text, a.ended_at
-                      FROM task_attempt_read a
-                     WHERE a.task_id = $3
-                       AND a.outcome = $2
+                    WITH attempt_facts AS (
+                        SELECT (e.attr_attempt_no)::integer AS attempt_no,
+                               e.seq AS event_seq, e.event_id,
+                               e.attr_error_text AS error_text,
+                               e.attr_ended_at AS ended_at,
+                               e.attr_outcome AS outcome
+                          FROM cogneva_event e
+                         WHERE e.kind = 'task.attempted' AND e.task_id = $3
+                    ),
+                    folded AS (
+                        SELECT attempt_no,
+                               (array_agg(NULLIF(error_text, '') ORDER BY event_seq DESC, event_id DESC)
+                                FILTER (WHERE NULLIF(error_text, '') IS NOT NULL))[1] AS error_text,
+                               (array_agg(NULLIF(ended_at, '')::timestamptz ORDER BY event_seq DESC, event_id DESC)
+                                FILTER (WHERE NULLIF(ended_at, '') IS NOT NULL))[1] AS ended_at,
+                               (array_agg(NULLIF(outcome, '') ORDER BY event_seq DESC, event_id DESC)
+                                FILTER (WHERE NULLIF(outcome, '') IS NOT NULL))[1] AS outcome
+                          FROM attempt_facts
+                         WHERE attempt_no IS NOT NULL
+                         GROUP BY attempt_no
+                    )
+                    SELECT attempt_no, error_text, ended_at
+                      FROM folded
+                     WHERE outcome = $2
                        AND EXISTS (SELECT 1 FROM task_definition_read d
                                     WHERE d.task_id = $3 AND d.workspace_id = $1)
-                     ORDER BY a.attempt_no
+                     ORDER BY attempt_no
                     "#,
                 )
                 .bind(workspace_id)
