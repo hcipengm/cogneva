@@ -51,17 +51,25 @@ verify_line="$(line_of 'echo "==> 换镜像面的容器均运行 localhost:30500
 promote_line="$(line_of 'echo "==> 晋级 :local（registry + 节点暖缓存）"')"
 want_line="$(line_of 'want_id="$(registry_config_digest "$NEW_TAG" || true)"')"
 promoted_check="$(line_of 'promoted_id="$(registry_config_digest local || true)"')"
+site_discovery="$(line_of 'registry_endpoints="$(registry_site_endpoints "$NS")"')"
+seed_call="$(line_of 'registry_seed_endpoints "${IMAGE}:${NEW_TAG}" "$NEW_TAG" "$target_id" "$REGISTRY_WAIT_SECS" "$registry_endpoints"')"
+promote_call="$(line_of 'registry_promote_endpoints "${IMAGE}:${NEW_TAG}" "$want_id" "$REGISTRY_WAIT_SECS" "$registry_endpoints"')"
 
 require_line 'COGNEVA_IMAGE="localhost:30500/cogneva:${NEW_TAG}"' "渲染输入使用不可变版本 tag"
+require_line '. "$REPO_ROOT/deploy/scripts/lib/registry-image-supply.sh"' "换版脚本复用站点 registry 分发原语"
+require_line 'registry_endpoints="$(registry_site_endpoints "$NS")"' "站点端点从发布的端点表发现"
 if ! grep -qF 'COGNEVA_IMAGE="localhost:30500/cogneva:local"' "$script"; then
   ok "不再用浮动 :local 渲染交付清单"
 else
   bad "渲染仍 pin 浮动 :local，滚动与回退无法独立"
 fi
+before "先发现全部站点 registry 再播种" "$site_discovery" "$seed_call"
+before "全部站点 registry 校验通过后才现场渲染" "$seed_call" "$render_block"
 before "不可变 tag 先于现场渲染播种" "$push_new" "$render_block"
 first_deploy_apply="$(awk -v start="${render_block:-0}" 'NR>start && /kubectl apply/ {print NR; exit}' "$script")"
 before "现场渲染前尚未 apply 任何清单" "$push_new" "$first_deploy_apply"
 before "线上 digest 验证先于 :local 晋级" "$verify_line" "$promote_line"
+before "线上 digest 验证先于全部 registry 的 :local 晋级" "$verify_line" "$promote_call"
 before ":local 晋级先于晋级后 digest 核对" "$promote_line" "$promoted_check"
 before "目标 digest 在晋级前求出" "$want_line" "$promoted_check"
 if ! grep -qF 'buildah push --tls-verify=false "${IMAGE}:local" "localhost:30500/cogneva:local"' "$script"; then
@@ -71,6 +79,12 @@ else
 fi
 first_local_tag="$(grep -nF 'ctr -n k8s.io images tag --force "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"' "$script" | head -n1 | cut -d: -f1)"
 before "节点 :local 只在滚动验证之后才更新" "$verify_line" "$first_local_tag"
+before "全部 registry :local 晋级先于节点暖缓存更新" "$promote_call" "$first_local_tag"
+if grep -qE 'uata1|uata2|30510|30520|30530' "$script"; then
+  bad "换版脚本硬编码了站点名或 NodePort"
+else
+  ok "换版脚本不硬编码站点名与 NodePort，端点全部来自集群发布表"
+fi
 
 # PVC：存在性判断 + 只建不存在的那一份，不整份 apply 已绑定卷。
 if grep -qF 'kubectl apply -f "$manifest_dir/20-persistentvolumeclaim-cogneva-registry-pvc.yaml"' "$script"; then

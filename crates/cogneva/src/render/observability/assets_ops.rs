@@ -12,7 +12,7 @@ pub(super) const FILES: &[ObservabilityFile] = &[
         path: r#"ops/swap-image.sh"#,
         contents: r#"#!/usr/bin/env bash
 # cogneva K3s 快速换版：增量构建 → buildah 叠层 → 版本 tag + :local 双标签 →
-# 导入 k3s → 换镜像面滚动 → 滚动后校验实际运行镜像。
+# 导入 k3s → 播种 writer 与各站 cache registry → 换镜像面滚动 → 滚动后校验实际运行镜像。
 #
 # 用法：
 #   deploy/observability/ops/swap-image.sh [版本号] [--prev <基镜像tag>] [--web] [--no-deploy]
@@ -24,8 +24,10 @@ pub(super) const FILES: &[ObservabilityFile] = &[
 #   不碰集群。这一份是从交付树读出来的，所以它能被单独读一次、也能被单独测。
 #
 # 版本与标签不变式：
-#   - 换版先推不可变版本 tag，并用它渲染/apply/滚动；线上验证实际 digest 与
-#     目标一致后，才把 registry 与节点本地 :local 晋级到该版本。验证失败时
+#   - 换版先推不可变版本 tag 到 writer 与每个站点 cache，并用它渲染/apply/滚动；
+#     线上验证实际 digest 与目标一致后，才把每个 registry 与节点本地 :local
+#     晋级到该版本。站点端点来自节点 bootstrap 同一份 `cogneva-registry-sites`
+#     表，不在这里猜站点名或 NodePort。验证失败时
 #     :local 不前进，线上仍可回退到上一版，重跑可继续收敛（2026-08-06 透传
 #     404 事故根因是 apply 引用了 registry 里尚未播种的浮动签，故播种失败
 #     直接中止——此刻线上未动，安全失败）。
@@ -78,6 +80,9 @@ while [ $# -gt 0 ]; do
 done
 
 cd "$REPO_ROOT"
+
+# shellcheck source=lib/registry-image-supply.sh
+. "$REPO_ROOT/deploy/scripts/lib/registry-image-supply.sh"
 
 # 换镜像面：哪些工作负载跑着本项目的二进制，由交付树回答（见
 # deploy/scripts/platform-image-workloads.sh），不在这里列名字。镜像被不止四个
@@ -202,12 +207,8 @@ print(json.load(sys.stdin)["config"]["digest"].rsplit(":",1)[-1])
 
 # registry 里某个 tag 的 config digest（与 resolve_config_digest / 滚动后校验同源折算）
 registry_config_digest() {
-  local tag="$1"
-  curl -sf -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-    "http://localhost:30500/v2/cogneva/manifests/${tag}" | python3 -c '
-import json,sys
-print(json.load(sys.stdin)["config"]["digest"].rsplit(":",1)[-1])
-'
+  local tag="$1" endpoint="${2:-localhost:30500}"
+  registry_tag_digest "$endpoint" "$tag"
 }
 
 # 已绑定的 PVC 的 spec（storageClassName/volumeName/容量等）不可变，整份 apply
@@ -415,7 +416,16 @@ if [ "$DO_DEPLOY" = 1 ]; then
   echo "==> 播种集群内 registry（${NEW_TAG}）"
   kubectl -n "$NS" wait --for=condition=Available deployment/cogneva-registry --timeout="${REGISTRY_WAIT_SECS}s"
   buildah push --tls-verify=false "${IMAGE}:${NEW_TAG}" "localhost:30500/cogneva:${NEW_TAG}"
-  echo "    registry 已写入不可变 tag（localhost:30500/cogneva:${NEW_TAG}）"
+  target_id="$(registry_config_digest "$NEW_TAG" || true)"
+  [ -n "$target_id" ] || { echo "registry 查询 localhost:30500/cogneva:${NEW_TAG} manifest 失败" >&2; exit 1; }
+  registry_endpoints="$(registry_site_endpoints "$NS")" || {
+    echo "读取站点 registry 端点表 cogneva-registry-sites 失败" >&2; exit 1; }
+  if [ -n "$registry_endpoints" ]; then
+    echo "==> 播种站点 registry 缓存（$(printf '%s\n' "$registry_endpoints" | wc -l | tr -d ' ') 个端点）"
+    registry_seed_endpoints "${IMAGE}:${NEW_TAG}" "$NEW_TAG" "$target_id" "$REGISTRY_WAIT_SECS" "$registry_endpoints"
+  else
+    echo "    registry 已写入不可变 tag（localhost:30500/cogneva:${NEW_TAG}，${target_id:0:12}）"
+  fi
 
   # 结构性变更随版本滚动（幂等 apply）。清单由当前树现场渲染到临时目录——
   # 渲染器是唯一正本，仓里不再保留静态清单副本。目标 rev 的清单 pin 本次
@@ -580,13 +590,18 @@ for p in d.get("items",[]):
 
   echo "==> 晋级 :local（registry + 节点暖缓存）"
   buildah tag "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
-  buildah push --tls-verify=false "${IMAGE}:${NEW_TAG}" "localhost:30500/cogneva:local"
+  if [ -n "${registry_endpoints:-}" ]; then
+    registry_promote_endpoints "${IMAGE}:${NEW_TAG}" "$want_id" "$REGISTRY_WAIT_SECS" "$registry_endpoints"
+  else
+    buildah push --tls-verify=false "${IMAGE}:${NEW_TAG}" "localhost:30500/cogneva:local"
+    promoted_id="$(registry_config_digest local || true)"
+    [ "$promoted_id" = "$want_id" ] || {
+      echo "registry :local 晋级后 digest 不符（期望 ${want_id:0:12}，实际 ${promoted_id:0:12}）" >&2
+      exit 1
+    }
+    echo "    registry :local 已晋级（localhost:30500，${promoted_id:0:12}）"
+  fi
   "${K3S_CMD[@]}" ctr -n k8s.io images tag --force "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
-  promoted_id="$(registry_config_digest local || true)"
-  [ "$promoted_id" = "$want_id" ] || {
-    echo "registry :local 晋级后 digest 不符（期望 ${want_id:0:12}，实际 ${promoted_id:0:12}）" >&2
-    exit 1
-  }
 else
   # --no-deploy 只构建与导入，不碰 registry 浮动签；节点本地 tag 仅作暖缓存。
   buildah tag "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"
