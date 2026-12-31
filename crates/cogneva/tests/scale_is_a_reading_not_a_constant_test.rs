@@ -1,200 +1,135 @@
 //! principle: feedback_no_hardcoding_config_surface
 //!
-//! What the executor面 can carry is a reading, not a number somebody typed.
-//!
-//! The target is composed from two readings and nothing else: how many lane
-//! slots one replica says it has (`GET /lane`, itself derived from that
-//! replica's own cgroup), and how much work is holding or waiting across the
-//! replicas. `replicas_for_the_queue` divides the second by the first, and the
-//! deployment widens by starting another replica -- another volume, another
-//! memory bound, another build lane.
-//!
-//! That only holds if nothing on the way clamps it. A cap -- a `maxReplicas`
-//! in the chart, a `.min(…)` in the arithmetic -- would not show up as an
-//! error: it would show up as tasks that wait, with every reading on the page
-//! saying the queue is the reason and no reading saying who chose the number.
-//! A thousand tasks is an order-of-magnitude illustration, not a design limit;
-//! the same arithmetic has to answer for ten thousand.
-//!
-//! So this file judges both halves. The arithmetic is asked at a scale where a
-//! guessed constant would show, and with slot counts a constant would never
-//! have: the target moves because the divisor moved, including where the
-//! division does not come out even. The declarations are asked directly: the
-//! object that carries the replica count must be one the queue is allowed to
-//! resize, the count must be declared as following a reading, and no capped
-//! shape may appear anywhere the deployment is written down.
+//! Replica count is derived by the same placement solver as node placement,
+//! from measured total demand and measured per-replica capacity. The rendered
+//! workloads carry no second replica-control surface and no HPA bounds.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use cog_reflection::workload_resources::{replicas_for_the_queue, LaneQueue};
+use cog_reflection::placement::{discover_placement, solve, HostFacts, PlacementError, UnitFacts};
 
 use crate::common;
 
 use common::routes::{rendered_root, repo_root};
 
-/// 一副副本这一拍说了什么。
-fn one_replica(lanes: Option<usize>, holding: usize, waiting: usize) -> LaneQueue {
-    LaneQueue {
-        lanes,
-        holding,
-        waiting,
+fn one_host() -> HostFacts {
+    HostFacts {
+        id: "h-a".into(),
+        capacity: BTreeMap::from([("cpu_millicores".into(), Some(100_000))]),
+        pinned_peak: BTreeMap::from([("cpu_millicores".into(), Some(0))]),
+        exclusive: BTreeSet::new(),
+        devices: BTreeSet::new(),
+        local_volumes: BTreeSet::new(),
+        labels: BTreeMap::new(),
+        taints: BTreeSet::new(),
     }
 }
 
-/// 十千份活、一副 8 条位子：目标是一千二百五十副，不是一个「够大了」的数。
-///
-/// 需求翻倍，目标跟着翻倍：这条律里没有任何一步会把答案按在某个数上。一个
-/// 天花板在这里会红得直接——它要么让一万停在某个整千，要么让两万与一万相等。
+fn executor_unit(total: Option<u64>, per_replica: Option<u64>) -> UnitFacts {
+    UnitFacts {
+        id: "Deployment/executor".into(),
+        replicas: 1,
+        total_demand: total,
+        capacity_per_replica: per_replica,
+        demand: BTreeMap::from([("cpu_millicores".into(), 100)]),
+        required_devices: BTreeSet::new(),
+        required_volumes: BTreeSet::new(),
+        required_labels: BTreeMap::new(),
+        required_peer: None,
+        loss_by_host: BTreeMap::new(),
+        pinned_replicas: BTreeMap::new(),
+    }
+}
+
+fn solved_replicas(total: Option<u64>, per_replica: Option<u64>) -> Result<u64, PlacementError> {
+    let problem = discover_placement(
+        &[one_host()],
+        &[executor_unit(total, per_replica)],
+        &BTreeMap::new(),
+    );
+    solve(&problem).map(|solution| solution.unit_replicas[0].replicas)
+}
+
+/// 十千份活、一副 8 条位子：一千二百五十副；需求翻倍，目标翻倍。
 #[test]
 fn ten_thousand_pieces_of_work_buy_more_replicas_not_a_longer_queue() {
-    let ten_thousand = replicas_for_the_queue(&[one_replica(Some(8), 8_000, 2_000)], 1);
-    assert_eq!(
-        ten_thousand.replicas,
-        Some(1_250),
-        "10000 份工作、每副 8 条位子 = 1250 副；读到别的数说明路上有一个没人登记的界"
-    );
-    let twenty_thousand = replicas_for_the_queue(&[one_replica(Some(8), 16_000, 4_000)], 1);
-    assert_eq!(
-        twenty_thousand.replicas,
-        Some(2_500),
-        "需求翻倍目标没有翻倍，就是某处把答案按住了"
-    );
+    assert_eq!(solved_replicas(Some(10_000), Some(8)), Ok(1_250));
+    assert_eq!(solved_replicas(Some(20_000), Some(8)), Ok(2_500));
 }
 
-/// 除数是副本自己量出来的位子数：换一份读数，目标就跟着换。
-///
-/// 两条都特意取了除不尽的商（250 与 63）：一个被取整到整十整百的答案，正是
-/// 「有人替它挑了一个好看的数」的形状。
+/// 除数是副本自己量出来的位子数：同一千份活，4 条与 16 条位子给出不同答案。
 #[test]
 fn the_divisor_is_what_a_replica_measured_not_a_constant_somebody_liked() {
-    let four = replicas_for_the_queue(&[one_replica(Some(4), 0, 1_000)], 1).replicas;
-    let sixteen = replicas_for_the_queue(&[one_replica(Some(16), 0, 1_000)], 1).replicas;
-    assert_eq!(four, Some(250), "1000 份工作、每副 4 条位子");
-    assert_eq!(
-        sixteen,
-        Some(63),
-        "1000 份工作、每副 16 条位子，除不尽就该进一位"
-    );
-    assert_ne!(
-        four, sixteen,
-        "同一份需求换一份位子读数目标却不变，说明除数不是读数"
-    );
+    assert_eq!(solved_replicas(Some(1_000), Some(4)), Ok(250));
+    assert_eq!(solved_replicas(Some(1_000), Some(16)), Ok(63));
 }
 
-/// 一副副本说不出自己几条位子时，目标没有答案——不回落一个默认数。
-///
-/// 「量不到」与「量到就是这么多」必须分得开。回落会让扩缩循环在读数断掉的那些
-/// 拍子上照着一个人拍的数字改副本数，而那几拍恰好是最该停手的时候。
+/// 一副副本说不出位子数时，求解器拒绝猜测，不回落默认数。
 #[test]
 fn a_replica_that_cannot_say_its_slots_leaves_no_target() {
-    let silent = replicas_for_the_queue(&[one_replica(None, 5, 5)], 3);
-    assert_eq!(silent.replicas, None);
-    assert_eq!(silent.answered, 0);
+    assert!(matches!(
+        solved_replicas(Some(1_000), None),
+        Err(PlacementError::Unmeasured { .. })
+    ));
+    assert!(matches!(
+        solved_replicas(Some(1_000), Some(0)),
+        Err(PlacementError::Unmeasured { .. })
+    ));
 }
 
-/// 承载副本数的那个对象由队来改：两份写下来的部署里都带着这条标记。
-///
-/// 没有标记的对象，回路不碰——它的副本数是它自己的结构事实。执行器恰好是
-/// 唯一该被改的那一类（一副一块卷、一副一份内存界），所以这行标记落到别处
-/// 或者消失，都是容量重新变成一个写死的数。
+/// 渲染交付里没有第二套副本控制面，也没有静态副本数。
 #[test]
-fn the_sandbox_workload_is_one_the_queue_is_allowed_to_resize() {
-    let mut rendered_sandbox = Vec::new();
-    let mut pending = vec![rendered_root()];
-    while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with("-statefulset-cogneva-sandbox-executor.yaml"))
-            {
-                rendered_sandbox.push(path);
+fn rendered_workloads_carry_no_replica_control_annotations_or_seed_count() {
+    let mut offenders = Vec::new();
+    for file in files_under(&rendered_root()) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for needle in [
+            "cogneva.io/replica-policy",
+            "cogneva.io/site-floor",
+            "maxReplicas:",
+            "max_replicas:",
+        ] {
+            if text.contains(needle) {
+                offenders.push(format!("{}: {needle}", file.display()));
             }
         }
     }
     assert!(
-        rendered_sandbox.len() >= 3,
-        "rendered profiles have {} sandbox executor manifests: expected one per profile",
-        rendered_sandbox.len()
+        offenders.is_empty(),
+        "rendered deliveries still carry a second replica control surface: {offenders:#?}"
     );
-    for path in rendered_sandbox {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            text.contains("cogneva.io/replica-policy: queue"),
-            "{} 里执行器对象上的副本策略标记没了：渲染出来的对象就不再由队改",
-            path.display()
-        );
-    }
-}
 
-/// 种子声明成「跟着读数走」，而不是一个由人挑的数。
-///
-/// 渲染器里那个 1 是安装种子：第一拍读到队之前它生效，之后由队回答。它带着
-/// `// cap: fixed` 且写明由队列律接管，读者就能看出它不是一个天花板。
-#[test]
-fn the_seed_count_is_declared_as_following_a_reading() {
-    let source = std::fs::read_to_string(repo_root().join("crates/cogneva/src/render/sandbox.rs"))
+    let sandbox = std::fs::read_to_string(repo_root().join("crates/cogneva/src/render/sandbox.rs"))
         .expect("renderer sandbox source readable");
-    let lines: Vec<&str> = source.lines().collect();
-    let index = lines
-        .iter()
-        .position(|l| l.contains("const SANDBOX_SEED_REPLICAS"))
-        .expect("renderer sandbox seed const exists");
-    let above = lines
-        .iter()
-        .take(index)
-        .rev()
-        .take_while(|l| l.trim_start().starts_with("//"))
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        above.contains("cap: fixed") && above.contains("queue"),
-        "SANDBOX_SEED_REPLICAS 的注释没有说明队列律接管（cap: fixed + queue）：{above}"
-    );
-    assert!(
-        source.contains("cogneva.io/replica-policy") && source.contains("queue"),
-        "renderer 执行器对象上的副本策略标记没了：渲染出来的对象就不再由队改"
-    );
+    assert!(!sandbox.contains("SANDBOX_SEED_REPLICAS"));
+    assert!(!sandbox.contains("replica-policy"));
+    assert!(!sandbox.contains("site-floor"));
 }
 
-/// No workload is capped by a rendered HPA or a max-replica literal.
-///
-/// Replica count and placement are derived together by the placement solver
-/// from measured demand and node allocatable capacity. A rendered HPA carries
-/// a fixed min/max pair and a Resource utilization target that have no
-/// capacity reading behind them, so no rendered delivery may contain one.
+/// 渲染交付里没有带固定上下界的 HPA。
 #[test]
 fn no_rendered_workload_carries_an_hpa_or_a_max_replica_cap() {
     let mut offenders = Vec::new();
-    for root in [rendered_root()] {
-        for file in files_under(&root) {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
-            let lowered = text.to_ascii_lowercase();
-            for line in text.lines() {
-                let line = line.trim();
-                if line.starts_with('#') {
-                    continue;
-                }
-                if line.starts_with("maxReplicas:")
-                    || line.starts_with("max_replicas:")
-                    || line.contains("cogneva.io/replica-policy: hpa")
-                {
-                    offenders.push(format!("{}: {}", file.display(), line));
-                }
+    for file in files_under(&rendered_root()) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('#') {
+                continue;
             }
-            if lowered.contains("kind: horizontalpodautoscaler") {
-                offenders.push(format!(
-                    "{} renders a HorizontalPodAutoscaler",
-                    file.display()
-                ));
+            if line.starts_with("maxReplicas:") || line.starts_with("max_replicas:") {
+                offenders.push(format!("{}: {}", file.display(), line));
             }
+        }
+        if text
+            .to_ascii_lowercase()
+            .contains("kind: horizontalpodautoscaler")
+        {
+            offenders.push(format!(
+                "{} renders a HorizontalPodAutoscaler",
+                file.display()
+            ));
         }
     }
     assert!(

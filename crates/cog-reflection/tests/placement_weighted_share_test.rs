@@ -74,6 +74,8 @@ fn dominant_dimension_changes_with_measured_demand() {
         units: vec![UnitObservation {
             id: "w".into(),
             replicas: 6,
+            total_demand: None,
+            capacity_per_replica: None,
             demand: BTreeMap::from([("cpu".to_string(), 1), ("mem".to_string(), mem)]),
             feasible_hosts: BTreeSet::from(["h-a".to_string(), "h-b".to_string()]),
             loss_by_host: BTreeMap::new(),

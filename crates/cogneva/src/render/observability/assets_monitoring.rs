@@ -534,36 +534,26 @@ data:
               summary: "EasyTier key rotation record unreadable for 15m"
               description: "读数 cogneva_easytier_key_present=0 持续 15m：轮换记录缺失/损坏/时刻在未来；「量不到」不是年龄 0，先恢复 /var/lib/cogneva/admitter/key-rotation.json"
           # reading: cogneva_workload_lane_waiting / cogneva_workload_lane_holding /
-          # cogneva_workload_lane_capacity / cogneva_workload_replicas{source}
-          # (workload_resources loop). bound: derived — the queue law sets
-          # target = ceil((holding + waiting) / lanes_per_replica), so whenever a
-          # replica reports lanes > 0 (source="derived"), capacity =
-          # lanes_per_replica * target >= holding + waiting. Firing means jobs
-          # are waiting while answered lane capacity cannot even hold the
-          # running jobs (capacity <= holding), or no answer carried a usable
-          # lane count so replicas sit at the seed (source="seed"). 15m is
-          # three 300s loop ticks; queue growth is immediate in one tick.
+          # cogneva_workload_lane_slots (workload_resources loop). bound: derived —
+          # the placement solver scales replicas from measured demand and per-replica
+          # capacity, so live slots must cover holding + waiting. Firing means jobs
+          # are waiting while answered lane slots cannot even hold the running jobs.
+          # 15m is three 300s loop ticks; queue growth is immediate in one tick.
           - alert: CognevaWorkloadQueueStarved
             expr: |
               (max by (workload) (cogneva_workload_lane_waiting) > 0)
               and on (workload)
-              (
-                (
-                  max by (workload) (cogneva_workload_lane_capacity)
-                  <= on (workload) max by (workload) (cogneva_workload_lane_holding)
-                )
-                or on (workload)
-                (max by (workload) (cogneva_workload_replicas{source="seed"}) > 0)
-              )
+              (max by (workload) (cogneva_workload_lane_slots)
+               <= on (workload) max by (workload) (cogneva_workload_lane_holding))
             for: 15m
             labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "{{ $labels.workload }} has waiting lane jobs but no lane capacity growth"
-              description: "{{ $labels.workload }} 有 {{ $value }} 份任务在等位子，但容量盖不住在跑任务或副本停在 seed；读数 cogneva_workload_lane_waiting / cogneva_workload_lane_holding / cogneva_workload_lane_capacity / cogneva_workload_replicas{source}，界 derived=lanes_per_replica×target ≥ holding+waiting（source=seed 表示无可用位子数，副本停在种子）"
+              description: "{{ $labels.workload }} 有 {{ $value }} 份任务在等位子，但已答话副本的总位子盖不住在跑任务；读数 cogneva_workload_lane_waiting / cogneva_workload_lane_holding / cogneva_workload_lane_slots，界 derived=slots ≥ holding+waiting（由放置求解器按实测需求导出副本数）"
           # reading: cogneva_workload_replica_lane_readings (workload_resources
           # loop). bound: fixed=0 — zero replicas answering GET /lane means the
-          # queue is unmeasured, not empty: the loop holds replicas at seed and
-          # publishes no lane_capacity. 15m outlasts three 300s ticks so one
+          # queue is unmeasured, not empty: the solver keeps the last proven
+          # replica count. 15m outlasts three 300s ticks so one
           # missed scrape or pod roll does not page.
           - alert: CognevaWorkloadQueueUnanswered
             expr: max by (workload) (cogneva_workload_replica_lane_readings) == 0
@@ -571,7 +561,7 @@ data:
             labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "no {{ $labels.workload }} replica answered its lane queue for 15m"
-              description: "{{ $labels.workload }} 连续 15m 没有一副副本答上 GET /lane；读数 cogneva_workload_replica_lane_readings=0，界 fixed=0（0=量不到而非队空，副本停在 seed 且不发 lane_capacity）"
+              description: "{{ $labels.workload }} 连续 15m 没有一副副本答上 GET /lane；读数 cogneva_workload_replica_lane_readings=0，界 fixed=0（0=量不到而非队空，求解器保留上一次已证副本数）"
           # A5：把每节点 buildah 走查（job `cogneva-claim-store`, store="buildah"）
           # 折成 build-target 的标签形状。值就是 claim-store 量到的字节；没有
           # buildah 库的节点不出序列（缺席不补 0）。这条规则是下面

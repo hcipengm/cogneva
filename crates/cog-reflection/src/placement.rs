@@ -237,6 +237,13 @@ pub struct PeerRequirement {
 pub struct UnitFacts {
     pub id: String,
     pub replicas: u64,
+    /// Measured total work waiting to be carried by this unit (for example
+    /// queued plus running work), and the measured work one replica can carry.
+    /// When both are present the solver derives the replica count; when absent
+    /// the count is the structural/fixed value in `replicas`, never zero as a
+    /// substitute for an unmeasured reading.
+    pub total_demand: Option<u64>,
+    pub capacity_per_replica: Option<u64>,
     pub demand: BTreeMap<String, u64>,
     pub required_devices: BTreeSet<String>,
     pub required_volumes: BTreeSet<String>,
@@ -263,6 +270,8 @@ pub struct HostObservation {
 pub struct UnitObservation {
     pub id: String,
     pub replicas: u64,
+    pub total_demand: Option<u64>,
+    pub capacity_per_replica: Option<u64>,
     pub demand: BTreeMap<String, u64>,
     pub feasible_hosts: BTreeSet<String>,
     pub loss_by_host: BTreeMap<String, u64>,
@@ -309,6 +318,8 @@ pub fn discover_placement(
         unit_observations.push(UnitObservation {
             id: unit.id.clone(),
             replicas: unit.replicas,
+            total_demand: unit.total_demand,
+            capacity_per_replica: unit.capacity_per_replica,
             demand: unit.demand.clone(),
             feasible_hosts: feasible,
             loss_by_host: unit.loss_by_host.clone(),
@@ -427,8 +438,18 @@ pub struct AllocationReading {
     pub replicas: u64,
 }
 
+/// The replica count the solver derived for one unit. It is carried explicitly
+/// even when zero: a scale-to-zero result has no slots and cannot be inferred
+/// from the slot list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitAllocation {
+    pub unit_id: String,
+    pub replicas: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacementSolution {
+    pub unit_replicas: Vec<UnitAllocation>,
     pub slots: Vec<PlacementSlot>,
     pub counts: Vec<AllocationReading>,
     pub loss_seconds: u64,
@@ -444,6 +465,26 @@ impl PlacementSolution {
             .map(|c| c.replicas)
             .unwrap_or(0)
     }
+}
+
+/// Resolve the replica count for one unit from its measured inputs. A measured
+/// total of zero is a real zero and scales the unit down; a positive total
+/// without a positive per-replica capacity is unmeasured and is refused rather
+/// than guessed.
+fn derive_unit_replicas(unit: &UnitObservation) -> Result<u64, PlacementError> {
+    let Some(total) = unit.total_demand else {
+        return Ok(unit.replicas);
+    };
+    if total == 0 {
+        return Ok(0);
+    }
+    let capacity = unit
+        .capacity_per_replica
+        .filter(|value| *value > 0)
+        .ok_or_else(|| PlacementError::Unmeasured {
+            unit: unit.id.clone(),
+        })?;
+    Ok(total.div_ceil(capacity))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,6 +554,9 @@ pub fn solve(problem: &PlacementProblem) -> Result<PlacementSolution, PlacementE
     hosts.sort_by(|a, b| a.id.cmp(&b.id));
     let mut units = problem.units.clone();
     units.sort_by(|a, b| a.id.cmp(&b.id));
+    for unit in &mut units {
+        unit.replicas = derive_unit_replicas(unit)?;
+    }
     let dominated_problem = PlacementProblem { hosts, units };
     let host_index: BTreeMap<String, usize> = dominated_problem
         .hosts
@@ -522,7 +566,11 @@ pub fn solve(problem: &PlacementProblem) -> Result<PlacementSolution, PlacementE
         .collect();
     let mut dominant = Vec::new();
     for unit in &dominated_problem.units {
-        let dim = dominant_dimension(unit, &dominated_problem.hosts)?;
+        let dim = if unit.replicas == 0 {
+            String::new()
+        } else {
+            dominant_dimension(unit, &dominated_problem.hosts)?
+        };
         dominant.push(dim);
     }
     let mut state = SearchState {
@@ -560,7 +608,16 @@ pub fn solve(problem: &PlacementProblem) -> Result<PlacementSolution, PlacementE
         });
     }
     let balance = balance_vector(&state, &loads_from_slots(&dominated_problem, &best.slots));
+    let unit_replicas = dominated_problem
+        .units
+        .iter()
+        .map(|unit| UnitAllocation {
+            unit_id: unit.id.clone(),
+            replicas: unit.replicas,
+        })
+        .collect();
     let solution = PlacementSolution {
+        unit_replicas,
         slots: best.slots.clone(),
         counts,
         loss_seconds: best.loss,
@@ -848,7 +905,9 @@ impl<'a> SearchState<'a> {
         for (host_idx, host) in self.problem.hosts.iter().enumerate() {
             let mut dimensions: BTreeSet<&str> = BTreeSet::new();
             for dim in &self.dominant {
-                dimensions.insert(dim.as_str());
+                if !dim.is_empty() {
+                    dimensions.insert(dim.as_str());
+                }
             }
             for dim in dimensions {
                 let Some(available) = contributable(host, dim) else {
@@ -907,7 +966,12 @@ fn balance_vector(
 ) -> Vec<(String, String, u64, u64)> {
     let mut out = Vec::new();
     for (host_idx, host) in state.problem.hosts.iter().enumerate() {
-        let dims: BTreeSet<String> = state.dominant.iter().cloned().collect();
+        let dims: BTreeSet<String> = state
+            .dominant
+            .iter()
+            .filter(|dim| !dim.is_empty())
+            .cloned()
+            .collect();
         for dim in &dims {
             let Some(available) = contributable(host, dim) else {
                 continue;

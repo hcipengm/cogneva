@@ -3,9 +3,9 @@
 //! Each round turns the cluster snapshot into measured readings, derives the
 //! observation window from persisted event times, asks the placement solver
 //! for a binding, and persists either the newly proven binding or an explicit
-//! unresolved result that keeps the previous proven binding untouched. This
-//! module is observation and decision state only: it never writes Kubernetes
-//! objects and never invents a resource declaration.
+//! unresolved result that keeps the previous proven binding untouched. The
+//! runtime then writes the solver's node bindings and replica counts back to
+//! the workload objects; it never invents a resource declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,6 +23,7 @@ use crate::placement::{
     derive_observation_window, discover_placement, solve, HostFacts, Layer, ObservationWindow,
     PlacementError, PlacementSolution, Reading, ReadingKind, UnitFacts,
 };
+use crate::workload_resources::QueueReading;
 
 pub const LOOP: &str = "placement_runtime";
 pub const STATE_FILE: &str = "placement/state.json";
@@ -36,6 +37,7 @@ pub const SOLVED_METRIC: &str = "cogneva_placement_solved";
 pub const BINDINGS_METRIC: &str = "cogneva_placement_bindings";
 pub const READINGS_METRIC: &str = "cogneva_placement_readings";
 pub const UNRESOLVED_METRIC: &str = "cogneva_placement_unresolved";
+pub const UNIT_REPLICAS_METRIC: &str = "cogneva_placement_unit_replicas";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeStatus {
@@ -527,6 +529,7 @@ pub fn collect_facts(
     workloads: &Value,
     pvcs: &Value,
     usage: Option<&Value>,
+    lanes: &BTreeMap<String, QueueReading>,
 ) -> CollectedFacts {
     let mut claim_host = BTreeMap::new();
     for pvc in pvcs
@@ -924,6 +927,23 @@ pub fn collect_facts(
             }
         }
         let id = format!("{kind}/{name}");
+        let measured_lane = lanes
+            .get(name)
+            .filter(|lane| lane.answered > 0)
+            .and_then(|lane| {
+                let per_replica = lane.lanes_per_replica.filter(|lanes| *lanes > 0)? as u64;
+                let total = lane.holding.saturating_add(lane.waiting) as u64;
+                // A zero reading from running replicas cannot be used to scale
+                // to zero while demand is only sourced from those same pods:
+                // the next round would have no replica left to report demand.
+                // Hold the current count until an independent queue reading
+                // exists for zero-replica decisions.
+                (total > 0).then_some((total, per_replica))
+            });
+        let (total_demand, capacity_per_replica) = match measured_lane {
+            Some((total, per_replica)) => (Some(total), Some(per_replica)),
+            None => (None, None),
+        };
         let (cpu, memory) = pod_demands.get(name).copied().unwrap_or((None, None));
         let missing = workload_missing.get(name).copied().unwrap_or(false);
         if cpu.is_none() || memory.is_none() || missing {
@@ -960,6 +980,8 @@ pub fn collect_facts(
         units.push(UnitFacts {
             id,
             replicas,
+            total_demand,
+            capacity_per_replica,
             demand: BTreeMap::from([
                 ("cpu_millicores".into(), cpu.unwrap_or(0)),
                 ("memory_bytes".into(), memory.unwrap_or(0)),
@@ -1087,7 +1109,7 @@ pub fn reconcile(
 
 #[derive(Debug, Default)]
 pub struct PlacementRuntimeReadings {
-    metrics: Mutex<Vec<(String, f64)>>,
+    metrics: Mutex<Vec<RawMetric>>,
 }
 
 impl PlacementRuntimeReadings {
@@ -1105,10 +1127,27 @@ impl PlacementRuntimeReadings {
         let unresolved = state.last_unresolved_at.map(|_| 1.0).unwrap_or(0.0);
         let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
         metrics.clear();
-        metrics.push((SOLVED_METRIC.into(), if solved { 1.0 } else { 0.0 }));
-        metrics.push((BINDINGS_METRIC.into(), bindings));
-        metrics.push((READINGS_METRIC.into(), state.readings.len() as f64));
-        metrics.push((UNRESOLVED_METRIC.into(), unresolved));
+        metrics.push(RawMetric::new(
+            SOLVED_METRIC,
+            if solved { 1.0 } else { 0.0 },
+        ));
+        metrics.push(RawMetric::new(BINDINGS_METRIC, bindings));
+        metrics.push(RawMetric::new(READINGS_METRIC, state.readings.len() as f64));
+        metrics.push(RawMetric::new(UNRESOLVED_METRIC, unresolved));
+        if let Some(solution) = state.last_proven.as_ref() {
+            for allocation in &solution.unit_replicas {
+                let workload = allocation
+                    .unit_id
+                    .split_once('/')
+                    .map(|(_, name)| name)
+                    .unwrap_or(&allocation.unit_id);
+                metrics.push(
+                    RawMetric::new(UNIT_REPLICAS_METRIC, allocation.replicas as f64)
+                        .with_label("unit", allocation.unit_id.clone())
+                        .with_label("workload", workload.to_string()),
+                );
+            }
+        }
     }
 }
 
@@ -1116,10 +1155,7 @@ impl PlacementRuntimeReadings {
 impl Observable for PlacementRuntimeReadings {
     async fn collect_metrics(&self, _dimension: &str) -> SFResult<Vec<RawMetric>> {
         let metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(metrics
-            .iter()
-            .map(|(name, value)| RawMetric::new(name.clone(), *value))
-            .collect())
+        Ok(metrics.clone())
     }
 
     async fn collect_trace(&self, _task_id: &str) -> SFResult<Vec<TraceFragment>> {
@@ -1177,6 +1213,11 @@ pub fn unit_target(unit_id: &str) -> Option<(&str, &str)> {
     matches!(kind, "Deployment").then_some((kind, name))
 }
 
+pub fn replica_target(unit_id: &str) -> Option<(&str, &str)> {
+    let (kind, name) = unit_id.split_once('/')?;
+    matches!(kind, "Deployment" | "StatefulSet").then_some((kind, name))
+}
+
 pub fn binding_patch(host: &str) -> Value {
     serde_json::json!({
         "spec": {
@@ -1206,6 +1247,75 @@ fn workload_already_bound(workloads: &Value, kind: &str, name: &str, host: &str)
                 .and_then(Value::as_str)
                 == Some(host)
         })
+}
+
+fn workload_replicas(workloads: &Value, kind: &str, name: &str) -> Option<u64> {
+    workloads
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|item| {
+            item.get("kind").and_then(Value::as_str) == Some(kind)
+                && item.pointer("/metadata/name").and_then(Value::as_str) == Some(name)
+        })
+        .and_then(|item| item.pointer("/spec/replicas").and_then(Value::as_u64))
+}
+
+pub fn replica_patch(replicas: u64) -> Value {
+    serde_json::json!({ "spec": { "replicas": replicas } })
+}
+
+async fn apply_unit_replicas(ns: &str, workloads: &Value, solution: &PlacementSolution) -> usize {
+    let mut changed = 0usize;
+    for allocation in &solution.unit_replicas {
+        let Some((kind, name)) = replica_target(&allocation.unit_id) else {
+            continue;
+        };
+        if workload_replicas(workloads, kind, name) == Some(allocation.replicas) {
+            continue;
+        }
+        let resource = match kind {
+            "Deployment" => "deployment",
+            "StatefulSet" => "statefulset",
+            _ => continue,
+        };
+        if crate::mainline_deployer::workload_kind_of_resource(resource).is_none() {
+            continue;
+        }
+        let body = replica_patch(allocation.replicas).to_string();
+        match kubectl(&[
+            "patch",
+            resource,
+            name,
+            "-n",
+            ns,
+            "--type",
+            "strategic",
+            "-p",
+            &body,
+        ])
+        .await
+        {
+            Ok(_) => {
+                changed += 1;
+                info!(
+                    kind,
+                    name,
+                    replicas = allocation.replicas,
+                    "placement runtime: applied solved replica count"
+                );
+            }
+            Err(error) => warn!(
+                kind,
+                name,
+                replicas = allocation.replicas,
+                %error,
+                "placement runtime: replica patch failed"
+            ),
+        }
+    }
+    changed
 }
 
 async fn apply_single_replica_bindings(
@@ -1261,6 +1371,7 @@ async fn round(
     state: &mut PlacementRuntimeState,
     path: &Path,
     readings: &PlacementRuntimeReadings,
+    workload_resources: &crate::workload_resources::WorkloadResourcesReadings,
 ) -> Result<ReconcileOutcome, String> {
     let ns = cog_core::topology::namespace();
     let nodes = fetch_json(&["get", "nodes", "-o", "json"]).await?;
@@ -1319,10 +1430,12 @@ async fn round(
         &workloads,
         &pvcs,
         usage.as_ref(),
+        &workload_resources.lane_readings(),
     );
     let outcome = reconcile(state, path, &facts, now);
     if matches!(outcome, ReconcileOutcome::Solved { .. }) {
         if let Some(solution) = state.last_proven.clone() {
+            let changed_replicas = apply_unit_replicas(ns.as_str(), &workloads, &solution).await;
             let changed = apply_single_replica_bindings(
                 ns.as_str(),
                 &workloads,
@@ -1330,7 +1443,7 @@ async fn round(
                 &mut state.applied_bindings,
             )
             .await;
-            if changed > 0 {
+            if changed > 0 || changed_replicas > 0 {
                 if let Err(error) = state.save(path) {
                     warn!(%error, "placement runtime: bound state save failed");
                 }
@@ -1343,6 +1456,7 @@ async fn round(
 
 pub fn spawn_placement_runtime_loop(
     readings: std::sync::Arc<PlacementRuntimeReadings>,
+    workload_resources: std::sync::Arc<crate::workload_resources::WorkloadResourcesReadings>,
     shutdown: ShutdownSignal,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let interval = std::env::var(INTERVAL_ENV)
@@ -1358,6 +1472,7 @@ pub fn spawn_placement_runtime_loop(
         move |beat| {
             let shutdown = shutdown.clone();
             let readings = readings.clone();
+            let workload_resources = workload_resources.clone();
             let path = path.clone();
             async move {
                 let mut state = PlacementRuntimeState::load(&path);
@@ -1369,7 +1484,7 @@ pub fn spawn_placement_runtime_loop(
                         _ = ticker.tick() => {}
                         _ = shutdown.wait() => break,
                     }
-                    match round(&mut state, &path, &readings).await {
+                    match round(&mut state, &path, &readings, &workload_resources).await {
                         Ok(ReconcileOutcome::Solved { bindings }) => {
                             info!(bindings, "placement runtime: round solved")
                         }
@@ -1443,6 +1558,7 @@ mod tests {
             &workloads(),
             &json!({"items": []}),
             Some(&usage()),
+            &BTreeMap::new(),
         );
         assert_eq!(facts.hosts.len(), 2);
         assert_eq!(facts.hosts[0].capacity["cpu_millicores"], Some(4000));
@@ -1471,6 +1587,7 @@ mod tests {
             &workloads(),
             &json!({"items": []}),
             Some(&usage()),
+            &BTreeMap::new(),
         );
         let mut state = PlacementRuntimeState::default();
         assert!(matches!(
@@ -1506,6 +1623,7 @@ mod tests {
             &workloads(),
             &json!({"items": []}),
             Some(&usage()),
+            &BTreeMap::new(),
         );
         let mut state = PlacementRuntimeState::default();
         reconcile(&mut state, &path, &good, 100);
@@ -1518,6 +1636,7 @@ mod tests {
             &workloads(),
             &json!({"items": []}),
             None,
+            &BTreeMap::new(),
         );
         let outcome = reconcile(&mut state, &path, &bad, 120);
         assert!(matches!(outcome, ReconcileOutcome::Unresolved { .. }));
@@ -1528,6 +1647,7 @@ mod tests {
     #[test]
     fn only_single_replica_solutions_become_template_bindings() {
         let solution = PlacementSolution {
+            unit_replicas: Vec::new(),
             slots: vec![
                 crate::placement::PlacementSlot {
                     unit_id: "Deployment/one".into(),
@@ -1599,6 +1719,7 @@ mod tests {
             &workloads,
             &pvcs,
             Some(&usage()),
+            &BTreeMap::new(),
         );
         let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);
         assert_eq!(
@@ -1639,6 +1760,7 @@ cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
             &workloads(),
             &json!({"items": []}),
             Some(&json!({"items": items})),
+            &BTreeMap::new(),
         );
         assert_eq!(facts.units.len(), 1);
         assert_eq!(facts.units[0].demand["cpu_millicores"], 250);
@@ -1664,6 +1786,7 @@ cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
             &workloads,
             &json!({"items": []}),
             Some(&usage()),
+            &BTreeMap::new(),
         );
         let problem = discover_placement(&facts.hosts, &facts.units, &facts.paths);
         assert_eq!(
@@ -1695,6 +1818,7 @@ cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
             &workloads(),
             &json!({"items": []}),
             Some(&usage),
+            &BTreeMap::new(),
         );
         let pinned = &facts.hosts[0].pinned_peak;
         assert_eq!(pinned["cpu_millicores"], Some(500));
@@ -1728,6 +1852,7 @@ cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
             &workloads,
             &json!({"items": []}),
             Some(&usage()),
+            &BTreeMap::new(),
         );
         assert_eq!(facts.units.len(), 1);
         assert_eq!(facts.units[0].id, "Deployment/gw");
@@ -1787,6 +1912,7 @@ cogneva_pod_cgroup_cpu_seconds_total{node=\"h-b\",uid=\"u2\"} 12.5\n";
             &workloads,
             &pvcs,
             Some(&usage),
+            &BTreeMap::new(),
         );
         assert_eq!(
             facts.units[0].pinned_replicas,

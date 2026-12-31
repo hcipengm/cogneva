@@ -24,9 +24,6 @@ use serde_json::{json, Map, Value};
 const SANDBOX_PORT: u16 = 9090;
 // cap: fixed — the UID/GID the sandbox image runs as.
 const SANDBOX_RUN_AS_USER: u64 = 1001;
-// cap: fixed — the install seed for replicas; the queue loop owns the live
-// count, and one is the structural floor below which the surface is off.
-const SANDBOX_SEED_REPLICAS: usize = 1;
 // cap: fixed — the per-replica claim declaration convention (same value the
 // profile carries as the claim's seed).
 const SANDBOX_STORAGE: &str = "5Gi";
@@ -302,13 +299,8 @@ fn stateful_set(inputs: &Inputs, checksum: String) -> Result<Value, RenderError>
             "name": SANDBOX_EXECUTOR,
             "namespace": inputs.namespace,
             "labels": labels,
-            "annotations": {
-                "cogneva.io/replica-policy": "queue",
-                "cogneva.io/site-floor": "one-per-site",
-            },
         },
         "spec": {
-            "replicas": SANDBOX_SEED_REPLICAS,
             "serviceName": SANDBOX_PODS_SERVICE,
             "podManagementPolicy": "Parallel",
             "updateStrategy": {"type": "RollingUpdate"},

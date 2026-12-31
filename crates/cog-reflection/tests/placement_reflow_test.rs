@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cog_reflection::placement::{
-    discover_placement, plan_reflow, solve, HostFacts, Hysteresis, PlacementProblem, UnitFacts,
+    discover_placement, plan_reflow, solve, HostFacts, Hysteresis, PlacementError,
+    PlacementProblem, UnitFacts,
 };
 
 fn host(id: &str, cpu: u64) -> HostFacts {
@@ -93,4 +94,68 @@ fn local_volume_constraint_keeps_work_on_its_host() {
 
     let only_b = discover_placement(&[host("h-b", 4)], &[unit], &BTreeMap::new());
     assert!(solve(&only_b).is_err());
+}
+
+#[test]
+fn replica_count_is_derived_from_measured_demand_and_per_replica_capacity() {
+    let hosts = vec![host("h-a", 8), host("h-b", 8)];
+    let mut unit = UnitFacts {
+        id: "w".into(),
+        demand: BTreeMap::from([("cpu".to_string(), 1)]),
+        total_demand: Some(1_000),
+        capacity_per_replica: Some(8),
+        ..Default::default()
+    };
+    let one = solve(&discover_placement(
+        &hosts,
+        &[unit.clone()],
+        &BTreeMap::new(),
+    ))
+    .unwrap();
+    assert_eq!(one.unit_replicas[0].replicas, 125);
+    assert_eq!(one.slots.len(), 125);
+
+    unit.total_demand = Some(4_000);
+    let more = solve(&discover_placement(
+        &hosts,
+        &[unit.clone()],
+        &BTreeMap::new(),
+    ))
+    .unwrap();
+    assert_eq!(
+        more.unit_replicas[0].replicas, 500,
+        "demand doubles the count"
+    );
+
+    unit.total_demand = Some(0);
+    let zero = solve(&discover_placement(
+        &hosts,
+        &[unit.clone()],
+        &BTreeMap::new(),
+    ))
+    .unwrap();
+    assert_eq!(
+        zero.unit_replicas[0].replicas, 0,
+        "measured zero scales to zero"
+    );
+    assert!(zero.slots.is_empty());
+
+    unit.total_demand = Some(1_000);
+    unit.capacity_per_replica = Some(16);
+    let wider = solve(&discover_placement(
+        &hosts,
+        &[unit.clone()],
+        &BTreeMap::new(),
+    ))
+    .unwrap();
+    assert_eq!(
+        wider.unit_replicas[0].replicas, 63,
+        "capacity changes the divisor"
+    );
+
+    unit.capacity_per_replica = None;
+    assert!(matches!(
+        solve(&discover_placement(&hosts, &[unit], &BTreeMap::new())),
+        Err(PlacementError::Unmeasured { .. })
+    ));
 }

@@ -54,9 +54,6 @@ const SHAPE_READINESSPROBE_PERIODSECONDS_10: i64 = 10;
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
 // wall: 等=探针一次应答 / 等不到=本次探针失败并按周期重试 / 续跑=下一个探针周期重新问
 const SHAPE_READINESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
-// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: replicas_1
-// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const SHAPE_REPLICAS_1: i64 = 1;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxSurge_0
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
 const SHAPE_ROLLING_MAXSURGE_0: i64 = 0;
@@ -121,7 +118,6 @@ pub fn number(key: &str) -> Option<i64> {
         "readinessProbe_failureThreshold_6" => Some(SHAPE_READINESSPROBE_FAILURETHRESHOLD_6),
         "readinessProbe_periodSeconds_10" => Some(SHAPE_READINESSPROBE_PERIODSECONDS_10),
         "readinessProbe_timeoutSeconds_10" => Some(SHAPE_READINESSPROBE_TIMEOUTSECONDS_10),
-        "replicas_1" => Some(SHAPE_REPLICAS_1),
         "rolling_maxSurge_0" => Some(SHAPE_ROLLING_MAXSURGE_0),
         "rolling_maxSurge_1" => Some(SHAPE_ROLLING_MAXSURGE_1),
         "rolling_maxUnavailable_0" => Some(SHAPE_ROLLING_MAXUNAVAILABLE_0),
@@ -224,7 +220,10 @@ mod tests {
             crate::render::defaults::SHUTDOWN_GRACE_SECONDS as i64
         );
         let edge = shape("cogneva-edge", Profile::Multi, "cogneva", "image:test").unwrap();
-        assert_eq!(edge["spec"]["replicas"], 1);
+        assert!(
+            edge["spec"].get("replicas").is_none(),
+            "replica count is owned by the placement solver, not the rendered shape"
+        );
         assert!(doc["spec"]["template"]["spec"]["containers"][0]
             .get("resources")
             .is_none());

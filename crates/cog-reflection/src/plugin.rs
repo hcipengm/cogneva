@@ -1667,6 +1667,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
             ));
             drop(crate::placement_runtime::spawn_placement_runtime_loop(
                 self.placement_runtime.clone(),
+                self.workload_resources.clone(),
                 shutdown.clone(),
             ));
             // A40: a new node's `cogneva.io/site` label becomes a cache without

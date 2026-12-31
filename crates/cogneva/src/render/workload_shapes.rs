@@ -49,7 +49,6 @@ pub fn shape(
               (cog_core::topology::LABEL_COMPONENT): "gateway",
             },
             "annotations": {
-              "cogneva.io/replica-policy": "topology",
               "cogneva.io/startup-policy": "measured",
             },
           },
@@ -518,12 +517,10 @@ pub fn shape(
               (cog_core::topology::LABEL_COMPONENT): "gateway",
             },
             "annotations": {
-              "cogneva.io/replica-policy": "topology",
               "cogneva.io/startup-policy": "measured",
             },
           },
           "spec": {
-            "replicas": number("replicas_1").expect("known shape number"),
             "strategy": {
               "type": "RollingUpdate",
               "rollingUpdate": {
@@ -967,7 +964,6 @@ pub fn shape(
               (cog_core::topology::LABEL_COMPONENT): "gateway",
             },
             "annotations": {
-              "cogneva.io/replica-policy": "topology",
               "cogneva.io/startup-policy": "measured",
             },
           },
@@ -1435,7 +1431,6 @@ pub fn shape(
             },
           },
           "spec": {
-            "replicas": number("replicas_1").expect("known shape number"),
             "strategy": {
               "type": "RollingUpdate",
               "rollingUpdate": {
@@ -3085,9 +3080,6 @@ pub fn shape(
               (cog_core::topology::K8S_VERSION_LABEL): env!("CARGO_PKG_VERSION"),
               (cog_core::topology::LABEL_COMPONENT): cog_core::topology::COMPONENT_SECURITY_GATEWAY,
             },
-            "annotations": {
-              "cogneva.io/replica-policy": "topology",
-            },
           },
           "spec": {
             "strategy": {
@@ -3538,12 +3530,8 @@ pub fn shape(
               (cog_core::topology::K8S_VERSION_LABEL): env!("CARGO_PKG_VERSION"),
               (cog_core::topology::LABEL_COMPONENT): cog_core::topology::COMPONENT_SECURITY_GATEWAY,
             },
-            "annotations": {
-              "cogneva.io/replica-policy": "topology",
-            },
           },
           "spec": {
-            "replicas": number("replicas_1").expect("known shape number"),
             "strategy": {
               "type": "RollingUpdate",
               "rollingUpdate": {
@@ -3991,9 +3979,6 @@ pub fn shape(
               (cog_core::topology::MANAGED_BY_LABEL): "Helm",
               (cog_core::topology::K8S_VERSION_LABEL): env!("CARGO_PKG_VERSION"),
               (cog_core::topology::LABEL_COMPONENT): cog_core::topology::COMPONENT_SECURITY_GATEWAY,
-            },
-            "annotations": {
-              "cogneva.io/replica-policy": "topology",
             },
           },
           "spec": {

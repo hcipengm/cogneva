@@ -3034,8 +3034,6 @@ volumeBindingMode: WaitForFirstConsumer
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  annotations:
-    cogneva.io/replica-policy: topology
   labels:
     app.kubernetes.io/component: security-gateway
     app.kubernetes.io/instance: cogneva
@@ -3313,7 +3311,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   annotations:
-    cogneva.io/replica-policy: topology
     cogneva.io/startup-policy: measured
   labels:
     app.kubernetes.io/component: gateway
@@ -3596,7 +3593,6 @@ metadata:
   name: cogneva-edge
   namespace: cogneva
 spec:
-  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: edge
@@ -6034,9 +6030,6 @@ metadata:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  annotations:
-    cogneva.io/replica-policy: queue
-    cogneva.io/site-floor: one-per-site
   labels:
     app.kubernetes.io/component: sandbox-executor
     app.kubernetes.io/instance: cogneva
@@ -6047,7 +6040,6 @@ metadata:
   namespace: cogneva
 spec:
   podManagementPolicy: Parallel
-  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: sandbox-executor

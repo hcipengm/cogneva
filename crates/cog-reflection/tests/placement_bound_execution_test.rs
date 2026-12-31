@@ -24,6 +24,8 @@ fn problem() -> PlacementProblem {
         units: vec![UnitObservation {
             id: "w".into(),
             replicas: 3,
+            total_demand: None,
+            capacity_per_replica: None,
             demand: BTreeMap::from([("mem".into(), 2)]),
             feasible_hosts: BTreeSet::from(["h-a".into(), "h-b".into()]),
             loss_by_host: BTreeMap::new(),

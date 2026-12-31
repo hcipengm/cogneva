@@ -9,8 +9,8 @@
 //! - **窗口**：7 天滚动样本落在数据卷上的一个 JSON 文件里，Pod 重启不丢。
 //! - **读数**：窗口保存实测样本与样本计数，供放置求解器读取；对象上的容器资源
 //!   声明写回路径与 HPA 固定上下界路径都已删除。
-//! - **副本律**：拓扑/队列副本读数保留；最终副本数与节点绑定由分层放置求解器
-//!   按实测需求导出。
+//! - **容量读数**：执行面副本自报的 `/lane` 读数只作测量输入；副本数与节点
+//!   绑定由分层放置求解器统一导出，这里不改 `spec.replicas`。
 
 /// 节点上标着「这台属于哪个站点」的那一格标签。
 ///
@@ -92,42 +92,11 @@ const INTERVAL_ENV: &str = "COGNEVA_WORKLOAD_RESOURCES_INTERVAL_SECS";
 /// 本回路在 `cogneva_loop_tick_age_seconds{loop=...}` 里的名字。
 pub const LOOP: &str = "workload_resources";
 
-/// 工作负载选择「副本由什么决定」这件事的标记。由 chart 写在对象上，值是下面
-/// 三条律之一；没有这个标记的对象，副本数是它自己的结构事实（单写者、单卷），
-/// 本回路不动。
-pub const REPLICA_POLICY_ANNOTATION: &str = "cogneva.io/replica-policy";
-
-/// 副本跟集群节点数走：一副副本落一个失败域。需要按失败域铺开的对象用这条。
-pub const REPLICA_POLICY_TOPOLOGY: &str = "topology";
-
-/// 副本跟执行器自报的编译队走：几位子、谁占着、谁在等。沙箱执行器用这条。
-pub const REPLICA_POLICY_QUEUE: &str = "queue";
-
-/// 副本下限：让队列驱动的负载在每个站至少留一副副本。
-///
-/// 队列律本身只回答「多少工作在等、一副能跑几个」，它对「哪几个站」没有意见。
-/// 但一台空闲的 worker 站上没有任何副本，就等于这个站没有弹性容量：工作要先
-/// 跨站到 server 站再排队，`cogneva.site=worker` 的读数永远为零。这个标记把
-/// 「每个站一副」写成结构下限，队列需求在它之上继续涨。
-pub const SITE_FLOOR_ANNOTATION: &str = "cogneva.io/site-floor";
-
-/// [`SITE_FLOOR_ANNOTATION`] 的唯一取值：每个有就绪节点的站一副。
-pub const SITE_FLOOR_ONE_PER_SITE: &str = "one-per-site";
-
 /// 工作负载选择「启动预算跟实测启动时长走」这件事的标记。只有带它的工作负载
 /// 的 startupProbe.failureThreshold 会被改写：其余探针的预算是探针契约。
 pub const STARTUP_POLICY_ANNOTATION: &str = "cogneva.io/startup-policy";
 
-/// 副本目标。没有节点（或读不到）时没有答案。
-pub const REPLICAS_METRIC: &str = "cogneva_workload_replicas";
-
-/// 副本目标的求值次数。值不变是合法结果，拍子停没停靠这个数分辨。
-pub const REPLICAS_EVALUATIONS_METRIC: &str = "cogneva_workload_replicas_evaluations_total";
-
 /// 这一拍问到了几副副本的队。0 是「没量到」，不是「没有人用这个执行面」。
-///
-/// 它与 [`REPLICAS_METRIC`] 一起读：目标停在种子上，可能是队真的空了，也可能是
-/// 一副副本都没答上话；没有这个数，两件事在读数面上一模一样。
 pub const REPLICA_LANE_READINGS_METRIC: &str = "cogneva_workload_replica_lane_readings";
 
 /// 问到的这些副本上一共几个人在等位子。
@@ -142,12 +111,8 @@ pub const LANE_HOLDING_METRIC: &str = "cogneva_workload_lane_holding";
 /// 没答」与「答了，位子是零」在页面上必须是两个样子，而不是同一个零。
 pub const LANE_SLOTS_METRIC: &str = "cogneva_workload_lane_slots";
 
-/// 承载量：一副副本实测的位子数乘目标副本数。
-///
-/// 它是扩缩律算出来的那个数，不是另一处算的：目标副本数正是按「在跑 + 在等」除以
-/// 每副位数取整得来的，所以 `capacity ≥ holding + waiting` 是一条能从读数面直接判
-/// 的式子，不需要读者去翻代码或估一份配置。
-pub const LANE_CAPACITY_METRIC: &str = "cogneva_workload_lane_capacity";
+/// 一副副本实测最多能同时跑几条。空/未答时不发，不把「量不到」写成零。
+pub const LANE_LANES_PER_REPLICA_METRIC: &str = "cogneva_workload_lane_lanes_per_replica";
 
 /// 启动探针的失败预算（次数）。
 pub const STARTUP_THRESHOLD_METRIC: &str = "cogneva_workload_startup_failure_threshold";
@@ -155,15 +120,6 @@ pub const STARTUP_THRESHOLD_METRIC: &str = "cogneva_workload_startup_failure_thr
 /// 启动预算的求值次数。
 pub const STARTUP_EVALUATIONS_METRIC: &str =
     "cogneva_workload_startup_failure_threshold_evaluations_total";
-
-/// 副本数：让任意一台节点消失时仍有至少一个副本在，且不再多。
-///
-/// 一个副本在节点消失时一起消失；两个副本是「任意一台可以不见」的最小集合。
-/// 再多就是同一份凭证在更多 Pod 里各存一份，换不到新的失败域——所以节点数
-/// 只决定「一还是二」，不决定「几」。
-pub fn replicas_for_ready_nodes(ready_nodes: usize) -> Option<u64> {
-    (ready_nodes > 0).then(|| ready_nodes.min(2) as u64)
-}
 
 /// 一副副本自报的队：几位子、几个人占着、几个人在等。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -174,18 +130,15 @@ pub struct LaneQueue {
     pub waiting: usize,
 }
 
-/// 队列这条律这一拍读到的东西，以及由此算出的目标。
+/// 这一拍从各副本 `/lane` 读到的实测需求与承载能力。
 ///
-/// 读到的东西与目标分开摆：`answered` 是 0 而 `waiting` 也是 0 时，读者要能看出
-/// 这一条律根本没读到队，而不是读到一个空队；`replicas: None` 同义。
+/// `answered == 0` 表示这一拍没有一副副本答话（「量不到」），不能当作零需求。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueReading {
     /// 这一拍答得上话（说得出位子数）的副本数。
     pub answered: usize,
     pub holding: usize,
     pub waiting: usize,
-    /// 目标副本数；一副副本都说不出位子数时为 `None`。
-    pub replicas: Option<u64>,
     /// 答上话的这几副一共几位子：此刻真能同时跑几份工作。
     ///
     /// 它按副本逐个相加，而不按除数相乘——一副报 4 条、另一副报 8 条时，此刻
@@ -196,42 +149,8 @@ pub struct QueueReading {
     pub lanes_per_replica: Option<usize>,
 }
 
-/// 一副副本：「这个面开着」的最小集合。
-// cap: fixed — 「至少有一副」这句话本身；零副不是一条扩容结论，是把执行面关掉（`sandboxExecutor.enabled`），那件事不该由一次队列读数决定。
-// keep: 删掉这个界：「至少有一副」这句话本身；零副不是一条扩容结论，是把执行面关掉（`sandboxExecutor.enabled`），那件事不该由一次队列读数决定。
-const MIN_REPLICAS: u64 = 1;
-
-/// 一拍最多收几副。
-// cap: fixed — 收缩按步走：一次把四副收回去，会让每一阵浪的尾巴都变成一次滚动换 Pod，而下一阵浪又要重新起。
-// keep: 删掉这个界：收缩按步走：一次把四副收回去，会让每一阵浪的尾巴都变成一次滚动换 Pod，而下一阵浪又要重新起。
-const SHRINK_STEP_REPLICAS: u64 = 1;
-
-/// 副本目标：让在跑和在等的每一份工作都落到一条位子上。
-///
-/// 需求是所有副本的「占着 + 在等」，除数是一副副本最多能同时跑几条（所以它按副本
-/// 算，不按集群算）。涨是即时的——队排起来就是现在需要；收是一拍一步
-/// （[`SHRINK_STEP_REPLICAS`]），下限是 [`MIN_REPLICAS`]。
-///
-/// 下限不是种子：种子是安装时写下的那个数，之后这个数由队回答。写回把新值放回
-/// 对象上，下一拍读到的「现值」就是它，所以拿现值当下限会让副本数只增不减。
-///
-/// `replicas` 为 `None` 是「这一拍没有答案」：一副副本都没答、或者答不出位子数。
-/// 那时任何目标都是编的，写回留给下一拍，读数把现值标成种子——「量不到」与「量到
-/// 零」必须分得开，两者在页面上不能是同一个数。
-pub fn replicas_for_the_queue(readings: &[LaneQueue], declared: u64) -> QueueReading {
-    replicas_for_the_queue_with_floor(readings, declared, MIN_REPLICAS)
-}
-
-/// The same law with a structural floor: a workload that must keep one replica
-/// per site passes the site count here, and the queue grows the count above it.
-/// The floor is a lower bound, not a target — an idle multi-site cluster keeps
-/// one per site, and a busy one still follows the queue.
-pub fn replicas_for_the_queue_with_floor(
-    readings: &[LaneQueue],
-    declared: u64,
-    floor: u64,
-) -> QueueReading {
-    let floor = floor.max(MIN_REPLICAS);
+/// 汇总各副本自报的队。这里只做测量，不决定副本数。
+pub fn aggregate_lane_reading(readings: &[LaneQueue]) -> QueueReading {
     let lanes_per_replica = readings
         .iter()
         .filter_map(|reading| reading.lanes)
@@ -252,22 +171,10 @@ pub fn replicas_for_the_queue_with_floor(
         .filter_map(|reading| reading.lanes)
         .filter(|lanes| *lanes > 0)
         .fold(0usize, |sum, lanes| sum.saturating_add(lanes));
-    let replicas = lanes_per_replica.map(|lanes| {
-        let total = (holding as u128) + (waiting as u128);
-        let wanted = u64::try_from(total.div_ceil(lanes as u128))
-            .unwrap_or(u64::MAX)
-            .max(floor);
-        if wanted >= declared {
-            wanted
-        } else {
-            wanted.max(declared.saturating_sub(SHRINK_STEP_REPLICAS))
-        }
-    });
     QueueReading {
         answered,
         holding,
         waiting,
-        replicas,
         slots,
         lanes_per_replica,
     }
@@ -449,15 +356,6 @@ pub struct StartupProbe {
     pub failure_threshold: u64,
 }
 
-/// 副本数由哪条律决定（见 [`REPLICA_POLICY_ANNOTATION`]）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplicaPolicy {
-    /// 一副副本落一个失败域，节点的数决定它。
-    Topology,
-    /// 一副副本落一条编译队，队里的人数决定它。
-    Queue,
-}
-
 /// 一个可 patch 的工作负载对象。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkloadSpec {
@@ -466,14 +364,8 @@ pub struct WorkloadSpec {
     pub containers: Vec<ContainerSpec>,
     /// 内存介质、仍带着旧版 `sizeLimit` 的卷。清理时把 `sizeLimit` 写成 null。
     pub shm: Vec<ShmVolume>,
-    /// 当前声明的副本数。DaemonSet/CronJob 没有这个数。
-    pub replicas: Option<u64>,
-    /// 这个对象的副本数跟什么走。没有标记就是没有律：副本数是它自己的结构事实。
-    pub replica_policy: Option<ReplicaPolicy>,
     /// 这个对象的启动预算由实测启动时长决定（见 [`STARTUP_POLICY_ANNOTATION`]）。
     pub startup_policy: bool,
-    /// 这个对象的副本下限是「每个站一副」（见 [`SITE_FLOOR_ANNOTATION`]）。
-    pub site_floor: bool,
 }
 
 /// 一块还带着旧版 `sizeLimit` 的内存盘；清理时把这一格写成 null。
@@ -640,28 +532,12 @@ pub fn parse_workloads(list: &Value) -> Vec<WorkloadSpec> {
                 .and_then(Value::as_str)
                 == Some(wanted)
         };
-        let replicas = match kind.as_str() {
-            "Deployment" | "StatefulSet" => item.pointer("/spec/replicas").and_then(Value::as_u64),
-            _ => None,
-        };
-        // 标记说的是「哪条律」，不是一个布尔：两种副本律的输入完全不同（节点数
-        // 对队列深度），把第二种塞进同一个布尔里只能靠另外再加一个布尔。
-        let replica_policy = if annotated(REPLICA_POLICY_ANNOTATION, REPLICA_POLICY_TOPOLOGY) {
-            Some(ReplicaPolicy::Topology)
-        } else if annotated(REPLICA_POLICY_ANNOTATION, REPLICA_POLICY_QUEUE) {
-            Some(ReplicaPolicy::Queue)
-        } else {
-            None
-        };
         out.push(WorkloadSpec {
             kind,
             name,
             containers,
             shm: shm_from(spec),
-            replicas,
-            replica_policy,
             startup_policy: annotated(STARTUP_POLICY_ANNOTATION, "measured"),
-            site_floor: annotated(SITE_FLOOR_ANNOTATION, SITE_FLOOR_ONE_PER_SITE),
         });
     }
     out
@@ -783,14 +659,14 @@ pub fn parse_metrics_pods(
 /// 一次 patch 的请求体。
 ///
 /// `cleanup_containers` 与 `cleanup_shm` 点名要清理的旧版资源声明；
-/// `startup_changes` 按容器名给启动失败预算；`replicas` 是副本目标。没有任何
-/// 变更时返回 `None`——一次没有内容的 patch 只会让对象换一个版本号。
+/// `startup_changes` 按容器名给启动失败预算。副本数由放置求解器写回，这里
+/// 不再修改 `spec.replicas`。没有任何变更时返回 `None`——一次没有内容的
+/// patch 只会让对象换一个版本号。
 pub fn patch_body(
     workload: &WorkloadSpec,
     cleanup_containers: &std::collections::BTreeSet<String>,
     cleanup_shm: &std::collections::BTreeSet<String>,
     startup_changes: &BTreeMap<String, u64>,
-    replicas: Option<u64>,
 ) -> Option<Value> {
     let mut regular = Vec::new();
     let mut init = Vec::new();
@@ -831,7 +707,7 @@ pub fn patch_body(
             })
         })
         .collect();
-    if regular.is_empty() && init.is_empty() && volumes.is_empty() && replicas.is_none() {
+    if regular.is_empty() && init.is_empty() && volumes.is_empty() {
         return None;
     }
     let mut pod = serde_json::Map::new();
@@ -844,25 +720,12 @@ pub fn patch_body(
     if !volumes.is_empty() {
         pod.insert("volumes".to_string(), Value::Array(volumes));
     }
-    let pod_changed = !pod.is_empty();
     let pod_spec = json!({ "spec": pod });
     match workload.kind.as_str() {
         "CronJob" => Some(json!({
             "spec": { "jobTemplate": { "spec": { "template": pod_spec } } }
         })),
-        _ => {
-            let mut spec = serde_json::Map::new();
-            if let Some(replicas) = replicas {
-                spec.insert("replicas".to_string(), json!(replicas));
-            }
-            // `template` is only added when the pod itself changed: a replica
-            // scale must not send an empty pod template into a strategic merge,
-            // where it would be indistinguishable from a template replacement.
-            if pod_changed {
-                spec.insert("template".to_string(), pod_spec);
-            }
-            Some(json!({ "spec": spec }))
-        }
+        _ => Some(json!({ "spec": { "template": pod_spec } })),
     }
 }
 
@@ -879,19 +742,8 @@ fn kind_arg(kind: &str) -> &'static str {
 #[derive(Debug, Default)]
 pub struct WorkloadResourcesReadings {
     rows: Mutex<BTreeMap<String, Row>>,
-    replicas: Mutex<BTreeMap<String, ReplicaRow>>,
+    lanes: Mutex<BTreeMap<String, QueueReading>>,
     startups: Mutex<BTreeMap<String, StartupRow>>,
-}
-
-/// 一个工作负载的副本目标。
-#[derive(Debug, Clone)]
-struct ReplicaRow {
-    workload: String,
-    replicas: u64,
-    source: &'static str,
-    evaluations: u64,
-    /// 队列这条律这一拍读到了什么。拓扑那条律没有这一格：它读的是节点，不是队。
-    queue: Option<QueueReading>,
 }
 
 /// 一个容器的启动失败预算。
@@ -956,51 +808,17 @@ impl WorkloadResourcesReadings {
             .unwrap_or(0)
     }
 
-    /// 这一拍对某个工作负载的副本数求过值。
-    pub fn note_replicas_evaluated(&self, workload: &str) {
-        let mut rows = self.replicas.lock().unwrap();
-        let row = rows
-            .entry(workload.to_string())
-            .or_insert_with(|| ReplicaRow {
-                workload: workload.to_string(),
-                replicas: 0,
-                source: SOURCE_SEED,
-                evaluations: 0,
-                queue: None,
-            });
-        row.evaluations = row.evaluations.saturating_add(1);
+    /// 这一拍从工作负载各副本 `/lane` 读到的实测需求与承载能力。
+    pub fn observe_lane(&self, workload: &str, reading: QueueReading) {
+        self.lanes
+            .lock()
+            .unwrap()
+            .insert(workload.to_string(), reading);
     }
 
-    /// 这一拍的副本目标。
-    pub fn observe_replicas(&self, workload: &str, replicas: u64, source: &'static str) {
-        let mut rows = self.replicas.lock().unwrap();
-        let row = rows
-            .entry(workload.to_string())
-            .or_insert_with(|| ReplicaRow {
-                workload: workload.to_string(),
-                replicas,
-                source,
-                evaluations: 0,
-                queue: None,
-            });
-        row.replicas = replicas;
-        row.source = source;
-    }
-
-    /// 这一拍从队里读到的数。目标由 [`replicas_for_the_queue`] 算，这里只把
-    /// 「读到了什么」摆到读数面上：目标停着时，是队空了还是没人答，靠它分辨。
-    pub fn observe_queue(&self, workload: &str, reading: QueueReading) {
-        let mut rows = self.replicas.lock().unwrap();
-        let row = rows
-            .entry(workload.to_string())
-            .or_insert_with(|| ReplicaRow {
-                workload: workload.to_string(),
-                replicas: reading.replicas.unwrap_or(0),
-                source: SOURCE_SEED,
-                evaluations: 0,
-                queue: None,
-            });
-        row.queue = Some(reading);
+    /// 供放置求解器消费的实测需求与单副本承载能力。
+    pub fn lane_readings(&self) -> BTreeMap<String, QueueReading> {
+        self.lanes.lock().unwrap().clone()
     }
 
     /// 这一拍对某个容器的启动预算求过值。
@@ -1040,16 +858,6 @@ impl WorkloadResourcesReadings {
         row.source = source;
     }
 
-    /// 这个工作负载的副本求值次数。
-    pub fn replica_evaluations(&self, workload: &str) -> u64 {
-        self.replicas
-            .lock()
-            .unwrap()
-            .get(workload)
-            .map(|row| row.evaluations)
-            .unwrap_or(0)
-    }
-
     /// 这个容器的启动预算求值次数。
     pub fn startup_evaluations(&self, workload: &str, container: &str) -> u64 {
         self.startups
@@ -1078,45 +886,28 @@ impl Observable for WorkloadResourcesReadings {
                 );
             }
         }
-        for row in self.replicas.lock().unwrap().values() {
+        for (workload, queue) in self.lanes.lock().unwrap().iter() {
             for (metric, value) in [
-                (REPLICAS_METRIC, row.replicas),
-                (REPLICAS_EVALUATIONS_METRIC, row.evaluations),
+                (REPLICA_LANE_READINGS_METRIC, queue.answered as u64),
+                (LANE_WAITING_METRIC, queue.waiting as u64),
+                (LANE_HOLDING_METRIC, queue.holding as u64),
             ] {
                 out.push(
                     RawMetric::new(metric, value as f64)
-                        .with_label(WORKLOAD_LABEL, row.workload.clone())
-                        .with_label(SOURCE_LABEL, row.source),
+                        .with_label(WORKLOAD_LABEL, workload.clone()),
                 );
             }
-            // 队这条律读到的三个数只在有队的那条律上发布：给拓扑那条律写三个零，
-            // 读起来会像「读到了，没人在等」，而它根本没有读过队。
-            if let Some(queue) = row.queue {
-                for (metric, value) in [
-                    (REPLICA_LANE_READINGS_METRIC, queue.answered as u64),
-                    (LANE_WAITING_METRIC, queue.waiting as u64),
-                    (LANE_HOLDING_METRIC, queue.holding as u64),
-                ] {
+            // 一副都没答上话时这条不发：一个零会被读成「容量是 0」，而这一拍的
+            // 事实是「没有人量过」。读者靠上面那条 answered = 0 分辨。
+            if queue.answered > 0 {
+                out.push(
+                    RawMetric::new(LANE_SLOTS_METRIC, queue.slots as f64)
+                        .with_label(WORKLOAD_LABEL, workload.clone()),
+                );
+                if let Some(lanes) = queue.lanes_per_replica {
                     out.push(
-                        RawMetric::new(metric, value as f64)
-                            .with_label(WORKLOAD_LABEL, row.workload.clone()),
-                    );
-                }
-                // 一副都没答上话时这两条不发：一个零会被读成「容量是 0」，而这一拍
-                // 的事实是「没有人量过」。读者靠上面那条 answered = 0 分辨。
-                if queue.answered > 0 {
-                    out.push(
-                        RawMetric::new(LANE_SLOTS_METRIC, queue.slots as f64)
-                            .with_label(WORKLOAD_LABEL, row.workload.clone()),
-                    );
-                }
-                if let (Some(lanes), Some(target)) = (queue.lanes_per_replica, queue.replicas) {
-                    out.push(
-                        RawMetric::new(
-                            LANE_CAPACITY_METRIC,
-                            (lanes as u64).saturating_mul(target) as f64,
-                        )
-                        .with_label(WORKLOAD_LABEL, row.workload.clone()),
+                        RawMetric::new(LANE_LANES_PER_REPLICA_METRIC, lanes as f64)
+                            .with_label(WORKLOAD_LABEL, workload.clone()),
                     );
                 }
             }
@@ -1175,85 +966,6 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-/// How many nodes are Ready. A node that will not take pods is not a failure
-/// domain, and counting it would size availability against a machine that is
-/// gone.
-pub fn ready_node_count(nodes: &Value) -> usize {
-    nodes
-        .get("items")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|node| {
-                    node.pointer("/status/conditions")
-                        .and_then(Value::as_array)
-                        .is_some_and(|conditions| {
-                            conditions.iter().any(|condition| {
-                                condition.get("type").and_then(Value::as_str) == Some("Ready")
-                                    && condition.get("status").and_then(Value::as_str)
-                                        == Some("True")
-                            })
-                        })
-                })
-                .count()
-        })
-        .unwrap_or(0)
-}
-
-/// How many distinct sites have at least one Ready node.
-///
-/// The site is the node's `cogneva.site` label; a cluster whose nodes carry no
-/// such label is one site, which is the same floor a single-site install has.
-/// The count is of sites, not nodes: two Ready nodes in one site are one failure
-/// domain for this purpose.
-pub fn ready_site_count(nodes: &Value) -> usize {
-    use std::collections::BTreeSet;
-    let mut sites = BTreeSet::new();
-    let mut any_ready = false;
-    for node in nodes
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let ready = node
-            .pointer("/status/conditions")
-            .and_then(Value::as_array)
-            .is_some_and(|conditions| {
-                conditions.iter().any(|condition| {
-                    condition.get("type").and_then(Value::as_str) == Some("Ready")
-                        && condition.get("status").and_then(Value::as_str) == Some("True")
-                })
-            });
-        if !ready {
-            continue;
-        }
-        any_ready = true;
-        let site = node
-            .pointer("/metadata/labels")
-            .and_then(Value::as_object)
-            .and_then(|labels| labels.get(NODE_SITE_KEY))
-            .and_then(Value::as_str)
-            .filter(|site| !site.is_empty());
-        if let Some(site) = site {
-            sites.insert(site.to_string());
-        }
-    }
-    // No site label anywhere: the cluster is one site. A node set with no Ready
-    // node has no failure domain either; the floor stays at one so the law does
-    // not invent a second replica out of an empty reading.
-    if sites.is_empty() {
-        if any_ready {
-            1
-        } else {
-            0
-        }
-    } else {
-        sites.len()
-    }
 }
 
 /// Seconds from a pod being started to it first reporting Ready. `None` for a
@@ -1404,9 +1116,6 @@ pub async fn round(
     let replicasets = owner_map(&replicasets, "Deployment");
     let jobs = owner_map(&jobs, "CronJob");
 
-    let nodes: Value = serde_json::from_str(&kubectl(&["get", "nodes", "-o", "json"]).await?)
-        .map_err(|e| format!("nodes: {e}"))?;
-    let ready_nodes = ready_node_count(&nodes);
     let by_name: HashMap<String, usize> = workloads
         .iter()
         .enumerate()
@@ -1462,8 +1171,8 @@ pub async fn round(
     let usage_unreadable = fed == 0;
     let _ = interval_secs;
 
-    // 队列这条律要问的地址：按工作负载归组，只收就绪的 Pod。地址在这一拍开始时
-    // 定下，后面每个对象的判断读同一份——同一拍里读两次 Pods 会看到两份名单。
+    // 要问 `/lane` 的地址：按工作负载归组，只收就绪的 Pod。谁能答 `/lane` 由
+    // 实测响应发现，不靠对象上的策略注解；同一拍里只读一次 Pods。
     let mut lane_addresses: HashMap<String, Vec<String>> = HashMap::new();
     for pod in pods
         .get("items")
@@ -1474,10 +1183,7 @@ pub async fn round(
         let Some((_, workload)) = pod_workload(pod, &replicasets, &jobs) else {
             continue;
         };
-        let Some(spec) = workloads.iter().find(|spec| spec.name == workload) else {
-            continue;
-        };
-        if spec.replica_policy != Some(ReplicaPolicy::Queue) {
+        if !known.contains(&workload) {
             continue;
         }
         if let Some(address) = lane_address(pod) {
@@ -1487,54 +1193,16 @@ pub async fn round(
     let mut evaluated = 0usize;
     let mut patched = 0usize;
     for workload in &workloads {
-        let mut replica_change = None;
-        match workload.replica_policy {
-            Some(ReplicaPolicy::Topology) => {
-                readings.note_replicas_evaluated(&workload.name);
-                match replicas_for_ready_nodes(ready_nodes) {
-                    Some(target) => {
-                        readings.observe_replicas(&workload.name, target, SOURCE_DERIVED);
-                        if workload.replicas != Some(target) {
-                            replica_change = Some(target);
-                        }
-                    }
-                    None => {
-                        if let Some(declared) = workload.replicas {
-                            readings.observe_replicas(&workload.name, declared, SOURCE_SEED);
-                        }
+        if let Some(addresses) = lane_addresses.get(&workload.name) {
+            let mut queues = Vec::new();
+            if let Some(http) = lane_http {
+                for address in addresses {
+                    if let Some(queue) = read_lane(http, address).await {
+                        queues.push(queue);
                     }
                 }
             }
-            // 队列这条律的输入是每副副本自己报的队，不是集群的节点数。
-            Some(ReplicaPolicy::Queue) => {
-                readings.note_replicas_evaluated(&workload.name);
-                let mut queues = Vec::new();
-                if let Some(http) = lane_http {
-                    for address in lane_addresses.get(&workload.name).into_iter().flatten() {
-                        if let Some(queue) = read_lane(http, address).await {
-                            queues.push(queue);
-                        }
-                    }
-                }
-                let declared = workload.replicas.unwrap_or(MIN_REPLICAS);
-                let floor = if workload.site_floor {
-                    (ready_site_count(&nodes) as u64).max(MIN_REPLICAS)
-                } else {
-                    MIN_REPLICAS
-                };
-                let reading = replicas_for_the_queue_with_floor(&queues, declared, floor);
-                readings.observe_queue(&workload.name, reading);
-                match reading.replicas {
-                    Some(target) => {
-                        readings.observe_replicas(&workload.name, target, SOURCE_DERIVED);
-                        if workload.replicas != Some(target) {
-                            replica_change = Some(target);
-                        }
-                    }
-                    None => readings.observe_replicas(&workload.name, declared, SOURCE_SEED),
-                }
-            }
-            None => {}
+            readings.observe_lane(&workload.name, aggregate_lane_reading(&queues));
         }
         // Startup budgets follow the longest successful start in the window,
         // never below the budget already declared.
@@ -1593,7 +1261,6 @@ pub async fn round(
             &cleanup_containers,
             &cleanup_shm,
             &startup_changes,
-            replica_change,
         ) else {
             continue;
         };
@@ -1614,10 +1281,7 @@ pub async fn round(
         .await
         {
             Ok(_) => {
-                patched += cleanup_containers.len()
-                    + cleanup_shm.len()
-                    + startup_changes.len()
-                    + usize::from(replica_change.is_some());
+                patched += cleanup_containers.len() + cleanup_shm.len() + startup_changes.len();
                 debug!(
                     kind = %workload.kind,
                     workload = %workload.name,
@@ -1814,42 +1478,6 @@ mod tests {
         assert_eq!(loaded.samples("Deployment/a/c"), 12);
     }
 
-    /// Replicas are a function of the live failure domains: one node cannot
-    /// lose a replica and still serve, so it gets one; two or more get two,
-    /// because a second copy on a third node buys no new failure domain.
-    #[test]
-    fn a_workload_replicas_follow_the_ready_node_count() {
-        assert_eq!(replicas_for_ready_nodes(0), None);
-        assert_eq!(replicas_for_ready_nodes(1), Some(1));
-        assert_eq!(replicas_for_ready_nodes(2), Some(2));
-        assert_eq!(replicas_for_ready_nodes(9), Some(2));
-
-        let nodes = json!({
-            "items": [
-                {"status": {"conditions": [{"type": "Ready", "status": "True"}]}},
-                {"status": {"conditions": [{"type": "Ready", "status": "False"}]}},
-            ]
-        });
-        assert_eq!(ready_node_count(&nodes), 1);
-
-        let mut spec = workload("Deployment", "gateway");
-        spec.replica_policy = Some(ReplicaPolicy::Topology);
-        spec.replicas = Some(1);
-        let body = patch_body(
-            &spec,
-            &std::collections::BTreeSet::new(),
-            &std::collections::BTreeSet::new(),
-            &BTreeMap::new(),
-            Some(2),
-        )
-        .expect("a replica move is a patch");
-        assert_eq!(body.pointer("/spec/replicas"), Some(&json!(2)));
-        assert!(
-            body.pointer("/spec/template").is_none(),
-            "a scale must not carry an empty pod template: {body}"
-        );
-    }
-
     /// 一副副本自报的队，写成测试用的那个形状。
     fn queue(lanes: Option<usize>, holding: usize, waiting: usize) -> LaneQueue {
         LaneQueue {
@@ -1859,37 +1487,20 @@ mod tests {
         }
     }
 
-    // proves: sandboxExecutor.replicas
-    /// 执行器的副本数跟队走：需求是一副副本一条位子，涨是即时的。
-    ///
-    /// 这是登记表里 `sandboxExecutor.replicas` 那条 `derived` 的判据：把队的输入
-    /// 换掉，目标必须跟着换。两副副本各两条位子、各占两个人的时候一共四条位子，
-    /// 四条位子上四个人正好装得下；再多两个人在等，就需要第三副。
+    /// 队读数只汇总实测事实：同一份输入不产出副本数，副本数只由求解器导出。
     #[test]
-    fn a_workload_replicas_follow_the_executor_queue() {
+    fn lane_readings_measure_demand_without_choosing_replicas() {
         let busy = [queue(Some(2), 2, 0), queue(Some(2), 2, 0)];
-        let target = replicas_for_the_queue(&busy, 1);
-        assert_eq!(target.replicas, Some(2), "四条位子四个人：两副够");
-        assert_eq!(target.answered, 2);
-        assert_eq!(target.holding, 4);
-        assert_eq!(target.waiting, 0);
+        let reading = aggregate_lane_reading(&busy);
+        assert_eq!(reading.answered, 2);
+        assert_eq!(reading.holding, 4);
+        assert_eq!(reading.waiting, 0);
+        assert_eq!(reading.lanes_per_replica, Some(2));
 
         let swamped = [queue(Some(2), 2, 2), queue(Some(2), 2, 2)];
-        let target = replicas_for_the_queue(&swamped, 2);
-        assert_eq!(target.replicas, Some(4), "八个人、每副两条位子：四副");
-        assert_eq!(target.waiting, 4);
-
-        // 一副副本的位子数变了，目标跟着变：同样八个人，每条三位的副本要三副。
-        let wider = [queue(Some(3), 4, 4)];
-        assert_eq!(replicas_for_the_queue(&wider, 1).replicas, Some(3));
-
-        // 没有人用执行面：一副副本，不是零副——零副是把面关掉，不是扩容结论。
-        let idle = [queue(Some(2), 0, 0)];
-        assert_eq!(
-            replicas_for_the_queue(&idle, 1).replicas,
-            Some(1),
-            "空队停在一副副本"
-        );
+        let reading = aggregate_lane_reading(&swamped);
+        assert_eq!(reading.holding, 4);
+        assert_eq!(reading.waiting, 4);
     }
 
     /// 一副副本的对外读数里，按余量算的队与编译位子的队一样算数：只数位子，
@@ -1914,11 +1525,8 @@ mod tests {
             queue(Some(2), 3, 4),
             "编译位子上的一位与余量上的两位是同一副副本上在跑的工作"
         );
-        // 七份工作、一副两条位子：四副。
-        assert_eq!(
-            replicas_for_the_queue(&[lane_queue(&with_room)], 1).replicas,
-            Some(4)
-        );
+        let reading = aggregate_lane_reading(&[lane_queue(&with_room)]);
+        assert_eq!((reading.holding, reading.waiting), (3, 4));
 
         // 同一副副本，旧一版不报余量：读出来只有一个人在跑，目标一副。
         let silent = cog_core::BuildLaneReading {
@@ -1926,10 +1534,7 @@ mod tests {
             ..with_room
         };
         assert_eq!(lane_queue(&silent), queue(Some(2), 1, 0));
-        assert_eq!(
-            replicas_for_the_queue(&[lane_queue(&silent)], 1).replicas,
-            Some(1)
-        );
+        assert_eq!(aggregate_lane_reading(&[lane_queue(&silent)]).holding, 1);
     }
 
     /// 读数面上的一个系列：名字、标签里的工作负载与值。
@@ -1951,60 +1556,25 @@ mod tests {
             .collect()
     }
 
-    /// 承载量是读数：每副本实测量出来的位子数乘目标副本数，扩出来盖得住这一拍的需求。
-    ///
-    /// 判据是「换输入，值跟着变」：同一千份活，一副八条位子与一副十六条位子读出两个
-    /// 不同的承载量，而两个都不小于在跑加在等。谁把它换成一个人拍的数，这条当场红。
+    /// 此刻的位子按副逐个相加；没有一副答得上话时，读数明说 answered = 0。
     #[tokio::test]
-    async fn the_capacity_is_the_measured_slots_times_the_target() {
+    async fn slots_add_up_across_replicas_and_an_unanswered_round_is_explicit() {
         let readings = WorkloadResourcesReadings::new();
-        let narrow = replicas_for_the_queue(&[queue(Some(8), 600, 400)], 1);
-        assert_eq!(narrow.replicas, Some(125), "一千份活，每副八条位子");
-        readings.observe_queue("sandbox-executor", narrow);
-        let published = series(&readings, LANE_CAPACITY_METRIC).await;
-        assert_eq!(
-            published,
-            vec![("sandbox-executor".to_string(), 1_000.0)],
-            "8 条位子 × 125 副"
-        );
-        assert!(
-            published[0].1 >= (narrow.holding + narrow.waiting) as f64,
-            "扩出来的承载量盖不住这一拍在跑加在等，就是把活留在了队里"
-        );
-
-        let wide = replicas_for_the_queue(&[queue(Some(16), 600, 400)], 1);
-        assert_eq!(wide.replicas, Some(63), "同样的活，一副十六条位子进一位");
-        readings.observe_queue("sandbox-executor", wide);
-        let published = series(&readings, LANE_CAPACITY_METRIC).await;
-        assert_eq!(published[0].1, 16.0 * 63.0, "16 条位子 × 63 副");
-        assert!(
-            published[0].1 >= (wide.holding + wide.waiting) as f64,
-            "除不尽时进的那一位要出现在承载量上"
-        );
-    }
-
-    /// 此刻的位子按副逐个相加；没有一副答得上话时，容量不发零。
-    ///
-    /// 「一份都没量到」与「量到就是零」在页面上不能是同一个数：前者靠 answered 为 0
-    /// 说，后者只能在真读到零位子时说——而零位子的副本本来就不进除数。
-    #[tokio::test]
-    async fn slots_add_up_across_replicas_and_an_unanswered_round_publishes_no_capacity() {
-        let readings = WorkloadResourcesReadings::new();
-        let mixed = replicas_for_the_queue(&[queue(Some(4), 1, 0), queue(Some(8), 1, 0)], 2);
+        let mixed = aggregate_lane_reading(&[queue(Some(4), 1, 0), queue(Some(8), 1, 0)]);
         assert_eq!(mixed.slots, 12, "4 + 8：此刻的容量是两副之和");
         assert_eq!(mixed.lanes_per_replica, Some(8), "除数是更宽的那一副");
-        readings.observe_queue("sandbox-executor", mixed);
+        readings.observe_lane("sandbox-executor", mixed);
         assert_eq!(
             series(&readings, LANE_SLOTS_METRIC).await,
             vec![("sandbox-executor".to_string(), 12.0)]
         );
-
-        let silent = replicas_for_the_queue(&[queue(None, 5, 5)], 3);
-        readings.observe_queue("sandbox-executor", silent);
-        assert!(
-            series(&readings, LANE_CAPACITY_METRIC).await.is_empty(),
-            "一副都没答上话时承载量不是一个数，更不是零"
+        assert_eq!(
+            readings.lane_readings().get("sandbox-executor").copied(),
+            Some(mixed)
         );
+
+        let silent = aggregate_lane_reading(&[queue(None, 5, 5)]);
+        readings.observe_lane("sandbox-executor", silent);
         assert!(series(&readings, LANE_SLOTS_METRIC).await.is_empty());
         assert_eq!(
             series(&readings, REPLICA_LANE_READINGS_METRIC).await,
@@ -2013,34 +1583,19 @@ mod tests {
         );
     }
 
-    /// 队空了不一次收回：每一阵浪的尾巴都收一次，就是每一阵浪都滚一次 Pod。
+    /// 一副副本都没答：仍然是「量不到」，读到的 holding/waiting 原样保留。
     #[test]
-    fn a_queue_that_empties_loses_one_replica_a_beat() {
-        let empty = [queue(Some(2), 0, 0)];
-        assert_eq!(
-            replicas_for_the_queue(&empty, 4).replicas,
-            Some(3),
-            "四副收到一副要四拍，不是一拍"
-        );
-        assert_eq!(replicas_for_the_queue(&empty, 1).replicas, Some(1));
-        // 涨没有同样的一拍一步：队排起来就是现在需要。
-        let swamped = [queue(Some(2), 3, 9)];
-        assert_eq!(replicas_for_the_queue(&swamped, 1).replicas, Some(6));
-    }
-
-    /// 一副副本都没答、或者答不出位子数：没有目标，读数里只有失败。
-    #[test]
-    fn a_queue_nobody_could_read_has_no_target() {
-        let nothing = replicas_for_the_queue(&[], 3);
-        assert_eq!(nothing.replicas, None);
+    fn a_queue_nobody_could_read_stays_absent() {
+        let nothing = aggregate_lane_reading(&[]);
         assert_eq!(nothing.answered, 0);
-        let silent = replicas_for_the_queue(&[queue(None, 5, 5)], 3);
-        assert_eq!(silent.replicas, None);
+        assert_eq!(nothing.lanes_per_replica, None);
+        let silent = aggregate_lane_reading(&[queue(None, 5, 5)]);
         assert_eq!(silent.answered, 0);
+        assert_eq!(silent.lanes_per_replica, None);
         assert_eq!(
             (silent.holding, silent.waiting),
             (5, 5),
-            "答不出位子数不代表它的队不存在：读到的仍然摆出来，只是不算目标"
+            "答不出位子数不代表它的队不存在：读到的仍然摆出来，只是不进除数"
         );
     }
 
@@ -2083,7 +1638,6 @@ mod tests {
             &std::collections::BTreeSet::new(),
             &std::collections::BTreeSet::new(),
             &BTreeMap::from([("c".to_string(), 150)]),
-            None,
         )
         .expect("a startup budget move is a patch");
         assert_eq!(
@@ -2129,37 +1683,6 @@ mod tests {
         assert_eq!(parse_memory_bytes("64Mi"), Some(64 * 1024 * 1024));
     }
 
-    /// 标记上的词决定哪条律：`topology` 读节点，`queue` 读每副副本的队；没有
-    /// 标记就是没有律。写错了词不会响亮失败，只会让那个对象不动。
-    #[test]
-    fn the_replica_policy_annotation_names_the_law() {
-        let policy = |annotation: &str| {
-            let list = json!({
-                "items": [{
-                    "kind": "StatefulSet",
-                    "metadata": {
-                        "name": "cogneva-sandbox-executor",
-                        "annotations": {REPLICA_POLICY_ANNOTATION: annotation},
-                    },
-                    "spec": {
-                        "replicas": 1,
-                        "template": {"spec": {"containers": [{"name": "c"}]}},
-                    },
-                }]
-            });
-            parse_workloads(&list)
-                .into_iter()
-                .next()
-                .and_then(|spec| spec.replica_policy)
-        };
-        assert_eq!(
-            policy(REPLICA_POLICY_TOPOLOGY),
-            Some(ReplicaPolicy::Topology)
-        );
-        assert_eq!(policy(REPLICA_POLICY_QUEUE), Some(ReplicaPolicy::Queue));
-        assert_eq!(policy("something-else"), None);
-    }
-
     fn workload(kind: &str, name: &str) -> WorkloadSpec {
         WorkloadSpec {
             kind: kind.to_string(),
@@ -2171,10 +1694,7 @@ mod tests {
                 startup_probe: None,
             }],
             shm: Vec::new(),
-            replicas: Some(1),
-            replica_policy: None,
             startup_policy: false,
-            site_floor: false,
         }
     }
 
@@ -2187,7 +1707,6 @@ mod tests {
             &cleanup,
             &std::collections::BTreeSet::new(),
             &BTreeMap::new(),
-            None,
         )
         .unwrap();
         assert_eq!(
@@ -2211,7 +1730,6 @@ mod tests {
             &cleanup,
             &std::collections::BTreeSet::new(),
             &BTreeMap::new(),
-            None,
         )
         .unwrap();
         assert!(body
@@ -2229,17 +1747,6 @@ mod tests {
             readings.observe_samples("gateway", "cogneva", 24);
         }
         assert_eq!(readings.evaluations("gateway", "cogneva"), 3);
-    }
-
-    /// 节点数不变时副本目标不变，拍子仍然在走。
-    #[test]
-    fn the_replica_beat_counts_even_when_the_node_count_does_not_move() {
-        let readings = WorkloadResourcesReadings::new();
-        for expected in 1..=2 {
-            readings.note_replicas_evaluated("gateway");
-            readings.observe_replicas("gateway", 2, SOURCE_DERIVED);
-            assert_eq!(readings.replica_evaluations("gateway"), expected);
-        }
     }
 
     /// 最长启动时间不变时预算不变，拍子仍然在走。
@@ -2308,7 +1815,6 @@ mod tests {
             &std::collections::BTreeSet::new(),
             &cleanup_shm,
             &BTreeMap::new(),
-            None,
         )
         .unwrap();
         assert_eq!(
@@ -2322,59 +1828,5 @@ mod tests {
     fn percentile_stays_exact_on_large_values() {
         assert_eq!(percentile(&[1, 2, 3], 100), Some(3));
         assert_eq!(percentile(&[1, 2, 3], u64::MAX), Some(3));
-    }
-
-    #[test]
-    fn the_site_floor_keeps_one_replica_per_ready_site() {
-        let idle = [queue(Some(4), 0, 0)];
-        assert_eq!(
-            replicas_for_the_queue_with_floor(&idle, 1, 1).replicas,
-            Some(1)
-        );
-        assert_eq!(
-            replicas_for_the_queue_with_floor(&idle, 1, 2).replicas,
-            Some(2)
-        );
-        let busy = [queue(Some(2), 0, 10)];
-        // Ten waiting over two lanes each is five replicas; the floor of two
-        // does not hold it down.
-        assert_eq!(
-            replicas_for_the_queue_with_floor(&busy, 1, 2).replicas,
-            Some(5)
-        );
-        let huge = [
-            LaneQueue {
-                lanes: Some(1),
-                holding: usize::MAX,
-                waiting: usize::MAX,
-            },
-            LaneQueue {
-                lanes: Some(1),
-                holding: usize::MAX,
-                waiting: usize::MAX,
-            },
-        ];
-        let reading = replicas_for_the_queue_with_floor(&huge, 1, 1);
-        assert_eq!(reading.replicas, Some(u64::MAX));
-        assert_eq!(reading.slots, 2);
-    }
-
-    /// Sites are counted by label and only on Ready nodes: two nodes in one
-    /// site are one failure domain, and a NotReady node's site is not a place
-    /// a workload can be kept.
-    #[test]
-    fn the_site_count_reads_distinct_labels_of_ready_nodes() {
-        let nodes = serde_json::json!({"items": [
-            {"metadata": {"labels": {"cogneva.site": "server"}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}},
-            {"metadata": {"labels": {"cogneva.site": "server"}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}},
-            {"metadata": {"labels": {"cogneva.site": "worker"}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}},
-            {"metadata": {"labels": {"cogneva.site": "worker"}}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}
-        ]});
-        assert_eq!(ready_site_count(&nodes), 2);
-        assert_eq!(ready_site_count(&serde_json::json!({"items": []})), 0);
-        let unlabelled = serde_json::json!({"items": [
-            {"status": {"conditions": [{"type": "Ready", "status": "True"}]}}
-        ]});
-        assert_eq!(ready_site_count(&unlabelled), 1);
     }
 }
