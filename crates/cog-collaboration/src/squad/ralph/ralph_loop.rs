@@ -5222,6 +5222,7 @@ mod tests {
             stagnation_window: 1,
         })
         .with_round_events(Arc::new(RecordingRoundEvents::new()));
+        ralph = ralph.with_task("t1");
         ralph.state_backend = Some(backend);
         let verdict = ralph
             .run_pipeline(
@@ -5280,6 +5281,7 @@ mod tests {
             stagnation_window: 1,
         })
         .with_round_events(Arc::new(RecordingRoundEvents::new()));
+        ralph = ralph.with_task("t1");
         ralph.state_backend = Some(backend);
         let verdict = ralph
             .run_pipeline(
