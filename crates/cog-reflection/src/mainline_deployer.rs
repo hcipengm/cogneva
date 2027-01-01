@@ -9623,6 +9623,38 @@ impl MainlineDeployer {
             self.renew_advance_reservation(&mut state)?;
             return Ok(());
         };
+        // 轮首那次 `evaluate_advance` 判的是头（`bare`）；往回挑出来的 `target`
+        // 比头旧，可能正是刚记下的重复版本失败版本。只判头就会在头还在跑 CI 时
+        // 把这一版一遍遍重新派下去（实测 2027-01-01：`ac658660` 已是重复的版本
+        // 类失败，头 `fe15` 还在跑，部署器又派了一次同一个坏 rev）。同一套判据
+        // 对挑中的版本再问一次：它不能滚就等更新的一版，不往回退着找下一个。
+        let target_retry = RetryBudget {
+            cooldown_until: state.failed_cooldown_until,
+            retry_of_failed_rev: state.failed_rev.as_deref() == Some(target.as_str()),
+            class: state.failed_class,
+            repeated: state.failed_repeated,
+        };
+        if rev12(&target) != rev12(&bare) {
+            let target_is_ancestor = match &deployed {
+                DeployedState::Main(d) => self.is_ancestor(d, &target).await,
+                _ => true,
+            };
+            let decision =
+                evaluate_advance(&target, &deployed, target_is_ancestor, now, target_retry);
+            if decision != AdvanceDecision::Advance {
+                info!(
+                    head = %rev12(&bare),
+                    rev = %rev12(&target),
+                    decision = ?decision,
+                    "the looked-back revision cannot advance; holding the rollout"
+                );
+                self.renew_advance_reservation(&mut state)?;
+                return Ok(());
+            }
+        }
+        // 后面的不可变 tag 复用判据问的是“这一轮要滚的版本有没有版本类失败”，
+        // 不是“头有没有”。回退挑中的版本与头不同，必须按 target 重算。
+        let retry_of_failed_rev = target_retry.retry_of_failed_rev;
         if picked_waived {
             // 这一版**没有**被上游验过：红的那几条全是取消，等满了窗口，没有一次
             // 运行会给它们结论。单独一行，是因为「带着一次没有结论的检查滚上去」
@@ -19608,6 +19640,82 @@ exit 0
                 .await,
             None,
             "深度为零的搜索没有候选，不能当成「找到了一版」"
+        );
+    }
+
+    /// 往回挑出来的那一版如果是已知的重复版本失败，不能再派一次。
+    ///
+    /// 轮首的 `evaluate_advance` 判的是头；头还在跑 CI 时，往回挑会把
+    /// `failed_rev` 再选出来。2027-01-01 实测 `ac658660` 在数据库迁移上重复
+    /// 失败，头 `fe15` 还在跑，部署器又派了一次同一个坏 rev。判据对挑中的版本
+    /// 也必须生效：它不能滚就等更新的一版，而不是把坏版本一遍遍送回集群。
+    #[tokio::test]
+    async fn a_looked_back_target_with_a_repeated_version_failure_is_not_dispatched_again() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, rev_b) = setup_repos(root).await;
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let buildah = fake_buildah(&bin_dir, "");
+        let deployed = main_image("localhost:30500", &rev_a);
+        let kubectl = fake_kubectl(&bin_dir, &deployed);
+
+        // 裸仓库 A→B→C，集群上跑着 A；B 是刚记下的重复版本失败，C 还在跑 CI。
+        real_git(&work, &["fetch", "local", "main"]).await;
+        real_git(&work, &["reset", "--hard", "FETCH_HEAD"]).await;
+        std::fs::write(work.join("lib.rs"), "fn c() {}\n").unwrap();
+        real_git(&work, &["add", "."]).await;
+        real_git(&work, &["commit", "-m", "c"]).await;
+        real_git(&work, &["push", "local", "HEAD:main"]).await;
+        let rev_c = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+
+        let head = rev_c.clone();
+        let ci = move |path: &str| -> String {
+            if path.contains(&head) {
+                if path.contains("/status ") {
+                    return HTTP_404.to_string();
+                }
+                return http_200(r#"{"check_runs":[{"name":"Test","conclusion":null}]}"#);
+            }
+            if path.contains("/status ") {
+                return HTTP_404.to_string();
+            }
+            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"success"}]}"#)
+        };
+        let (endpoint, _seen) = fake_ci_by_rev(ci).await;
+        let mut cfg = test_config(root, &bare, &buildah, &kubectl);
+        cfg.upstreams = vec![crate::config::UpstreamTrackConfig {
+            platform: crate::config::CodePlatform::Github,
+            repo: "owner/repo".into(),
+            api_base: Some(format!("http://{endpoint}/github")),
+        }];
+        let state_path = seed_state(
+            root,
+            MainlineState {
+                last_good_rev: Some(rev_a.clone()),
+                failed_rev: Some(rev_b.clone()),
+                failed_signatures: vec![Some("version:wait:cogneva-web:observed".into())],
+                failed_repeated: true,
+                failed_class: FailureClass::Version,
+                ..Default::default()
+            },
+        );
+        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+        deployer.poll_once().await.unwrap();
+
+        let state = read_state(&state_path);
+        assert!(
+            state.in_flight.is_none(),
+            "重复版本失败的 target 不能再进在飞滚动：{:?}",
+            state.in_flight
+        );
+        assert_eq!(state.failed_rev.as_deref(), Some(rev_b.as_str()));
+        assert!(!buildah_built(&bin_dir), "已知坏版本不该再触发一次镜像构建");
+        let kubectl_log = std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
+        assert!(
+            !kubectl_log.contains(&format!("mainline-{}", &rev_b[..12])),
+            "已知坏版本不该再派滚动 Job：{kubectl_log}"
         );
     }
 
