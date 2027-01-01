@@ -368,7 +368,7 @@ SELECT t.workspace_id       AS workspace_id,
 /// Which tasks name `$2` in their latest `blocked_by`, in workspace `$1`.
 ///
 /// The definition payload's `blocked_by` array is indexed directly as the
-/// expression `task_blocked_by_array(attributes::jsonb)` (migration 193), so
+/// expression `task_blocked_by_array(attributes)` (migration 193), so
 /// the containment lookup is answered by a GIN index over the few definition
 /// rows that name anyone, without storing a second copy of the array. The
 /// expression and the `cardinality` predicate have to match the index exactly
@@ -383,8 +383,8 @@ WITH candidates AS (
       FROM cogneva_event e
      WHERE e.kind IN ('task_defined', 'task.defined')
        AND e.task_id IS NOT NULL
-       AND cardinality(task_blocked_by_array(e.attributes::jsonb)) > 0
-       AND task_blocked_by_array(e.attributes::jsonb) @> ARRAY[$2::text]
+       AND cardinality(task_blocked_by_array(e.attributes)) > 0
+       AND task_blocked_by_array(e.attributes) @> ARRAY[$2::text]
 )
 SELECT latest.task_id
   FROM candidates c

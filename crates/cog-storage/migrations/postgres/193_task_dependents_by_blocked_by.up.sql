@@ -23,23 +23,23 @@
 
 BEGIN;
 
-CREATE OR REPLACE FUNCTION task_blocked_by_array(payload JSONB)
+CREATE OR REPLACE FUNCTION task_blocked_by_array(payload TEXT)
 RETURNS TEXT[]
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
 AS $$
     SELECT CASE
-        WHEN jsonb_typeof(payload -> 'task' -> 'blocked_by') = 'array'
+        WHEN jsonb_typeof(payload::jsonb -> 'task' -> 'blocked_by') = 'array'
         THEN ARRAY(
-            SELECT jsonb_array_elements_text(payload -> 'task' -> 'blocked_by')
+            SELECT jsonb_array_elements_text(payload::jsonb -> 'task' -> 'blocked_by')
         )
         ELSE '{}'::text[]
     END
 $$;
 
 CREATE INDEX IF NOT EXISTS idx_cogneva_event_task_blocked_by
-    ON cogneva_event USING gin (task_blocked_by_array(attributes::jsonb))
+    ON cogneva_event USING gin (task_blocked_by_array(attributes))
     WHERE kind IN ('task_defined', 'task.defined')
       AND task_id IS NOT NULL
-      AND cardinality(task_blocked_by_array(attributes::jsonb)) > 0;
+      AND cardinality(task_blocked_by_array(attributes)) > 0;
 
 COMMIT;
