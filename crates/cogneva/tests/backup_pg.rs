@@ -405,15 +405,13 @@ async fn pg_restore_loads_a_package_that_still_carries_the_generated_column() {
 
 /// 一次删表的迁移之后，旧包的 `sequences.sql` 还点名着那张表的自增计数器。
 ///
-/// 与上面那条是同一件事的第二个落点：`085_drop_tables_no_code_names` 删掉
-/// `agent_performance` 时，它的序列一起消失；保留窗口里的包写在那之前，
-/// `sequences.sql` 里仍有一句 `setval('agent_performance_id_seq', …)`。恢复端整句
-/// 执行会在「关系不存在」上失败，整个包被判成不可恢复——代价是同一个包里其余
-/// 66 张表和活着的序列一起退回去。判据与跳表那条相同：跳过并在账上留名字，
-/// 静默跳过会让装回去的序列数看起来与清单完全一致。
+/// `085_drop_tables_no_code_names` 删掉 `agent_performance` 时，它的序列一起消失；
+/// 保留窗口里的包写在那之前，`sequences.sql` 里仍有一句
+/// `setval('agent_performance_id_seq', …)`。恢复不能因为当前 schema 没有这条序列就
+/// 丢掉计数值，也不能整包拒绝；它按原值建成一条无读者序列，并把名字带回去记账。
 #[tokio::test]
 #[ignore = "requires COGNEVA_TEST_DATABASE_URL pointing at a live PostgreSQL"]
-async fn pg_restore_skips_a_sequence_the_schema_no_longer_has_and_names_it() {
+async fn pg_restore_keeps_a_sequence_the_schema_no_longer_has_as_inert() {
     const KEPT: &str = "backup_probe_seq_kept";
     let (pool, _url) = own_database("seq").await;
     for stmt in [
@@ -451,31 +449,44 @@ async fn pg_restore_skips_a_sequence_the_schema_no_longer_has_and_names_it() {
     assert_eq!(
         restored.sequences_without_a_home,
         vec!["agent_performance_id_seq".to_string()],
-        "被跳过的序列必须点名：不点名，装回去的序列数会与清单一致，读起来像完整恢复"
+        "当前 schema 没定义的序列必须点名，读日志的人才知道它为什么是无读者序列"
     );
-    // 活着的那个序列要真被 setval 到包内的值；跳过一条不能连累其余。
+    // 活着的那个序列和退役序列都必须回到包内计数。
     let next: i64 = sqlx::query_scalar(&format!("SELECT nextval('{KEPT}_id_seq')"))
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(next, 9, "包内 setval 没有生效：下一行会与包里的 id 撞主键");
+    let retired: (i64, bool) =
+        sqlx::query_as("SELECT last_value, is_called FROM public.agent_performance_id_seq")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        retired,
+        (42, true),
+        "退役序列的计数值也是包内数据，不能在 schema 前进后丢失"
+    );
 
     sqlx::query(&format!("DROP TABLE IF EXISTS {KEPT} CASCADE"))
         .execute(&pool)
         .await
         .unwrap();
+    for stmt in [
+        "DROP TABLE IF EXISTS agent_performance CASCADE",
+        "DROP SEQUENCE IF EXISTS agent_performance_id_seq CASCADE",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
 }
 
 /// 一次删表的迁移之后，旧包点出了一张今天的结构里已经不存在的表。
 ///
-/// 现场：`085_drop_tables_no_code_names` 删掉了 `agent_performance`，而保留窗口里
-/// 有它之前写出的包。恢复按包里的 CSV 逐表 TRUNCATE，第一句就撞上「关系不存在」，
-/// 整个包被判不可恢复——那张表的数据早已没有任何读者，代价却是同一个包里其余
-/// 66 张表也一并退回去。这条路径必须跳过它并把名字带回去：静默跳过会让装回来的
-/// 表数与行数与清单完全一致，读起来像一份完整的恢复。
+/// 这张表的业务读者已经退场，但包里的值仍然是数据。恢复必须把它按包内列名
+/// 建成无读者的 TEXT 表并装回行，不能拒绝整包，也不能静默丢掉行。
 #[tokio::test]
 #[ignore = "requires COGNEVA_TEST_DATABASE_URL pointing at a live PostgreSQL"]
-async fn pg_restore_skips_a_table_the_schema_no_longer_has_and_names_it() {
+async fn pg_restore_keeps_a_table_the_schema_no_longer_has_as_inert_text() {
     const KEPT: &str = "backup_probe_kept";
     let (pool, _url) = own_database("gone").await;
     for stmt in [
@@ -502,24 +513,107 @@ async fn pg_restore_skips_a_table_the_schema_no_longer_has_and_names_it() {
     let restored = restore_postgres(&pool, &pg_dir).await.unwrap();
     assert_eq!(
         restored.tables,
-        vec![KEPT.to_string()],
-        "装回去的只有目标结构还记得的那张表"
+        vec!["agent_performance".to_string(), KEPT.to_string()],
+        "当前 schema 没定义的表也要装回，不能从表清单里消失"
     );
     assert_eq!(
         restored.tables_without_a_home,
         vec!["agent_performance".to_string()],
-        "被跳过的表必须点名：不点名，这份包读起来与完整恢复一模一样"
+        "无当前结构定义的表必须点名，读日志的人才分得清它为什么是 TEXT"
     );
     assert_eq!(
         count_in(&pool, KEPT).await,
         2,
-        "跳掉一张表不能连累同一个包里其余的表的行"
+        "旧表恢复不能连累同一个包里其余的表的行"
+    );
+    assert_eq!(
+        count_in(&pool, "agent_performance").await,
+        1,
+        "退役表里的值必须真的装回来"
     );
 
-    sqlx::query(&format!("DROP TABLE IF EXISTS {KEPT} CASCADE"))
-        .execute(&pool)
+    for table in [KEPT, "agent_performance"] {
+        sqlx::query(&format!("DROP TABLE IF EXISTS {table} CASCADE"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+/// 当前 schema 删掉、包里有值的列：恢复把值保在同一张表的 TEXT 列里。
+#[tokio::test]
+#[ignore = "requires COGNEVA_TEST_DATABASE_URL pointing at a live PostgreSQL"]
+async fn pg_restore_preserves_a_dropped_column_with_rows_as_text() {
+    const TABLE: &str = "backup_probe_dropped_column";
+    let (pool, _url) = own_database("column").await;
+    sqlx::query(&format!(
+        "CREATE TABLE {TABLE} (id BIGINT PRIMARY KEY, kept TEXT NOT NULL)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let pg_dir = dir.path().join("pg");
+    std::fs::create_dir_all(&pg_dir).unwrap();
+    std::fs::write(
+        pg_dir.join(format!("public.{TABLE}.csv")),
+        "id,retired,kept\n1,old-value,one\n2,other,two\n",
+    )
+    .unwrap();
+
+    restore_postgres(&pool, &pg_dir).await.unwrap();
+
+    let retired_type: String = sqlx::query_scalar(
+        "SELECT data_type::text FROM information_schema.columns \
+         WHERE table_schema='public' AND table_name=$1 AND column_name='retired'",
+    )
+    .bind(TABLE)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retired_type, "text");
+    let retired: String = sqlx::query_scalar(&format!("SELECT retired FROM {TABLE} WHERE id = 1"))
+        .fetch_one(&pool)
         .await
         .unwrap();
+    assert_eq!(retired, "old-value");
+    assert_eq!(count_in(&pool, TABLE).await, 2);
+}
+
+/// 零行表带着已删列：没有值可丢，恢复成功且不把退休列加回活表。
+#[tokio::test]
+#[ignore = "requires COGNEVA_TEST_DATABASE_URL pointing at a live PostgreSQL"]
+async fn pg_restore_accepts_a_dropped_column_on_an_empty_table() {
+    const TABLE: &str = "backup_probe_empty_dropped_column";
+    let (pool, _url) = own_database("empty_column").await;
+    sqlx::query(&format!(
+        "CREATE TABLE {TABLE} (id BIGINT PRIMARY KEY, kept TEXT NOT NULL)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let pg_dir = dir.path().join("pg");
+    std::fs::create_dir_all(&pg_dir).unwrap();
+    std::fs::write(
+        pg_dir.join(format!("public.{TABLE}.csv")),
+        "id,retired,kept\n",
+    )
+    .unwrap();
+
+    restore_postgres(&pool, &pg_dir).await.unwrap();
+    assert_eq!(count_in(&pool, TABLE).await, 0);
+    let retired_columns: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns \
+         WHERE table_schema='public' AND table_name=$1 AND column_name='retired'",
+    )
+    .bind(TABLE)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retired_columns, 0);
 }
 
 /// 用保留窗口里**真实存在**的一份包验收恢复路径。

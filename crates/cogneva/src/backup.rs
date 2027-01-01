@@ -687,10 +687,8 @@ fn csv_columns(header: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> 
 
 /// 包里有、当前 schema 里已经没有的列。
 ///
-/// 这类列的数据恢复时无处可放：显式点名会被 Postgres 判未知列，而不点名
-/// （按位置对齐）会静默把值错位到别的列上——两种都不能接受。恢复因此要
-/// 拒绝整包并把名字报出来，由人决定是找回旧 schema 还是放弃那段数据；
-/// 悄悄少恢复一列的话，行数比对完全看不出来。
+/// 非空表里这些列是真实的数据，不能丢；恢复把它们以 TEXT 加回同一张表，
+/// 保留原列名与原值。零行的表没有值可保，结构差异按空操作处理。
 fn columns_without_a_home<'a>(package: &'a [String], current: &[String]) -> Vec<&'a String> {
     package
         .iter()
@@ -698,18 +696,30 @@ fn columns_without_a_home<'a>(package: &'a [String], current: &[String]) -> Vec<
         .collect()
 }
 
-/// 包里有、当前 schema 里已经没有的表。
+/// 包里有、当前 schema 没有创建的表。
 ///
-/// 迁移可以删表，而保留窗口里的包会跨过那一次迁移。删掉的表在新结构里没有名字，
-/// 它的行恢复时无处可放；但**拒绝整包**同样不行——同一个包里其余的表此刻正是
-/// 要恢复的那批数据，为一张已经作废的表把它们一起退回去，等于让一次删表把整个
-/// 保留窗口变成「不可恢复」。所以跳过它们，把名字带回去记账：沉默地跳过是另一
-/// 种谎，装回来的表数与行数会全部显得与清单一致。
+/// 这些表可能来自已经退役的结构，也可能是历史版本留在包里的证据。它们的值
+/// 仍然是包的一部分：恢复按包内列名建一张 TEXT 表并把行装回去，不要求当前
+/// 业务代码认识它们。表名带回去记账，因为它们是按包内形状恢复的无读者表。
 fn tables_without_a_home<'a>(package: &'a [String], current: &[String]) -> Vec<&'a String> {
     package
         .iter()
         .filter(|table| !current.contains(*table))
         .collect()
+}
+
+/// 一张 CSV 在表头之后是否还有数据行。
+///
+/// 只判有没有值可保，不解析整张表。零行表里被当前 schema 删掉的列不需要加回；
+/// 非空表里的旧列必须原样保留。
+fn csv_file_has_rows(path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut header = String::new();
+    if reader.read_line(&mut header)? == 0 {
+        return Ok(false);
+    }
+    Ok(!reader.fill_buf()?.is_empty())
 }
 
 /// 包内表之间的外键边，形状是 `(子表, 父表)`。
@@ -795,17 +805,36 @@ fn load_order(tables: &[String], edges: &[(String, String)]) -> Result<Vec<Strin
     }
 }
 
-/// 包里的列中，目标表接受写入的那些：生成列由目标自己算，不在这份名单里。
-/// `SELECT setval('name', …)` 里那个序列名。认不出返回 `None`，调用方按原样执行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SequenceCounter {
+    name: String,
+    value: i64,
+    is_called: bool,
+}
+
+/// 解析导出端写下的唯一一种序列语句，恢复时用参数绑定执行。
 ///
-/// 只认导出端自己写的那种形状（`setval('{seq}', {last_value}, {is_called})`）；
-/// 认不出就不猜——猜错的代价是把一句无关的 SQL 当成序列语句跳过。
-fn sequence_named_in_setval(line: &str) -> Option<&str> {
-    let start = line.find("setval('")? + "setval('".len();
-    let rest = &line[start..];
-    let end = rest.find('\'')?;
-    let name = &rest[..end];
-    (!name.is_empty()).then_some(name)
+/// 包内文件是外部输入：不能把整行交给数据库执行。只认
+/// `SELECT setval('{seq}', {last_value}, {is_called});`，其它任何形状都拒绝，
+/// 因此写错的包会失败，而不是顺带执行一段无关 SQL。
+fn parse_sequence_setval(line: &str) -> Option<SequenceCounter> {
+    let rest = line.trim().strip_prefix("SELECT setval('")?;
+    let (name, rest) = rest.split_once("', ")?;
+    let rest = rest.strip_suffix(");")?;
+    let (value, called) = rest.split_once(", ")?;
+    let is_called = match called {
+        "true" => true,
+        "false" => false,
+        _ => return None,
+    };
+    if validate_table_name(name).is_err() {
+        return None;
+    }
+    Some(SequenceCounter {
+        name: name.to_string(),
+        value: value.parse().ok()?,
+        is_called,
+    })
 }
 
 fn writable_columns<'a>(package: &'a [String], computed: &[String]) -> Vec<&'a String> {
@@ -1018,20 +1047,17 @@ pub async fn backup_postgres(
 /// 恢复做了什么。
 ///
 /// `tables` 是装回去的表；`recomputed` 是包里有值、装载时却由目标自己算回来的
-/// 列，记作 `表.列`；`tables_without_a_home` 是包里有、当前 schema 已经没有的
-/// 表。后两者都不进成败判决——生成列的值由同一行的其它列算出，不搬不丢数据；
-/// 被迁移删掉的表在新结构里没有任何读者——但都必须被写下来：生成表达式一旦改动，
-/// 旧包会被装成「当时不曾有过」的值，而表数、行数、源库比对三项全都照旧是全绿；
-/// 被跳过的表同理，若不留名字，一次删表会让旧包读起来像「完整恢复了」。
+/// 列，记作 `表.列`；`tables_without_a_home` 是包里有、当前 schema 没有定义的
+/// 表——它们按包内列名原样恢复成无读者的 TEXT 表，行数与活表一起进比对。生成列
+/// 由目标重算，因此单列出来；数值由同一行其它列算出，不搬不丢数据。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RestoreReport {
     pub tables: Vec<String>,
     pub recomputed: Vec<String>,
     pub tables_without_a_home: Vec<String>,
-    /// 包里的 `setval` 指向、而目标结构已经没有的序列。它们与被跳过的表是同一件事
-    /// 的两种落点：表没了，它的序列也一起被迁移删掉；包里的 `sequences.sql` 却还
-    /// 按旧导出点名它。跳过它必须留名字——静默跳过会让「装回去的序列数」看起来与
-    /// 清单一致，而实际上少的那一条正是被删表的自增计数器。
+    /// 包里的 `setval` 指向、而目标结构已经没有的序列。它们与被保留的退役表是同一
+    /// 件事的两种落点：表没了，它的序列也一起被迁移删掉；包里的 `sequences.sql` 却
+    /// 还按旧导出点名它。恢复把它建成无读者序列并写回计数值，名字留在这里记账。
     pub sequences_without_a_home: Vec<String>,
     /// 装回去的正文段。空 = 包里这一段本来就没有（旧包），不是「装失败了」。
     pub large_objects: Vec<LargeObjectReport>,
@@ -1078,10 +1104,8 @@ pub async fn restore_postgres(
     }
     tables.sort_unstable();
 
-    // 包里这批表在当前 schema 里还剩几张：一次删表的迁移会把保留窗口里的旧包
-    // 推到「装不回去」的那一侧，而它丢掉的只是已经没人读的那张表。整包拒绝等于
-    // 让那一次迁移顺手作废整个窗口，所以按名字跳过并带回去记账；名字是必须的，
-    // 否则跳过之后表数与行数会与清单完全一致，读起来像一份完整的恢复。
+    // 包里这批表哪些不是当前 schema 建的：它们的数据仍属于这份包，恢复在下面
+    // 原地建 TEXT 表接住，不丢行，也不让一份旧包因为一次删表迁移就整包不可恢复。
     let current_tables: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -1097,9 +1121,8 @@ pub async fn restore_postgres(
     if !tables_without_a_home.is_empty() {
         tracing::warn!(
             tables = %tables_without_a_home.join(","),
-            "restore: package carries tables the current schema no longer has; their rows are not restored"
+            "restore: package carries tables the current schema does not define; restoring them as inert TEXT tables"
         );
-        tables.retain(|table| !tables_without_a_home.contains(table));
     }
 
     if !tables.is_empty() {
@@ -1208,6 +1231,27 @@ pub async fn restore_postgres(
                 "restore: NOT VALID constraints are detached during the load and re-added NOT VALID after"
             );
         }
+        // 当前 schema 没有定义的表按包内原列名建 TEXT 表：值不丢、可读、没有
+        // 业务读者，也不会阻止同一份包里的活表恢复。下一份备份会带上它。
+        for table in &tables_without_a_home {
+            let path = pkg_pg_dir.join(format!("public.{table}.csv"));
+            let columns = csv_columns(&{
+                use std::io::BufRead;
+                let mut header = String::new();
+                std::io::BufReader::new(std::fs::File::open(&path)?).read_line(&mut header)?;
+                header
+            })?;
+            let definitions: Vec<String> = columns
+                .iter()
+                .map(|column| format!("\"{column}\" TEXT"))
+                .collect();
+            sqlx::query(&format!(
+                "CREATE TABLE IF NOT EXISTS public.\"{table}\" ({})",
+                definitions.join(", ")
+            ))
+            .execute(&mut *tx)
+            .await?;
+        }
         sqlx::query(&truncate_statement(&tables))
             .execute(&mut *tx)
             .await?;
@@ -1232,15 +1276,27 @@ pub async fn restore_postgres(
             .await?;
             let vanished = columns_without_a_home(&columns, &current);
             if !vanished.is_empty() {
-                return Err(format!(
-                    "package for {table} carries columns the current schema no longer has: {}",
-                    vanished
-                        .iter()
-                        .map(|c| c.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-                .into());
+                if !csv_file_has_rows(&path)? {
+                    tracing::info!(
+                        table = %table,
+                        columns = %vanished.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(","),
+                        "restore: empty package table carries columns the current schema dropped; no values to preserve"
+                    );
+                    continue;
+                }
+                let retired: Vec<String> = vanished.iter().map(|c| c.to_string()).collect();
+                for column in &retired {
+                    sqlx::query(&format!(
+                        "ALTER TABLE public.\"{table}\" ADD COLUMN IF NOT EXISTS \"{column}\" TEXT"
+                    ))
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                tracing::warn!(
+                    table = %table,
+                    columns = %retired.join(","),
+                    "restore: package carries columns the current schema dropped; preserving their values as TEXT"
+                );
             }
             // 生成列在包里有、在目标表里也有，`columns_without_a_home` 因此判它
             // 「有家」；但它的家不接受外人：`COPY FROM` 一点名就整表失败。包是旧
@@ -1324,15 +1380,24 @@ pub async fn restore_postgres(
     if seq_path.exists() {
         let sql = std::fs::read_to_string(seq_path)?;
         // 序列跟着表一起被迁移删掉，而 `sequences.sql` 是按出包那一刻的
-        // `pg_sequences` 写的：里面还留着已删表的自增计数器。整句执行会在
-        // 「关系不存在」上失败，把整个包判成不可恢复——它丢掉的只是一条已经没有
-        // 列在用的计数器。所以先问目标哪些序列还在，再只跑活着的那些。
-        let mut names = Vec::new();
-        for line in sql.lines().filter(|l| !l.trim().is_empty()) {
-            if let Some(name) = sequence_named_in_setval(line) {
-                names.push(name.to_string());
+        // `pg_sequences` 写的：里面还留着已删表的自增计数器。先把每行严格解析成
+        // 参数，再问目标哪些序列还在；退役序列建成无读者序列并保留计数值，不丢、
+        // 不执行包内任意 SQL。
+        let mut counters = Vec::new();
+        for (index, line) in sql.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
             }
+            let Some(counter) = parse_sequence_setval(line) else {
+                return Err(format!(
+                    "pg/sequences.sql line {} is not an exported setval statement",
+                    index + 1
+                )
+                .into());
+            };
+            counters.push(counter);
         }
+        let names: Vec<String> = counters.iter().map(|c| c.name.clone()).collect();
         let living: Vec<String> = if names.is_empty() {
             Vec::new()
         } else {
@@ -1345,20 +1410,28 @@ pub async fn restore_postgres(
             .fetch_all(pool)
             .await?
         };
-        for line in sql.lines().filter(|l| !l.trim().is_empty()) {
-            match sequence_named_in_setval(line) {
-                Some(name) if !living.iter().any(|l| l == name) => {
-                    sequences_without_a_home.push(name.to_string());
-                }
-                _ => {
-                    sqlx::query(line).execute(pool).await?;
-                }
+        for counter in counters {
+            let qualified = format!("public.{}", quoted_identifier(&counter.name));
+            if !living.iter().any(|name| name == &counter.name) {
+                sqlx::query(&format!(
+                    "CREATE SEQUENCE {qualified} AS bigint \
+                     MINVALUE -9223372036854775808 MAXVALUE 9223372036854775807"
+                ))
+                .execute(pool)
+                .await?;
+                sequences_without_a_home.push(counter.name.clone());
             }
+            sqlx::query("SELECT setval($1::regclass, $2, $3)")
+                .bind(&qualified)
+                .bind(counter.value)
+                .bind(counter.is_called)
+                .execute(pool)
+                .await?;
         }
         if !sequences_without_a_home.is_empty() {
             tracing::warn!(
                 sequences = %sequences_without_a_home.join(","),
-                "restore: package carries sequences the current schema no longer has; their values are not restored"
+                "restore: package carries sequences the current schema no longer has; restored them as inert sequences with their counter values"
             );
         }
     }
@@ -1401,40 +1474,94 @@ pub async fn restore_large_objects(
     }
     oids.sort_unstable();
     let mut out = Vec::with_capacity(oids.len());
-    for oid in oids {
-        let bytes = std::fs::read(dir.join(format!("{oid}.bin")))?;
+    if oids.is_empty() {
+        return Ok(out);
+    }
+    // 每个 large object 在事务内会持有对象锁直到提交。真包有 65,827 段正文，
+    // 一个事务装完会撞上 PostgreSQL 锁表上限（53200 out of shared memory）；
+    // 逐个 oid 提交又会把同一批正文变成六万多次 WAL fsync。按服务端锁表容量
+    // 切批、每批一次提交：既在锁表上限内，也只付几十次 fsync。
+    let batch_size = large_object_batch_size(pool).await?;
+    for batch in oids.chunks(batch_size) {
         let mut tx = pool.begin().await?;
-        sqlx::query("SELECT lo_unlink($1) FROM pg_largeobject_metadata WHERE oid = $1::oid")
-            .bind(oid as i64)
-            .execute(&mut *tx)
-            .await?;
-        let created: i64 = sqlx::query_scalar("SELECT lo_create($1::oid)::bigint")
-            .bind(oid as i64)
-            .fetch_one(&mut *tx)
-            .await?;
-        if created as u32 != oid {
-            return Err(
-                format!("asked for oid {oid} and got {created}: the rows point at {oid}").into(),
-            );
-        }
-        let mut offset = 0usize;
-        for chunk in bytes.chunks(BODY_EXPORT_CHUNK as usize) {
-            sqlx::query("SELECT lo_put($1::oid, $2::bigint, $3)")
-                .bind(oid as i64)
-                .bind(offset as i64)
-                .bind(chunk)
-                .execute(&mut *tx)
-                .await?;
-            offset += chunk.len();
+        // 清理也必须在同一有界批次里：一次性 unlink 整包六万多段会在锁表里
+        // 耗尽共享内存（53200），而单段事务又会把恢复拖成六万多次提交。
+        let batch_oids: Vec<i64> = batch.iter().map(|oid| *oid as i64).collect();
+        sqlx::query(
+            "SELECT lo_unlink(oid) FROM pg_largeobject_metadata \
+             WHERE oid::bigint = ANY($1)",
+        )
+        .bind(&batch_oids)
+        .execute(&mut *tx)
+        .await?;
+        for &oid in batch {
+            let bytes = std::fs::read(dir.join(format!("{oid}.bin")))?;
+            // PostgreSQL 单个 `bytea` 值受 `MaxAllocSize`（1 GiB - 64 字节）约束；
+            // 这个范围内的正文一次 SQL 建完，不再为每个 1 MiB 分块多跑一次往返。
+            const MAX_ONE_SHOT_BODY: usize = (1 << 30) - 64;
+            let created: i64 = if bytes.len() <= MAX_ONE_SHOT_BODY {
+                sqlx::query_scalar("SELECT lo_from_bytea($1::oid, $2::bytea)::bigint")
+                    .bind(oid as i64)
+                    .bind(bytes.as_slice())
+                    .fetch_one(&mut *tx)
+                    .await?
+            } else {
+                let created: i64 = sqlx::query_scalar("SELECT lo_create($1::oid)::bigint")
+                    .bind(oid as i64)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if created as u32 != oid {
+                    return Err(format!(
+                        "asked for oid {oid} and got {created}: the rows point at {oid}"
+                    )
+                    .into());
+                }
+                let mut offset = 0usize;
+                for chunk in bytes.chunks(BODY_EXPORT_CHUNK as usize) {
+                    sqlx::query("SELECT lo_put($1::oid, $2::bigint, $3)")
+                        .bind(oid as i64)
+                        .bind(offset as i64)
+                        .bind(chunk)
+                        .execute(&mut *tx)
+                        .await?;
+                    offset += chunk.len();
+                    cog_core::progress::beat(DATA_PROGRESS_TASK);
+                }
+                offset as i64
+            };
+            if created as u32 != oid {
+                return Err(format!(
+                    "asked for oid {oid} and got {created}: the rows point at {oid}"
+                )
+                .into());
+            }
             cog_core::progress::beat(DATA_PROGRESS_TASK);
+            out.push(LargeObjectReport {
+                oid,
+                bytes: bytes.len() as u64,
+            });
         }
         tx.commit().await?;
-        out.push(LargeObjectReport {
-            oid,
-            bytes: offset as u64,
-        });
     }
     Ok(out)
+}
+
+/// 一个恢复事务能安全创建的 large object 数。
+///
+/// PostgreSQL 的锁表共享内存容量是 `max_locks_per_transaction *
+/// (max_connections + max_prepared_transactions)`；创建大对象会在事务里持有
+/// 对象锁直到提交。取实际容量的八分之一，给其它会话、表/索引锁留出余量，
+/// 不需要改服务端 `max_locks_per_transaction`。
+async fn large_object_batch_size(pool: &PgPool) -> Result<usize, Box<dyn std::error::Error>> {
+    let (per_transaction, connections, prepared): (i64, i64, i64) = sqlx::query_as(
+        "SELECT current_setting('max_locks_per_transaction')::bigint, \
+                current_setting('max_connections')::bigint, \
+                current_setting('max_prepared_transactions')::bigint",
+    )
+    .fetch_one(pool)
+    .await?;
+    let capacity = per_transaction.saturating_mul(connections.saturating_add(prepared));
+    Ok((capacity / 8).max(1) as usize)
 }
 
 /// Read the bare repository's published mirror lag reading. A missing or
@@ -1882,6 +2009,41 @@ fn untar_package(pkg: &Path, dest: &Path) -> std::io::Result<PathBuf> {
 struct StreamedPhysicalSections {
     postgres_wal: BTreeMap<String, u64>,
     postgres_basebackup: Option<(u64, String)>,
+}
+
+/// 一份已经解到本地、可以直接恢复的包装。归档只在进入恢复链时解一次：
+/// 编排层要先读清单决定静默和身份，真正恢复时再读同一份暂存树，不能为了
+/// 读一个 JSON 先把整份压缩包扫一遍，然后再从头解第二遍。
+pub(crate) struct StagedRestorePackage {
+    _root: Option<tempfile::TempDir>,
+    dir: PathBuf,
+    streamed: Option<StreamedPhysicalSections>,
+    pub(crate) manifest: BackupManifest,
+}
+
+pub(crate) fn stage_restore_package(
+    pkg: &Path,
+) -> Result<StagedRestorePackage, Box<dyn std::error::Error>> {
+    let (root, dir, streamed) = if pkg.is_dir() {
+        (None, pkg.to_path_buf(), None)
+    } else {
+        let root = tempfile::Builder::new()
+            .prefix("cogneva-restore-")
+            .tempdir()?;
+        let (dir, streamed) = extract_logical_package(pkg, root.path())?;
+        (Some(root), dir, Some(streamed))
+    };
+    let manifest_path = dir.join(MANIFEST_FILE);
+    if !manifest_path.exists() {
+        return Err(format!("{} missing manifest.json", dir.display()).into());
+    }
+    let manifest: BackupManifest = serde_json::from_str(&std::fs::read_to_string(&manifest_path)?)?;
+    Ok(StagedRestorePackage {
+        _root: root,
+        dir,
+        streamed,
+        manifest,
+    })
 }
 
 fn extract_logical_package(
@@ -4357,22 +4519,19 @@ struct TableComparison {
 async fn compare_restored_tables(
     pool: &PgPool,
     manifest: &BackupManifest,
-    tables_without_a_home: &[String],
 ) -> Result<TableComparison, Box<dyn std::error::Error>> {
-    let without_a_home: std::collections::HashSet<&str> =
-        tables_without_a_home.iter().map(String::as_str).collect();
     let expected = manifest
         .postgres
         .tables
         .iter()
-        .filter(|t| !without_a_home.contains(t.name.as_str()) && !is_target_owned_table(&t.name))
+        .filter(|t| !is_target_owned_table(&t.name))
         .count() as i32;
     let mut comparison = TableComparison {
         expected,
         ..Default::default()
     };
     for table in &manifest.postgres.tables {
-        if without_a_home.contains(table.name.as_str()) || is_target_owned_table(&table.name) {
+        if is_target_owned_table(&table.name) {
             continue;
         }
         validate_table_name(&table.name)?;
@@ -4425,48 +4584,24 @@ pub async fn run_restore_with_options(
     overwrite: bool,
     allow_lossy: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let database_url = std::env::var(cog_core::env::DATABASE_URL)
-        .map_err(|_| "COGNEVA_DATABASE_URL is required for restore")?;
-    let data_dir = PathBuf::from(cog_core::paths::data_dir());
+    let staged = stage_restore_package(pkg)?;
+    validate_manifest_for_restore(&staged.manifest, allow_lossy)?;
+    restore_staged_package(&staged, overwrite).await
+}
 
-    let extracted = if pkg.is_dir() {
-        None
-    } else {
-        let root = tempfile::Builder::new()
-            .prefix("cogneva-restore-")
-            .tempdir()?;
-        let (dir, streamed) = extract_logical_package(pkg, root.path())?;
-        Some((root, dir, streamed))
-    };
-    let pkg_dir = extracted
-        .as_ref()
-        .map(|(_, dir, _)| dir.clone())
-        .unwrap_or_else(|| pkg.to_path_buf());
-
-    let manifest_path = pkg_dir.join(MANIFEST_FILE);
-    if !manifest_path.exists() {
-        return Err(format!("{} missing manifest.json", pkg_dir.display()).into());
-    }
-    let manifest: BackupManifest = serde_json::from_str(&std::fs::read_to_string(&manifest_path)?)?;
-    tracing::info!(
-        version = %manifest.version,
-        revision = %manifest.revision,
-        instance = %manifest.instance_fingerprint,
-        created_at = %manifest.created_at,
-        "restoring package"
-    );
-    // 清单说这个包里有什么，此刻盘上是事实——两者对不上就停在这里。
-    verify_package_against_manifest_with_streamed(
-        &pkg_dir,
-        &manifest,
-        extracted.as_ref().map(|(_, _, streamed)| streamed),
-    )?;
+/// 恢复前对清单做的全部判断，供直接恢复和集群内编排共用。包内字节是否与
+/// 清单一致由 [`restore_staged_package`] 核，这里只判断这份清单能不能被当前
+/// 二进制接手，以及哪些面需要在恢复后补齐。
+pub(crate) fn validate_manifest_for_restore(
+    manifest: &BackupManifest,
+    allow_lossy: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     // 再判代次：包里的字节装得下，不代表本二进制认得它们。
-    check_provenance(&manifest)?;
-    check_segment_skew(&manifest)?;
+    check_provenance(manifest)?;
+    check_segment_skew(manifest)?;
     // 不可重建面缺失：默认拒绝，只有显式 allow_lossy 才继续并留下警告。
-    let gaps = authoritative_surface_gaps(&manifest);
-    if let Some(refusal) = lossless_restore_refusal(&manifest, allow_lossy) {
+    let gaps = authoritative_surface_gaps(manifest);
+    if let Some(refusal) = lossless_restore_refusal(manifest, allow_lossy) {
         return Err(refusal.into());
     }
     if !gaps.is_empty() && allow_lossy {
@@ -4476,7 +4611,7 @@ pub async fn run_restore_with_options(
         );
     }
     // 所有 SelfRebuilding 声明必须有可执行的重建路径与验证方式。
-    let rebuild_plan = self_rebuilding_surface_plan(&manifest)
+    let rebuild_plan = self_rebuilding_surface_plan(manifest)
         .map_err(|e| format!("rebuildable surfaces have no declared rebuild path: {e}"))?;
     // 清单点名过的损失，在动手之前逐条说清。恢复完再报就晚了：那几样是换机之后
     // 要另外补的东西，操作者得在恢复还没开始时就看见。
@@ -4492,6 +4627,29 @@ pub async fn run_restore_with_options(
     for line in &rebuild_plan {
         tracing::info!(plan = %line, "rebuildable surface plan");
     }
+    Ok(())
+}
+
+/// 用一份已经暂存的包装落数据。清单代次与可重建面判断由调用方在静默写者
+/// 之前完成；这里只核包内事实并恢复，绝不再打开原始 `.tar.zst`。
+pub(crate) async fn restore_staged_package(
+    staged: &StagedRestorePackage,
+    overwrite: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let database_url = std::env::var(cog_core::env::DATABASE_URL)
+        .map_err(|_| "COGNEVA_DATABASE_URL is required for restore")?;
+    let data_dir = PathBuf::from(cog_core::paths::data_dir());
+    let pkg_dir = &staged.dir;
+    let manifest = &staged.manifest;
+    tracing::info!(
+        version = %manifest.version,
+        revision = %manifest.revision,
+        instance = %manifest.instance_fingerprint,
+        created_at = %manifest.created_at,
+        "restoring package"
+    );
+    // 清单说这个包里有什么，此刻盘上是事实——两者对不上就停在这里。
+    verify_package_against_manifest_with_streamed(pkg_dir, manifest, staged.streamed.as_ref())?;
 
     let pg_dir = pkg_dir.join(PACKAGE_PG_DIR);
     if pg_dir.exists() {
@@ -4504,8 +4662,7 @@ pub async fn run_restore_with_options(
             return Err(refusal.into());
         }
         let report = restore_postgres(&pool, &pg_dir).await?;
-        let comparison =
-            compare_restored_tables(&pool, &manifest, &report.tables_without_a_home).await?;
+        let comparison = compare_restored_tables(&pool, manifest).await?;
         tracing::info!(
             tables = report.tables.len(),
             recomputed = report.recomputed.len(),
@@ -4523,10 +4680,10 @@ pub async fn run_restore_with_options(
             .into());
         }
         if !report.tables_without_a_home.is_empty() {
-            // 恢复进程的日志是操作者唯一的现场：这些表的数据没有回来，说清是哪几张。
+            // 这些表不在本镜像的当前 schema 里，恢复按包内形状建成了 TEXT 表。
             tracing::warn!(
                 tables = %report.tables_without_a_home.join(","),
-                "these package tables no longer exist in this schema and their rows were not restored"
+                "these package tables are not defined by the current schema; restored them as inert TEXT tables"
             );
         }
     }
@@ -4539,12 +4696,12 @@ pub async fn run_restore_with_options(
         );
     }
 
-    restore_application_objects(&pkg_dir, &data_dir, &manifest)?;
-    restore_seaweedfs(&pkg_dir, &manifest).await?;
+    restore_application_objects(pkg_dir, &data_dir, manifest)?;
+    restore_seaweedfs(pkg_dir, manifest).await?;
 
     // 产物层最后恢复，恢复不了就让整次恢复失败：包里的策略库与决策统计是
     // 进化状态的权威面，缺了它们「恢复成功」只是一句结论。
-    let artifact_readings = restore_artifacts(&pkg_dir, &manifest, &data_dir).await?;
+    let artifact_readings = restore_artifacts(pkg_dir, manifest, &data_dir).await?;
     for reading in &artifact_readings {
         tracing::info!(reading = %reading, "artifact restored");
     }
@@ -4552,9 +4709,9 @@ pub async fn run_restore_with_options(
     // 进化 bare 仓的未推 rev 只在这个包里有：种回去必须发生在部署器重新启动之前
     // （恢复脚本此刻正把写者停在 0 副本上），否则它先从一个只有公开 rev 的基线
     // 起步，而那之后没有任何读数会说少过东西。
-    seed_evolution_bundle(&pkg_dir, &manifest)?;
+    seed_evolution_bundle(pkg_dir, manifest)?;
 
-    tracing::info!("{}", restore_summary(&manifest));
+    tracing::info!("{}", restore_summary(manifest));
     Ok(())
 }
 
@@ -5018,7 +5175,7 @@ fn check_provenance_against(
             tracing::info!(
                 package = manifest.schema_version,
                 binary = current_schema,
-                "包是更早的 schema：按迁移往前装"
+                "包是更早的 schema：在当代 schema 上恢复，退役表与有值退役列以无读者 TEXT 保留"
             );
         }
     } else {
@@ -7036,30 +7193,20 @@ async fn restore_and_compare(
     // 装回来的列清单要跟着这一行一起留在账上：一份按旧导出写的包被装回时，
     // 生成列的值不是包里的、是目标此刻算出来的。表数与行数看不见这件事。
     drill.generated_columns_recomputed = restored.recomputed.clone();
-    // 包里那些当前 schema 已经没有的表：它们的行没有装回来，因此也不进行数比对。
-    // 名字留在这一行上——否则这份包读起来与一份各表齐全的包一模一样。
+    // 包里那些当前 schema 没有定义的表：它们已经按包内列名恢复成 TEXT 表，
+    // 行数与其它表一起进比对；名字留在这一行供读日志的人辨认。
     drill.tables_without_a_home = restored.tables_without_a_home.clone();
     tracing::info!(
         tables = restored.tables.len(),
         recomputed = restored.recomputed.len(),
-        gone = restored.tables_without_a_home.len(),
+        inert = restored.tables_without_a_home.len(),
         "drill: postgres segment restored"
     );
-    if !manifest.postgres.tables.is_empty() && restored.tables.is_empty() {
-        return Err(format!(
-            "包里 {} 张表在当前 schema 里一张都没有了（{}），这一份没有可恢复的数据",
-            manifest.postgres.tables.len(),
-            restored.tables_without_a_home.join("；")
-        )
-        .into());
-    }
-
-    // 逐表把「装回来几行」与清单声明比。比对的是**这个镜像的结构装得下的那批表**：
-    // 被迁移删掉的表由上面的读数点名，它们的行数无从比，也不该被算成"没装上"。
+    // 逐表把「装回来几行」与清单声明比。当前 schema 没定义的表也恢复成了 TEXT
+    // 表，因此同样要对行数，不能从比对里消失。
     watch.step("逐表对数");
     let compare_started = std::time::Instant::now();
-    let comparison =
-        compare_restored_tables(&scratch, manifest, &restored.tables_without_a_home).await?;
+    let comparison = compare_restored_tables(&scratch, manifest).await?;
     drill.tables_restored = Some(comparison.matched);
     drill.tables_expected = Some(comparison.expected);
     drill.rows_restored = Some(comparison.rows_restored);
@@ -8115,6 +8262,39 @@ mod tests {
     }
 
     #[test]
+    fn sequence_restore_only_accepts_the_exported_setval_shape() {
+        assert_eq!(
+            parse_sequence_setval("SELECT setval('t_id_seq', 7, true);"),
+            Some(SequenceCounter {
+                name: "t_id_seq".to_string(),
+                value: 7,
+                is_called: true,
+            })
+        );
+        assert_eq!(
+            parse_sequence_setval("SELECT setval('t_id_seq', 0, false);"),
+            Some(SequenceCounter {
+                name: "t_id_seq".to_string(),
+                value: 0,
+                is_called: false,
+            })
+        );
+        for line in [
+            "SELECT 1;",
+            "SELECT setval('t_id_seq', 7, true); DROP TABLE users;",
+            "SELECT setval('t_id_seq; DROP TABLE users', 7, true);",
+            "SELECT setval('t_id_seq', 7, maybe);",
+            "SELECT setval('T_ID_SEQ', 7, true);",
+        ] {
+            assert_eq!(
+                parse_sequence_setval(line),
+                None,
+                "unexpected sequence statement must be refused: {line:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_generated_column_is_left_out_of_the_load_rather_than_condemning_the_package() {
         // A package the old export wrote carries the generated column. Its values
         // are recomputed by the target from the same row, so the load names only
@@ -8133,11 +8313,10 @@ mod tests {
     }
 
     #[test]
-    fn a_column_the_schema_dropped_stops_the_restore_instead_of_losing_its_values() {
+    fn a_column_the_schema_dropped_is_named_so_its_values_can_be_preserved() {
         // Naming the package's columns fixes added columns. A column the schema
-        // since *dropped* is the other direction: it has no home in the target,
-        // so naming it fails loudly and skipping it silently discards data that
-        // a row-count comparison cannot see. Restore must refuse and say which.
+        // since dropped is the other direction: restore has to name it so the
+        // value can be kept in a TEXT column, not silently discarded.
         let package = vec!["id".to_string(), "retired_at".to_string()];
         let current = vec!["id".to_string(), "created_at".to_string()];
         assert_eq!(
@@ -8152,10 +8331,9 @@ mod tests {
     }
 
     #[test]
-    fn a_table_the_schema_dropped_is_skipped_and_named_rather_than_condemning_the_package() {
+    fn a_table_the_schema_dropped_is_named_so_it_restores_as_inert_text() {
         // 一次删表的迁移之后，保留窗口里的旧包会点出一张今天不存在的表。整包拒绝
-        // 等于让那次迁移作废整个窗口；静默跳过则让这份包读起来与完整恢复一模一样。
-        // 两条都不是答案：跳过它，并把名字带回去。
+        // 会作废整个窗口；跳过它则丢掉包里的值。恢复按包内列名建成 TEXT 表并记账。
         let package = vec![
             "agent_performance".to_string(),
             "messages".to_string(),
@@ -8167,9 +8345,21 @@ mod tests {
             vec![&"agent_performance".to_string()]
         );
 
-        // 包里没被删过表时这一格必须是空的，否则每一份包都会背着一份"跳过"的记录。
+        // 包里没被删过表时这一格必须是空的，否则每一份包都会背着一份额外记录。
         let intact = vec!["messages".to_string(), "users".to_string()];
         assert!(tables_without_a_home(&intact, &current).is_empty());
+    }
+
+    #[test]
+    fn only_a_header_row_means_there_are_no_values_to_preserve() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.csv");
+        std::fs::write(&empty, "id,retired\n").unwrap();
+        assert!(!csv_file_has_rows(&empty).unwrap());
+
+        let filled = dir.path().join("filled.csv");
+        std::fs::write(&filled, "id,retired\n1,\"a\nb\"\n").unwrap();
+        assert!(csv_file_has_rows(&filled).unwrap());
     }
 
     #[test]
@@ -9607,8 +9797,8 @@ mod tests {
         assert!(err.to_string().contains("schema"), "{err}");
     }
 
-    /// 包更旧是正常升级路径：迁移往前跑，不该拦；revision 不在公开历史里也不影响
-    /// 结构兼容，只在审计日志里留名。
+    /// 包更旧是正常恢复路径：在当代 schema 上恢复并保留退役形状，不该拦；
+    /// revision 不在公开历史里也不影响结构兼容，只在审计日志里留名。
     #[test]
     fn an_older_schema_package_is_a_normal_upgrade() {
         let mut manifest = manifest_with(Vec::new());

@@ -5,17 +5,14 @@
 //! 最后把每个 Deployment 恢复回原始副本数并等到所有工作负载 Ready。失败时保持
 //! 写者停止、把原因写进同一份持久状态，重跑从这份状态读原始副本数。
 
-use std::path::{Component, Path};
+use std::path::Path;
 use std::time::Duration;
 
 use cog_core::{RestorePhase, RestoreState};
 use cog_gateway::llm_admin::KubeClient;
 use serde_json::{json, Value};
 
-use crate::backup::{
-    check_provenance, check_segment_skew, lossless_restore_refusal, run_restore_with_options,
-    self_rebuilding_surface_plan, BackupManifest,
-};
+use crate::backup::{restore_staged_package, stage_restore_package, validate_manifest_for_restore};
 
 // cap: fixed — polling cadence for Kubernetes convergence; no total-time cap is applied here.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -47,19 +44,17 @@ async fn run_outer(
     overwrite: bool,
     allow_lossy: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let manifest = manifest_from_package(package)?;
+    // 先在写者仍在运行时把包解到暂存树：原归档只读一次，后面的静默恢复
+    // 直接使用这份树。压缩包扫两遍既拖慢恢复，也会把 12GB 归档的摘要工作
+    // 重复算一次。
+    let staged = stage_restore_package(package)?;
+    let manifest = &staged.manifest;
     if manifest.instance_fingerprint.trim().is_empty()
         || manifest.instance_fingerprint.trim() == "unknown"
     {
         return Err("manifest 没有可用的 instance_fingerprint，拒绝恢复".into());
     }
-    if let Some(refusal) = lossless_restore_refusal(&manifest, allow_lossy) {
-        return Err(refusal.into());
-    }
-    check_segment_skew(&manifest).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-    self_rebuilding_surface_plan(&manifest)
-        .map_err(|e| format!("可重建面没有可执行的重建路径: {e}"))?;
-    check_provenance(&manifest)?;
+    validate_manifest_for_restore(manifest, allow_lossy)?;
 
     let client = KubeClient::in_cluster().map_err(|e| format!("恢复 Job 不在集群内: {e}"))?;
     let namespace = client.namespace().to_string();
@@ -88,8 +83,6 @@ async fn run_outer(
     state.error = None;
     state.message = None;
     state.save()?;
-
-    write_instance_fingerprint(&client, &namespace, &manifest.instance_fingerprint).await?;
 
     let restore_writers = discover_restore_writers(&client, &namespace).await?;
     if restore_writers.is_empty() {
@@ -120,6 +113,15 @@ async fn run_outer(
     }
     state.save()?;
 
+    write_instance_fingerprint_with_gateway(
+        &client,
+        &namespace,
+        &restore_writers,
+        &state,
+        &manifest.instance_fingerprint,
+    )
+    .await?;
+
     suspend_standby(&client, &namespace, &mut state).await?;
 
     for deployment in &restore_writers {
@@ -137,7 +139,7 @@ async fn run_outer(
 
     state.phase = RestorePhase::Restoring;
     state.save()?;
-    run_restore_with_options(package, overwrite, allow_lossy).await?;
+    restore_staged_package(&staged, overwrite).await?;
 
     state.phase = RestorePhase::Resuming;
     state.save()?;
@@ -164,34 +166,6 @@ async fn run_outer(
         "cluster restore completed and writers resumed"
     );
     Ok(())
-}
-
-fn manifest_from_package(path: &Path) -> Result<BackupManifest, Box<dyn std::error::Error>> {
-    if path.is_dir() {
-        let text = std::fs::read_to_string(path.join(crate::backup::MANIFEST_FILE))?;
-        return Ok(serde_json::from_str(&text)?);
-    }
-    let file = std::fs::File::open(path)?;
-    let decoder = zstd::Decoder::new(std::io::BufReader::new(file))?;
-    let mut archive = tar::Archive::new(decoder);
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let entry_path = entry.path()?.into_owned();
-        let components: Vec<_> = entry_path
-            .components()
-            .filter(|component| !matches!(component, Component::CurDir))
-            .collect();
-        let is_root_manifest = components.len() == 2
-            && components.last().is_some_and(|name| {
-                name.as_os_str() == std::ffi::OsStr::new(crate::backup::MANIFEST_FILE)
-            });
-        if is_root_manifest {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut entry, &mut text)?;
-            return Ok(serde_json::from_str(&text)?);
-        }
-    }
-    Err("备份包里找不到 manifest.json".into())
 }
 
 async fn write_instance_fingerprint(
@@ -234,6 +208,56 @@ async fn write_instance_fingerprint(
         return Err(format!("安全网关拒绝写实例指纹（{status}）: {text}"));
     }
     Ok(())
+}
+
+/// 实例指纹只能经安全网关写进 Secret。正常情况下网关此刻还在跑；上一次恢复
+/// 失败后它按设计留在 0 副本，此时重试必须先按状态里保存的原副本数让它短暂
+/// 回来，写完指纹再缩到 0，然后才进入恢复段的静默。否则恢复永远卡在第一步，
+/// 只能靠人手把网关拉起来——那会破坏失败时保持写者停止的约束。
+async fn write_instance_fingerprint_with_gateway(
+    client: &KubeClient,
+    namespace: &str,
+    restore_writers: &[Value],
+    state: &RestoreState,
+    fingerprint: &str,
+) -> Result<(), String> {
+    const GATEWAY: &str = cog_core::topology::SECURITY_GATEWAY;
+    let gateway = restore_writers.iter().find(|deployment| {
+        deployment.pointer("/metadata/name").and_then(Value::as_str) == Some(GATEWAY)
+    });
+    let current = gateway
+        .and_then(|deployment| deployment.pointer("/spec/replicas"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let original = state.original_replicas.get(GATEWAY).copied().unwrap_or(0);
+    let wake_gateway = current == 0 && original > 0;
+    if wake_gateway {
+        tracing::info!(
+            deployment = GATEWAY,
+            replicas = original,
+            "安全网关上次恢复失败后保持缩容；短暂拉起它写实例指纹，写完再缩回"
+        );
+        if let Err(error) = scale_deployment(client, namespace, GATEWAY, original).await {
+            return Err(error);
+        }
+        if let Err(error) = wait_deployment_ready(client, namespace, GATEWAY).await {
+            if let Err(down) = scale_deployment(client, namespace, GATEWAY, 0).await {
+                tracing::warn!(%down, "实例指纹写入前等待网关失败，缩回 0 副本也失败");
+            }
+            return Err(error);
+        }
+    }
+
+    let written = write_instance_fingerprint(client, namespace, fingerprint).await;
+    if wake_gateway {
+        if let Err(error) = scale_deployment(client, namespace, GATEWAY, 0).await {
+            if written.is_ok() {
+                return Err(error);
+            }
+            tracing::warn!(%error, "实例指纹写入失败后缩回安全网关也失败");
+        }
+    }
+    written
 }
 
 fn restore_writer_selector() -> String {
@@ -391,10 +415,42 @@ async fn wait_workloads_ready(client: &KubeClient, namespace: &str) -> Result<()
             tracing::info!("all deployments and statefulsets are ready");
             return Ok(());
         }
+        if let Some(failed) = waiting
+            .iter()
+            .find(|reason| reason.contains("rollout failed"))
+        {
+            return Err(failed.clone());
+        }
         let reading = waiting.join("; ");
         if reading != last_reading {
             tracing::info!(waiting = %reading, "waiting for workloads to become ready");
             last_reading = reading;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn wait_deployment_ready(
+    client: &KubeClient,
+    namespace: &str,
+    name: &str,
+) -> Result<(), String> {
+    let path = format!("/apis/apps/v1/namespaces/{namespace}/deployments/{name}");
+    let mut last_reading = String::new();
+    loop {
+        let deployment = client.get_json(&path).await?;
+        match workload_not_ready("Deployment", name, &deployment) {
+            None => {
+                tracing::info!(deployment = %name, "deployment is ready");
+                return Ok(());
+            }
+            Some(reason) if reason.contains("rollout failed") => return Err(reason),
+            Some(reason) => {
+                if reason != last_reading {
+                    tracing::info!(waiting = %reason, "waiting for deployment to become ready");
+                    last_reading = reason;
+                }
+            }
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
