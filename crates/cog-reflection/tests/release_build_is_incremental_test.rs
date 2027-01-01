@@ -44,7 +44,8 @@ fn site_build_mounts_persistent_target_and_cargo_home_and_reuses_checkout() {
     assert!(supply.contains("SITE_CARGO_TARGET=\"$site_cache/target\""));
     assert!(supply.contains("SITE_CARGO_HOME=\"$site_cache/cargo-home\""));
     assert!(supply.contains("--volume \"$SITE_CARGO_TARGET:/build/target\""));
-    assert!(supply.contains("--volume \"$SITE_CARGO_HOME:/usr/local/cargo\""));
+    assert!(supply.contains("--volume \"$SITE_CARGO_HOME:/build/cargo-home\""));
+    assert!(supply.contains("--volume \"$SITE_RUSTUP_HOME:/build/rustup-home\""));
     assert!(
         supply.contains(
             "git checkout -q -f \"$REV\" && git reset -q --hard \"$REV\" && git clean -fdq"
