@@ -292,14 +292,13 @@ data:
             target_label: __address__
           - source_labels: [__meta_kubernetes_node_name]
             target_label: node
-      # The registry's claim reading is walked inside the pod that mounts the
+      # The writer registry's claim is walked inside the pod that mounts the
       # claim: the third-party registry image cannot report its own filesystem,
-      # so every writer and every per-site cache runs a `volume-walker` sidecar
-      # on a port named `http`. Discovering by pod/container rather than by a
-      # Service name covers the writer and caches a new site creates later
-      # without a second static target per site. The series this feeds is
-      # `cogneva_data_volume_used_bytes`, the numerator of
-      # CognevaRegistryVolumeHigh; it is NOT the API-referenced byte count
+      # so the writer runs a `volume-walker` sidecar on a port named `http`.
+      # Every per-site cache is read by the node-level `claim-store` DaemonSet
+      # instead; a cache must not depend on the image it is there to serve.
+      # The series this feeds is `cogneva_data_volume_used_bytes`, the numerator
+      # of CognevaRegistryVolumeHigh; it is NOT the API-referenced byte count
       # (`cogneva_registry_referenced_bytes`), which the evolution process
       # publishes on the main `/metrics` endpoint and which excludes unreferenced
       # blobs still occupying the disk.
@@ -600,12 +599,12 @@ data:
           # kube_persistentvolumeclaim_resource_requests_storage_bytes.
           # Covers the writer claim and every per-site cache claim (writer
           # `cogneva-registry-pvc`, cache `cogneva-registry-<site>-pvc`).
-          # The numerator is the registry sidecar's filesystem walk, NOT
+          # The numerator is the filesystem walk, NOT
           # cogneva_registry_referenced_bytes: blobs no tag references still
           # occupy the disk (2026-09-27: 3.74 GiB referenced vs 7.4 GiB used).
-          # It is scraped by job `cogneva-registry-walker`, whose pod discovery
-          # selects the `volume-walker` container/port; the writer and every
-          # per-site cache sidecar answer it. The API-referenced series is a
+          # The writer's `volume-walker` sidecar answers job
+          # `cogneva-registry-walker`; per-site cache claims are walked by the
+          # node-level `claim-store` job. The API-referenced series is a
           # different quantity published by the evolution process on the main
           # endpoint and is not an input here.
           # bound: fixed=0.9 — the same 90% headroom line as CognevaQuotaAlmostFull

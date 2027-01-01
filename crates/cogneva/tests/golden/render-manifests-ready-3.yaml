@@ -3924,8 +3924,6 @@ spec:
           value: 30510-30599
         - name: COGNEVA_REGISTRY_SITE_CACHE_IMAGE
           value: registry:2
-        - name: COGNEVA_REGISTRY_SITE_WALKER_IMAGE
-          value: registry.example.invalid/cogneva:render-golden
         - name: COGNEVA_REGISTRY_SITE_STORAGE_CLASS
           value: ''
         - name: COGNEVA_REGISTRY_SITE_STORAGE
@@ -3934,8 +3932,6 @@ spec:
           value: /var/lib/registry
         - name: COGNEVA_REGISTRY_SITE_PORT
           value: '5000'
-        - name: COGNEVA_REGISTRY_SITE_WALKER_PORT
-          value: '9100'
         - name: COGNEVA_JWT_SECRET
           valueFrom:
             secretKeyRef:
@@ -4225,8 +4221,6 @@ spec:
           value: 30510-30599
         - name: COGNEVA_REGISTRY_SITE_CACHE_IMAGE
           value: registry:2
-        - name: COGNEVA_REGISTRY_SITE_WALKER_IMAGE
-          value: registry.example.invalid/cogneva:render-golden
         - name: COGNEVA_REGISTRY_SITE_STORAGE_CLASS
           value: ''
         - name: COGNEVA_REGISTRY_SITE_STORAGE
@@ -4235,8 +4229,6 @@ spec:
           value: /var/lib/registry
         - name: COGNEVA_REGISTRY_SITE_PORT
           value: '5000'
-        - name: COGNEVA_REGISTRY_SITE_WALKER_PORT
-          value: '9100'
         - name: COGNEVA_JWT_SECRET
           valueFrom:
             secretKeyRef:

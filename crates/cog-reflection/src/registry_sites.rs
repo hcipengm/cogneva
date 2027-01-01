@@ -27,8 +27,9 @@
 //! labels loses only the controller's own objects, so a Helm-managed site cannot
 //! be collected by a label typo. Existing Helm-owned caches are still brought
 //! onto the current contract by two narrow legacy patches: removing the retired
-//! writer proxy env and moving `volume-walker` onto the declared runtime image
-//! (same source revision as the rest of the release).
+//! writer proxy env, and removing the retired `volume-walker` sidecar and its
+//! Service port. A cache Pod must never depend on the image it is there to
+//! serve: its own walker image pull otherwise waits on that cache forever.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
@@ -37,8 +38,6 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
 
-use cog_core::claim_footprint::{MOUNTS_ENV, WALKER_PORT_ENV};
-use cog_core::paths::APP_BINARY;
 use cog_core::topology::{
     COMPONENT_REGISTRY, LABEL_COMPONENT, LABEL_NAME, REGISTRY, REGISTRY_SITES_CONFIGMAP,
     WORKLOAD_NAME,
@@ -64,12 +63,10 @@ const SITE_LABEL_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_LABEL;
 const WRITER_SITE_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_WRITER;
 const NODE_PORT_RANGE_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_NODEPORT_RANGE;
 const CACHE_IMAGE_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_CACHE_IMAGE;
-const WALKER_IMAGE_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_WALKER_IMAGE;
 const STORAGE_CLASS_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_STORAGE_CLASS;
 const STORAGE_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_STORAGE;
 const ROOT_DIR_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_ROOT_DIR;
 const PORT_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_PORT;
-const SITE_WALKER_PORT_ENV: &str = cog_core::env::ENV_REGISTRY_SITE_WALKER_PORT;
 
 const DEFAULT_SITE_LABEL: &str = "cogneva.io/site";
 const DEFAULT_NODE_PORT_RANGE: &str = "30510-30599";
@@ -79,9 +76,6 @@ const DEFAULT_ROOT_DIR: &str = cog_core::paths::REGISTRY_ROOT;
 // cap: fixed — the registry protocol port; chart, probe and proxy all dial it
 // keep: 删掉后 chart、探针与 proxy 各写一份端口，任一处漂移会让本站 pull 404；由「协议端口只有一个声明」兜住
 const DEFAULT_PORT: u16 = 5000;
-// cap: fixed — the walker's own HTTP port; its probes and Service target it
-// keep: 删掉后 walker 的探针与 Service 各写一份端口，卷读数会指向空端口；由「walker 端口只有一个声明」兜住
-const DEFAULT_WALKER_PORT: u16 = 9100;
 // cap: fixed — one reconciliation round per minute; a shorter cadence only
 // re-reads the same node labels and objects
 // keep: 删掉后每一拍都重读同一批 node label 与对象，白烧 API；由「一拍一次 kubectl get」兜住
@@ -146,12 +140,10 @@ pub struct CacheConfig {
     pub writer_site: String,
     pub node_port_range: NodePortRange,
     pub cache_image: String,
-    pub walker_image: String,
     pub storage_class: String,
     pub storage: String,
     pub root_dir: String,
     pub port: u16,
-    pub walker_port: u16,
 }
 
 impl CacheConfig {
@@ -167,14 +159,6 @@ impl CacheConfig {
             return None;
         }
         let writer_site = nonempty(std::env::var(WRITER_SITE_ENV).ok())?;
-        let walker_image = nonempty(std::env::var(WALKER_IMAGE_ENV).ok()).or_else(|| {
-            let local = crate::registry_endpoint::declared_local()?;
-            Some(format!(
-                "{}/{}:local",
-                local.replace("localhost", "127.0.0.1"),
-                IMAGE_REPOSITORY
-            ))
-        })?;
         let node_port_range = std::env::var(NODE_PORT_RANGE_ENV)
             .ok()
             .and_then(|raw| NodePortRange::parse(&raw))
@@ -187,7 +171,6 @@ impl CacheConfig {
             node_port_range,
             cache_image: nonempty(std::env::var(CACHE_IMAGE_ENV).ok())
                 .unwrap_or_else(|| DEFAULT_CACHE_IMAGE.to_string()),
-            walker_image,
             storage_class: std::env::var(STORAGE_CLASS_ENV)
                 .ok()
                 .unwrap_or_default()
@@ -198,7 +181,6 @@ impl CacheConfig {
             root_dir: nonempty(std::env::var(ROOT_DIR_ENV).ok())
                 .unwrap_or_else(|| DEFAULT_ROOT_DIR.to_string()),
             port: env_u16(PORT_ENV, DEFAULT_PORT),
-            walker_port: env_u16(SITE_WALKER_PORT_ENV, DEFAULT_WALKER_PORT),
         })
     }
 }
@@ -403,23 +385,6 @@ fn deployment_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
                             "livenessProbe": probe("/v2/", "registry", 6, 20, 10),
                             "readinessProbe": probe("/v2/", "registry", 6, 10, 10),
                             "volumeMounts": [{"name": "data", "mountPath": config.root_dir}]
-                        },
-                        {
-                            "name": "volume-walker",
-                            "image": config.walker_image,
-                            "imagePullPolicy": "Always",
-                            "command": [APP_BINARY],
-                            "args": ["volume-walker"],
-                            "env": [
-                                {"name": "TZ", "value": "Asia/Shanghai"},
-                                {"name": MOUNTS_ENV, "value": format!("{claim}={}", config.root_dir)},
-                                {"name": WALKER_PORT_ENV, "value": config.walker_port.to_string()}
-                            ],
-                            "ports": [{"name": "http", "containerPort": config.walker_port, "protocol": "TCP"}],
-                            "startupProbe": probe("/health/live", "http", 60, 5, 5),
-                            "livenessProbe": probe("/health/live", "http", 6, 20, 10),
-                            "readinessProbe": probe("/health/ready", "http", 6, 10, 10),
-                            "volumeMounts": [{"name": "data", "mountPath": config.root_dir, "readOnly": true}]
                         }
                     ],
                     "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim}}]
@@ -443,8 +408,7 @@ fn service_manifest(config: &CacheConfig, site: &str, cache: &str, node_port: u1
             "publishNotReadyAddresses": true,
             "selector": stable_labels(site),
             "ports": [
-                {"name": "registry", "port": config.port, "targetPort": "registry", "nodePort": node_port, "protocol": "TCP"},
-                {"name": "http", "port": config.walker_port, "targetPort": "http", "protocol": "TCP"}
+                {"name": "registry", "port": config.port, "targetPort": "registry", "nodePort": node_port, "protocol": "TCP"}
             ]
         }
     })
@@ -628,33 +592,47 @@ async fn apply(config: &CacheConfig, manifest: &Value) -> Result<(), String> {
         .map(|_| ())
 }
 
-/// JSON patch removing the retired writer proxy env from a legacy cache
-/// container, or `None` when the cache no longer carries it.
-/// JSON patch moving an existing cache's `volume-walker` onto the declared
-/// runtime image, or `None` when it already runs it. Like the proxy removal
-/// this is a migration patch for legacy (including Helm-owned) caches, so the
-/// sidecar binary carries the same source revision as the release instead of
-/// an old image that would recreate retired tables or read stale schemas.
-fn walker_image_patch(deployment: &Value, desired: &str) -> Option<String> {
+/// JSON patch removing a legacy cache's retired `volume-walker` sidecar.
+///
+/// The sidecar lives in the same Pod as the registry it is meant to measure,
+/// while its image is pulled through this site's registry NodePort. That makes
+/// the Pod wait for itself: a cache cannot become Ready until it serves the
+/// image that would let the sidecar start. The site's volume occupancy is read
+/// by the node-level claim-store instead, so the sidecar is redundant as well
+/// as self-blocking.
+fn remove_walker_container_patch(deployment: &Value) -> Option<String> {
     let containers = deployment
         .pointer("/spec/template/spec/containers")
         .and_then(Value::as_array)?;
     for (ci, container) in containers.iter().enumerate() {
-        if container.get("name").and_then(Value::as_str) != Some("volume-walker") {
-            continue;
-        }
-        let image = container.get("image").and_then(Value::as_str).unwrap_or("");
-        if image != desired {
+        if container.get("name").and_then(Value::as_str) == Some("volume-walker") {
             return Some(format!(
-                "[{{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/{ci}/image\",\"value\":\"{}\"}}]",
-                desired.replace('\\', "\\\\").replace('"', "\\\"")
+                "[{{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/{ci}\"}}]"
             ));
         }
-        return None;
     }
     None
 }
 
+/// JSON patch removing the retired `http` Service port that targeted the
+/// cache's `volume-walker` sidecar. Kept as a migration patch for Helm-owned
+/// caches, which the controller otherwise leaves alone.
+fn remove_walker_service_port_patch(service: &Value) -> Option<String> {
+    let ports = service.pointer("/spec/ports").and_then(Value::as_array)?;
+    for (pi, port) in ports.iter().enumerate() {
+        let name = port.get("name").and_then(Value::as_str);
+        let target = port.get("targetPort").and_then(Value::as_str);
+        if name == Some("http") || target == Some("http") {
+            return Some(format!(
+                "[{{\"op\":\"remove\",\"path\":\"/spec/ports/{pi}\"}}]"
+            ));
+        }
+    }
+    None
+}
+
+/// JSON patch removing the retired writer proxy env from a legacy cache
+/// container, or `None` when the cache no longer carries it.
 fn remove_writer_proxy_patch(deployment: &Value) -> Option<String> {
     let containers = deployment
         .pointer("/spec/template/spec/containers")
@@ -735,6 +713,11 @@ pub async fn round(config: &CacheConfig) -> Result<usize, String> {
         let helm_owned = deployment.and_then(managed_by) == Some("Helm");
         let controller_owned = deployment.map(owned_by_controller).unwrap_or(false);
 
+        if deployment.is_some() && !helm_owned && !controller_owned {
+            tracing::debug!(site = %site, cache = %cache, "registry site: foreign deployment; leaving it alone");
+            continue;
+        }
+
         if let Some(existing) = deployment {
             if let Some(patch) = remove_writer_proxy_patch(existing) {
                 if let Err(error) =
@@ -745,25 +728,36 @@ pub async fn round(config: &CacheConfig) -> Result<usize, String> {
                     tracing::info!(site = %site, cache = %cache, "registry site: removed the writer pull-through proxy from a legacy cache");
                 }
             }
-            if let Some(patch) = walker_image_patch(existing, &config.walker_image) {
+            if let Some(patch) = remove_walker_container_patch(existing) {
                 if let Err(error) =
                     kubectl(&["patch", "deployment", &cache, "--type=json", "-p", &patch]).await
                 {
-                    errors.push(format!("move volume-walker image on {cache}: {error}"));
+                    errors.push(format!("remove volume-walker from {cache}: {error}"));
                 } else {
                     tracing::info!(
                         site = %site,
                         cache = %cache,
-                        image = %config.walker_image,
-                        "registry site: moved a legacy cache volume-walker onto the declared runtime image"
+                        "registry site: removed the self-blocking volume-walker sidecar from a legacy cache"
                     );
                 }
             }
         }
-
-        if deployment.is_some() && !helm_owned && !controller_owned {
-            tracing::debug!(site = %site, cache = %cache, "registry site: foreign deployment; leaving it alone");
-            continue;
+        if deployment.is_some() {
+            if let Some(existing) = service {
+                if let Some(patch) = remove_walker_service_port_patch(existing) {
+                    if let Err(error) =
+                        kubectl(&["patch", "service", &cache, "--type=json", "-p", &patch]).await
+                    {
+                        errors.push(format!("remove volume-walker port from {cache}: {error}"));
+                    } else {
+                        tracing::info!(
+                            site = %site,
+                            cache = %cache,
+                            "registry site: removed the dead volume-walker Service port from a legacy cache"
+                        );
+                    }
+                }
+            }
         }
 
         let mut node_port = service.and_then(node_port_of);
@@ -954,12 +948,10 @@ mod tests {
             writer_site: "server".into(),
             node_port_range: NodePortRange::parse("30510-30599").unwrap(),
             cache_image: "registry:2".into(),
-            walker_image: "127.0.0.1:30500/cogneva:local".into(),
             storage_class: String::new(),
             storage: "10Gi".into(),
             root_dir: "/var/lib/registry".into(),
             port: 5000,
-            walker_port: 9100,
         }
     }
 
@@ -1038,6 +1030,32 @@ mod tests {
     }
 
     #[test]
+    fn a_site_cache_never_has_a_sidecar_that_waits_on_its_own_registry() {
+        let config = config();
+        let (_pvc, deployment, service) = manifests(&config, "site-b", 30520);
+        let containers = deployment
+            .pointer("/spec/template/spec/containers")
+            .and_then(Value::as_array)
+            .expect("cache containers");
+        assert_eq!(
+            containers.len(),
+            1,
+            "cache must run only its registry: {containers:?}"
+        );
+        assert_eq!(containers[0].get("name"), Some(&json!("registry")));
+        let ports = service
+            .pointer("/spec/ports")
+            .and_then(Value::as_array)
+            .expect("cache service ports");
+        assert_eq!(
+            ports.len(),
+            1,
+            "cache Service must carry only the registry NodePort: {ports:?}"
+        );
+        assert_eq!(ports[0].get("name"), Some(&json!("registry")));
+    }
+
+    #[test]
     fn the_cache_gc_follows_the_writer_tag_set_then_collects_orphans() {
         let script = gc_script(&config());
         assert!(script.contains("/v2/cogneva/tags/list"));
@@ -1047,23 +1065,28 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_cache_walker_is_moved_onto_the_declared_runtime_image() {
+    fn a_legacy_cache_walker_sidecar_is_removed_by_a_migration_patch() {
         let legacy = json!({"spec": {"template": {"spec": {"containers": [
             {"name": "registry", "image": "registry:2"},
             {"name": "volume-walker", "image": "127.0.0.1:30500/cogneva:main-old"}
         ]}}}});
         assert_eq!(
-            walker_image_patch(&legacy, "localhost:30500/cogneva:main-new").as_deref(),
-            Some("[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/1/image\",\"value\":\"localhost:30500/cogneva:main-new\"}]")
+            remove_walker_container_patch(&legacy).as_deref(),
+            Some("[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/1\"}]")
         );
-        let current = json!({"spec": {"template": {"spec": {"containers": [
-            {"name": "registry", "image": "registry:2"},
-            {"name": "volume-walker", "image": "localhost:30500/cogneva:main-new"}
-        ]}}}});
+        let clean = deployment_manifest(&config(), "site-b", "cogneva-registry-site-b").clone();
+        assert_eq!(remove_walker_container_patch(&clean), None);
+
+        let legacy_service = json!({"spec": {"ports": [
+            {"name": "registry", "port": 5000},
+            {"name": "http", "port": 9100, "targetPort": "http"}
+        ]}});
         assert_eq!(
-            walker_image_patch(&current, "localhost:30500/cogneva:main-new"),
-            None
+            remove_walker_service_port_patch(&legacy_service).as_deref(),
+            Some("[{\"op\":\"remove\",\"path\":\"/spec/ports/1\"}]")
         );
+        let (_pvc, _deployment, clean_service) = manifests(&config(), "site-b", 30520);
+        assert_eq!(remove_walker_service_port_patch(&clean_service), None);
     }
 
     #[test]

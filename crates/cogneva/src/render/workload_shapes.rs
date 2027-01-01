@@ -2817,10 +2817,6 @@ pub fn shape(
                         "value": "registry:2",
                       },
                       {
-                        "name": cog_core::env::ENV_REGISTRY_SITE_WALKER_IMAGE,
-                        "value": image,
-                      },
-                      {
                         "name": cog_core::env::ENV_REGISTRY_SITE_STORAGE_CLASS,
                         "value": "",
                       },
@@ -2835,10 +2831,6 @@ pub fn shape(
                       {
                         "name": cog_core::env::ENV_REGISTRY_SITE_PORT,
                         "value": "5000",
-                      },
-                      {
-                        "name": cog_core::env::ENV_REGISTRY_SITE_WALKER_PORT,
-                        "value": "9100",
                       },
                       {
                         "name": cog_core::env::ENV_JWT_SECRET,

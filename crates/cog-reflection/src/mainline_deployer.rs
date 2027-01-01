@@ -5366,7 +5366,18 @@ impl MainlineDeployer {
         accept: &[&str],
         body: Option<(&str, &[u8])>,
     ) -> SFResult<HttpResponseParts> {
-        let endpoint = self.push_endpoint();
+        self.registry_request_at(&self.push_endpoint(), method, path, accept, body)
+            .await
+    }
+
+    async fn registry_request_at(
+        &self,
+        endpoint: &str,
+        method: &str,
+        path: &str,
+        accept: &[&str],
+        body: Option<(&str, &[u8])>,
+    ) -> SFResult<HttpResponseParts> {
         let (host, port) = endpoint_host_port(&endpoint).ok_or_else(|| {
             SFError::Agent(format!("registry endpoint {endpoint:?} is not host:port"))
         })?;
@@ -7798,20 +7809,31 @@ impl MainlineDeployer {
     /// media type 必须原样带回（registry 按 Content-Type 校验解析），body 也
     /// 原样透传：digest 是内容寻址的，重新序列化一遍就是换了一份内容。
     async fn registry_copy_manifest(&self, digest: &str, tag: &str) -> SFResult<()> {
+        self.registry_copy_manifest_at(&self.push_endpoint(), digest, tag)
+            .await
+    }
+
+    async fn registry_copy_manifest_at(
+        &self,
+        endpoint: &str,
+        digest: &str,
+        tag: &str,
+    ) -> SFResult<()> {
         let path = repo_path(&format!("manifests/{digest}"));
         let (status, headers, body) = self
-            .registry_request("GET", &path, MANIFEST_ACCEPTS, None)
+            .registry_request_at(endpoint, "GET", &path, MANIFEST_ACCEPTS, None)
             .await?;
         if status != 200 {
             return Err(SFError::IO(format!(
-                "registry GET manifest {digest} -> {status}"
+                "registry {endpoint} GET manifest {digest} -> {status}"
             )));
         }
         let media_type = header_value(&headers, "content-type")
             .unwrap_or_else(|| crate::registry_footprint::OCI_MANIFEST_MEDIA_TYPE.to_string());
         let target = repo_path(&format!("manifests/{tag}"));
         let (status, _, body) = self
-            .registry_request(
+            .registry_request_at(
+                endpoint,
                 "PUT",
                 &target,
                 MANIFEST_ACCEPTS,
@@ -7820,7 +7842,7 @@ impl MainlineDeployer {
             .await?;
         if status != 201 {
             return Err(SFError::IO(format!(
-                "registry PUT {tag} -> {status}: {}",
+                "registry {endpoint} PUT {tag} -> {status}: {}",
                 String::from_utf8_lossy(&body)
             )));
         }
@@ -11190,17 +11212,77 @@ impl MainlineDeployer {
     /// PUT 到另一个 tag 名下（`registry_copy_manifest`，删旧 tag 时早就在用同一条
     /// 路）。毫秒级，不经过本地镜像库，也不需要有本地那份镜像——它要的前提只是
     /// 不可变 tag 在 registry 上还在，而那正是节点能拉到这一版的同一个条件。
+    ///
+    /// 多站部署里每个站点 cache 都是本站节点 `localhost:30500` 的唯一来源，因此
+    /// 收敛必须把每个站点的 `main-<rev>` 同样推进到本站 `:local`。只推进 writer
+    /// 会让其他站点的浮动签永久停在旧版本；站点端点来自节点 bootstrap 读取的同一张
+    /// `cogneva-registry-sites` 端点表。任一站失败都返回错误，调用方不记收敛、下一拍重试。
     async fn promote_local_tag(&self, rev: &str) -> SFResult<()> {
-        let immutable = main_image(&self.push_endpoint(), rev);
-        let local = local_image(&self.push_endpoint());
+        let writer = self.push_endpoint();
+        self.promote_local_tag_at(&writer, rev).await?;
+        info!(
+            rev = %rev12(rev),
+            endpoint = %writer,
+            tag = %local_image(&writer),
+            "floating :local advanced to converged revision"
+        );
+
+        let Some(settings) = crate::registry_sites::site_supply_settings_from_env() else {
+            return Ok(());
+        };
+        let raw = self
+            .kubectl(&[
+                "get",
+                "configmap",
+                cog_core::topology::REGISTRY_SITES_CONFIGMAP,
+                "-n",
+                &settings.namespace,
+                "-o",
+                "json",
+                "--ignore-not-found",
+            ])
+            .await?;
+        if raw.trim().is_empty() {
+            return Ok(());
+        }
+        let config_map: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            SFError::IO(format!(
+                "cannot read {} for site :local promotion: {e}",
+                cog_core::topology::REGISTRY_SITES_CONFIGMAP
+            ))
+        })?;
+        for (site, endpoint) in
+            Self::site_registry_endpoints_from_config_map(&config_map, &settings.writer_site)?
+        {
+            self.promote_local_tag_at(&endpoint, rev)
+                .await
+                .map_err(|e| {
+                    SFError::IO(format!(
+                        "site {site} registry {endpoint} cannot advance :local to {}: {e}",
+                        main_image(&endpoint, rev)
+                    ))
+                })?;
+            info!(
+                site = %site,
+                endpoint = %endpoint,
+                rev = %rev12(rev),
+                tag = %local_image(&endpoint),
+                "site cache floating :local advanced to converged revision"
+            );
+        }
+        Ok(())
+    }
+
+    async fn promote_local_tag_at(&self, endpoint: &str, rev: &str) -> SFResult<()> {
+        let immutable = main_image(endpoint, rev);
         let tag = main_tag(rev);
         let path = repo_path(&format!("manifests/{tag}"));
         let (status, headers, _) = self
-            .registry_request("GET", &path, MANIFEST_ACCEPTS, None)
+            .registry_request_at(endpoint, "GET", &path, MANIFEST_ACCEPTS, None)
             .await?;
         if status != 200 {
             return Err(SFError::IO(format!(
-                "cannot advance :local to {immutable}: the registry answers {tag} with \
+                "cannot advance :local to {immutable}: registry {endpoint} answers {tag} with \
                  {status}, and copying a manifest can only move a reference the store \
                  already holds"
             )));
@@ -11208,13 +11290,51 @@ impl MainlineDeployer {
         let digest = header_value(&headers, "docker-content-digest").unwrap_or_default();
         if digest.is_empty() {
             return Err(SFError::IO(format!(
-                "the registry served {tag} without a Docker-Content-Digest, so there is no \
+                "registry {endpoint} served {tag} without a Docker-Content-Digest, so there is no \
                  manifest to copy onto :local"
             )));
         }
-        self.registry_copy_manifest(&digest, "local").await?;
-        info!(rev = %rev12(rev), tag = %local, "floating :local advanced to converged revision");
+        self.registry_copy_manifest_at(endpoint, &digest, LOCAL_TAG)
+            .await?;
         Ok(())
+    }
+
+    fn site_registry_endpoints_from_config_map(
+        config_map: &serde_json::Value,
+        fallback_writer: &str,
+    ) -> SFResult<Vec<(String, String)>> {
+        const META_KEYS: [&str; 3] = ["mirrorHost", "siteLabel", "writerSite"];
+        let Some(data) = config_map.get("data").and_then(|v| v.as_object()) else {
+            return Ok(Vec::new());
+        };
+        let writer = data
+            .get("writerSite")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(fallback_writer);
+        let mut endpoints = Vec::new();
+        for (site, raw) in data {
+            if META_KEYS.contains(&site.as_str()) || site == writer {
+                continue;
+            }
+            let Some(raw) = raw.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            let (host, port, prefix) = split_http_base(raw).ok_or_else(|| {
+                SFError::Config(format!(
+                    "registry-sites entry {site} is not a plain http endpoint: {raw:?}"
+                ))
+            })?;
+            if !prefix.is_empty() {
+                return Err(SFError::Config(format!(
+                    "registry-sites entry {site} must name only host:port, got {raw:?}"
+                )));
+            }
+            endpoints.push((site.clone(), format!("{host}:{port}")));
+        }
+        endpoints.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(endpoints)
     }
 
     /// 主线滚动 Job 的节点偏好：优先调度到 server 站（该站节点同在物理 LAN，
@@ -13386,6 +13506,38 @@ fn registry_component_selector() -> String {
     format!("{COMPONENT_LABEL}={CLUSTER_REGISTRY_COMPONENT}")
 }
 
+/// Whether this workload is the one that serves the images a rollout delivers.
+///
+/// It must stay on the floating tag: replacing its pod template replaces the
+/// tag server every other workload resolves against, including on its own
+/// restart path. The identity is read from the workload's own label rather than
+/// a name list, so the exemption travels with the manifest that declares it.
+fn serves_the_delivered_images(doc: &serde_yaml::Value) -> bool {
+    doc.get("metadata")
+        .and_then(|m| m.get("labels"))
+        .and_then(|l| l.get(COMPONENT_LABEL))
+        .and_then(|c| c.as_str())
+        == Some(CLUSTER_REGISTRY_COMPONENT)
+}
+
+/// Whether this workload owns durable state whose restart costs the running
+/// system more than a code rollout should pay.
+///
+/// The judgement is structural: a `StatefulSet` with `volumeClaimTemplates`.
+/// Pinning the application reference inside its pod template moves the
+/// StatefulSet generation and replaces the pod, taking the queue or database
+/// down for the length of a restart. Its reference therefore stays on the
+/// floating tag, which only advances after a revision converges.
+fn keeps_durable_state(doc: &serde_yaml::Value) -> bool {
+    if doc.get("kind").and_then(|k| k.as_str()) != Some("StatefulSet") {
+        return false;
+    }
+    doc.get("spec")
+        .and_then(|s| s.get("volumeClaimTemplates"))
+        .and_then(|v| v.as_sequence())
+        .is_some_and(|claims| !claims.is_empty())
+}
+
 /// Rewrite every reference to *this* repository in a document — a container
 /// image, or a value that is nothing but the reference — to the image this
 /// rollout delivers, and report how many actually moved — a reference already
@@ -13808,10 +13960,11 @@ fn is_manifest_file(name: &str) -> bool {
 /// 名字对不上都是硬错误——静默回落 set image 会掩盖发布集漂移，让拓扑滞后
 /// 悄悄回来。targets 输出保持调用方给的滚动顺序（与集合里的文件顺序无关）。
 ///
-/// Only the rolled target manifests are pinned to the immutable revision
-/// image. Support documents keep their app image references on the floating
-/// tag, so a code deployment does not rewrite infrastructure templates and
-/// restart databases, Redis or the registry with every revision.
+/// The rolled target manifests and every long-lived support workload are pinned
+/// to the immutable revision image. The two structural exemptions — the
+/// workload serving those images and a stateful store with durable claims —
+/// stay on the floating tag, so a code deployment does not take the registry or
+/// databases down with it.
 pub fn build_rollout_bundle(
     set: &ReleaseSet,
     targets: &[RolloutTargetConfig],
@@ -13852,23 +14005,22 @@ pub fn build_rollout_bundle(
             }
             None => {
                 let mut docs = namespace_docs(content, res)?;
-                // Support documents are config and infrastructure objects, not
-                // code rollout targets. Their app image references stay on the
-                // floating tag; only the four main workloads receive the
-                // immutable revision tag. The floating tag advances after a
-                // revision converges, so an unchanged support template keeps
-                // its generation and no support pod restarts with a code
-                // deployment.
                 let floating = format!("{}:{}", repo, LOCAL_TAG);
+                let mut pinned = 0usize;
                 let mut floats = 0usize;
                 for d in docs.iter_mut() {
-                    floats += pin_app_image_refs(d, repo, &floating);
+                    if serves_the_delivered_images(d) || keeps_durable_state(d) {
+                        floats += pin_app_image_refs(d, repo, &floating);
+                        continue;
+                    }
+                    pinned += pin_app_image_refs(d, repo, image);
                 }
-                if floats > 0 {
+                if pinned > 0 || floats > 0 {
                     info!(
                         origin = %res,
+                        pinned,
                         floats,
-                        "support manifest: kept app image references on the floating tag"
+                        "support manifest: pinned code references, keeping only the image server and durable stores on the floating tag"
                     );
                 }
                 support_docs.extend(docs);
@@ -15005,6 +15157,48 @@ COPY ["prompts", "/opt/cogneva/prompts"]
         );
         assert_eq!(endpoint_host_port("no-port"), None);
         assert_eq!(endpoint_host_port("host:notaport"), None);
+    }
+
+    #[test]
+    fn site_registry_endpoints_skip_the_writer_and_metadata_and_reject_bad_shapes() {
+        let map = serde_json::json!({
+            "data": {
+                "writerSite": "server",
+                "mirrorHost": "127.0.0.1",
+                "siteLabel": "cogneva.io/site",
+                "server": "http://127.0.0.1:30500",
+                "site-b": "http://127.0.0.1:30520",
+                "site-a": "http://10.0.0.2:30510/"
+            }
+        });
+        let endpoints =
+            MainlineDeployer::site_registry_endpoints_from_config_map(&map, "server").unwrap();
+        assert_eq!(
+            endpoints,
+            vec![
+                ("site-a".to_string(), "10.0.0.2:30510".to_string()),
+                ("site-b".to_string(), "127.0.0.1:30520".to_string()),
+            ]
+        );
+        let fallback = serde_json::json!({
+            "data": {"server": "http://127.0.0.1:30500", "site-b": "http://127.0.0.1:30520"}
+        });
+        let endpoints =
+            MainlineDeployer::site_registry_endpoints_from_config_map(&fallback, "server").unwrap();
+        assert_eq!(
+            endpoints,
+            vec![("site-b".to_string(), "127.0.0.1:30520".to_string())]
+        );
+        let bad_scheme = serde_json::json!({"data": {"site-b": "https://127.0.0.1:30520"}});
+        assert!(
+            MainlineDeployer::site_registry_endpoints_from_config_map(&bad_scheme, "server")
+                .is_err()
+        );
+        let with_path = serde_json::json!({"data": {"site-b": "http://127.0.0.1:30520/v2"}});
+        assert!(
+            MainlineDeployer::site_registry_endpoints_from_config_map(&with_path, "server")
+                .is_err()
+        );
     }
 
     #[test]
@@ -32740,12 +32934,12 @@ spec:
         );
     }
 
-    /// Support documents stay on the floating tag; only the rolled targets
-    /// receive the immutable revision image. A support image change on every
-    /// revision would restart databases, Redis and the registry with each code
-    /// deployment.
+    /// Support code workloads follow the revision; only the two structural
+    /// exemptions (the image server and durable state) stay on the floating
+    /// tag. Leaving support code on `:local` lets a converged tag drift away
+    /// from the code that was actually verified.
     #[test]
-    fn build_rollout_bundle_keeps_the_support_face_on_the_floating_tag() {
+    fn build_rollout_bundle_pins_support_code_workloads_to_the_revision_image() {
         let mut files = BTreeMap::new();
         files.insert(
             "deployment.yaml".to_string(),
@@ -32768,13 +32962,13 @@ spec:
         // support bundle and turns this red, so it cannot pass by standing
         // still.
         assert!(
-            bundle.support_yaml.contains("image: reg/cogneva:local"),
-            "support face moved off the floating tag: {}",
+            bundle.support_yaml.contains("image: reg/cogneva:main-x"),
+            "support code workload was not pinned to the revision image: {}",
             bundle.support_yaml
         );
         assert!(
-            !bundle.support_yaml.contains("main-x"),
-            "support face must not carry the rolled revision image: {}",
+            !bundle.support_yaml.contains("reg/cogneva:local"),
+            "a support code workload must not stay behind the floating tag: {}",
             bundle.support_yaml
         );
     }
@@ -32856,8 +33050,8 @@ spec:
                 0
             )
             .as_deref(),
-            Some("reg/cogneva:local"),
-            "the support face must keep the floating tag so code deployments do not restart it: {}",
+            Some("reg/cogneva:main-x"),
+            "the backup CronJob must follow the revision it was verified with: {}",
             bundle.support_yaml
         );
     }
@@ -32911,14 +33105,66 @@ spec:
         );
         let set = ReleaseSet::from_flat_dir(files);
         let bundle = build_rollout_bundle(&set, &bundle_targets(), "reg/cogneva:main-x").unwrap();
-        assert!(
-            bundle.support_yaml.contains("image: reg/cogneva:local"),
+        let docs: Vec<serde_yaml::Value> = serde_yaml::Deserializer::from_str(&bundle.support_yaml)
+            .map(|d| serde_yaml::Value::deserialize(d).expect("support document parses"))
+            .collect();
+        let image_of = |doc: &serde_yaml::Value, path: &[&str], i: usize| -> Option<String> {
+            let mut at = doc;
+            for key in path {
+                at = at.get(*key)?;
+            }
+            at.as_sequence()?
+                .get(i)?
+                .get("image")?
+                .as_str()
+                .map(str::to_string)
+        };
+        let registry = docs
+            .iter()
+            .find(|d| {
+                d.get("metadata")
+                    .and_then(|m| m.get("labels"))
+                    .and_then(|l| l.get("app.kubernetes.io/component"))
+                    .and_then(|v| v.as_str())
+                    == Some("cluster-registry")
+            })
+            .expect("the image server is in the support bundle");
+        assert_eq!(
+            image_of(registry, &["spec", "template", "spec", "containers"], 1).as_deref(),
+            Some("reg/cogneva:local"),
             "the tag server's own reference was pinned: {}",
             bundle.support_yaml
         );
-        assert!(
-            !bundle.support_yaml.contains("main-x"),
-            "support face must stay on the floating tag for every workload: {}",
+        let redis = docs
+            .iter()
+            .find(|d| d.get("kind").and_then(|k| k.as_str()) == Some("StatefulSet"))
+            .expect("the durable store is in the support bundle");
+        assert_eq!(
+            image_of(redis, &["spec", "template", "spec", "initContainers"], 0).as_deref(),
+            Some("reg/cogneva:local"),
+            "the durable store's reference moved off the floating tag: {}",
+            bundle.support_yaml
+        );
+        let backup = docs
+            .iter()
+            .find(|d| d.get("kind").and_then(|k| k.as_str()) == Some("CronJob"))
+            .expect("the backup CronJob is in the support bundle");
+        assert_eq!(
+            image_of(
+                backup,
+                &[
+                    "spec",
+                    "jobTemplate",
+                    "spec",
+                    "template",
+                    "spec",
+                    "containers"
+                ],
+                0
+            )
+            .as_deref(),
+            Some("reg/cogneva:main-x"),
+            "ordinary support code must follow the revision image: {}",
             bundle.support_yaml
         );
     }
@@ -33675,12 +33921,12 @@ exit 0
                 targets.len(),
                 "{profile}: {dir} does not deliver every rollout target"
             );
-            // Support documents are infrastructure/config, not code rollout
-            // targets: every app reference there stays on :local; only target
-            // manifests carry the immutable revision image.
+            // Every support reference follows the revision except the image
+            // server and durable stores, which stay on the floating tag.
             let needle = format!("{repo}:");
             let floating = format!("{repo}:{LOCAL_TAG}");
             let mut support_refs = 0usize;
+            let mut floating_refs = 0usize;
             for doc in serde_yaml::Deserializer::from_str(&bundle.support_yaml) {
                 let Ok(v) = serde_yaml::Value::deserialize(doc) else {
                     continue;
@@ -33688,22 +33934,31 @@ exit 0
                 let Ok(text) = serde_yaml::to_string(&v) else {
                     continue;
                 };
+                let exempt = serves_the_delivered_images(&v) || keeps_durable_state(&v);
+                let expected = if exempt { &floating } else { &image };
                 for (i, _) in text.match_indices(&needle) {
                     assert!(
-                        text[i..].starts_with(&floating),
-                        "{profile}: {dir}/support.yaml — support workload reference moved off \
-                         the floating tag and would roll with code deploys: {}",
+                        text[i..].starts_with(expected),
+                        "{profile}: {dir}/support.yaml — support reference does not match its \
+                         structural exemption (exempt={exempt}, expected={expected}): {}",
                         text[i..]
                             .chars()
                             .take(needle.len() + 24)
                             .collect::<String>()
                     );
                     support_refs += 1;
+                    if exempt {
+                        floating_refs += 1;
+                    }
                 }
             }
             assert!(
                 support_refs > 0,
                 "{profile}: {dir} — no support workload carries an app reference; read nothing"
+            );
+            assert!(
+                floating_refs > 0,
+                "{profile}: {dir} — no exempt support workload stayed on the floating tag; read nothing"
             );
             for t in &bundle.targets {
                 for (i, _) in t.yaml.match_indices(&needle) {
