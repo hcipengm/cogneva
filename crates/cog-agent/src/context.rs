@@ -381,6 +381,53 @@ impl ContextWindow {
         self.trim_if_needed();
     }
 
+    /// Replace the task input at the head of the window in place.
+    ///
+    /// A resumed attempt can carry the previous attempt's first user message
+    /// from its journal. The current request is the authoritative task input.
+    /// Appending it would leave the old message pinned as the floor, so the
+    /// next trim would discard the new request instead. Replace it in place and
+    /// let the window trim everything else to fit.
+    pub fn replace_first_user(&mut self, message: Message) {
+        let Some(index) = self
+            .messages
+            .iter()
+            .position(|m| matches!(m, Message::User { .. }))
+        else {
+            self.add_message(message);
+            return;
+        };
+
+        let message = bound_tool_result(message, self.max_tokens);
+        let old_content = match &self.messages[index] {
+            Message::User { content, .. } => content.clone(),
+            _ => Vec::new(),
+        };
+        let old_text = self.messages[index].content();
+        let old_tokens = estimate_tokens(&old_text);
+        let new_text = message.content();
+        let new_tokens = estimate_tokens(&new_text);
+        let new_content = match &message {
+            Message::User { content, .. } => content.clone(),
+            _ => Vec::new(),
+        };
+        self.messages[index] = message;
+        self.current_tokens = self
+            .current_tokens
+            .saturating_sub(old_tokens)
+            .saturating_add(new_tokens);
+        if let Some(Message::User { content, .. }) = self
+            .history
+            .iter_mut()
+            .find(|m| matches!(m, Message::User { .. }))
+        {
+            if content == &old_content {
+                *content = new_content;
+            }
+        }
+        self.trim_if_needed();
+    }
+
     /// Put a message at the very front.
     ///
     /// The stable half of the prompt (the answer contract) has to sit where the
@@ -1974,6 +2021,24 @@ mod tests {
         let input = "目标 ".repeat(200);
         ctx.add_message(Message::user(input.clone()));
         assert_eq!(ctx.messages()[0].content(), input);
+    }
+
+    #[test]
+    fn the_current_task_input_replaces_the_stale_resumed_one() {
+        let mut ctx = ContextWindow::new(Some(200));
+        ctx.add_message(Message::system("sys"));
+        ctx.add_message(Message::user("旧任务输入 ".repeat(200)));
+        let current = "{\"terminal\":\"done\",\"now\":\"current\",\"gap\":\"none\"}";
+        ctx.replace_first_user(Message::user(current));
+
+        let users: Vec<_> = ctx
+            .messages()
+            .iter()
+            .filter(|m| m.role() == "user")
+            .collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].content(), current);
+        assert!(!ctx.floor_exceeds_budget());
     }
 
     #[test]

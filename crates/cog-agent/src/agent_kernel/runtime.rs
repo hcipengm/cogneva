@@ -2703,15 +2703,20 @@ impl AgentRuntime {
             .then(|| render_varying_half_after_request(&payload))
             .flatten()
             .unwrap_or_else(|| cog_core::contract::prompt::render_varying_half(&payload));
-        if media.is_empty() {
-            self.context.add_message(Message::user(rendered));
+        let task_message = if media.is_empty() {
+            Message::user(rendered)
         } else {
             // 截图与录屏要作为媒体块交给模型，它才看得见——这是通用循环的
             // 能力，不该只有某一条专用判定路径有。
             let mut blocks = Vec::with_capacity(media.len() + 1);
             blocks.push(cog_core::ContentBlock::text(rendered));
             blocks.extend(media);
-            self.context.add_message(Message::user_blocks(blocks));
+            Message::user_blocks(blocks)
+        };
+        if self.resumed_turns > 0 {
+            self.context.replace_first_user(task_message);
+        } else {
+            self.context.add_message(task_message);
         }
 
         // 入口处的尺寸判据：这段正文连「一个字符的开头 + 指针」的形态都装不下时，
