@@ -448,11 +448,11 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         ports: vec![
             stateful::Port {
                 name: "http".into(),
-                port: 6333,
+                port: network_policies::QDRANT_HTTP_PORT,
             },
             stateful::Port {
                 name: "grpc".into(),
-                port: 6334,
+                port: network_policies::QDRANT_GRPC_PORT,
             },
             stateful::Port {
                 name: "p2p".into(),

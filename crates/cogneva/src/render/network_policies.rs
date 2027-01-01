@@ -38,7 +38,10 @@ const REDIS_PORT: u16 = 6379;
 pub(crate) const NATS_PORT: u16 = 4222;
 // cap: fixed — Qdrant HTTP port the vector store serves on.
 // keep: 删掉后向量库连接被丢弃；由「Qdrant HTTP 端口」兜住
-pub(crate) const QDRANT_PORT: u16 = 6333;
+pub(crate) const QDRANT_HTTP_PORT: u16 = 6333;
+// cap: fixed — Qdrant gRPC port the evolution process's vector client dials.
+// keep: 删掉后进化进程的 QdrantVectorBackend 起不来；由「与 QDRANT_URL 同一端口」兜住
+pub(crate) const QDRANT_GRPC_PORT: u16 = 6334;
 // cap: fixed — Meilisearch HTTP port the wiki search backend serves on.
 // keep: 删掉后进化 Pod 的健康检查连不上；由「Meilisearch HTTP 端口」兜住
 const MEILISEARCH_PORT: u16 = 7700;
@@ -215,8 +218,8 @@ fn evolution_deny_egress(namespace: &str, profile: Profile) -> Value {
             "to": [{"podSelector": {}}],
             "ports": [
                 tcp(POSTGRES_PORT), tcp(MYSQL_PORT), tcp(REDIS_PORT), tcp(NATS_PORT),
-                tcp(QDRANT_PORT), tcp(MEILISEARCH_PORT), tcp(SANDBOX_EXECUTOR_PORT),
-                tcp(GATEWAY_INTERNAL_PORT), tcp(CLUSTER_REGISTRY_PORT),
+                tcp(QDRANT_HTTP_PORT), tcp(QDRANT_GRPC_PORT), tcp(MEILISEARCH_PORT),
+                tcp(SANDBOX_EXECUTOR_PORT), tcp(GATEWAY_INTERNAL_PORT), tcp(CLUSTER_REGISTRY_PORT),
                 tcp(CLUSTER_REGISTRY_WALKER_PORT), tcp(S3_PORT),
             ],
         }),
@@ -517,6 +520,28 @@ mod tests {
             assert!(
                 reaches_s3,
                 "{profile:?}: evolution must reach SeaweedFS S3 on port {S3_PORT}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_evolution_egress_reaches_qdrant_on_the_port_its_configmap_names() {
+        for profile in [Profile::Single, Profile::Multi, Profile::Standard] {
+            let docs = render(&inputs(profile));
+            let egress = find(&docs, EVOLUTION_DENY_EGRESS_POLICY)["spec"]["egress"]
+                .as_array()
+                .unwrap();
+            let reaches_qdrant = egress.iter().any(|rule| {
+                rule["ports"]
+                    .as_array()
+                    .is_some_and(|ports| ports.iter().any(|port| port["port"] == QDRANT_GRPC_PORT))
+                    && rule["to"]
+                        .as_array()
+                        .is_some_and(|to| to.iter().any(|peer| peer["podSelector"] == json!({})))
+            });
+            assert!(
+                reaches_qdrant,
+                "{profile:?}: evolution's vector client dials Qdrant gRPC on :{QDRANT_GRPC_PORT}"
             );
         }
     }

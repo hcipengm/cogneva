@@ -10,6 +10,7 @@
 //! for a profile that emits the object is refused, never replaced by an empty
 //! ConfigMap.
 
+use super::network_policies::QDRANT_GRPC_PORT;
 use super::{Inputs, Profile, RenderError};
 use cog_core::config::BOARD_WIP_LIMITS_ENV;
 use cog_core::env::{
@@ -38,8 +39,6 @@ const GATEWAY_WS_PORT: u16 = 8081;
 const GATEWAY_METRICS_PORT: u16 = 9090;
 // cap: fixed — the security gateway's audited/llm proxy port.
 const SECURITY_LLM_PROXY_PORT: u16 = 8081;
-// cap: fixed — the Qdrant gRPC protocol port the client addresses.
-const QDRANT_GRPC_PORT: u16 = 6334;
 // cap: fixed — the in-cluster registry Service port and kubelet NodePort.
 const REGISTRY_SERVICE_PORT: u16 = 5000;
 // cap: fixed — the registry NodePort every node's containerd names.
