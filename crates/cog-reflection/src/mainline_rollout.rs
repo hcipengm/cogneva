@@ -1426,6 +1426,39 @@ pub(crate) fn render_path(path: &[FieldStep]) -> String {
     out
 }
 
+/// JSON Pointer（RFC 6901）的一段：`~` 与 `/` 要转义，否则键名会被拆错。
+fn json_pointer_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// 把一条字段路径在活对象里定位成 JSON Pointer；`Named` 按 `name` 找到当前下标。
+/// 活对象里已经没有这条路径时给 `None`：没有可删的东西。
+pub(crate) fn json_pointer_for_path(
+    live: &serde_json::Value,
+    path: &[FieldStep],
+) -> Option<String> {
+    let mut cur = live;
+    let mut pointer = String::new();
+    for step in path {
+        match step {
+            FieldStep::Key(key) => {
+                cur = cur.get(key)?;
+                pointer.push('/');
+                pointer.push_str(&json_pointer_token(key));
+            }
+            FieldStep::Named(name) => {
+                let array = cur.as_array()?;
+                let index = array
+                    .iter()
+                    .position(|e| e.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))?;
+                cur = &array[index];
+                pointer.push_str(&format!("/{index}"));
+            }
+        }
+    }
+    Some(pointer)
+}
+
 /// 活对象里那条路径上的值。
 pub(crate) fn live_value<'a>(
     live: &'a serde_json::Value,
@@ -1569,6 +1602,18 @@ fn is_measured_container_resources(path: &[FieldStep]) -> bool {
             .any(|step| matches!(step, FieldStep::Key(key) if key == "containers" || key == "initContainers"))
 }
 
+/// 副本数归 placement runtime 写：清单不再声明 `spec.replicas` 时，活对象上的值
+/// 仍然存在（apiserver 缺省为 1，placement 还会按实测容量改写）。它不是这一版
+/// apply 该删的字段，留着也不能读成删除没落地。
+fn is_placement_owned_replicas(resource: &str, path: &[FieldStep]) -> bool {
+    matches!(resource, "deployment.apps" | "statefulset.apps")
+        && matches!(
+            path,
+            [FieldStep::Key(first), FieldStep::Key(second)]
+                if first == "spec" && second == "replicas"
+        )
+}
+
 /// 相对上一版，清单里哪些对象的 `spec` 少了字段。
 ///
 /// 只认两版都有、名字相同的对象：新出现的对象没有「删除」可言，消失的对象由别的
@@ -1609,7 +1654,9 @@ pub(crate) fn objects_that_lost_fields(
             &mut vec![FieldStep::Key("spec".into())],
             &mut paths,
         );
-        paths.retain(|path| !is_measured_container_resources(path));
+        paths.retain(|path| {
+            !is_measured_container_resources(path) && !is_placement_owned_replicas(&resource, path)
+        });
         if paths.is_empty() {
             continue;
         }
@@ -3279,6 +3326,7 @@ impl RolloutExecutor {
                     // 回收方认得它们。失败那一路也删——它派生自包里那份清单，包还在。
                     cog_core::ignore_lost!(tokio::fs::remove_file(&staged_path).await);
                     outcome?;
+                    self.remove_fields_not_declared(&field_removals).await?;
                     let readback = self.read_back_removals(&field_removals).await;
                     if !readback.not_taken.is_empty() {
                         return Err(SFError::Agent(field_removal_not_taken_message(
@@ -3653,6 +3701,55 @@ impl RolloutExecutor {
                 r.resource, r.name, r.namespace
             ))
         })
+    }
+
+    /// 把这一版清单不再声明、却还留在活对象上的字段真正删掉。
+    ///
+    /// server-side apply 只删本 field manager 拥有、且本次声明过的字段，上一版
+    /// 留下的字段它不碰。只读回、只报红，滚动会永远停在一份清单本身正确的版本
+    /// 上，唯一出路是手工 json patch——分工是滚动自己收敛到清单，再交给回读核对。
+    async fn remove_fields_not_declared(&self, removals: &[FieldRemoval]) -> SFResult<()> {
+        for removal in removals {
+            for path in &removal.paths {
+                let live = match self.live_object(removal).await {
+                    Ok(live) => live,
+                    Err(e) => {
+                        warn!(
+                            resource = %removal.resource,
+                            name = %removal.name,
+                            namespace = %removal.namespace,
+                            error = %e,
+                            "mainline rollout: cannot read an object whose manifest dropped \
+                             fields; leaving removal to the readback"
+                        );
+                        continue;
+                    }
+                };
+                let Some(pointer) = json_pointer_for_path(&live, path) else {
+                    continue;
+                };
+                let patch = serde_json::json!([{
+                    "op": "remove",
+                    "path": pointer,
+                }]);
+                info!(
+                    resource = %removal.resource,
+                    name = %removal.name,
+                    path = %render_path(path),
+                    "mainline rollout: removing a field this revision no longer declares"
+                );
+                self.run_kubectl(&[
+                    "patch",
+                    &removal.resource,
+                    &removal.name,
+                    "--type=json",
+                    "-p",
+                    &patch.to_string(),
+                ])
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     /// apply 之后把对象读回来，挑出「清单里删了字段、对象上还挂着」的那些，路径
@@ -5177,6 +5274,9 @@ impl RolloutExecutor {
                         // 回收方认得它们。失败那一路也删——它派生自包里那份清单，包还在。
                         cog_core::ignore_lost!(tokio::fs::remove_file(&path).await);
                         outcome.map_err(|e| classify_before_any_change("support", "", e))?;
+                        self.remove_fields_not_declared(&field_removals)
+                            .await
+                            .map_err(|e| classify_before_any_change("field-removal", "", e))?;
                         // 支撑清单里除了 ConfigMap/Service，还有后端与集群内
                         // registry 这些工作负载，而目标部署的镜像要从这个 registry
                         // 拉、启动要连这些后端。apply 只改动的那些会滚动重启几秒到
@@ -6454,6 +6554,99 @@ spec:
         assert!(
             objects_that_lost_fields(old, new, "cogneva").is_empty(),
             "container resources are written back by the measured loop; dropping the static declaration is not a removal this apply must land"
+        );
+    }
+
+    /// 副本数由 placement runtime 写：清单不再声明 `spec.replicas` 不是这一版 apply
+    /// 该删的字段——apiserver 会补缺省值、placement 还会按实测容量改写。同一个对象
+    /// 上真正被删掉的字段仍然要报出来，不能因为放行 replicas 就把整对象跳过。
+    #[test]
+    fn placement_owned_replicas_are_not_deletions_this_apply_must_make() {
+        let old = "\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cogneva-edge
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+      - name: cogneva
+        env:
+        - name: RETIRED
+          value: x
+";
+        let new = "\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cogneva-edge
+spec:
+  template:
+    spec:
+      containers:
+      - name: cogneva
+        env: []
+";
+        let removals = objects_that_lost_fields(old, new, "cogneva");
+        let paths: Vec<String> = removals
+            .iter()
+            .flat_map(|r| r.paths.iter().map(|p| render_path(p)))
+            .collect();
+        assert_eq!(
+            paths,
+            vec!["spec.template.spec.containers[name=cogneva].env[name=RETIRED]".to_string()],
+            "replicas is owned by placement; the retired env in the same object is still a removal"
+        );
+        let old_sts = "apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: executor\nspec:\n  replicas: 2\n  serviceName: x\n";
+        let new_sts = "apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: executor\nspec:\n  serviceName: x\n";
+        assert!(objects_that_lost_fields(old_sts, new_sts, "cogneva").is_empty());
+    }
+
+    /// 真实残留要用 JSON Patch 删掉，所以路径必须落到活对象的真实下标；列表元素
+    /// 前面插过东西之后，路径里写的名字与下标不是一回事。
+    #[test]
+    fn a_named_list_step_becomes_the_current_array_index_in_a_json_patch_path() {
+        let live = serde_json::json!({
+            "spec": {"template": {"spec": {"containers": [
+                {"name": "sidecar", "env": [{"name": "A", "value": "1"}]},
+                {"name": "backup", "env": [
+                    {"name": "KEEP", "value": "1"},
+                    {"name": "COGNEVA_QDRANT_HTTP_URL", "value": "x"},
+                ]},
+            ]}}}
+        });
+        let path = vec![
+            FieldStep::Key("spec".into()),
+            FieldStep::Key("template".into()),
+            FieldStep::Key("spec".into()),
+            FieldStep::Key("containers".into()),
+            FieldStep::Named("backup".into()),
+            FieldStep::Key("env".into()),
+            FieldStep::Named("COGNEVA_QDRANT_HTTP_URL".into()),
+        ];
+        assert_eq!(
+            json_pointer_for_path(&live, &path).as_deref(),
+            Some("/spec/template/spec/containers/1/env/1")
+        );
+        assert_eq!(
+            json_pointer_for_path(
+                &live,
+                &[FieldStep::Key("spec".into()), FieldStep::Key("gone".into())]
+            ),
+            None
+        );
+        assert_eq!(
+            json_pointer_for_path(
+                &serde_json::json!({"metadata": {"a/b~c": 1}}),
+                &[
+                    FieldStep::Key("metadata".into()),
+                    FieldStep::Key("a/b~c".into()),
+                ]
+            )
+            .as_deref(),
+            Some("/metadata/a~1b~0c")
         );
     }
 
