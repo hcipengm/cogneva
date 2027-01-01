@@ -47,6 +47,9 @@ ALLOWED = {
     # Included only from a #[cfg(test)] module in cog-storage to pin the gate's
     # kind list; the release binary does not compile that module.
     "deploy/scripts/check-identity-history.sh": "test-only include_str! in cog-storage",
+    # Included only from the bootstrap node QoS wiring tests to pin the image's
+    # builder cache paths; the release binary does not compile that module.
+    "Dockerfile": "test-only include_str! in bootstrap",
 }
 
 
