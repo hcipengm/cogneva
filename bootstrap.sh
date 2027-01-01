@@ -909,11 +909,11 @@ main() {
     detect_restricted_net
     # 权限在此结算：后面每一步都要写系统目录，越早失败越省事，报错也才指得准。
     ensure_privileges
-    # 宿主引导器与 buildah 里的镜像构建使用同一套工具链/crate 缓存路径；
-    # Dockerfile 的 builder 固定从 /usr/local/{cargo,rustup} 读取。只在这个入口
-    # 里定默认值，函数级测试仍可把 HOME 指向临时目录验证取不到 rustup 的分支。
-    export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"
-    export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"
+    # 非 root 也要能安装工具链并编译引导器：默认落在调用者 HOME 下，后面
+    # run_launcher 用 sudo -E 把同一对路径交给引导器；buildah 再把它们挂到
+    # builder 专属的 /build/{cargo-home,rustup-home}，不碰运行镜像的 /usr/local。
+    export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+    export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
     export PATH="$CARGO_HOME/bin:$PATH"
     # 一键入口只走一条路径：取当前源码 → 编译同一代的引导器。
     # 引导器再使用同一份源码树构建运行时镜像，避免旧 release 制品与当前

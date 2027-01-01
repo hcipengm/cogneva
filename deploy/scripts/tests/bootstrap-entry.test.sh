@@ -438,6 +438,22 @@ ok_or "ensure_rust：取到 → 正文真的被执行" "RUSTUP-RAN" "$out_ok"
 ok_or "ensure_rust：取到 → 正常退出" "rc=0" "$out_ok"
 check "ensure_rust：取到 → 末尾那次 source 有东西可读" "yes" "$([ -f "$h3/.cargo/env" ] && echo yes || echo no)"
 
+# 非 root 的一键入口不能把 CARGO_HOME/RUSTUP_HOME 指到 /usr/local：
+# rustup 在提权之前运行，普通用户写不进去就会在执行安装前失败。
+h6="$(rust_home)"
+HOME="$h6" PATH="$FAKE:$ORIG_PATH" COGNEVA_CN_MIRROR=0 \
+    COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 /bin/sh -c '
+        . "$1/bootstrap.sh" >/dev/null 2>&1
+        fetch_source() { :; }
+        ensure_rust() { printf "%s|%s\n" "$CARGO_HOME" "$RUSTUP_HOME" > "$HOME/toolchain-homes"; }
+        ensure_cc() { :; }
+        ensure_cargo_mirror() { :; }
+        build_bootstrap() { :; }
+        run_launcher() { :; }
+        main
+    ' _ "$ROOT" >/dev/null 2>&1
+check "非 root 工具链落在调用者 HOME 下" "$h6/.cargo|$h6/.rustup" "$(cat "$h6/toolchain-homes")"
+
 # 对照（旧写法必须命中这条判据）：`curl … | sh -s` 的管道退出码在空输入下是 0，
 # 而失败只会以 `. "$HOME/.cargo/env"` 这个**后果**的形式出现。
 h4="$(rust_home)"; old_rc="$(HOME="$h4" PATH="$RF" RUSTUP_FAKE=fail /bin/sh -c \
