@@ -39,8 +39,25 @@ impl MeilisearchTextIndex {
         self.client.index(&self.index_name)
     }
 
+    /// Meilisearch document id for an index-local page key.
+    ///
+    /// The server accepts only `[A-Za-z0-9_-]` in document ids. Paths that
+    /// already consisted of that set plus the legacy replaced punctuation keep
+    /// their historical key so a populated index stays addressable. Paths with
+    /// any other character (Chinese filenames, spaces, brackets, ...) are
+    /// hashed into a fixed-length ASCII key: valid for Meilisearch, stable
+    /// across processes, and distinct per path instead of collapsing every
+    /// non-ASCII character to the same hyphen.
     fn search_key(path: &str) -> String {
-        path.replace(['/', '\\', '.', '#', ':'], "-")
+        let legacy_safe = path.chars().all(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '/' | '\\' | '.' | '#' | ':')
+        });
+        let replaced = path.replace(['/', '\\', '.', '#', ':'], "-");
+        if legacy_safe && !replaced.is_empty() {
+            return replaced;
+        }
+        use sha2::{Digest, Sha256};
+        format!("h-{:x}", Sha256::digest(path.as_bytes()))
     }
 
     /// Wait for a Meilisearch write task instead of returning on the 202 ack:
@@ -488,6 +505,44 @@ mod tests {
         );
         assert_eq!(migrated[0].path, "reflections/LRN-1.md");
         assert_eq!(migrated[0].content, "body");
+    }
+
+    #[test]
+    fn legacy_ascii_paths_keep_their_existing_search_key() {
+        assert_eq!(
+            MeilisearchTextIndex::search_key("reflections/LRN-1.md"),
+            "reflections-LRN-1-md"
+        );
+        assert_eq!(
+            MeilisearchTextIndex::search_key("design-docs/a_b-c.md"),
+            "design-docs-a_b-c-md"
+        );
+    }
+
+    #[test]
+    fn non_ascii_paths_get_valid_distinct_meilisearch_ids() {
+        let first = MeilisearchTextIndex::search_key(
+            "design-docs/history/internal-docs/2026-12-29_文档投影与安全网关凭证代理终态.md",
+        );
+        let second = MeilisearchTextIndex::search_key(
+            "design-docs/history/internal-docs/2026-12-29_备份凭证与包加密终态.md",
+        );
+        for key in [&first, &second] {
+            assert!(!key.is_empty());
+            assert!(
+                key.chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'),
+                "Meilisearch rejects id {key:?}"
+            );
+        }
+        assert_ne!(first, second, "distinct Chinese paths must not collide");
+        assert_eq!(
+            first,
+            MeilisearchTextIndex::search_key(
+                "design-docs/history/internal-docs/2026-12-29_文档投影与安全网关凭证代理终态.md"
+            ),
+            "the key must be stable across calls"
+        );
     }
 
     #[tokio::test]

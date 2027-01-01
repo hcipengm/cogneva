@@ -226,11 +226,21 @@ impl WikiManager {
         if canonical.is_empty() {
             return Ok(0);
         }
+        let mut indexed_paths: Vec<&str> = Vec::with_capacity(canonical.len());
         for doc in &canonical {
-            index.index_page(doc).await?;
+            if let Err(error) = index.index_page(doc).await {
+                for path in &indexed_paths {
+                    cog_core::ignore_lost!(index.delete_page(path).await);
+                }
+                return Err(error);
+            }
+            indexed_paths.push(doc.path.as_str());
         }
         let indexed = index.document_count().await?;
         if indexed != canonical.len() {
+            for path in &indexed_paths {
+                cog_core::ignore_lost!(index.delete_page(path).await);
+            }
             return Err(SFError::IO(format!(
                 "rebuilt text index holds {} page(s), canonical store has {}",
                 indexed,
@@ -787,6 +797,8 @@ mod tests {
     struct FakeTextIndex {
         docs: Mutex<HashMap<String, String>>,
         fail_writes: Mutex<bool>,
+        writes: Mutex<usize>,
+        fail_from_write: Mutex<Option<usize>>,
     }
 
     #[async_trait::async_trait]
@@ -801,6 +813,13 @@ mod tests {
             if *self.fail_writes.lock().unwrap() {
                 return Err(SFError::IO("index down".into()));
             }
+            let mut writes = self.writes.lock().unwrap();
+            if let Some(from) = *self.fail_from_write.lock().unwrap() {
+                if *writes >= from {
+                    return Err(SFError::IO("index down".into()));
+                }
+            }
+            *writes += 1;
             self.docs
                 .lock()
                 .unwrap()
@@ -953,6 +972,33 @@ mod tests {
             .insert("obsolete.md".into(), "kept".into());
         assert_eq!(wiki.rebuild_text_index_if_empty().await.unwrap(), 0);
         assert!(index.docs.lock().unwrap().contains_key("obsolete.md"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_rebuild_leaves_the_index_empty_for_the_next_attempt() {
+        let objects = Arc::new(MemoryObjects::default());
+        let index = Arc::new(FakeTextIndex::default());
+        let backend: Arc<dyn ObjectBackend> = objects.clone();
+        backend
+            .put("wiki/specs/one.md", b"# One\n\nbody one")
+            .await
+            .unwrap();
+        backend
+            .put("wiki/concepts/two.md", b"# Two\n\nbody two")
+            .await
+            .unwrap();
+        let wiki = manager_with(objects, index.clone());
+
+        *index.fail_from_write.lock().unwrap() = Some(1);
+        assert!(wiki.rebuild_text_index_if_empty().await.is_err());
+        assert!(
+            index.docs.lock().unwrap().is_empty(),
+            "a half-built derived index must not look populated on the next startup"
+        );
+
+        *index.fail_from_write.lock().unwrap() = None;
+        assert_eq!(wiki.rebuild_text_index_if_empty().await.unwrap(), 2);
+        assert_eq!(index.docs.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
