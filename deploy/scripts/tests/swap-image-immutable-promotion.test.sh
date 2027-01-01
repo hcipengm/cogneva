@@ -80,10 +80,16 @@ fi
 first_local_tag="$(grep -nF 'ctr -n k8s.io images tag --force "${IMAGE}:${NEW_TAG}" "${IMAGE}:local"' "$script" | head -n1 | cut -d: -f1)"
 before "节点 :local 只在滚动验证之后才更新" "$verify_line" "$first_local_tag"
 before "全部 registry :local 晋级先于节点暖缓存更新" "$promote_call" "$first_local_tag"
-if grep -qE 'uata1|uata2|30510|30520|30530' "$script"; then
-  bad "换版脚本硬编码了站点名或 NodePort"
+# 端点与 NodePort 只能由 cogneva-registry-sites 动态发现；脚本里除集群内固定
+# mirror 端口 30500 外不得出现数字端口字面量或 IP 端点。真实站点身份由 cluster
+# lane 的 no-measured-environment-identities 在现网实测覆盖，不在静态格抄字面量。
+hardcoded_ports="$(grep -oE ':[0-9]{4,5}\b' "$script" | tr -d ':' | grep -vx '30500' || true)"
+if [ -n "$hardcoded_ports" ]; then
+  bad "换版脚本硬编码了端口或 NodePort：$(printf '%s' "$hardcoded_ports" | tr '\n' ' ')"
+elif grep -qE '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' "$script"; then
+  bad "换版脚本硬编码了 IP 端点"
 else
-  ok "换版脚本不硬编码站点名与 NodePort，端点全部来自集群发布表"
+  ok "换版脚本不硬编码站点端点与 NodePort，端点全部来自集群发布表"
 fi
 
 # PVC：存在性判断 + 只建不存在的那一份，不整份 apply 已绑定卷。

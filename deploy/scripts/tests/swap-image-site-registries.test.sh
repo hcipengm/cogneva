@@ -64,14 +64,14 @@ TARGET_TAG="9.9.9"
 SOURCE_REF="localhost/cogneva:${TARGET_TAG}"
 
 cat >"${work}/cm.json" <<'JSON'
-{"data":{"mirrorHost":"localhost:30500","siteLabel":"cogneva.io/site","writerSite":"server","server":"http://127.0.0.1:30500","uata1":"http://127.0.0.1:30530","uata2":"http://127.0.0.1:30520","worker":"http://127.0.0.1:30510"}}
+{"data":{"mirrorHost":"localhost:30500","siteLabel":"cogneva.io/site","writerSite":"site-a","site-a":"http://127.0.0.1:39000","site-b":"http://127.0.0.1:39001","site-c":"http://127.0.0.1:39002","site-d":"http://127.0.0.1:39003"}}
 JSON
 
 expected_endpoints="$(cat <<'EOF'
-server	127.0.0.1:30500	1
-uata1	127.0.0.1:30530	0
-uata2	127.0.0.1:30520	0
-worker	127.0.0.1:30510	0
+site-a	127.0.0.1:39000	1
+site-b	127.0.0.1:39001	0
+site-c	127.0.0.1:39002	0
+site-d	127.0.0.1:39003	0
 EOF
 )"
 actual_endpoints="$(registry_site_endpoints cogneva)"
@@ -88,13 +88,13 @@ else
   bad "缺端点表时不应臆造站点端点"
 fi
 cat >"${work}/cm.json" <<'JSON'
-{"data":{"mirrorHost":"localhost:30500","siteLabel":"cogneva.io/site","writerSite":"server","server":"http://127.0.0.1:30500","uata1":"http://127.0.0.1:30530","uata2":"http://127.0.0.1:30520","worker":"http://127.0.0.1:30510"}}
+{"data":{"mirrorHost":"localhost:30500","siteLabel":"cogneva.io/site","writerSite":"site-a","site-a":"http://127.0.0.1:39000","site-b":"http://127.0.0.1:39001","site-c":"http://127.0.0.1:39002","site-d":"http://127.0.0.1:39003"}}
 JSON
 
 set_digest() { # <endpoint> <tag> <digest>
   printf '%s' "$3" >"${work}/digest-${1//:/_}-${2}"
 }
-for endpoint in 127.0.0.1:30500 127.0.0.1:30530 127.0.0.1:30520 127.0.0.1:30510; do
+for endpoint in 127.0.0.1:39000 127.0.0.1:39001 127.0.0.1:39002 127.0.0.1:39003; do
   set_digest "$endpoint" "$TARGET_TAG" "$EXPECTED"
 done
 
@@ -104,7 +104,7 @@ if output="$(registry_seed_endpoints "$SOURCE_REF" "$TARGET_TAG" "$EXPECTED" 0 "
 else
   bad "站点都就绪时播种失败：$(printf '%s' "$output" | tr '\n' ' ')"
 fi
-for endpoint in 127.0.0.1:30530 127.0.0.1:30520 127.0.0.1:30510; do
+for endpoint in 127.0.0.1:39001 127.0.0.1:39002 127.0.0.1:39003; do
   push="buildah push --tls-verify=false ${SOURCE_REF} ${endpoint}/cogneva:${TARGET_TAG}"
   verify="curl http://${endpoint}/v2/cogneva/manifests/${TARGET_TAG}"
   push_line="$(grep -nF -- "$push" "${work}/calls.log" | head -n1 | cut -d: -f1 || true)"
@@ -115,26 +115,26 @@ for endpoint in 127.0.0.1:30530 127.0.0.1:30520 127.0.0.1:30510; do
     bad "站点 ${endpoint} 未按「推送后校验」顺序完成"
   fi
 done
-if grep -qF -- "buildah push --tls-verify=false ${SOURCE_REF} 127.0.0.1:30500/cogneva:${TARGET_TAG}" "${work}/calls.log"; then
+if grep -qF -- "buildah push --tls-verify=false ${SOURCE_REF} 127.0.0.1:39000/cogneva:${TARGET_TAG}" "${work}/calls.log"; then
   bad "writer 已由调用方先播种，不应重复推送"
 else
   ok "writer 只校验不重复推送"
 fi
 
-rm -f "${work}/digest-127.0.0.1_30520-${TARGET_TAG}"
+rm -f "${work}/digest-127.0.0.1_39002-${TARGET_TAG}"
 : >"${work}/calls.log"
 if output="$(registry_seed_endpoints "$SOURCE_REF" "$TARGET_TAG" "$EXPECTED" 0 "$actual_endpoints" 2>&1)"; then
   bad "站点缺目标 tag 时仍判成功"
 else
-  if printf '%s' "$output" | grep -qF '127.0.0.1:30520' && printf '%s' "$output" | grep -qF 'digest 不符'; then
+  if printf '%s' "$output" | grep -qF '127.0.0.1:39002' && printf '%s' "$output" | grep -qF 'digest 不符'; then
     ok "任一站点缺目标 tag 时立即失败并点名端点"
   else
     bad "失败输出没有点名缺失站点：$(printf '%s' "$output" | tr '\n' ' ')"
   fi
 fi
-set_digest 127.0.0.1:30520 "$TARGET_TAG" "$EXPECTED"
+set_digest 127.0.0.1:39002 "$TARGET_TAG" "$EXPECTED"
 
-for endpoint in 127.0.0.1:30500 127.0.0.1:30530 127.0.0.1:30520 127.0.0.1:30510; do
+for endpoint in 127.0.0.1:39000 127.0.0.1:39001 127.0.0.1:39002 127.0.0.1:39003; do
   set_digest "$endpoint" local "$EXPECTED"
 done
 : >"${work}/calls.log"
@@ -143,7 +143,7 @@ if output="$(registry_promote_endpoints "$SOURCE_REF" "$EXPECTED" 0 "$actual_end
 else
   bad ":local 晋级失败：$(printf '%s' "$output" | tr '\n' ' ')"
 fi
-for endpoint in 127.0.0.1:30500 127.0.0.1:30530 127.0.0.1:30520 127.0.0.1:30510; do
+for endpoint in 127.0.0.1:39000 127.0.0.1:39001 127.0.0.1:39002 127.0.0.1:39003; do
   if grep -qF -- "buildah push --tls-verify=false ${SOURCE_REF} ${endpoint}/cogneva:local" "${work}/calls.log" \
     && grep -qF -- "curl http://${endpoint}/v2/cogneva/manifests/local" "${work}/calls.log"; then
     ok "registry ${endpoint} 的 :local 已晋级并校验"
