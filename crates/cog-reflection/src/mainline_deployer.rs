@@ -5378,7 +5378,7 @@ impl MainlineDeployer {
         accept: &[&str],
         body: Option<(&str, &[u8])>,
     ) -> SFResult<HttpResponseParts> {
-        let (host, port) = endpoint_host_port(&endpoint).ok_or_else(|| {
+        let (host, port) = endpoint_host_port(endpoint).ok_or_else(|| {
             SFError::Agent(format!("registry endpoint {endpoint:?} is not host:port"))
         })?;
         self.plain_http(host, port, method, path, accept, body)
