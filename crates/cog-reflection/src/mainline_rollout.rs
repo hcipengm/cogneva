@@ -3709,15 +3709,15 @@ impl RolloutExecutor {
     /// 留下的字段它不碰。只读回、只报红，滚动会永远停在一份清单本身正确的版本
     /// 上，唯一出路是手工 json patch——分工是滚动自己收敛到清单，再交给回读核对。
     async fn remove_fields_not_declared(&self, removals: &[FieldRemoval]) -> SFResult<()> {
-        for removal in removals {
-            for path in &removal.paths {
-                let live = match self.live_object(removal).await {
+        for r in removals {
+            for path in &r.paths {
+                let live = match self.live_object(r).await {
                     Ok(live) => live,
                     Err(e) => {
                         warn!(
-                            resource = %removal.resource,
-                            name = %removal.name,
-                            namespace = %removal.namespace,
+                            resource = %r.resource,
+                            name = %r.name,
+                            namespace = %r.namespace,
                             error = %e,
                             "mainline rollout: cannot read an object whose manifest dropped \
                              fields; leaving removal to the readback"
@@ -3733,15 +3733,15 @@ impl RolloutExecutor {
                     "path": pointer,
                 }]);
                 info!(
-                    resource = %removal.resource,
-                    name = %removal.name,
+                    resource = %r.resource,
+                    name = %r.name,
                     path = %render_path(path),
                     "mainline rollout: removing a field this revision no longer declares"
                 );
                 self.run_kubectl(&[
                     "patch",
-                    &removal.resource,
-                    &removal.name,
+                    &r.resource,
+                    &r.name,
                     "--type=json",
                     "-p",
                     &patch.to_string(),
