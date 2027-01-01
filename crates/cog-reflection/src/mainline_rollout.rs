@@ -7096,21 +7096,21 @@ spec:
         let live = serde_json::json!({"items": [
             {"kind": "Deployment", "metadata": {"name": "cogneva-evolution"},
              "spec": {"template": {"spec": {"nodeSelector": {
-                 "cogneva.site": "server", "kubernetes.io/hostname": "node1"}}}}},
+                 "cogneva.site": "server", "kubernetes.io/hostname": "node-a"}}}}},
             {"kind": "StatefulSet", "metadata": {"name": "db"},
              "spec": {"template": {"spec": {"nodeSelector": {
-                 "kubernetes.io/hostname": "node2"}}}}},
+                 "kubernetes.io/hostname": "node-b"}}}}},
             {"kind": "Deployment", "metadata": {"name": "unbound"},
              "spec": {"template": {"spec": {"nodeSelector": {"cogneva.site": "server"}}}}}
         ]});
         let bindings = placement_bindings_from_workloads(&live);
         assert_eq!(
             bindings.get(&("Deployment".into(), "cogneva-evolution".into())),
-            Some(&"node1".to_string())
+            Some(&"node-a".to_string())
         );
         assert_eq!(
             bindings.get(&("StatefulSet".into(), "db".into())),
-            Some(&"node2".to_string())
+            Some(&"node-b".to_string())
         );
         assert!(!bindings.contains_key(&("Deployment".into(), "unbound".into())));
 
@@ -7157,8 +7157,8 @@ spec:
                 .and_then(|v| v.as_str())
         }
         assert_eq!(value(&docs[0], "cogneva.site"), Some("server"));
-        assert_eq!(value(&docs[0], PLACEMENT_HOST_LABEL), Some("node1"));
-        assert_eq!(value(&docs[1], PLACEMENT_HOST_LABEL), Some("node2"));
+        assert_eq!(value(&docs[0], PLACEMENT_HOST_LABEL), Some("node-a"));
+        assert_eq!(value(&docs[1], PLACEMENT_HOST_LABEL), Some("node-b"));
         assert_eq!(value(&docs[2], "cogneva.site"), Some("server"));
         assert_eq!(value(&docs[2], PLACEMENT_HOST_LABEL), None);
         assert_eq!(
