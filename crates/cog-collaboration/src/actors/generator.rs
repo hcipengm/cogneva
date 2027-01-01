@@ -200,6 +200,10 @@ impl GeneratorActor {
         if let Some(block) = principles_block(&task.input) {
             ctx["principles"] = block;
         }
+        if let Some(fields) = ctx.get_mut("input").and_then(|input| input.as_object_mut()) {
+            fields.remove(cog_core::INPUT_PRINCIPLES);
+            fields.remove(cog_core::INPUT_PLANNER_PRINCIPLES);
+        }
 
         // Inject reference implementations if knowledge backend is wired.
         if let Some(ref k) = self.knowledge {

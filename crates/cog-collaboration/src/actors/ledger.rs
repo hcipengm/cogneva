@@ -99,11 +99,25 @@ impl PinnedBatch {
             "tasks": self.tasks.iter().map(|task| serde_json::json!({
                 "id": task.id,
                 "task_type": task.task_type,
-                "input": task.input,
+                "input": prompt_input(&task.input),
                 "design_docs": task.design_docs,
             })).collect::<Vec<_>>(),
         })
     }
+}
+
+/// 任务输入进入角色提示词的投影。
+///
+/// 原则原文由角色从唯一正本匹配后单独注入 `context.principles`；任务行里
+/// 可能残留的旧 `principles` / `planner_principles` 副本不再随着每条任务重发。
+/// 两份同样的字既多付 token，也会在原则正本更新后变成漂移副本。
+pub(crate) fn prompt_input(input: &serde_json::Value) -> serde_json::Value {
+    let mut projected = input.clone();
+    if let Some(fields) = projected.as_object_mut() {
+        fields.remove(cog_core::INPUT_PRINCIPLES);
+        fields.remove(cog_core::INPUT_PLANNER_PRINCIPLES);
+    }
+    projected
 }
 
 impl LedgerView {
@@ -126,6 +140,14 @@ impl LedgerView {
             let Some(mut item) = task.cells() else {
                 continue;
             };
+            // 终态失败不是待办：失败回流新意图，旧行不再每一轮被重新拉进批。
+            if task.status == cog_core::TaskStatus::Failed {
+                view.held.insert(
+                    task.id.clone(),
+                    "终态失败 — 失败回流新意图，这一轮不排".to_string(),
+                );
+                continue;
+            }
             let (gap, _) = gap_and_touches(&item.gap);
             item.gap = gap;
             let (declared, touches_unknown) = task_explicit_touches(task);
@@ -1005,7 +1027,9 @@ pub(crate) async fn open_round_for_workspace(
                 if task.orchestration() == cog_core::TaskOrchestration::Pge
                     && !matches!(
                         task.status,
-                        cog_core::TaskStatus::Completed | cog_core::TaskStatus::Cancelled
+                        cog_core::TaskStatus::Completed
+                            | cog_core::TaskStatus::Failed
+                            | cog_core::TaskStatus::Cancelled
                     )
                 {
                     tasks_in_batch.push(task.clone());

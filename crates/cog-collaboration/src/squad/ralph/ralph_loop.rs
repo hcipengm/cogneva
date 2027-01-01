@@ -33,16 +33,18 @@ fn batch_design_docs(tasks: &[Task]) -> Vec<cog_core::DesignDocRef> {
 }
 
 /// A task enters the planning pass when it is a PGE task that has not yet
-/// closed its three cells or has no explicit touch declaration. Completed and
-/// cancelled rows are facts, not work; tasks already pinned by another round
-/// are owned elsewhere and are left alone.
+/// closed its three cells or has no explicit touch declaration. Completed,
+/// failed and cancelled rows are facts, not work: failure returns as a new
+/// intent, so the old row is never planned or batched again.
 fn needs_planning(task: &Task) -> bool {
     use cog_core::contract::task_cells::{gap_before_touches, EMPTY_GAP};
 
     if task.orchestration() != cog_core::TaskOrchestration::Pge
         || matches!(
             task.status,
-            cog_core::TaskStatus::Completed | cog_core::TaskStatus::Cancelled
+            cog_core::TaskStatus::Completed
+                | cog_core::TaskStatus::Failed
+                | cog_core::TaskStatus::Cancelled
         )
     {
         return false;
@@ -80,7 +82,7 @@ fn planning_candidates_context(workspace: &str, tasks: &[Task]) -> serde_json::V
             serde_json::json!({
                 "id": task.id,
                 "task_type": task.task_type,
-                "input": task.input,
+                "input": crate::actors::ledger::prompt_input(&task.input),
                 "design_docs": task.design_docs,
             })
         })
@@ -918,15 +920,16 @@ impl RalphLoop {
         .await
     }
 
-    /// Plan the pending PGE tasks once, before any batch is pinned.
+    /// Plan the triggering task once before a batch is pinned.
     ///
     /// A task without three closed cells cannot be selected by the batch
     /// selector, so running the planner after `open_round_for_workspace` would
-    /// leave every open task permanently outside the loop. The planner writes
-    /// its answer back to the task facts first; the batch selector then reads
-    /// those facts and decides which tasks are actually eligible. No touch is
-    /// invented here: when the planner supplies none, the task stays outside
-    /// the batch until an explicit surface exists.
+    /// leave that task permanently outside the loop. Only the task this run is
+    /// anchored to is planned: the planner's input contract writes the three
+    /// cells for an arriving task, while the batch selector reads task facts
+    /// and stays free of a workspace-wide planning prompt. No touch is invented
+    /// here: when the planner supplies none, the task stays outside the batch
+    /// until an explicit surface exists.
     async fn plan_before_batch(
         &self,
         goal: &str,
@@ -952,13 +955,16 @@ impl RalphLoop {
             .iter()
             .flat_map(|round| round.batch.iter().cloned())
             .collect();
-        let candidates: Vec<Task> = tasks
-            .into_iter()
-            .filter(|task| needs_planning(task) && !occupied.contains(&task.id))
-            .collect();
-        if candidates.is_empty() {
+        let Some(trigger_id) = self.task_id.as_deref() else {
+            return Ok(None);
+        };
+        let Some(trigger) = tasks.into_iter().find(|task| task.id == trigger_id) else {
+            return Ok(None);
+        };
+        if occupied.contains(&trigger.id) || !needs_planning(&trigger) {
             return Ok(None);
         }
+        let candidates = vec![trigger];
 
         let mut seed = context.clone();
         seed["goal"] = serde_json::json!(goal);
@@ -2458,6 +2464,10 @@ mod tests {
         first.terminal.clear();
         first.now.clear();
         first.gap.clear();
+        first.input[cog_core::INPUT_PRINCIPLES] =
+            serde_json::json!([{"slug": "p", "statement": "binding rule"}]);
+        first.input[cog_core::INPUT_PLANNER_PRINCIPLES] =
+            serde_json::json!([{"slug": "p", "statement": "binding rule"}]);
         first.design_docs = vec![
             cog_core::DesignDocRef {
                 doc_path: "docs/b.md".into(),
@@ -2472,9 +2482,6 @@ mod tests {
         ];
         backend.put_task(first);
         let mut second = runnable_task("t2");
-        second.terminal.clear();
-        second.now.clear();
-        second.gap.clear();
         second.design_docs = vec![
             cog_core::DesignDocRef {
                 doc_path: "docs/a.md".into(),
@@ -2516,6 +2523,7 @@ mod tests {
             stall_threshold: 2,
         });
         let mut ralph = RalphLoop::new().with_round_events(rounds.clone());
+        ralph = ralph.with_task("t1");
         ralph.state_backend = Some(backend);
         let verdict = ralph
             .run_pipeline(
@@ -2573,10 +2581,22 @@ mod tests {
         let planner_input = &planner_agent.seen()[0];
         assert_eq!(
             batch_ids(planner_input),
-            vec!["t1", "t2"],
-            "planner must receive the pending task order before the batch is pinned"
+            vec!["t1"],
+            "planner plans only the triggering task before the batch is pinned"
         );
         assert_eq!(planner_agent.seen().len(), 1, "planner runs once");
+        let planner_batch_tasks = planner_input["context"]["fixed_batch"]["tasks"]
+            .as_array()
+            .expect("planner fixed_batch tasks");
+        for row in planner_batch_tasks {
+            assert!(
+                row["input"].get(cog_core::INPUT_PRINCIPLES).is_none()
+                    && row["input"]
+                        .get(cog_core::INPUT_PLANNER_PRINCIPLES)
+                        .is_none(),
+                "raw principle copies must not ride along inside fixed_batch"
+            );
+        }
         let generator_input = &generator_agent.seen()[0];
         assert_eq!(
             batch_ids(generator_input),
@@ -2597,6 +2617,18 @@ mod tests {
             expected_docs,
             "generator must receive the deduplicated design docs of the whole pinned batch"
         );
+        for row in generator_input["context"]["fixed_batch"]["tasks"]
+            .as_array()
+            .expect("generator fixed_batch tasks")
+        {
+            assert!(
+                row["input"].get(cog_core::INPUT_PRINCIPLES).is_none()
+                    && row["input"]
+                        .get(cog_core::INPUT_PLANNER_PRINCIPLES)
+                        .is_none(),
+                "the pinned batch prompt must not carry duplicate principle arrays"
+            );
+        }
         let evaluator_calls = evaluator_agent.seen();
         assert_eq!(
             evaluator_calls.len(),
@@ -2653,6 +2685,7 @@ mod tests {
             stall_threshold: 2,
         });
         let mut ralph = RalphLoop::new().with_round_events(rounds.clone());
+        ralph = ralph.with_task("open-1");
         ralph.state_backend = Some(backend.clone());
         let verdict = ralph
             .run_pipeline(
@@ -4381,6 +4414,40 @@ mod tests {
             serde_json::json!({"goal": "x"}),
         );
         assert!(needs_planning(&brand_new));
+
+        let mut dead = runnable_task("dead");
+        dead.status = cog_core::TaskStatus::Failed;
+        assert!(
+            !needs_planning(&dead),
+            "a terminal failed row returns as a new intent, not another planning round"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_task_never_reenters_the_batch() {
+        let backend = Arc::new(BoardMockBackend::new());
+        let mut dead = runnable_task("dead");
+        dead.status = cog_core::TaskStatus::Failed;
+        backend.put_task(dead);
+        let rounds = Arc::new(RecordingRoundEvents::new());
+        let events: Arc<dyn cog_core::RoundEvents> = rounds.clone();
+        let pinned = crate::actors::ledger::open_round_for_workspace(
+            "default",
+            None,
+            Some(&events),
+            Some(backend.as_ref()),
+            "ralph:trigger",
+        )
+        .await
+        .expect("batch selection must not fail");
+        assert!(
+            pinned.is_none(),
+            "a failed task is terminal and must not be reopened as the only batch member"
+        );
+        assert!(
+            rounds.opened().is_empty(),
+            "no round opens for terminal work"
+        );
     }
 
     fn runnable_backend() -> Arc<BoardMockBackend> {
