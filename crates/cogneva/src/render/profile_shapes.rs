@@ -179,6 +179,9 @@ mod tests {
         assert!(!env_names(&standard)
             .iter()
             .any(|n| n == "COGNEVA_OUTWARD_QUERIES"));
+        assert!(!env_names(&single)
+            .iter()
+            .any(|n| n == "COGNEVA_MEMORY_LOAD_RERANKER_MODEL"));
         assert_ne!(single, multi);
         assert!(shape("cogneva-edge", Profile::Multi, "cogneva", "image:test").is_some());
         assert!(shape("cogneva-edge", Profile::Single, "cogneva", "image:test").is_none());

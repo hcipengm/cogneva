@@ -2418,13 +2418,14 @@ const GIT_REMOTE_SUBDIR: &str = "git-remote";
 /// Pod 直接 FailedMount，而空白机上还没有任何东西往这个目录里放过权重，于是
 /// 「权重还没落地」长成了「装不上」。
 ///
-/// 单节点 profile 默认启用 BGE-M3（dense + sparse）与 BGE reranker，因此空白机
-/// 安装必须把两份权重装齐；空目录只会让进程静默降级成没有向量与精排。下载与
-/// 哈希校验只保留在 `deploy/scripts/fetch-model-weights.sh` 一处，引导器在部署
-/// 清单之前调用它，失败即停，重跑由脚本自己的缓存校验续上。
+/// 单节点 profile 默认启用 BGE-M3（dense + sparse），因此空白机安装必须把这份
+/// 权重装齐；空目录只会让进程静默降级成没有向量。reranker 在配置正本里是显式
+/// opt-in，不随单节点安装默认下载。下载与哈希校验只保留在
+/// `deploy/scripts/fetch-model-weights.sh` 一处，引导器在部署清单之前调用它，
+/// 失败即停，重跑由脚本自己的缓存校验续上。
 const MODEL_WEIGHTS_FETCHER: &str = "deploy/scripts/fetch-model-weights.sh";
 const MODEL_WEIGHTS_HOST_DIR: &str = "/srv/cogneva/models/fastembed";
-const MODEL_WEIGHT_MODELS: &[&str] = &["bge-m3", "reranker"];
+const MODEL_WEIGHT_MODELS: &[&str] = &["bge-m3"];
 
 async fn ensure_model_weights() -> Result<()> {
     let dir = Path::new(MODEL_WEIGHTS_HOST_DIR);

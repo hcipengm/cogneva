@@ -365,10 +365,6 @@ pub fn shape(
                         "name": cog_core::env::ENV_MEMORY_LOAD_EMBEDDING_MODEL,
                         "value": "true",
                       },
-                      {
-                        "name": cog_core::env::ENV_MEMORY_LOAD_RERANKER_MODEL,
-                        "value": "true",
-                      },
                     ],
                     "startupProbe": {
                       "httpGet": {
