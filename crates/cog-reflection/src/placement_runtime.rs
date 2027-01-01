@@ -73,9 +73,6 @@ pub struct PlacementRuntimeState {
     pub status: RuntimeStatus,
     #[serde(default)]
     pub last_unresolved_at: Option<u64>,
-    /// Single-replica unit bindings already written to workload nodeSelector.
-    #[serde(default)]
-    pub applied_bindings: BTreeMap<String, String>,
     /// Last cumulative CPU reading per pod UID from host-ledger cgroups, so a
     /// later round derives a rate over the actually elapsed interval.
     #[serde(default)]
@@ -1196,17 +1193,14 @@ async fn fetch_json(args: &[&str]) -> Result<Value, String> {
 /// and StatefulSet bindings live in per-replica claims or per-ordinal
 /// admission, never in a shared pod-template selector.
 pub fn single_replica_assignments(solution: &PlacementSolution) -> Vec<(String, String)> {
-    let mut by_unit: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut by_unit: BTreeMap<&str, Vec<&crate::placement::PlacementSlot>> = BTreeMap::new();
     for slot in &solution.slots {
-        by_unit
-            .entry(slot.unit_id.as_str())
-            .or_default()
-            .push(slot.host_id.as_str());
+        by_unit.entry(slot.unit_id.as_str()).or_default().push(slot);
     }
     by_unit
         .into_iter()
-        .filter_map(|(unit, hosts)| {
-            (hosts.len() == 1).then(|| (unit.to_string(), hosts[0].to_string()))
+        .filter_map(|(unit, slots)| {
+            (slots.len() == 1).then(|| (unit.to_string(), slots[0].host_id.clone()))
         })
         .collect()
 }
@@ -1250,6 +1244,76 @@ fn workload_already_bound(workloads: &Value, kind: &str, name: &str, host: &str)
                 .and_then(Value::as_str)
                 == Some(host)
         })
+}
+
+fn workload_host_binding(workloads: &Value, kind: &str, name: &str) -> Option<String> {
+    workloads
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|item| {
+            item.get("kind").and_then(Value::as_str) == Some(kind)
+                && item.pointer("/metadata/name").and_then(Value::as_str) == Some(name)
+        })
+        .and_then(|item| {
+            item.pointer("/spec/template/spec/nodeSelector")
+                .and_then(Value::as_object)
+                .and_then(|selector| selector.get("kubernetes.io/hostname"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+}
+
+/// Deployments whose template still carries a solver-owned host binding even
+/// though the current solution is no longer exactly one pod on one host. Units
+/// absent from the solution are left alone: they were not measured this round,
+/// and "not measured" is not a reason to remove a binding that was proven.
+pub(crate) fn stale_template_bindings(
+    workloads: &Value,
+    solution: &PlacementSolution,
+) -> Vec<String> {
+    let desired: BTreeSet<String> = single_replica_assignments(solution)
+        .into_iter()
+        .map(|(unit, _)| unit)
+        .collect();
+    let mut no_template_binding: BTreeSet<String> = BTreeSet::new();
+    for allocation in &solution.unit_replicas {
+        if allocation.replicas != 1 {
+            no_template_binding.insert(allocation.unit_id.clone());
+        }
+    }
+    let mut slot_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for slot in &solution.slots {
+        *slot_counts.entry(slot.unit_id.as_str()).or_default() += 1;
+    }
+    for (unit, count) in slot_counts {
+        if count != 1 {
+            no_template_binding.insert(unit.to_string());
+        }
+    }
+    let mut stale = Vec::new();
+    for item in workloads
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if item.get("kind").and_then(Value::as_str) != Some("Deployment") {
+            continue;
+        }
+        let Some(name) = item.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let unit = format!("Deployment/{name}");
+        if desired.contains(&unit) || !no_template_binding.contains(&unit) {
+            continue;
+        }
+        if workload_host_binding(workloads, "Deployment", name).is_some() {
+            stale.push(name.to_string());
+        }
+    }
+    stale
 }
 
 fn workload_replicas(workloads: &Value, kind: &str, name: &str) -> Option<u64> {
@@ -1325,7 +1389,6 @@ async fn apply_single_replica_bindings(
     ns: &str,
     workloads: &Value,
     solution: &PlacementSolution,
-    applied: &mut BTreeMap<String, String>,
 ) -> usize {
     let mut changed = 0usize;
     for (unit_id, host) in single_replica_assignments(solution) {
@@ -1333,7 +1396,6 @@ async fn apply_single_replica_bindings(
             continue;
         };
         if workload_already_bound(workloads, kind, name, &host) {
-            applied.insert(unit_id, host);
             continue;
         }
         let resource = match kind {
@@ -1360,11 +1422,51 @@ async fn apply_single_replica_bindings(
             Ok(_) => {
                 changed += 1;
                 info!(kind, name, %host, "placement runtime: bound single-replica workload");
-                applied.insert(unit_id, host);
             }
             Err(error) => {
                 warn!(kind, name, %host, %error, "placement runtime: binding patch failed")
             }
+        }
+    }
+    changed
+}
+
+async fn clear_stale_template_bindings(
+    ns: &str,
+    workloads: &Value,
+    solution: &PlacementSolution,
+) -> usize {
+    let mut changed = 0usize;
+    for name in stale_template_bindings(workloads, solution) {
+        let body = serde_json::json!([{
+            "op": "remove",
+            "path": "/spec/template/spec/nodeSelector/kubernetes.io~1hostname"
+        }])
+        .to_string();
+        match kubectl(&[
+            "patch",
+            "deployment",
+            &name,
+            "-n",
+            ns,
+            "--type=json",
+            "-p",
+            &body,
+        ])
+        .await
+        {
+            Ok(_) => {
+                changed += 1;
+                info!(
+                    name,
+                    "placement runtime: cleared a template binding that no longer applies"
+                );
+            }
+            Err(error) => warn!(
+                name,
+                %error,
+                "placement runtime: stale template binding cleanup failed"
+            ),
         }
     }
     changed
@@ -1439,14 +1541,10 @@ async fn round(
     if matches!(outcome, ReconcileOutcome::Solved { .. }) {
         if let Some(solution) = state.last_proven.clone() {
             let changed_replicas = apply_unit_replicas(ns.as_str(), &workloads, &solution).await;
-            let changed = apply_single_replica_bindings(
-                ns.as_str(),
-                &workloads,
-                &solution,
-                &mut state.applied_bindings,
-            )
-            .await;
-            if changed > 0 || changed_replicas > 0 {
+            let changed = apply_single_replica_bindings(ns.as_str(), &workloads, &solution).await;
+            let changed_cleanup =
+                clear_stale_template_bindings(ns.as_str(), &workloads, &solution).await;
+            if changed > 0 || changed_cleanup > 0 || changed_replicas > 0 {
                 if let Err(error) = state.save(path) {
                     warn!(%error, "placement runtime: bound state save failed");
                 }
@@ -1720,6 +1818,16 @@ mod tests {
                     replica: 1,
                     host_id: "h-b".into(),
                 },
+                crate::placement::PlacementSlot {
+                    unit_id: "Deployment/same-host".into(),
+                    replica: 0,
+                    host_id: "h-a".into(),
+                },
+                crate::placement::PlacementSlot {
+                    unit_id: "Deployment/same-host".into(),
+                    replica: 1,
+                    host_id: "h-a".into(),
+                },
             ],
             counts: Vec::new(),
             loss_seconds: 0,
@@ -1755,6 +1863,61 @@ mod tests {
             "one",
             "h-b"
         ));
+    }
+
+    #[test]
+    fn stale_template_bindings_are_only_cleared_for_units_no_longer_single_replica() {
+        let solution = PlacementSolution {
+            unit_replicas: vec![
+                crate::placement::UnitAllocation {
+                    unit_id: "Deployment/one".into(),
+                    replicas: 1,
+                },
+                crate::placement::UnitAllocation {
+                    unit_id: "Deployment/two".into(),
+                    replicas: 2,
+                },
+                crate::placement::UnitAllocation {
+                    unit_id: "Deployment/zero".into(),
+                    replicas: 0,
+                },
+            ],
+            slots: vec![
+                crate::placement::PlacementSlot {
+                    unit_id: "Deployment/one".into(),
+                    replica: 0,
+                    host_id: "h-a".into(),
+                },
+                crate::placement::PlacementSlot {
+                    unit_id: "Deployment/two".into(),
+                    replica: 0,
+                    host_id: "h-a".into(),
+                },
+                crate::placement::PlacementSlot {
+                    unit_id: "Deployment/two".into(),
+                    replica: 1,
+                    host_id: "h-a".into(),
+                },
+            ],
+            counts: Vec::new(),
+            loss_seconds: 0,
+            balance: Vec::new(),
+            canonical: String::new(),
+        };
+        let workloads = json!({"items": [
+            {"kind": "Deployment", "metadata": {"name": "one"},
+             "spec": {"template": {"spec": {"nodeSelector": {"kubernetes.io/hostname": "h-a"}}}}},
+            {"kind": "Deployment", "metadata": {"name": "two"},
+             "spec": {"template": {"spec": {"nodeSelector": {"kubernetes.io/hostname": "h-a"}}}}},
+            {"kind": "Deployment", "metadata": {"name": "zero"},
+             "spec": {"template": {"spec": {"nodeSelector": {"kubernetes.io/hostname": "h-a"}}}}},
+            {"kind": "Deployment", "metadata": {"name": "unmeasured"},
+             "spec": {"template": {"spec": {"nodeSelector": {"kubernetes.io/hostname": "h-a"}}}}}
+        ]});
+        assert_eq!(
+            stale_template_bindings(&workloads, &solution),
+            vec!["two".to_string(), "zero".to_string()]
+        );
     }
 
     #[test]

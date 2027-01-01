@@ -1948,18 +1948,143 @@ pub(crate) fn bundle_declared_containers(yaml_text: &str) -> SFResult<Vec<Declar
 /// 只在组包者与消费者同 rev 时成立。留下一个安装面对象（例如一份与既有绑定
 /// 不一致的卷声明）会让 apply 被准入拒绝，而这一步在"一个镜像都没动"的
 /// 中止点上，拒绝会被读成对本次版本的否定——整条落地通道因此停摆。
+#[cfg(test)]
 pub(crate) fn stage_rollout_manifest(
     text: &str,
     origin: &str,
     out: &Path,
 ) -> SFResult<Option<PathBuf>> {
-    let docs = namespace_docs(text, origin)?;
+    stage_rollout_manifest_with_bindings(text, origin, out, &BTreeMap::new())
+}
+
+/// Stage a manifest while carrying the node binding the placement runtime has
+/// already proven for each workload. `nodeSelector` is an atomic field in
+/// server-side apply, so a manifest that omits the solver-owned hostname key
+/// takes the whole map and erases it. That turns every deploy into a second
+/// rollout when the placement loop writes the binding back. The manifest still
+/// declares its own labels; the solver's live hostname is carried alongside
+/// them and never invented here.
+pub(crate) fn stage_rollout_manifest_with_bindings(
+    text: &str,
+    origin: &str,
+    out: &Path,
+    placement_bindings: &BTreeMap<(String, String), String>,
+) -> SFResult<Option<PathBuf>> {
+    let mut docs = namespace_docs(text, origin)?;
     if docs.is_empty() {
         return Ok(None);
+    }
+    let carried = carry_placement_bindings(&mut docs, placement_bindings);
+    if carried > 0 {
+        debug!(
+            origin,
+            carried, "mainline rollout: carried solver placement bindings into the staged manifest"
+        );
     }
     std::fs::write(out, render_docs(&docs)?)
         .map_err(|e| SFError::IO(format!("write {}: {e}", out.display())))?;
     Ok(Some(out.to_path_buf()))
+}
+
+pub(crate) const PLACEMENT_HOST_LABEL: &str = "kubernetes.io/hostname";
+
+/// Live host bindings written by the placement runtime. The manifest does not
+/// own this key; it is copied through apply so one deployment remains one
+/// rollout instead of being rolled once by the manifest and again by placement.
+pub(crate) fn placement_bindings_from_workloads(
+    workloads: &serde_json::Value,
+) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    for item in workloads
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(kind) = item.get("kind").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !matches!(kind, "Deployment" | "StatefulSet") {
+            continue;
+        }
+        let Some(name) = item
+            .pointer("/metadata/name")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let Some(host) = item
+            .pointer("/spec/template/spec/nodeSelector")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|selector| selector.get(PLACEMENT_HOST_LABEL))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        out.insert((kind.to_string(), name.to_string()), host.to_string());
+    }
+    out
+}
+
+/// Merge the solver's live hostname into each workload document in a manifest.
+/// Existing manifest labels are kept; any manifest hostname is replaced by the
+/// solver's live value because placement, not the manifest, owns host binding.
+pub(crate) fn carry_placement_bindings(
+    docs: &mut [serde_yaml::Value],
+    placement_bindings: &BTreeMap<(String, String), String>,
+) -> usize {
+    let mut changed = 0usize;
+    for doc in docs {
+        let Some(kind) = doc.get("kind").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !matches!(kind, "Deployment" | "StatefulSet") {
+            continue;
+        }
+        let Some(name) = doc
+            .get("metadata")
+            .and_then(|m| m.get("name"))
+            .and_then(|v| v.as_str())
+        else {
+            continue;
+        };
+        let Some(host) = placement_bindings.get(&(kind.to_string(), name.to_string())) else {
+            continue;
+        };
+        let Some(pod) = doc
+            .get_mut("spec")
+            .and_then(|s| s.get_mut("template"))
+            .and_then(|t| t.get_mut("spec"))
+        else {
+            continue;
+        };
+        let Some(pod_map) = pod.as_mapping_mut() else {
+            continue;
+        };
+        let selector_key = || serde_yaml::Value::String("nodeSelector".into());
+        if !matches!(
+            pod_map.get(selector_key()),
+            Some(serde_yaml::Value::Mapping(_))
+        ) {
+            pod_map.insert(
+                selector_key(),
+                serde_yaml::Value::Mapping(Default::default()),
+            );
+        }
+        let Some(selector) = pod_map
+            .get_mut(selector_key())
+            .and_then(|v| v.as_mapping_mut())
+        else {
+            continue;
+        };
+        let host_key = || serde_yaml::Value::String(PLACEMENT_HOST_LABEL.to_string());
+        let value = serde_yaml::Value::String(host.clone());
+        if selector.get(host_key()) != Some(&value) {
+            selector.insert(host_key(), value);
+            changed += 1;
+        }
+    }
+    changed
 }
 
 /// Where one manifest package gets staged before it is applied.
@@ -3177,6 +3302,53 @@ impl RolloutExecutor {
         .await
     }
 
+    /// Read the solver-owned node bindings currently on live workloads. A read
+    /// failure falls back to an empty map and keeps the previous rollout
+    /// behaviour; it must not turn a transient observation gap into a blocked
+    /// deployment. The next successful round still restores the binding.
+    async fn placement_bindings(&self) -> BTreeMap<(String, String), String> {
+        let text = match self
+            .run_kubectl(&[
+                "get",
+                "deployments,statefulsets",
+                "-n",
+                self.ns.as_str(),
+                "-o",
+                "json",
+            ])
+            .await
+        {
+            Ok(text) => text,
+            Err(error) => {
+                warn!(
+                    error = %error,
+                    "mainline rollout: cannot read live placement bindings; staging manifests without them"
+                );
+                return BTreeMap::new();
+            }
+        };
+        match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(workloads) => placement_bindings_from_workloads(&workloads),
+            Err(error) => {
+                warn!(
+                    error = %error,
+                    "mainline rollout: live workload list is unreadable; staging manifests without placement bindings"
+                );
+                BTreeMap::new()
+            }
+        }
+    }
+
+    async fn stage_with_placement_bindings(
+        &self,
+        text: &str,
+        origin: &str,
+        out: &Path,
+    ) -> SFResult<Option<PathBuf>> {
+        let bindings = self.placement_bindings().await;
+        stage_rollout_manifest_with_bindings(text, origin, out, &bindings)
+    }
+
     /// 落一份支撑清单；清单要改的是 pod 模板不可变的那类对象（`Job`）时，先把旧
     /// 对象删掉，让清单声明的规格能被创建出来。
     ///
@@ -3293,11 +3465,13 @@ impl RolloutExecutor {
                 let text = tokio::fs::read_to_string(&path)
                     .await
                     .map_err(|e| SFError::IO(format!("read {}: {e}", path.display())))?;
-                let staged = stage_rollout_manifest(
-                    &text,
-                    &key,
-                    &staged_manifest_path(&format!("target-{}", t.deployment)),
-                )?;
+                let staged = self
+                    .stage_with_placement_bindings(
+                        &text,
+                        &key,
+                        &staged_manifest_path(&format!("target-{}", t.deployment)),
+                    )
+                    .await?;
                 if let Some(staged_path) = staged {
                     let path_arg = staged_path.to_string_lossy().to_string();
                     info!(
@@ -5229,9 +5403,14 @@ impl RolloutExecutor {
                     .await
                     .map_err(|e| SFError::IO(format!("read {}: {e}", support.display())))
                     .map_err(|e| classify_before_any_change("support", "", e))?;
-                let staged =
-                    stage_rollout_manifest(&text, "support.yaml", &staged_manifest_path("support"))
-                        .map_err(|e| classify_before_any_change("support", "", e))?;
+                let staged = self
+                    .stage_with_placement_bindings(
+                        &text,
+                        "support.yaml",
+                        &staged_manifest_path("support"),
+                    )
+                    .await
+                    .map_err(|e| classify_before_any_change("support", "", e))?;
                 match staged {
                     Some(path) => {
                         let support_arg = path.to_string_lossy().to_string();
@@ -6903,6 +7082,89 @@ spec:
         });
         assert!(
             cog_core::contract::env_supersede::env_cleanup_plan(&still_declared, &live).is_none()
+        );
+    }
+
+    /// `nodeSelector` is atomic under server-side apply. A manifest that only
+    /// declares the site label otherwise replaces the whole map and erases the
+    /// hostname binding the placement runtime already proved, so the next
+    /// placement round has to roll the workload a second time. The staged
+    /// manifest carries that live hostname alongside its own labels; it never
+    /// invents one for an unbound workload.
+    #[test]
+    fn a_staged_manifest_carries_live_solver_bindings_without_dropping_declared_selectors() {
+        let live = serde_json::json!({"items": [
+            {"kind": "Deployment", "metadata": {"name": "cogneva-evolution"},
+             "spec": {"template": {"spec": {"nodeSelector": {
+                 "cogneva.site": "server", "kubernetes.io/hostname": "node1"}}}}},
+            {"kind": "StatefulSet", "metadata": {"name": "db"},
+             "spec": {"template": {"spec": {"nodeSelector": {
+                 "kubernetes.io/hostname": "node2"}}}}},
+            {"kind": "Deployment", "metadata": {"name": "unbound"},
+             "spec": {"template": {"spec": {"nodeSelector": {"cogneva.site": "server"}}}}}
+        ]});
+        let bindings = placement_bindings_from_workloads(&live);
+        assert_eq!(
+            bindings.get(&("Deployment".into(), "cogneva-evolution".into())),
+            Some(&"node1".to_string())
+        );
+        assert_eq!(
+            bindings.get(&("StatefulSet".into(), "db".into())),
+            Some(&"node2".to_string())
+        );
+        assert!(!bindings.contains_key(&("Deployment".into(), "unbound".into())));
+
+        let manifest = r#"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cogneva-evolution
+spec:
+  template:
+    spec:
+      nodeSelector:
+        cogneva.site: server
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+spec:
+  template:
+    spec: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unbound
+spec:
+  template:
+    spec:
+      nodeSelector:
+        cogneva.site: server
+"#;
+        let mut docs = namespace_docs(manifest, "support.yaml").unwrap();
+        assert_eq!(carry_placement_bindings(&mut docs, &bindings), 2);
+        fn selector(doc: &serde_yaml::Value) -> Option<&serde_yaml::Value> {
+            doc.get("spec")?
+                .get("template")?
+                .get("spec")?
+                .get("nodeSelector")
+        }
+        fn value<'a>(doc: &'a serde_yaml::Value, key: &str) -> Option<&'a str> {
+            selector(doc)
+                .and_then(|s| s.get(key))
+                .and_then(|v| v.as_str())
+        }
+        assert_eq!(value(&docs[0], "cogneva.site"), Some("server"));
+        assert_eq!(value(&docs[0], PLACEMENT_HOST_LABEL), Some("node1"));
+        assert_eq!(value(&docs[1], PLACEMENT_HOST_LABEL), Some("node2"));
+        assert_eq!(value(&docs[2], "cogneva.site"), Some("server"));
+        assert_eq!(value(&docs[2], PLACEMENT_HOST_LABEL), None);
+        assert_eq!(
+            carry_placement_bindings(&mut docs, &bindings),
+            0,
+            "carrying an already-present binding is idempotent"
         );
     }
 }
