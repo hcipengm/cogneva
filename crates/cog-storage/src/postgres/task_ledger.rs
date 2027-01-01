@@ -367,10 +367,13 @@ SELECT t.workspace_id       AS workspace_id,
 
 /// Which tasks name `$2` in their latest `blocked_by`, in workspace `$1`.
 ///
-/// `blocked_by` is promoted from the definition payload to the generated
-/// TEXT[] column `task_blocked_by` (migration 193) so the filter is indexed
-/// without a payload cast or a JSON column. Find candidate task ids through
-/// that GIN index first, then read each candidate's latest revision through the existing
+/// The definition payload's `blocked_by` array is indexed directly as the
+/// expression `task_blocked_by_array(attributes::jsonb)` (migration 193), so
+/// the containment lookup is answered by a GIN index over the few definition
+/// rows that name anyone, without storing a second copy of the array. The
+/// expression and the `cardinality` predicate have to match the index exactly
+/// for the plan to use it. Find candidate task ids through that GIN index
+/// first, then read each candidate's latest revision through the existing
 /// `(task_id, rev DESC)` index and test the live edge there. Testing the live
 /// revision is also what keeps a dependency removed by re-planning from
 /// surviving as a stale reverse edge.
@@ -380,8 +383,8 @@ WITH candidates AS (
       FROM cogneva_event e
      WHERE e.kind IN ('task_defined', 'task.defined')
        AND e.task_id IS NOT NULL
-       AND cardinality(e.task_blocked_by) > 0
-       AND e.task_blocked_by @> ARRAY[$2::text]
+       AND cardinality(task_blocked_by_array(e.attributes::jsonb)) > 0
+       AND task_blocked_by_array(e.attributes::jsonb) @> ARRAY[$2::text]
 )
 SELECT latest.task_id
   FROM candidates c
