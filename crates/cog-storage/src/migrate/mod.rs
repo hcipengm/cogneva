@@ -108,6 +108,30 @@ fn parse_migration_filename(name: &str, path: &Path) -> Option<Migration> {
     })
 }
 
+/// Whether an up-migration opts into replay after restoring an older package.
+///
+/// The declaration is a fixed header line in the migration itself, so the fact
+/// is stated in the same file as the SQL it describes. Only the leading comment
+/// block is read; a string mentioned in the SQL body can never opt a migration in.
+fn restore_replay_declared(path: &Path) -> Result<bool> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("read migration {}", path.display()))?;
+    for line in text.lines() {
+        let trimmed = line.trim().trim_start_matches('\u{feff}');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !trimmed.starts_with("--") {
+            break;
+        }
+        let comment = trimmed.trim_start_matches('-').trim();
+        if let Some(value) = comment.strip_prefix("restore-replay:") {
+            return Ok(value.trim().eq_ignore_ascii_case("true"));
+        }
+    }
+    Ok(false)
+}
+
 /// Top-level migrator object. Holds the connection details only — open the
 /// pool inside `apply_*` so callers can choose lazy vs eager connect.
 pub struct Migrator {
@@ -154,6 +178,35 @@ impl Migrator {
         }
     }
 
+    /// Replay every declared data-repair migration after a restore.
+    ///
+    /// A restore copies an older package's rows into the current target schema,
+    /// whose `schema_migrations` table already records every migration as
+    /// applied. A package can also carry rows written in an older shape after
+    /// that migration was recorded, so version comparison cannot decide
+    /// whether the repair is still needed. Only up-migrations that explicitly
+    /// declare `-- restore-replay: true` run here; the declaration is the
+    /// promise that the repair is idempotent and never drops preserved retired
+    /// data. Schema migrations themselves stay recorded and are not re-applied.
+    pub async fn replay_after_restore(&self, database_url: &str) -> Result<usize> {
+        let driver = detect_driver(database_url)?;
+        let discovered = discover_up_migrations(&self.migrations_dir, driver)?;
+        let migrations = select_restore_replay_migrations(&discovered)?;
+        if migrations.is_empty() {
+            info!("no restore-replay migrations are declared");
+            return Ok(0);
+        }
+        info!(
+            migrations = migrations.len(),
+            "replaying data migrations after restore"
+        );
+        match driver {
+            Driver::Postgres => self.replay_postgres(database_url, &migrations).await?,
+            Driver::Mysql => self.replay_mysql(database_url, &migrations).await?,
+        }
+        Ok(migrations.len())
+    }
+
     async fn run_postgres(&self, url: &str, dry_run: bool) -> Result<()> {
         let migrations = discover_up_migrations(&self.migrations_dir, Driver::Postgres)?;
         if migrations.is_empty() {
@@ -172,32 +225,7 @@ impl Migrator {
             return Ok(());
         }
 
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .after_release(|conn, _| {
-                Box::pin(async move {
-                    // A migration attempt that expired while waiting for a
-                    // lock may have left its transaction aborted and its
-                    // session settings armed. Clear both before the pooled
-                    // connection serves another caller.
-                    let rolled_back = sqlx::query("ROLLBACK").execute(&mut *conn).await.is_ok();
-                    let unlocked = sqlx::query("SELECT pg_advisory_unlock_all()")
-                        .execute(&mut *conn)
-                        .await
-                        .is_ok();
-                    let wait_cleared = sqlx::query("SET lock_timeout = '0'")
-                        .execute(&mut *conn)
-                        .await
-                        .is_ok();
-                    let name_cleared = sqlx::query("SET application_name = ''")
-                        .execute(&mut *conn)
-                        .await
-                        .is_ok();
-                    Ok(rolled_back && unlocked && wait_cleared && name_cleared)
-                })
-            })
-            .connect(url)
-            .await
-            .with_context(|| "connect to postgres failed")?;
+        let pool = open_postgres_migration_pool(url).await?;
 
         // Two replicas start together and both discover the same pending
         // migration. Serialise the whole run on one session so only one of
@@ -233,90 +261,7 @@ impl Migrator {
                 if row.is_some() {
                     continue;
                 }
-                let sql = std::fs::read_to_string(&m.path)
-                    .with_context(|| format!("read migration {}", m.path.display()))?;
-                // A script without its own transaction control is wrapped so an
-                // attempt that hits the lock timeout gives back every statement
-                // it already ran. Without that, a timeout halfway through a
-                // multi-statement migration would leave a partial schema that no
-                // replay could distinguish.
-                let statement = if has_top_level_transaction_control(&sql) {
-                    sql
-                } else {
-                    format!("BEGIN;\n{sql}\nCOMMIT;")
-                };
-                info!("applying postgres migration {}: {}", m.version, m.name);
-                let subject = format!("migration {} ({})", m.version, m.name);
-                let mut attempt = 0;
-                loop {
-                    attempt += 1;
-                    let final_attempt = attempt == crate::schema_ddl::ATTEMPTS;
-                    let wait = if final_attempt {
-                        crate::schema_ddl::FINAL_WAIT
-                    } else {
-                        crate::schema_ddl::LOCK_WAIT
-                    };
-                    // Session-level rather than SET LOCAL: migration files
-                    // carry their own BEGIN/COMMIT blocks, so a SET LOCAL before
-                    // the file would end at the first COMMIT while later blocks
-                    // ran unbounded. The pool's after_release resets both
-                    // settings before the connection is reused.
-                    let batch = format!(
-                        "SET application_name = '{MIGRATION_APP_NAME}';\n\
-                         SET lock_timeout = '{wait}';\n{statement}"
-                    );
-                    let mut waited_on: Vec<String> = Vec::new();
-                    let attempt_result = if final_attempt {
-                        let attempt_future = sqlx::raw_sql(&batch).execute(&pool);
-                        tokio::pin!(attempt_future);
-                        let mut ticker = tokio::time::interval(Duration::from_millis(
-                            crate::schema_ddl::LOCK_SAMPLE_MS,
-                        ));
-                        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                        loop {
-                            tokio::select! {
-                                outcome = &mut attempt_future => break outcome.map(|_| ()),
-                                // select-sleep: pace — 取消的是等待本身：一拍只采样一次 pg_locks，重来即可
-                                _ = ticker.tick() => {
-                                    for waited in migration_unheld_locks(pool.clone()).await {
-                                        if !waited_on.contains(&waited) {
-                                            waited_on.push(waited);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        sqlx::raw_sql(&batch).execute(&pool).await.map(|_| ())
-                    };
-                    match attempt_result {
-                        Ok(()) => break,
-                        Err(error)
-                            if crate::schema_ddl::is_lock_wait_expiry(&error) && !final_attempt =>
-                        {
-                            warn!(
-                                migration = m.version,
-                                attempt,
-                                error = %error,
-                                "migration did not get its locks; giving them back and retrying"
-                            );
-                            tokio::time::sleep(crate::schema_ddl::pause_before(attempt)).await;
-                        }
-                        Err(error) if crate::schema_ddl::is_lock_wait_expiry(&error) => {
-                            return Err(anyhow!(crate::schema_ddl::blocked_message(
-                                &subject, &waited_on, &error
-                            )));
-                        }
-                        Err(error) => return Err(anyhow!("{subject} failed: {error}")),
-                    }
-                }
-                sqlx::query(
-                    "INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                )
-                .bind(m.version)
-                .bind(&m.name)
-                .execute(&pool)
-                .await?;
+                apply_postgres_migration(&pool, m, true).await?;
             }
             Ok(())
         }
@@ -326,6 +271,49 @@ impl Migrator {
             .execute(&mut *lock_conn)
             .await;
         outcome
+    }
+
+    async fn replay_postgres(&self, url: &str, migrations: &[Migration]) -> Result<()> {
+        let pool = open_postgres_migration_pool(url).await?;
+        let mut lock_conn = pool
+            .acquire()
+            .await
+            .with_context(|| "acquire postgres migration lock connection")?;
+        sqlx::query("SELECT pg_advisory_lock(hashtext('cogneva_migrations'))")
+            .execute(&mut *lock_conn)
+            .await
+            .with_context(|| "take the postgres migration lock")?;
+        let outcome = async {
+            for m in migrations {
+                apply_postgres_migration(&pool, m, false).await?;
+            }
+            Ok(())
+        }
+        .await;
+        let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('cogneva_migrations'))")
+            .execute(&mut *lock_conn)
+            .await;
+        outcome
+    }
+
+    async fn replay_mysql(&self, url: &str, migrations: &[Migration]) -> Result<()> {
+        let pool = sqlx::MySqlPool::connect(url)
+            .await
+            .with_context(|| "connect to mysql failed")?;
+        for m in migrations {
+            let sql = std::fs::read_to_string(&m.path)
+                .with_context(|| format!("read migration {}", m.path.display()))?;
+            info!("replaying mysql migration {}: {}", m.version, m.name);
+            for stmt in split_sql_statements(&sql) {
+                if stmt.trim().is_empty() {
+                    continue;
+                }
+                pool.execute(stmt.as_str())
+                    .await
+                    .with_context(|| format!("replay migration {} stmt", m.version))?;
+            }
+        }
+        Ok(())
     }
 
     async fn run_mysql(&self, url: &str, dry_run: bool) -> Result<()> {
@@ -433,6 +421,141 @@ impl Migrator {
             })
             .collect())
     }
+}
+
+fn select_restore_replay_migrations(migrations: &[Migration]) -> Result<Vec<Migration>> {
+    let mut selected = Vec::new();
+    for migration in migrations {
+        if restore_replay_declared(&migration.path)? {
+            selected.push(migration.clone());
+        }
+    }
+    Ok(selected)
+}
+
+async fn open_postgres_migration_pool(url: &str) -> Result<PgPool> {
+    sqlx::postgres::PgPoolOptions::new()
+        .after_release(|conn, _| {
+            Box::pin(async move {
+                // A migration attempt that expired while waiting for a lock may
+                // have left its transaction aborted and its session settings
+                // armed. Clear both before the pooled connection serves another
+                // caller.
+                let rolled_back = sqlx::query("ROLLBACK").execute(&mut *conn).await.is_ok();
+                let unlocked = sqlx::query("SELECT pg_advisory_unlock_all()")
+                    .execute(&mut *conn)
+                    .await
+                    .is_ok();
+                let wait_cleared = sqlx::query("SET lock_timeout = '0'")
+                    .execute(&mut *conn)
+                    .await
+                    .is_ok();
+                let name_cleared = sqlx::query("SET application_name = ''")
+                    .execute(&mut *conn)
+                    .await
+                    .is_ok();
+                Ok(rolled_back && unlocked && wait_cleared && name_cleared)
+            })
+        })
+        .connect(url)
+        .await
+        .with_context(|| "connect to postgres failed")
+}
+
+async fn apply_postgres_migration(
+    pool: &PgPool,
+    m: &Migration,
+    record_applied: bool,
+) -> Result<()> {
+    let sql = std::fs::read_to_string(&m.path)
+        .with_context(|| format!("read migration {}", m.path.display()))?;
+    // A script without its own transaction control is wrapped so an attempt
+    // that hits the lock timeout gives back every statement it already ran.
+    // Without that, a timeout halfway through a multi-statement migration would
+    // leave a partial schema that no replay could distinguish.
+    let statement = if has_top_level_transaction_control(&sql) {
+        sql
+    } else {
+        format!("BEGIN;\n{sql}\nCOMMIT;")
+    };
+    if record_applied {
+        info!("applying postgres migration {}: {}", m.version, m.name);
+    } else {
+        info!(
+            "replaying postgres migration {} after restore: {}",
+            m.version, m.name
+        );
+    }
+    let subject = format!("migration {} ({})", m.version, m.name);
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let final_attempt = attempt == crate::schema_ddl::ATTEMPTS;
+        let wait = if final_attempt {
+            crate::schema_ddl::FINAL_WAIT
+        } else {
+            crate::schema_ddl::LOCK_WAIT
+        };
+        // Session-level rather than SET LOCAL: migration files carry their own
+        // BEGIN/COMMIT blocks, so a SET LOCAL before the file would end at the
+        // first COMMIT while later blocks ran unbounded. The pool's
+        // after_release resets both settings before the connection is reused.
+        let batch = format!(
+            "SET application_name = '{MIGRATION_APP_NAME}';\n\
+             SET lock_timeout = '{wait}';\n{statement}"
+        );
+        let mut waited_on: Vec<String> = Vec::new();
+        let attempt_result = if final_attempt {
+            let attempt_future = sqlx::raw_sql(&batch).execute(pool);
+            tokio::pin!(attempt_future);
+            let mut ticker =
+                tokio::time::interval(Duration::from_millis(crate::schema_ddl::LOCK_SAMPLE_MS));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    outcome = &mut attempt_future => break outcome.map(|_| ()),
+                    // select-sleep: pace — 取消的是等待本身：一拍只采样一次 pg_locks，重来即可
+                    _ = ticker.tick() => {
+                        for waited in migration_unheld_locks(pool.clone()).await {
+                            if !waited_on.contains(&waited) {
+                                waited_on.push(waited);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            sqlx::raw_sql(&batch).execute(pool).await.map(|_| ())
+        };
+        match attempt_result {
+            Ok(()) => break,
+            Err(error) if crate::schema_ddl::is_lock_wait_expiry(&error) && !final_attempt => {
+                warn!(
+                    migration = m.version,
+                    attempt,
+                    error = %error,
+                    "migration did not get its locks; giving them back and retrying"
+                );
+                tokio::time::sleep(crate::schema_ddl::pause_before(attempt)).await;
+            }
+            Err(error) if crate::schema_ddl::is_lock_wait_expiry(&error) => {
+                return Err(anyhow!(crate::schema_ddl::blocked_message(
+                    &subject, &waited_on, &error
+                )));
+            }
+            Err(error) => return Err(anyhow!("{subject} failed: {error}")),
+        }
+    }
+    if record_applied {
+        sqlx::query(
+            "INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(m.version)
+        .bind(&m.name)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -712,5 +835,60 @@ mod tests {
             let migrations = discover_up_migrations(&dir, Driver::Postgres).unwrap();
             assert!(!migrations.is_empty());
         }
+    }
+
+    #[test]
+    fn restore_replay_is_read_only_from_the_leading_comment_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let declared = dir.path().join("194_declared.up.sql");
+        std::fs::write(
+            &declared,
+            "-- Migration: 194\n-- restore-replay: true\nSELECT 1;\n",
+        )
+        .unwrap();
+        let mentioned = dir.path().join("195_mentioned.up.sql");
+        std::fs::write(&mentioned, "SELECT 1;\n-- restore-replay: true\n").unwrap();
+        let disabled = dir.path().join("196_disabled.up.sql");
+        std::fs::write(&disabled, "-- restore-replay: false\nSELECT 1;\n").unwrap();
+
+        assert!(restore_replay_declared(&declared).unwrap());
+        assert!(!restore_replay_declared(&mentioned).unwrap());
+        assert!(!restore_replay_declared(&disabled).unwrap());
+    }
+
+    #[test]
+    fn restore_replay_selects_every_declared_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let migration = |version, declared| Migration {
+            version,
+            name: format!("m{version}"),
+            path: {
+                let path = dir.path().join(format!("{version}.up.sql"));
+                std::fs::write(
+                    &path,
+                    if declared {
+                        "-- restore-replay: true\nSELECT 1;\n"
+                    } else {
+                        "SELECT 1;\n"
+                    },
+                )
+                .unwrap();
+                path
+            },
+            direction: Direction::Up,
+        };
+        let discovered = vec![
+            migration(190, true),
+            migration(191, true),
+            migration(192, false),
+            migration(193, true),
+            migration(194, true),
+        ];
+        let selected: Vec<i64> = select_restore_replay_migrations(&discovered)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.version)
+            .collect();
+        assert_eq!(selected, vec![190, 191, 193, 194]);
     }
 }

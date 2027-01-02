@@ -913,6 +913,11 @@ async fn pg_restore_runs_on_a_role_without_the_superuser_bit() {
     let dir = tempfile::tempdir().unwrap();
     let pg_dir = dir.path().join("pg");
     backup_postgres(&pool, &pg_dir).await.unwrap();
+    std::fs::write(
+        pg_dir.join("public.restricted_probe_retired.csv"),
+        "id,label\n1,kept\n",
+    )
+    .unwrap();
 
     // 装回去之前把两边清空：留着原行时「恢复成功」与「什么都没做」同形。
     sqlx::query(&format!(
@@ -925,6 +930,28 @@ async fn pg_restore_runs_on_a_role_without_the_superuser_bit() {
     let restored = restore_postgres(&pool, &pg_dir).await.unwrap();
     assert!(restored.tables.contains(&MEMBERS.to_string()));
     assert!(restored.tables.contains(&USERS.to_string()));
+    assert!(restored
+        .tables
+        .contains(&"restricted_probe_retired".to_string()));
+
+    let owners: Vec<(String, String)> = sqlx::query_as(
+        "SELECT tablename::text, tableowner::text FROM pg_tables \
+          WHERE schemaname = 'public' \
+            AND tablename = ANY($1) ORDER BY tablename",
+    )
+    .bind(vec![
+        USERS.to_string(),
+        MEMBERS.to_string(),
+        "restricted_probe_retired".to_string(),
+    ])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owners.len(), 3);
+    assert!(
+        owners.iter().all(|(_, owner)| owner == ROLE),
+        "恢复连接建出的表和活表都必须留在恢复角色名下，不能落回实例超级用户：{owners:?}"
+    );
 
     assert_eq!(count_in(&pool, USERS).await, 3);
     assert_eq!(count_in(&pool, MEMBERS).await, 3);

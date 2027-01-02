@@ -8,6 +8,7 @@ pub struct WikiPlugin {
     initialized: bool,
     wiki: Option<Arc<crate::WikiManager>>,
     brain_docs: Option<Arc<crate::brain_docs::BrainDocsWriteback>>,
+    rebuild_after_restore: bool,
 }
 
 impl WikiPlugin {
@@ -17,6 +18,7 @@ impl WikiPlugin {
             initialized: false,
             wiki: None,
             brain_docs: None,
+            rebuild_after_restore: false,
         }
     }
 }
@@ -39,7 +41,10 @@ impl cog_core::SystemPlugin for WikiPlugin {
         }
 
         let config = ctx.config();
-        let wiki_adapter = build_wiki_adapter(config, ctx).await?;
+        let rebuild_after_restore =
+            cog_core::contract::backup_restore::derived_index_rebuild_requested()?;
+        self.rebuild_after_restore = rebuild_after_restore;
+        let wiki_adapter = build_wiki_adapter(config, ctx, rebuild_after_restore).await?;
 
         if let Some(ref manager) = wiki_adapter {
             self.wiki = Some(manager.clone());
@@ -130,12 +135,19 @@ impl cog_core::SystemPlugin for WikiPlugin {
 
     async fn start(&self, _ctx: &cog_core::PluginContext) -> cog_core::SFResult<()> {
         if let Some(ref wiki) = self.wiki {
-            let rebuilt = wiki.rebuild_semantic_index_if_empty().await?;
+            let rebuilt = if self.rebuild_after_restore {
+                wiki.rebuild_semantic_index_after_restore().await?
+            } else {
+                wiki.rebuild_semantic_index_if_empty().await?
+            };
             if rebuilt > 0 {
                 info!(
                     documents = rebuilt,
                     "semantic wiki index rebuilt from canonical object store"
                 );
+            }
+            if self.rebuild_after_restore {
+                info!("derived wiki indexes rebuilt after restore");
             }
         }
         if let Some(service) = self.brain_docs.as_ref() {
@@ -185,6 +197,7 @@ fn build_vector_index(ctx: &cog_core::PluginContext) -> Option<Arc<crate::WikiVe
 async fn build_wiki_adapter(
     config: &cog_core::Config,
     ctx: &cog_core::PluginContext,
+    rebuild_after_restore: bool,
 ) -> cog_core::SFResult<Option<Arc<crate::WikiManager>>> {
     let strict = config.system.strict_persistence;
     let vector_index = build_vector_index(ctx);
@@ -225,22 +238,35 @@ async fn build_wiki_adapter(
                     manager = manager.with_vector_index(vector);
                 }
                 manager = manager.with_text_index(Arc::new(text_index));
-                manager
-                    .adopt_legacy_index_documents()
-                    .await
-                    .map_err(|e| {
-                        cog_core::SFError::Config(format!(
-                            "adopting legacy index-only wiki documents into canonical storage failed: {e}"
-                        ))
-                    })?;
-                manager
-                    .rebuild_text_index_if_empty()
-                    .await
-                    .map_err(|e| {
-                        cog_core::SFError::Config(format!(
-                            "rebuilding an empty Meilisearch wiki text index from canonical objects failed: {e}"
-                        ))
-                    })?;
+                if !rebuild_after_restore {
+                    manager
+                        .adopt_legacy_index_documents()
+                        .await
+                        .map_err(|e| {
+                            cog_core::SFError::Config(format!(
+                                "adopting legacy index-only wiki documents into canonical storage failed: {e}"
+                            ))
+                        })?;
+                }
+                if rebuild_after_restore {
+                    manager
+                        .rebuild_text_index_after_restore()
+                        .await
+                        .map_err(|e| {
+                            cog_core::SFError::Config(format!(
+                                "rebuilding Meilisearch wiki text index after restore failed: {e}"
+                            ))
+                        })?;
+                } else {
+                    manager
+                        .rebuild_text_index_if_empty()
+                        .await
+                        .map_err(|e| {
+                            cog_core::SFError::Config(format!(
+                                "rebuilding an empty Meilisearch wiki text index from canonical objects failed: {e}"
+                            ))
+                        })?;
+                }
                 tracing::info!(
                     "WikiBackend initialized: provider=object-store+meilisearch host={} index={} semantic={}",
                     host,

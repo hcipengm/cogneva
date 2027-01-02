@@ -1,4 +1,5 @@
 -- Migration: 191_task_design_docs_canonical
+-- restore-replay: true
 -- Task.design_docs is the only location for design document references. Old
 -- task.defined payloads could carry a second copy under task.input.design_docs;
 -- the task read views never looked there, which is how a task ended up with

@@ -144,6 +144,10 @@ const POSTGRES_EXPORTER_IMAGE: &str = "prometheuscommunity/postgres-exporter:v0.
 const POSTGRES_PORT: u16 = 5432;
 // cap: fixed — the exporter sidecar port the scraper names.
 const POSTGRES_EXPORTER_PORT: u16 = 9187;
+// cap: fixed — v0.15.0 creates one `sql.DB` per overlapping scrape and does
+// not cancel it when the HTTP client times out; a ceiling below the 10s probe
+// timeout stops a locked relation from accumulating connections beyond 213.
+const POSTGRES_EXPORTER_STATEMENT_TIMEOUT_MS: u32 = 5_000;
 
 /// The database is a singleton: its topology is one member with its own claim,
 /// not a quorum that follows the ready-server reading.
@@ -545,7 +549,9 @@ fn postgres_backend() -> stateful::BackendSpec {
             env: vec![
                 env(
                     "DATA_SOURCE_URI",
-                    &format!("127.0.0.1:{POSTGRES_PORT}/{POSTGRES_DB}?sslmode=disable"),
+                    &format!(
+                        "127.0.0.1:{POSTGRES_PORT}/{POSTGRES_DB}?sslmode=disable&options=-cstatement_timeout%3D{POSTGRES_EXPORTER_STATEMENT_TIMEOUT_MS}"
+                    ),
                 ),
                 env("DATA_SOURCE_USER", POSTGRES_USER),
                 secret_env("DATA_SOURCE_PASS", SECRET_NAME, POSTGRES_PASSWORD_KEY),
@@ -1221,6 +1227,16 @@ mod tests {
         assert_eq!(
             exporter_pass["valueFrom"]["secretKeyRef"]["key"],
             "pg-password"
+        );
+        let exporter_uri = exporter["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "DATA_SOURCE_URI")
+            .expect("exporter URI env");
+        assert_eq!(
+            exporter_uri["value"],
+            "127.0.0.1:5432/cogneva?sslmode=disable&options=-cstatement_timeout%3D5000"
         );
 
         let service = docs

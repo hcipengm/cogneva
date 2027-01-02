@@ -1,0 +1,2 @@
+-- 194 down: the dropped index rejects valid long names and the cleared task_id
+-- values were duplicate claims on a task row identity; neither is recreated.

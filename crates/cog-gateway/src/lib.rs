@@ -821,6 +821,15 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         }
     });
 
+    let with_admin_auth = |router: Router<Arc<GatewayState>>| {
+        router
+            .layer(auth::middleware::require_role(
+                cog_core::RoleRequirement::Admin,
+            ))
+            .layer(session_layer.clone())
+            .layer(auth_layer.clone())
+    };
+
     // Admin-level protected routes (orchestrator / agents / quota-admin / hooks write)
     let admin_routes = Router::new()
         .route("/api/v1/tasks", post(tasks::create_task_handler))
@@ -984,10 +993,6 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             get(backup_admin::download_handler).delete(backup_admin::delete_handler),
         )
         .route(
-            "/api/v1/admin/backup/restore/upload/{name}",
-            post(restore_admin::upload_handler),
-        )
-        .route(
             "/api/v1/admin/backup/restore/start",
             post(restore_admin::start_handler),
         )
@@ -1058,12 +1063,16 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route(
             "/api/v1/admin/promotion-gate",
             post(promotion_gate::set_promotion_gate_handler),
-        )
-        .layer(auth::middleware::require_role(
-            cog_core::RoleRequirement::Admin,
-        ))
-        .layer(session_layer.clone())
-        .layer(auth_layer.clone());
+        );
+    let admin_routes = with_admin_auth(admin_routes);
+
+    // 恢复包上传的最后一块会同步计算整包 sha256，耗时随包大小增长，不是一次有界
+    // 应答。放进通用应答期限会让已经写盘并发布成功的包被网关误报成 408，而上传
+    // 协议不能靠重发最后一块恢复。其余鉴权、请求体上限和观测与普通管理面一致。
+    let restore_upload_routes = with_admin_auth(Router::new().route(
+        "/api/v1/admin/backup/restore/upload/{name}",
+        post(restore_admin::upload_handler),
+    ));
 
     // Operator-level protected routes (orchestrator read / agents read / hooks read / memory read / raw_logs)
     let operator_routes = Router::new()
@@ -1343,18 +1352,11 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             .cors_origins,
     );
 
-    transport_observability(public.merge(protected), state.clone())
-        // 一次成功的写在总线上落一帧，说它落在哪个前缀下。挂在这里而不是逐个
-        // handler 里：漏掉一个 handler 就是那一面永远不会被帧驱动，而漏掉的
-        // 那个只有靠人读代码才看得出来。
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            crate::resource_frames::publish_resource_frame,
-        ))
-        .layer(from_fn(security_headers_middleware))
-        .layer(cors_layer)
-        .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY_BYTES))
-        .layer(from_fn(answer_deadline(state.clone())))
+    let bounded = with_api_surface(public.merge(protected), state.clone(), cors_layer.clone())
+        .layer(from_fn(answer_deadline(state.clone())));
+    let restore_upload = with_api_surface(restore_upload_routes, state.clone(), cors_layer);
+    bounded
+        .merge(restore_upload)
         .layer(CompressionLayer::new())
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http())
@@ -2774,6 +2776,24 @@ fn parse_quota_scope(raw: &str) -> Result<cog_core::QuotaScope, Box<Response>> {
     })
 }
 
+fn with_api_surface(
+    router: Router<Arc<GatewayState>>,
+    state: Arc<GatewayState>,
+    cors_layer: CorsLayer,
+) -> Router<Arc<GatewayState>> {
+    transport_observability(router, state.clone())
+        // 一次成功的写在总线上落一帧，说它落在哪个前缀下。挂在这里而不是逐个
+        // handler 里：漏掉一个 handler 就是那一面永远不会被帧驱动，而漏掉的
+        // 那个只有靠人读代码才看得出来。
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::resource_frames::publish_resource_frame,
+        ))
+        .layer(from_fn(security_headers_middleware))
+        .layer(cors_layer)
+        .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY_BYTES))
+}
+
 /// 只给某一级填空的上下文：五级里其余几格留空，检查就只走这一格。
 fn quota_context_for(scope: cog_core::QuotaScope, target_id: &str) -> cog_core::QuotaContext {
     let mut ctx = cog_core::QuotaContext::default();
@@ -3081,6 +3101,44 @@ mod answer_deadline_tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// 合并路由不会把有期限分支的层套到无期限分支上：恢复包上传的最后整包摘要
+    /// 随包大小增长，属于后者。若这里退化成 408，长上传又会把已发布的包报成失败。
+    #[tokio::test]
+    async fn an_unbounded_branch_keeps_its_response_after_merge() {
+        let slow = || async {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            "ok"
+        };
+        let bounded = Router::new()
+            .route("/bounded", get(slow))
+            .layer(from_fn(deadline_layer(|| 0)));
+        let unbounded = Router::new().route("/unbounded", get(slow));
+        let app = bounded.merge(unbounded);
+
+        let bounded_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/bounded")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bounded_response.status(), StatusCode::REQUEST_TIMEOUT);
+
+        let unbounded_response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/unbounded")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unbounded_response.status(), StatusCode::OK);
     }
 }
 

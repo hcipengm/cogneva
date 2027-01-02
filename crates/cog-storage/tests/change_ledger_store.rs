@@ -630,6 +630,76 @@ async fn a_corrected_declaration_reaches_the_accounts_citation_of_its_document()
     cleanup(&pool, &marker).await;
 }
 
+/// A document declaration's row must not claim the same task identity as the
+/// task filed for that declaration. The task projection row owns
+/// `change_ledger.task_id`; a declaration row is addressed by kind/scope/literal
+/// and has no task projection to point at.
+#[tokio::test]
+#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
+async fn a_declaration_row_does_not_collide_with_the_task_it_files() {
+    let _folder_lock = folder_lock().await;
+    let (store, pool, marker) = store().await;
+    let id = identity(&marker, "task-projection");
+    let doc = format!("docs/{marker}.md");
+    let external = format!("{}:{}:{}:{}", id.kind, id.scope, id.literal, doc);
+    let task_id = format!(
+        "doc-declaration-{}",
+        cog_core::contract::change_ledger::stable_short_hash(&external)
+    );
+    let reading = ChangeReading {
+        identity: id.clone(),
+        title: Some("a change the probe declares".into()),
+        assertion: Some("the probe's assertion".into()),
+        source: ChangeSource {
+            doc: doc.clone(),
+            verdict: Some("unlanded".into()),
+            priority: ChangePriority::Unstated,
+            block: ChangeBlock::NONE,
+        },
+    };
+
+    store.declare(&[reading]).await.expect("declare the change");
+    store
+        .fold_declarations(100, Some("probe-rev"))
+        .await
+        .expect("fold the declaration");
+
+    let declaration_task_id: Option<String> = sqlx::query_scalar(
+        "SELECT task_id FROM change_ledger \
+          WHERE kind = $1 AND scope = $2 AND literal = $3",
+    )
+    .bind(&id.kind)
+    .bind(&id.scope)
+    .bind(&id.literal)
+    .fetch_one(&pool)
+    .await
+    .expect("read the declaration row");
+    assert_eq!(
+        declaration_task_id, None,
+        "a declaration row must not hold the task id reserved for the task projection row"
+    );
+
+    let projection = sqlx::query(
+        "INSERT INTO change_ledger (kind, scope, literal, task_id, state) \
+         VALUES ('task', $1, '', $1, 'pending')",
+    )
+    .bind(&task_id)
+    .execute(&pool)
+    .await;
+    assert!(
+        projection.is_ok(),
+        "the task projection row must be able to claim its own task_id without colliding \
+         with the declaration row: {projection:?}"
+    );
+
+    sqlx::query("DELETE FROM change_ledger WHERE kind = 'task' AND scope = $1")
+        .bind(&task_id)
+        .execute(&pool)
+        .await
+        .expect("remove the probe task projection");
+    cleanup(&pool, &marker).await;
+}
+
 /// A statement about urgency rides the declaration that made it, and the row's
 /// own band is the most urgent of the ones still standing.
 ///

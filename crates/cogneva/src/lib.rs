@@ -412,6 +412,10 @@ pub async fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     ctx.publish(Arc::new(shutdown_signal));
 
     plugin_runner.start_all(&ctx).await?;
+    if cog_core::contract::backup_restore::derived_index_rebuild_requested()? {
+        cog_core::contract::backup_restore::clear_derived_index_rebuild_request()?;
+        tracing::info!("all derived indexes rebuilt after restore; rebuild request cleared");
+    }
     cog_observability::boot_footprint::mark("serving");
 
     // Every plugin has started, so the graph is as observed as it will ever be:

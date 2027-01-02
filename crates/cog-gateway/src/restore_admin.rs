@@ -28,9 +28,6 @@ use crate::backup_admin::{cronjob_name, is_package_name};
 use crate::llm_admin::KubeClient;
 
 const RESTORE_SERVICE_ACCOUNT: &str = "cogneva-restore";
-const RESTORE_PATRONI_STATEFULSET: &str = "patroni";
-const RESTORE_DATABASE_PASSWORD_ENV: &str = "RESTORE_PG_PASSWORD";
-const RESTORE_DATABASE_URL_ENV: &str = cog_core::env::DATABASE_URL;
 
 #[derive(Debug, Deserialize)]
 pub struct UploadQuery {
@@ -308,7 +305,6 @@ fn restore_job(
     cronjob: &Value,
     package: &str,
     job_name: &str,
-    patroni: bool,
     gateway_base: &str,
 ) -> Result<Value, String> {
     let mut spec = cronjob
@@ -380,28 +376,11 @@ fn restore_job(
         !matches!(
             name,
             Some(cog_core::progress::PROGRESS_FILE_ENV)
-                | Some("APP_PASSWORD")
-                | Some(RESTORE_DATABASE_PASSWORD_ENV)
                 | Some(cog_core::env::RESTORE_EXTRA_DATA_ROOTS)
                 | Some(cog_core::env::RESTORE_GIT_REMOTE_DIR)
                 | Some(cog_core::env::RESTORE_ORCHESTRATE)
-        ) && name != Some(RESTORE_DATABASE_URL_ENV)
-    });
-
-    let database_url = database_url_from_template(cronjob)?;
-    let expected_prefix = "postgres://cog_app:$(APP_PASSWORD)@";
-    let rest = database_url
-        .strip_prefix(expected_prefix)
-        .ok_or_else(|| format!("备份模板的数据库地址形状不认识: {database_url}"))?;
-    let (user, secret, key) = if patroni {
-        ("postgres", "patroni-credentials", "superuser-password")
-    } else {
-        (
-            "cog_user",
-            cog_core::topology::SECRET_INTERNAL,
-            "pg-password",
         )
-    };
+    });
     if gateway_base.trim().is_empty() {
         return Err(
             "网关未配置 COGNEVA_SECURITY_GATEWAY_BASE，恢复 Job 无法写回实例指纹".to_string(),
@@ -418,14 +397,6 @@ fn restore_job(
     env.push(json!({
         "name": cog_core::env::SECURITY_GATEWAY_BASE,
         "value": gateway_base
-    }));
-    env.push(json!({
-        "name": RESTORE_DATABASE_PASSWORD_ENV,
-        "valueFrom": {"secretKeyRef": {"name": secret, "key": key}}
-    }));
-    env.push(json!({
-        "name": RESTORE_DATABASE_URL_ENV,
-        "value": format!("postgres://{user}:$({RESTORE_DATABASE_PASSWORD_ENV})@{rest}")
     }));
     env.push(json!({
         "name": cog_core::env::RESTORE_EXTRA_DATA_ROOTS,
@@ -518,21 +489,6 @@ fn restore_job(
             }
         }
     }))
-}
-
-fn database_url_from_template(cronjob: &Value) -> Result<String, String> {
-    cronjob
-        .pointer("/spec/jobTemplate/spec/template/spec/containers/0/env")
-        .and_then(Value::as_array)
-        .and_then(|env| {
-            env.iter().find(|entry| {
-                entry.get("name").and_then(Value::as_str) == Some(RESTORE_DATABASE_URL_ENV)
-            })
-        })
-        .and_then(|entry| entry.get("value"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| "备份 Job 模板没有数据库地址".to_string())
 }
 
 async fn active_restore(client: &KubeClient) -> Result<bool, String> {
@@ -692,23 +648,12 @@ pub async fn start_handler(Json(request): Json<StartRequest>) -> Response {
             );
         }
     };
-    let patroni = match client
-        .get_optional_json(&format!(
-            "/apis/apps/v1/namespaces/{namespace}/statefulsets/{RESTORE_PATRONI_STATEFULSET}"
-        ))
-        .await
-    {
-        Ok(found) => found.is_some(),
-        Err(error) => {
-            return error_response(StatusCode::SERVICE_UNAVAILABLE, "profile_unreadable", error);
-        }
-    };
     let job_name = format!(
         "cogneva-restore-{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     );
     let gateway_base = std::env::var(cog_core::env::SECURITY_GATEWAY_BASE).unwrap_or_default();
-    let job = match restore_job(&cronjob, &request.name, &job_name, patroni, &gateway_base) {
+    let job = match restore_job(&cronjob, &request.name, &job_name, &gateway_base) {
         Ok(job) => job,
         Err(error) => {
             return error_response(
@@ -809,7 +754,6 @@ mod tests {
             &cronjob(),
             "cogneva-backup-1.tar.zst",
             "cogneva-restore-test",
-            false,
             "http://cogneva-security-gateway:8081",
         )
         .unwrap();
@@ -836,6 +780,38 @@ mod tests {
         assert!(!names.contains(&"backup") && !names.contains(&"progress"));
         assert_eq!(pod["containers"][0]["livenessProbe"], Value::Null);
         assert_eq!(pod["affinity"], Value::Null);
+    }
+
+    #[test]
+    fn a_restore_job_reuses_the_backup_jobs_restricted_database_login() {
+        let job = restore_job(
+            &cronjob(),
+            "cogneva-backup-1.tar.zst",
+            "cogneva-restore-test",
+            "http://cogneva-security-gateway:8081",
+        )
+        .unwrap();
+        let env = job["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array()
+            .unwrap();
+        assert!(env.iter().any(|entry| {
+            entry["name"] == "APP_PASSWORD"
+                && entry["valueFrom"]["secretKeyRef"]["name"] == "cogneva-secrets"
+                && entry["valueFrom"]["secretKeyRef"]["key"] == "app-password"
+        }));
+        assert!(env.iter().any(|entry| {
+            entry["name"] == "COGNEVA_DATABASE_URL"
+                && entry["value"]
+                    .as_str()
+                    .is_some_and(|value| value.starts_with("postgres://cog_app:"))
+        }));
+        let serialized = serde_json::to_string(env).unwrap();
+        assert!(
+            !serialized.contains("pg-password")
+                && !serialized.contains("superuser-password")
+                && !serialized.contains("RESTORE_PG_PASSWORD"),
+            "restore must not replace the restricted login with an instance superuser: {serialized}"
+        );
     }
 
     #[test]

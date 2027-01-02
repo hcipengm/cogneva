@@ -215,7 +215,9 @@ make_fixture() {
            -- 里也得有，否则这一趟会等满 4 分钟再判红——红的原因是夹具缺东西，
            -- 不是它要判的那段 SQL。
            CREATE TABLE backup_drills (drill_id text PRIMARY KEY);
-           ALTER TABLE backup_drills OWNER TO cog_user;" >/dev/null \
+           ALTER TABLE backup_drills OWNER TO cog_user;
+           SELECT lo_create(424242);
+           ALTER LARGE OBJECT 424242 OWNER TO cog_user;" >/dev/null \
         || fail "夹具造不出来"
 }
 make_fixture
@@ -231,6 +233,10 @@ left="$(in_db "select count(*) from pg_class c join pg_namespace n on n.oid = c.
                    and c.relkind in ('r', 'p', 'v', 'm', 'S')
                    and c.relowner <> (select oid from pg_roles where rolname = 'cog_app')")"
 [ "${left}" = 0 ] || fail "还有 ${left} 个对象没挪到 cog_app 名下"
+
+lo_left="$(in_db "select count(*) from pg_largeobject_metadata
+                   where lomowner <> (select oid from pg_roles where rolname = 'cog_app')")"
+[ "${lo_left}" = 0 ] || fail "还有 ${lo_left} 个 large object 没挪到 cog_app 名下：恢复的 lo_unlink 会报 42501"
 
 # 演练那个角色的三样权限真的落到了库上——判的是 `has_table_privilege` 那类事实，
 # 不是脚本里的那行字（静态腿判形状，这一格判它真的生效）。少一样，演练的失败会

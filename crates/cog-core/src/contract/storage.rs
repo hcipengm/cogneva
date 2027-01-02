@@ -1331,9 +1331,11 @@ pub trait VectorBackend: Send + Sync {
     /// Number of points in a collection, when the backend can read it cheaply.
     ///
     /// A derived index uses this to distinguish an empty collection that must be
-    /// rebuilt after restore from a populated one that startup should leave alone.
-    /// `None` means this backend has no cheap count; callers then choose their own
-    /// idempotent fallback instead of reading `None` as zero.
+    /// refilled after a cold start from a populated one that normal startup
+    /// should leave alone. Restore itself carries an explicit rebuild request,
+    /// so this count is not the restore signal. `None` means this backend has no
+    /// cheap count; callers then choose their own idempotent fallback instead of
+    /// reading `None` as zero.
     async fn collection_points_count(&self, _collection: &str) -> SFResult<Option<u64>> {
         Ok(None)
     }

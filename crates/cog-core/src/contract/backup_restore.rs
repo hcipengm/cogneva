@@ -11,11 +11,18 @@ use std::path::PathBuf;
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::atomic_write::{write_json, Durability};
+use crate::atomic_write::{write_bytes, write_json, Durability};
 use crate::{SFError, SFResult};
 
 pub const RESTORE_DIR: &str = "exports/restore";
 pub const RESTORE_STATE_FILE: &str = "state.json";
+/// 恢复把正本换过之后，应用下一次启动必须清掉旧派生索引并与正本对齐。
+///
+/// 这个标记不能靠「索引是否为空」代替：换机前 Meilisearch 可能还留着上一套
+/// 集群的索引，空白机 bootstrap 也可能先写入一篇样例页。恢复把正本覆盖
+/// 完成时写标记；应用重建成功后再删标记。中途崩溃只会让下一次启动重做，
+/// 不会带着半套派生索引对外服务。
+pub const DERIVED_INDEX_REBUILD_MARKER: &str = "derived-index-rebuild";
 // cap: fixed — 分块上传的协议块：浏览器与服务端共用同一份声明，块大小必须小于网关请求体上限
 pub const RESTORE_UPLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 pub const RESTORE_JOB_LABEL_KEY: &str = "cogneva.io/backup-restore";
@@ -108,6 +115,44 @@ impl RestoreState {
     }
 }
 
+/// 本次恢复需要应用在下一次启动时清空并重建派生索引。
+pub fn request_derived_index_rebuild() -> SFResult<()> {
+    let path = derived_index_rebuild_marker_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| SFError::IO(format!("create {}: {error}", parent.display())))?;
+    }
+    write_bytes(&path, b"1", Durability::SurvivesPowerLoss)
+}
+
+/// 是否有一个尚未由应用消费的恢复后重建请求。
+pub fn derived_index_rebuild_requested() -> SFResult<bool> {
+    let path = derived_index_rebuild_marker_path();
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(SFError::IO(format!(
+            "{} exists but is not a regular file",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(SFError::IO(format!("stat {}: {error}", path.display()))),
+    }
+}
+
+/// 应用已经清空并按正本重建派生索引；只在这之后消费请求。
+pub fn clear_derived_index_rebuild_request() -> SFResult<()> {
+    let path = derived_index_rebuild_marker_path();
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(SFError::IO(format!("remove {}: {error}", path.display()))),
+    }
+}
+
+fn derived_index_rebuild_marker_path() -> PathBuf {
+    RestoreState::dir().join(DERIVED_INDEX_REBUILD_MARKER)
+}
+
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -132,5 +177,38 @@ mod tests {
         assert_eq!(state.phase, RestorePhase::Uploaded);
         assert!(state.original_replicas.is_empty());
         assert_eq!(state.package_bytes, 42);
+    }
+
+    struct RestoreDataDir(Option<std::ffi::OsString>);
+
+    impl Drop for RestoreDataDir {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var(crate::paths::DATA_DIR_ENV, value),
+                None => std::env::remove_var(crate::paths::DATA_DIR_ENV),
+            }
+        }
+    }
+
+    #[test]
+    fn derived_index_rebuild_request_survives_until_consumed() {
+        let _restore = RestoreDataDir(std::env::var_os(crate::paths::DATA_DIR_ENV));
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var(crate::paths::DATA_DIR_ENV, dir.path());
+
+        assert!(!derived_index_rebuild_requested().unwrap());
+        request_derived_index_rebuild().unwrap();
+        assert!(derived_index_rebuild_requested().unwrap());
+        assert!(
+            derived_index_rebuild_requested().unwrap(),
+            "reading the request must not consume it"
+        );
+        assert!(RestoreState::dir()
+            .join(DERIVED_INDEX_REBUILD_MARKER)
+            .is_file());
+
+        clear_derived_index_rebuild_request().unwrap();
+        assert!(!derived_index_rebuild_requested().unwrap());
+        clear_derived_index_rebuild_request().unwrap();
     }
 }

@@ -305,6 +305,15 @@ impl WikiTextIndex for MeilisearchTextIndex {
         self.wait_task(task, "delete").await
     }
 
+    async fn reset(&self) -> SFResult<()> {
+        let task = self
+            .index()
+            .delete_all_documents()
+            .await
+            .map_err(|e| SFError::IO(format!("meilisearch reset failed: {e}")))?;
+        self.wait_task(task, "reset").await
+    }
+
     async fn search(&self, query: &str, top_k: usize) -> SFResult<Vec<WikiSearchResult>> {
         let index = self.index();
         let mut sq = index.search();

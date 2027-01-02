@@ -194,3 +194,44 @@ async fn the_summary_store_also_writes_its_rows_outside_the_shape() {
          claims a model it has no vector from"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
+async fn a_schema_entry_name_can_exceed_the_btree_tuple_limit() {
+    let url = database_url();
+    let schema = own_schema(&url, "memname").await;
+    let pool = schema_pool_with(&url, &schema, 4).await;
+
+    let runner = PoolSchemaRunner::new(pool.clone());
+    PostgresEntryStore::from_pool(pool.clone())
+        .init_table(&runner)
+        .await
+        .expect("a fresh database takes the schema entry lists");
+
+    let name = "x".repeat(3355);
+    let inserted = sqlx::query(
+        "INSERT INTO schema_entries \
+             (id, kind, name, key, properties, raw_uri, extractor_version, first_seen, last_seen) \
+         VALUES ('long-name', 'file', $1, 'long-name', '{}', 'src/long.rs', 'v1', NOW(), NOW())",
+    )
+    .bind(&name)
+    .execute(&pool)
+    .await;
+    let index: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('idx_schema_entries_name_lower')::text")
+            .fetch_one(&pool)
+            .await
+            .expect("read the catalog");
+
+    drop_schema(&url, &schema).await;
+
+    assert!(
+        inserted.is_ok(),
+        "schema_entries.name has no length bound and must not be rejected by a redundant index: \
+         {inserted:?}"
+    );
+    assert_eq!(
+        index, None,
+        "the index over LOWER(name) cannot serve the %query% ILIKE search and only rejects long rows"
+    );
+}

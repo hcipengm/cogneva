@@ -3012,25 +3012,7 @@ async fn run_backup_into(
 
     let seaweedfs_absent = cfg.seaweedfs_object_store && seaweedfs.is_none();
     let objects_absent = objects_dir.is_none() && seaweedfs.is_none();
-    let mut surfaces = lossy_surfaces(evolution_bundle.is_some(), objects_absent, seaweedfs_absent);
-    if postgres_wal.is_none() {
-        surfaces.push(LossySurface {
-            name: "postgres_wal".to_string(),
-            lost: "PostgreSQL 连续 WAL 归档（这个包没有带 WAL 段）".to_string(),
-            acceptable_because: "备份 Pod 没有配置 WAL 归档前缀，或对象存储里没有可读的 WAL 段；这时 PG 恢复点只剩包里的逻辑导出，RPO 退化为一个备份周期。点名它是为了不把「没有连续 WAL」读成「本来就无须 WAL」"
-                .to_string(),
-            recovery: SurfaceRecovery::NeedsFollowUp,
-        });
-    }
-    if postgres_basebackup.is_none() {
-        surfaces.push(LossySurface {
-            name: "postgres_basebackup".to_string(),
-            lost: "PostgreSQL 物理基线备份（这个包没有带 base.tar.gz）".to_string(),
-            acceptable_because: "备份 Pod 没有配置物理基线前缀，或对象存储里还没有上传过的基线与索引；此时 WAL 段没有可重放的物理起点，点名它是为了不把「没有物理基线」读成「不需要它」"
-                .to_string(),
-            recovery: SurfaceRecovery::NeedsFollowUp,
-        });
-    }
+    let surfaces = lossy_surfaces(evolution_bundle.is_some(), objects_absent, seaweedfs_absent);
     Ok(BackupManifest {
         version: env!("CARGO_PKG_VERSION").to_string(),
         revision: crate::build_info::GIT_REVISION.to_string(),
@@ -3345,8 +3327,8 @@ pub fn check_segment_skew(manifest: &BackupManifest) -> Result<(), String> {
 }
 
 /// 不可重建的权威面在 `lossy_surfaces` 里出现即表示这一段没有进包。
-/// 它们是 A23 的拒绝面；`postgres_wal` / `postgres_basebackup` 属于恢复点
-/// 机制而不是状态本身，缺了降低 RPO 但不让逻辑导出失真，由收尾提示跟进。
+/// 它们是 A23 的拒绝面。WAL / 物理基线只影响备份时刻之后的 PITR，不影响
+/// 逻辑导出的完整恢复，所以不是运行时权威面。
 pub const AUTHORITATIVE_LOSSY_SURFACES: &[&str] = &["objects", "seaweedfs", "evolution-bare-repo"];
 
 /// 严格无损恢复的门：返回缺失的不可重建面。空表才允许无覆盖恢复。
@@ -3435,7 +3417,7 @@ pub fn self_rebuilding_surface_plan(manifest: &BackupManifest) -> Result<Vec<Str
         let line = match surface.name.as_str() {
             "nats" => "nats: rebuild via consumers reconnect/replay from PG/object layer; verify NATS ready".to_string(),
             "redis" => "redis: rebuild via restart and re-derive leases/caches; verify Sentinel quorum and clients".to_string(),
-            "meilisearch" => "meilisearch: empty derived index refilled from canonical objects at startup; non-empty index left alone".to_string(),
+            "meilisearch" => "meilisearch: reset and rebuilt from canonical objects on the first startup after restore".to_string(),
             "qdrant" => "qdrant: summaries rebuilt from PostgreSQL summary_entries and wiki from canonical object storage at startup; verify collection point counts and semantic search".to_string(),
             "cluster-registry" => "cluster-registry: rebuild via re-pull/rebuild images by digest/rev; verify workload rollout ready".to_string(),
             other => match subdir_policy(other) {
@@ -3485,7 +3467,7 @@ fn lossy_surfaces(
         (
             "meilisearch",
             "搜索索引",
-            "索引由权威对象存储重建；空白索引在启动时从规范对象补齐，非空索引不扫描",
+            "索引由权威对象存储重建；恢复后首次启动清空旧索引并按规范对象全量重建，正常启动不扫描",
             SurfaceRecovery::SelfRebuilding,
         ),
         (
@@ -4450,7 +4432,14 @@ fn restore_summary(manifest: &BackupManifest) -> String {
     let follow_up: Vec<&str> = manifest
         .lossy_surfaces
         .iter()
-        .filter(|s| s.recovery == SurfaceRecovery::NeedsFollowUp)
+        // 旧包可能把 WAL / 物理基线的缺席记成 NeedsFollowUp，但逻辑恢复
+        // 已恢复到备份时刻的完整 PostgreSQL 快照，这两项只是额外的 PITR
+        // 能力，不影响恢复后的集群运行，也不要求恢复后有人再补。
+        .filter(|s| {
+            s.recovery == SurfaceRecovery::NeedsFollowUp
+                && s.name != "postgres_wal"
+                && s.name != "postgres_basebackup"
+        })
         .map(|s| s.name.as_str())
         .collect();
     if follow_up.is_empty() {
@@ -4662,6 +4651,15 @@ pub(crate) async fn restore_staged_package(
             return Err(refusal.into());
         }
         let report = restore_postgres(&pool, &pg_dir).await?;
+        let migrations_dir = cog_storage::migrate::migrations_dir(&cog_core::paths::app_dir());
+        let replayed = cog_storage::migrate::Migrator::new(migrations_dir)
+            .replay_after_restore(&database_url)
+            .await?;
+        tracing::info!(
+            migrations = replayed,
+            package_schema_version = manifest.schema_version,
+            "postgres restore-replay data repairs applied"
+        );
         let comparison = compare_restored_tables(&pool, manifest).await?;
         tracing::info!(
             tables = report.tables.len(),
@@ -4710,6 +4708,11 @@ pub(crate) async fn restore_staged_package(
     // （恢复脚本此刻正把写者停在 0 副本上），否则它先从一个只有公开 rev 的基线
     // 起步，而那之后没有任何读数会说少过东西。
     seed_evolution_bundle(pkg_dir, manifest)?;
+
+    // 正本已经换完，但 Meilisearch/Qdrant 里还可能留着恢复前的旧索引，空白机
+    // 的 bootstrap 也可能先写入过样例页。把一次性的重建请求留在数据卷上，
+    // 应用启动时不再用「索引是否为空」猜，而是主动清空并按刚恢复的正本重建。
+    cog_core::contract::backup_restore::request_derived_index_rebuild()?;
 
     tracing::info!("{}", restore_summary(manifest));
     Ok(())
@@ -7184,10 +7187,14 @@ async fn restore_and_compare(
     watch.step("恢复：灌数据");
     let restore_started = std::time::Instant::now();
     let restored = restore_postgres(&scratch, &pg_dir).await?;
+    let replayed = cog_storage::migrate::Migrator::new(&cfg.migrations_dir)
+        .replay_after_restore(scratch_url)
+        .await?;
     tracing::info!(
         phase = "copy",
         elapsed_ms = restore_started.elapsed().as_millis() as u64,
         tables = restored.tables.len(),
+        replay_migrations = replayed,
         "drill: postgres segment copied"
     );
     // 装回来的列清单要跟着这一行一起留在账上：一份按旧导出写的包被装回时，
@@ -9892,6 +9899,18 @@ mod tests {
 
         // 没带对象层与独立海洋卷：两样都必须被点名，顺序照清单。
         manifest.lossy_surfaces = lossy_surfaces(true, true, true);
+        manifest.lossy_surfaces.push(LossySurface {
+            name: "postgres_wal".into(),
+            lost: "WAL".into(),
+            acceptable_because: "logical export is complete".into(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
+        manifest.lossy_surfaces.push(LossySurface {
+            name: "postgres_basebackup".into(),
+            lost: "physical base".into(),
+            acceptable_because: "logical export is complete".into(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
         let summary = restore_summary(&manifest);
         let objects = summary
             .find("objects")
@@ -9906,6 +9925,10 @@ mod tests {
                 "{rebuilt} 自己长回来，不该进收尾：{summary}"
             );
         }
+        assert!(
+            !summary.contains("postgres_wal") && !summary.contains("postgres_basebackup"),
+            "逻辑恢复已经包含备份时刻的完整快照，WAL 与物理基线不是运行时缺口：{summary}"
+        );
     }
 
     /// 清单说带了 bundle，包里却没有那一份：核包阶段就要停，别等种的时候才发现。

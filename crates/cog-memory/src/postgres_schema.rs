@@ -143,7 +143,6 @@ ALTER TABLE schema_entries ALTER COLUMN last_seen  SET NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_schema_entries_namespace ON schema_entries(namespace);
 CREATE INDEX IF NOT EXISTS idx_schema_entries_key       ON schema_entries(namespace, key);
-CREATE INDEX IF NOT EXISTS idx_schema_entries_name_lower ON schema_entries(namespace, LOWER(name));
 CREATE INDEX IF NOT EXISTS idx_schema_entries_raw_uri   ON schema_entries(namespace, raw_uri);
 CREATE INDEX IF NOT EXISTS idx_schema_entries_kind      ON schema_entries(namespace, kind);
 CREATE INDEX IF NOT EXISTS idx_schema_entries_observed_by ON schema_entries USING GIN (observed_by);
@@ -835,6 +834,15 @@ mod tests {
                 "ENTRY_COLUMNS names {column}, which the DDL never creates"
             );
         }
+    }
+
+    #[test]
+    fn no_btree_index_bounds_schema_entry_name_length() {
+        assert!(
+            !SCHEMA_ENTRIES_AFTER_REPAIR.contains("idx_schema_entries_name_lower"),
+            "schema_entries.name holds whole messages and has no length bound; an index over \
+             LOWER(name) cannot serve the %query% search and rejects valid long rows"
+        );
     }
 
     /// 关系查询里的 kind 与三个方向词必须逐字带着枚举的词。

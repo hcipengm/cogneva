@@ -35,4 +35,13 @@ pub trait WikiTextIndex: Send + Sync {
 
     /// Reconcile the index schema before first use.
     async fn reconcile_schema(&self) -> SFResult<()>;
+
+    /// Drop every derived page so a restore can refill the index from the
+    /// canonical object store without leaving stale hits behind.
+    async fn reset(&self) -> SFResult<()> {
+        for page in self.list_pages().await? {
+            self.delete_page(&page.path).await?;
+        }
+        Ok(())
+    }
 }

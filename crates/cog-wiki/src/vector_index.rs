@@ -111,6 +111,16 @@ impl WikiVectorIndex {
         self.vector.collection_points_count(&self.collection).await
     }
 
+    /// Drop the derived collection. A restore uses this before refilling so
+    /// stale points from another instance cannot survive alongside the new
+    /// canonical pages.
+    pub async fn reset_collection(&self) -> SFResult<()> {
+        if !self.vector.collection_exists(&self.collection).await? {
+            return Ok(());
+        }
+        self.vector.delete_collection(&self.collection).await
+    }
+
     /// Index one document so it can be found by meaning.
     ///
     /// Returns what happened rather than failing when the wiki cannot be

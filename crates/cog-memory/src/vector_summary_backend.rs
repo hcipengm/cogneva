@@ -23,37 +23,6 @@ use cog_core::{SummaryEntry, SummarySearchResult};
 /// Default collection name when none is provided.
 pub const DEFAULT_SUMMARY_COLLECTION: &str = "summaries";
 
-/// How long startup keeps trying to (re)create the summary collection before it
-/// reports the failure.
-///
-/// A rollout starts every workload at once and each of them drops and rebuilds
-/// this one collection, so the creates arrive as a storm and the live Qdrant
-/// answers slower than the client's own six-second timeout. Waiting is the
-/// cheap side of this trade: under `strict_persistence=true` the alternative is
-/// exiting, which restarts the process into the same storm while the readiness
-/// probe is the only thing keeping traffic off, and a restart costs more than
-/// the wait. Two minutes is several times the window a live storm needed (about
-/// half a minute of failed attempts took a process down on 2026-10-25) and it
-/// stays well inside the 300s startup probe, so a store that is genuinely
-/// broken still surfaces instead of hanging.
-// cap: fixed — 要留在 300s 启动探针之内，真正坏掉的存储才会浮出来而不是挂着
-// keep: 删掉后建集合超过 300s 启动探针，真坏掉的存储被挂着而不是浮出来；由「要留在启动探针之内」兜住
-// wall: 等=向量存储把集合建出来 / 等不到=这次启动读作「存储坏了」并浮出来，而不是一直挂着；建了一半的集合不被当成建好了 / 续跑=能，重启时重试建集合（建集合是幂等的）
-const CREATE_COLLECTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// Delay before the second attempt; doubled for each attempt after that, up to
-/// [`CREATE_COLLECTION_BACKOFF_DOUBLINGS`], so a long wait keeps asking often
-/// instead of sleeping one long block.
-// cap: fixed — 与翻倍次数一起用，让长等待仍在频繁地问，而不是睡一大块
-// keep: 删掉后长等待沉睡一大块，恢复后要等一整段才再问；由「让长等待仍在频繁地问」兜住
-const CREATE_COLLECTION_BACKOFF_MS: u64 = 500;
-
-/// How many times the backoff doubles before it stops growing: 500ms × 2⁴ = 8s
-/// between attempts.
-// cap: fixed — 翻倍四次后停住：500ms × 2⁴ = 8s 一次
-// keep: 删掉后翻倍无界，500ms 一路睡到分钟级，恢复被拖长；由「500ms × 2⁴ = 8s 一次」兜住
-const CREATE_COLLECTION_BACKOFF_DOUBLINGS: u32 = 4;
-
 /// What one repair pass did.
 ///
 /// The counts are reported rather than inferred from the collection afterwards: an
@@ -85,9 +54,7 @@ const SUMMARY_FILE: &str = "summary.json";
 ///
 /// 冷启动要把库里的每一条记忆灌回向量索引。逐条 upsert 在现网实测是每点一次
 /// gRPC 往返、约 4.4 点/秒：18,905 条要一个多小时，超过启动探针的时间就把 Pod
-/// 杀掉，而重启又从删集合开始——永远起不来。同一批装进一次请求后，冷启动的
-/// 请求数从「每条一次」降到「每 32MB 一次」（Qdrant 的 `max_request_size_mb` 默认
-/// 32MB（Qdrant 的 `max_request_size_mb` 默认值，服务端给定的一次请求上限；不是这里挑的批大小）。
+/// 杀掉。同一批装进一次请求后，冷启动的请求数从「每条一次」降到「每 32MB 一次」。
 // cap: fixed — Qdrant 的 max_request_size_mb 默认 32MB，服务端给定的一次请求上限
 // keep: 删掉后回到「Qdrant 的 max_request_size_mb 默认 32MB，服务端给定的一次请求上限」所描述的情形；由这条约定兜住
 const UPSERT_REQUEST_BUDGET_BYTES: usize = 32 * 1024 * 1024;
@@ -104,12 +71,6 @@ pub struct VectorSummaryBackend {
     /// Optional directory for `<dir>/summary.json` persistence (fallback for
     /// in-memory entry stores).
     persist_dir: RwLock<Option<PathBuf>>,
-    /// How long a failed collection create is retried before the failure is
-    /// reported; [`CREATE_COLLECTION_DEADLINE`] unless a test says otherwise.
-    collection_retry_deadline: std::time::Duration,
-    /// Base delay between attempts; [`CREATE_COLLECTION_BACKOFF_MS`] unless a
-    /// test says otherwise.
-    collection_retry_backoff_ms: u64,
 }
 
 impl VectorSummaryBackend {
@@ -135,20 +96,7 @@ impl VectorSummaryBackend {
             vec_ids: RwLock::new(HashMap::new()),
             init_guard: Mutex::new(false),
             persist_dir: RwLock::new(None),
-            collection_retry_deadline: CREATE_COLLECTION_DEADLINE,
-            collection_retry_backoff_ms: CREATE_COLLECTION_BACKOFF_MS,
         }
-    }
-
-    /// Shorten the collection-create retry window.
-    ///
-    /// Test-only: the production window is minutes long, and a test that sits
-    /// through it proves nothing the constants do not already pin.
-    #[cfg(test)]
-    fn with_collection_retry(mut self, deadline: std::time::Duration, backoff_ms: u64) -> Self {
-        self.collection_retry_deadline = deadline;
-        self.collection_retry_backoff_ms = backoff_ms;
-        self
     }
 
     /// Builder-style helper that replaces the entry store.
@@ -194,107 +142,51 @@ impl VectorSummaryBackend {
         if *initialized {
             return Ok(());
         }
-        self.create_collection_with_retry().await?;
+        if let Err(error) = self
+            .vector
+            .create_collection(&self.collection, self.embedding_dim)
+            .await
+        {
+            // Several workloads share this collection and may race to create
+            // it. If another writer won, the collection exists and the refusal
+            // is convergence rather than a startup failure.
+            if !self.vector.collection_exists(&self.collection).await? {
+                return Err(error);
+            }
+        }
         *initialized = true;
         Ok(())
-    }
-
-    /// Create the collection, retrying until [`CREATE_COLLECTION_DEADLINE`] and
-    /// stopping as soon as the collection turns out to be there for someone
-    /// else's reason.
-    ///
-    /// Two failures reach this loop that are not the server saying no: the
-    /// client's timeout is shorter than the create can take (the live Qdrant
-    /// logged the delete and the create of `summaries` six seconds apart while
-    /// the caller had already given up), and the create is refused because a
-    /// second process sharing the collection got there first — a rollout starts
-    /// the workloads at once, and every one of them rebuilds this collection.
-    /// Both leave the collection present, and with `strict_persistence=true`
-    /// reporting either one takes the whole process down and restarts it, so
-    /// each failed attempt asks the server what it actually has instead of
-    /// treating the refusal as final. The cost of being wrong in this direction
-    /// is a slower start instead of a crash loop.
-    ///
-    /// The bound is a deadline rather than a count of attempts because the
-    /// failures are slow: with the client's own timeout in front of it, five
-    /// attempts are about half a minute, and a storm of deletes and recreates
-    /// from the workloads starting together outlasts that.
-    async fn create_collection_with_retry(&self) -> SFResult<()> {
-        let started = std::time::Instant::now();
-        let mut attempt: u32 = 1;
-        loop {
-            // 每一次创建都记下**它花了多久**：这个部署建一个集合要几秒，今天没有任何
-            // 读数回答过，而客户端超时该设多大正是由那个分布决定的。2026-11-21 实测同一条
-            // 请求两次差了五倍（12.15s / 2.40s），所以「调大超时」不是答案，先要有分布。
-            let attempt_started = std::time::Instant::now();
-            let outcome = self
-                .vector
-                .create_collection(&self.collection, self.embedding_dim)
-                .await;
-            tracing::info!(
-                collection = %self.collection,
-                attempt,
-                elapsed_ms = attempt_started.elapsed().as_millis() as u64,
-                created = outcome.is_ok(),
-                "vector collection create finished"
-            );
-            let failure = match outcome {
-                Ok(()) => return Ok(()),
-                Err(e) => e,
-            };
-            match self.vector.collection_exists(&self.collection).await {
-                Ok(true) => {
-                    tracing::info!(
-                        collection = %self.collection,
-                        attempt,
-                        error = %failure,
-                        "vector collection create failed but the collection is there; continuing"
-                    );
-                    return Ok(());
-                }
-                Ok(false) => {}
-                Err(e) => tracing::warn!(
-                    collection = %self.collection,
-                    attempt,
-                    error = %e,
-                    "could not read whether the collection exists after a failed create"
-                ),
-            }
-            let left = match self
-                .collection_retry_deadline
-                .checked_sub(started.elapsed())
-            {
-                Some(left) => left,
-                None => return Err(failure),
-            };
-            let delay_ms = self
-                .collection_retry_backoff_ms
-                .saturating_mul(1u64 << (attempt - 1).min(CREATE_COLLECTION_BACKOFF_DOUBLINGS));
-            tracing::warn!(
-                collection = %self.collection,
-                attempt,
-                delay_ms,
-                waited_secs = started.elapsed().as_secs(),
-                error = %failure,
-                "vector collection create failed; retrying"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms).min(left)).await;
-            attempt += 1;
-        }
     }
 
     /// Load the persisted entries and rebuild the similarity index.
     ///
     /// The entry store is authoritative and the vector collection is derived
-    /// from it, so the collection is dropped and rebuilt rather than appended
-    /// to: re-inserting into a collection that already survived the restart
-    /// would store a second vector per entry and skew similarity search.
+    /// from it. Point identities are derived from the entry id, so upserting
+    /// every entry is idempotent and never duplicates a vector. The shared
+    /// collection is not dropped here: every workload starts together, and
+    /// deleting it from each of them turned startup into a Qdrant consensus
+    /// storm. Search resolves hits against the authoritative store, so a point
+    /// left by a deleted entry can never be returned.
     ///
     /// Entries come from `store.list_all()` when the store is durable (e.g.
     /// PostgreSQL) and from `<persist_dir>/summary.json` otherwise.  The JSON
     /// fallback loads the store itself, since an in-memory store is empty at
     /// this point.
     pub async fn load(&self) -> SFResult<()> {
+        self.load_with_rebuild(false).await
+    }
+
+    /// Load the persisted entries after a restore has replaced PostgreSQL.
+    ///
+    /// A restored database is a different authoritative set from the one the
+    /// shared collection was derived from. Drop the collection once here so
+    /// points that belonged to the previous installation cannot crowd restored
+    /// rows out of a top-k search. Normal startup never takes this path.
+    pub async fn load_after_restore(&self) -> SFResult<()> {
+        self.load_with_rebuild(true).await
+    }
+
+    async fn load_with_rebuild(&self, rebuild_after_restore: bool) -> SFResult<()> {
         let entries: Vec<SummaryEntry> = if self.store.is_durable() {
             self.store.list_all().await?
         } else {
@@ -317,9 +209,10 @@ impl VectorSummaryBackend {
             entries
         };
 
-        cog_core::ignore_lost!(self.vector.delete_collection(&self.collection).await);
-        self.create_collection_with_retry().await?;
-        *self.init_guard.lock().await = true;
+        if rebuild_after_restore && self.vector.collection_exists(&self.collection).await? {
+            self.vector.delete_collection(&self.collection).await?;
+        }
+        self.ensure_collection().await?;
 
         let mut rebuilt = HashMap::new();
         let mut dense: Vec<Vec<f32>> = Vec::new();
@@ -1441,76 +1334,6 @@ mod tests {
         assert_eq!(hits[0].entry.id, "good");
     }
 
-    /// A create that times out while the server is still working it is the
-    /// one failure worth repeating: the next attempt finds the collection the
-    /// server did make, and startup continues instead of exiting.
-    struct SlowCreate {
-        inner: cog_test_support::MemoryVectorBackend,
-        failures: std::sync::atomic::AtomicUsize,
-        attempts: std::sync::atomic::AtomicUsize,
-    }
-
-    impl SlowCreate {
-        fn failing(times: usize) -> Self {
-            Self {
-                inner: cog_test_support::MemoryVectorBackend::new(),
-                failures: std::sync::atomic::AtomicUsize::new(times),
-                attempts: std::sync::atomic::AtomicUsize::new(0),
-            }
-        }
-        fn attempts(&self) -> usize {
-            self.attempts.load(std::sync::atomic::Ordering::SeqCst)
-        }
-    }
-
-    #[async_trait]
-    impl VectorBackend for SlowCreate {
-        async fn create_collection(&self, collection: &str, dimension: usize) -> SFResult<()> {
-            let seen = self
-                .attempts
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if seen < self.failures.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(SFError::Validation(
-                    "qdrant create collection failed: Timeout expired".into(),
-                ));
-            }
-            self.inner.create_collection(collection, dimension).await
-        }
-        async fn delete_collection(&self, collection: &str) -> SFResult<()> {
-            self.inner.delete_collection(collection).await
-        }
-        async fn insert(
-            &self,
-            collection: &str,
-            vectors: Vec<Vec<f32>>,
-            metadata: Vec<serde_json::Value>,
-        ) -> SFResult<Vec<String>> {
-            self.inner.insert(collection, vectors, metadata).await
-        }
-        async fn insert_sparse(
-            &self,
-            collection: &str,
-            sparse: Vec<cog_core::contract::storage::SparseEmbedding>,
-            metadata: Vec<serde_json::Value>,
-        ) -> SFResult<Vec<String>> {
-            self.inner.insert_sparse(collection, sparse, metadata).await
-        }
-        async fn search(
-            &self,
-            collection: &str,
-            vector: &[f32],
-            top_k: usize,
-        ) -> SFResult<Vec<cog_core::contract::storage::VectorSearchResult>> {
-            self.inner.search(collection, vector, top_k).await
-        }
-        async fn delete(&self, collection: &str, ids: &[String]) -> SFResult<()> {
-            self.inner.delete(collection, ids).await
-        }
-        async fn collection_exists(&self, collection: &str) -> SFResult<bool> {
-            self.inner.collection_exists(collection).await
-        }
-    }
-
     /// A create another writer won. The collection is there — a second process
     /// sharing it, or the server still finishing a call whose client had given
     /// up — and this caller is told no anyway. That refusal is convergence.
@@ -1518,6 +1341,7 @@ mod tests {
         inner: cog_test_support::MemoryVectorBackend,
         seeded: std::sync::atomic::AtomicBool,
         attempts: std::sync::atomic::AtomicUsize,
+        deletes: std::sync::atomic::AtomicUsize,
     }
 
     impl LostCreateRace {
@@ -1526,10 +1350,14 @@ mod tests {
                 inner: cog_test_support::MemoryVectorBackend::new(),
                 seeded: std::sync::atomic::AtomicBool::new(false),
                 attempts: std::sync::atomic::AtomicUsize::new(0),
+                deletes: std::sync::atomic::AtomicUsize::new(0),
             }
         }
         fn attempts(&self) -> usize {
             self.attempts.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn deletes(&self) -> usize {
+            self.deletes.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
@@ -1547,6 +1375,8 @@ mod tests {
             )))
         }
         async fn delete_collection(&self, collection: &str) -> SFResult<()> {
+            self.deletes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.delete_collection(collection).await
         }
         async fn insert(
@@ -1581,11 +1411,9 @@ mod tests {
         }
     }
 
-    /// A create refused because the collection already exists is the server
-    /// answering "it is already what you asked for". Under
-    /// `strict_persistence=true` reading that refusal as a failure takes the
-    /// process down and restarts it, next to a writer that had done nothing
-    /// wrong.
+    /// A shared collection is created once and then upserted, never dropped.
+    /// A create refused because another writer won is convergence, and the
+    /// startup must not delete the collection the other writers are using.
     #[tokio::test]
     async fn a_create_lost_to_another_writer_continues_on_the_existing_collection() {
         let store = Arc::new(DurableStubStore::new());
@@ -1601,51 +1429,13 @@ mod tests {
         assert_eq!(
             vector.attempts(),
             1,
-            "the answered question ends the retries: one create, then the collection was there"
-        );
-        let hits = backend
-            .search_summary("default", &[1.0, 0.0, 0.0, 0.0], 10, None)
-            .await
-            .unwrap();
-        assert_eq!(hits.len(), 1, "the rebuilt index still holds the entry");
-    }
-
-    /// The window is what makes the retries worth anything: a window that ends
-    /// before the server finishes is no retry at all. The failures are slow —
-    /// each one costs the client's own timeout — so the window is measured in
-    /// minutes, and it has to fit inside the startup probe that keeps the
-    /// container alive while it waits.
-    #[test]
-    fn the_retry_window_outlasts_a_collection_storm_and_fits_the_startup_probe() {
-        assert!(
-            CREATE_COLLECTION_DEADLINE >= std::time::Duration::from_secs(60),
-            "the retry window is {:?}; a storm of deletes and recreates from the workloads \
-             starting together ran longer than half a minute on 2026-10-25",
-            CREATE_COLLECTION_DEADLINE
-        );
-        assert!(
-            CREATE_COLLECTION_DEADLINE < std::time::Duration::from_secs(300),
-            "the retry window is {:?}; the startup probe kills the container after 300s, so a \
-             window past that is a window nobody waits in",
-            CREATE_COLLECTION_DEADLINE
+            "one create attempt is enough to learn the collection is there"
         );
         assert_eq!(
-            CREATE_COLLECTION_BACKOFF_MS * (1u64 << CREATE_COLLECTION_BACKOFF_DOUBLINGS),
-            8_000,
-            "the backoff tops out at 8s, so a long wait still asks often"
+            vector.deletes(),
+            0,
+            "startup must never delete the shared summaries collection"
         );
-    }
-
-    #[tokio::test]
-    async fn a_create_that_times_out_is_retried_before_startup_fails() {
-        let store = Arc::new(DurableStubStore::new());
-        store.upsert(&entry("s1")).await.unwrap();
-        let vector = Arc::new(SlowCreate::failing(2));
-        let backend = VectorSummaryBackend::new(vector.clone(), 4).with_store(store);
-
-        backend.load().await.expect("the third attempt succeeds");
-
-        assert_eq!(vector.attempts(), 3, "each failed create is retried once");
         let hits = backend
             .search_summary("default", &[1.0, 0.0, 0.0, 0.0], 10, None)
             .await
@@ -1653,48 +1443,26 @@ mod tests {
         assert_eq!(hits.len(), 1, "the rebuilt index still holds the entry");
     }
 
-    /// A storm lasts longer than a handful of attempts. Every workload in a
-    /// rollout drops and rebuilds this collection, and each of them is slower
-    /// than the client's timeout, so a bound counted in attempts gives up in
-    /// the middle of exactly the situation it exists for.
     #[tokio::test]
-    async fn a_create_storm_outlasting_a_handful_of_attempts_is_waited_out() {
+    async fn a_restore_replaces_the_shared_collection_once() {
         let store = Arc::new(DurableStubStore::new());
-        store.upsert(&entry("s1")).await.unwrap();
-        // Nine creates fail before one gets through — more attempts than any
-        // fixed count this loop ever had.
-        let vector = Arc::new(SlowCreate::failing(8));
-        let backend = VectorSummaryBackend::new(vector.clone(), 4)
-            .with_store(store)
-            .with_collection_retry(std::time::Duration::from_millis(200), 1);
+        store.upsert(&entry("restored")).await.unwrap();
+        let vector = Arc::new(LostCreateRace::new());
+        let backend = VectorSummaryBackend::new(vector.clone(), 4).with_store(store);
+        backend.ensure_collection().await.unwrap();
 
-        backend
-            .load()
+        backend.load_after_restore().await.unwrap();
+
+        assert_eq!(
+            vector.deletes(),
+            1,
+            "the restore path replaces the old derived collection exactly once"
+        );
+        let hits = backend
+            .search_summary("default", &[1.0, 0.0, 0.0, 0.0], 10, None)
             .await
-            .expect("the storm ends and startup continues");
-
-        assert_eq!(vector.attempts(), 9, "the loop kept trying past the storm");
-    }
-
-    /// Retries are bounded: a collection that cannot be created at all still
-    /// reports the failure rather than starting with a silently empty index.
-    #[tokio::test]
-    async fn a_create_that_keeps_failing_gives_up_after_the_bound() {
-        let store = Arc::new(DurableStubStore::new());
-        let vector = Arc::new(SlowCreate::failing(usize::MAX));
-        let backend = VectorSummaryBackend::new(vector.clone(), 4)
-            .with_store(store)
-            .with_collection_retry(std::time::Duration::from_millis(50), 1);
-
-        let err = backend.load().await.expect_err("the failure is reported");
-        assert!(
-            err.to_string().contains("Timeout expired"),
-            "the last error survives the retries: {err}"
-        );
-        assert!(
-            vector.attempts() > 1,
-            "the bound is a wait, not the first failure: {} attempt(s)",
-            vector.attempts()
-        );
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry.id, "restored");
     }
 }

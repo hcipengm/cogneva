@@ -206,6 +206,16 @@ BEGIN
       END, obj.name);
   END LOOP;
 
+  -- 大对象正文归 cog_app 所有，恢复批次才能用 lo_unlink 替换既有对象；旧库里
+  -- 这些对象归建库角色 cog_user，恢复自身无权删除，会在第一批正文上报 42501。
+  FOR obj IN
+    SELECT oid
+    FROM pg_largeobject_metadata
+    WHERE lomowner = (SELECT oid FROM pg_roles WHERE rolname = 'cog_user')
+  LOOP
+    EXECUTE format('ALTER LARGE OBJECT %s OWNER TO cog_app', obj.oid);
+  END LOOP;
+
   FOR obj IN
     SELECT p.oid::regprocedure AS name
     FROM pg_proc p

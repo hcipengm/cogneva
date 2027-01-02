@@ -211,15 +211,27 @@ impl WikiManager {
         Ok(copied)
     }
 
-    /// Refill a blank derived text index from canonical object storage. A
-    /// non-empty index is left alone so normal process startup does not scan
-    /// the object store; a blank index is what a lossless restore leaves behind
-    /// because Meilisearch itself is not carried in the backup package.
+    /// Refill the derived text index from canonical object storage. Normal
+    /// startup leaves a populated index alone so it does not scan the object
+    /// store; after a restore, the one-shot rebuild request resets the whole
+    /// index because the previous installation may still have a non-empty
+    /// index pointing at another instance's pages.
     pub async fn rebuild_text_index_if_empty(&self) -> SFResult<usize> {
+        self.rebuild_text_index(false).await
+    }
+
+    /// Reset the derived text index and reconstruct it from canonical pages.
+    pub async fn rebuild_text_index_after_restore(&self) -> SFResult<usize> {
+        self.rebuild_text_index(true).await
+    }
+
+    async fn rebuild_text_index(&self, reset_first: bool) -> SFResult<usize> {
         let Some(index) = self.text_index.as_ref() else {
             return Ok(0);
         };
-        if index.document_count().await? > 0 {
+        if reset_first {
+            index.reset().await?;
+        } else if index.document_count().await? > 0 {
             return Ok(0);
         }
         let canonical = self.list_documents().await?;
@@ -249,30 +261,45 @@ impl WikiManager {
         }
         tracing::info!(
             documents = canonical.len(),
-            "rebuilt empty derived text index from canonical object store"
+            reset_first,
+            "rebuilt derived text index from canonical object store"
         );
         Ok(canonical.len())
     }
 
-    /// Refill a blank derived semantic index from canonical object storage.
+    /// Refill the derived semantic index from canonical object storage.
     ///
-    /// Qdrant is derived state and is absent from backup packages. A restored
-    /// wiki therefore starts with canonical pages in the object store and no
-    /// points in Qdrant. A populated collection is left alone so normal startup
-    /// does not embed the whole wiki again; an empty one is rebuilt from the
-    /// canonical pages. Point ids are path-derived, so the fallback for a backend
-    /// without a cheap count is an idempotent upsert rather than a duplicate.
+    /// A populated collection is left alone on normal startup so it does not
+    /// embed the whole wiki again. After a restore, the caller asks for a
+    /// reset: the collection is dropped first, because points left from the
+    /// previous installation are not made valid by appending the new pages.
+    /// Point ids are path-derived, so the fallback for a backend without a
+    /// cheap count is an idempotent upsert rather than a duplicate.
     pub async fn rebuild_semantic_index_if_empty(&self) -> SFResult<usize> {
+        self.rebuild_semantic_index(false).await
+    }
+
+    /// Drop the derived semantic collection and reconstruct it from canonical
+    /// pages, including clearing it when the restored wiki has no pages.
+    pub async fn rebuild_semantic_index_after_restore(&self) -> SFResult<usize> {
+        self.rebuild_semantic_index(true).await
+    }
+
+    async fn rebuild_semantic_index(&self, reset_first: bool) -> SFResult<usize> {
         let Some(index) = self.vector_index.as_ref() else {
             return Ok(0);
         };
-        match index.points_count().await? {
-            Some(count) if count > 0 => return Ok(0),
-            Some(_) => {}
-            None => tracing::warn!(
-                collection = crate::vector_index::DEFAULT_WIKI_COLLECTION,
-                "vector backend cannot report a point count; checking the semantic wiki index by idempotent upsert"
-            ),
+        if reset_first {
+            index.reset_collection().await?;
+        } else {
+            match index.points_count().await? {
+                Some(count) if count > 0 => return Ok(0),
+                Some(_) => {}
+                None => tracing::warn!(
+                    collection = crate::vector_index::DEFAULT_WIKI_COLLECTION,
+                    "vector backend cannot report a point count; checking the semantic wiki index by idempotent upsert"
+                ),
+            }
         }
         let canonical = self.list_documents().await?;
         if canonical.is_empty() {
@@ -308,7 +335,8 @@ impl WikiManager {
         }
         tracing::info!(
             documents = indexed,
-            "rebuilt empty semantic wiki index from canonical object store"
+            reset_first,
+            "rebuilt semantic wiki index from canonical object store"
         );
         Ok(indexed)
     }
@@ -975,6 +1003,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restore_replaces_a_non_empty_text_index_with_canonical_pages() {
+        let objects = Arc::new(MemoryObjects::default());
+        let index = Arc::new(FakeTextIndex::default());
+        let backend: Arc<dyn ObjectBackend> = objects.clone();
+        backend
+            .put("wiki/specs/one.md", b"# One\n\nbody one")
+            .await
+            .unwrap();
+        backend
+            .put("wiki/concepts/two.md", b"# Two\n\nbody two")
+            .await
+            .unwrap();
+        index
+            .docs
+            .lock()
+            .unwrap()
+            .insert("stale/from-previous-instance.md".into(), "stale".into());
+        let wiki = manager_with(objects, index.clone());
+
+        assert_eq!(wiki.rebuild_text_index_after_restore().await.unwrap(), 2);
+        let docs = index.docs.lock().unwrap();
+        assert_eq!(docs.len(), 2);
+        assert!(docs.contains_key("specs/one.md"));
+        assert!(docs.contains_key("concepts/two.md"));
+        assert!(!docs.contains_key("stale/from-previous-instance.md"));
+    }
+
+    #[tokio::test]
     async fn a_failed_rebuild_leaves_the_index_empty_for_the_next_attempt() {
         let objects = Arc::new(MemoryObjects::default());
         let index = Arc::new(FakeTextIndex::default());
@@ -1029,6 +1085,47 @@ mod tests {
         assert_eq!(vector.count("wiki"), 2);
         assert_eq!(wiki.rebuild_semantic_index_if_empty().await.unwrap(), 0);
         assert_eq!(vector.count("wiki"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_restore_replaces_a_non_empty_semantic_collection() {
+        let objects = Arc::new(MemoryObjects::default());
+        let backend: Arc<dyn ObjectBackend> = objects.clone();
+        backend
+            .put("wiki/specs/one.md", b"# One\n\nbody one")
+            .await
+            .unwrap();
+        backend
+            .put("wiki/concepts/two.md", b"# Two\n\nbody two")
+            .await
+            .unwrap();
+
+        let ctx = cog_core::PluginContext::new(cog_core::Config::default());
+        ctx.as_owner("wiki-test")
+            .publish_service::<dyn cog_core::EmbeddingProvider>(Arc::new(FixedEmbedder));
+        let vector = Arc::new(MemoryVectors::default());
+        cog_core::VectorBackend::insert(
+            vector.as_ref(),
+            "wiki",
+            vec![vec![9.0, 9.0, 9.0, 9.0]],
+            vec![serde_json::json!({"path": "stale/from-previous-instance.md"})],
+        )
+        .await
+        .unwrap();
+        let index = Arc::new(crate::vector_index::WikiVectorIndex::new(
+            vector.clone(),
+            "wiki",
+            cog_core::LateService::new(ctx.clone()),
+        ));
+        let wiki = WikiManager::new(objects).with_vector_index(index);
+
+        assert_eq!(
+            wiki.rebuild_semantic_index_after_restore().await.unwrap(),
+            2
+        );
+        assert_eq!(vector.count("wiki"), 2);
+        assert!(!vector.collections.lock().unwrap()["wiki"]
+            .contains_key("stale/from-previous-instance.md"));
     }
 
     #[tokio::test]

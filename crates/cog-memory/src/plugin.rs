@@ -245,6 +245,8 @@ impl cog_core::SystemPlugin for MemoryPlugin {
         // 回填通路的两个把手：它的层与它的模型。只有 composite 那一支且模型真的装载了
         // 才有值——其余各支没有「早于模型的旧行」这个前提，也就没有回填这回事。
         let mut embedding_repair: Option<EmbeddingRepair> = None;
+        let rebuild_derived_index_after_restore =
+            cog_core::contract::backup_restore::derived_index_rebuild_requested()?;
 
         let memory_backend: Option<Arc<dyn cog_core::MemoryBackend>> = {
             let backend: Arc<dyn cog_core::MemoryBackend> = match memory_backend_type.as_str() {
@@ -316,7 +318,12 @@ impl cog_core::SystemPlugin for MemoryPlugin {
                             warn!("no persistent store for the summary layer; it will use the memory fallback");
                         }
                     }
-                    if let Err(e) = summary_backend.load().await {
+                    let loaded = if rebuild_derived_index_after_restore {
+                        summary_backend.load_after_restore().await
+                    } else {
+                        summary_backend.load().await
+                    };
+                    if let Err(e) = loaded {
                         if strict_persistence {
                             return Err(cog_core::SFError::Config(format!(
                                 "Summary layer failed to load persisted entries (strict_persistence=true): {}",
