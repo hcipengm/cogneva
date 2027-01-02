@@ -48,6 +48,11 @@ pub const REGISTRY: &str = "cogneva-registry";
 pub const REGISTRY_CLAIM: &str = "cogneva-registry-pvc";
 /// The ConfigMap a node's bootstrap reads to learn its site cache endpoint.
 pub const REGISTRY_SITES_CONFIGMAP: &str = "cogneva-registry-sites";
+/// The writer registry's NodePort. Every node's containerd config and every
+/// rendered workload image name this one number; the bootstrap reads it here
+/// instead of copying it.
+// cap: fixed — the writer registry NodePort every node's containerd names (A40).
+pub const REGISTRY_NODE_PORT: u16 = 30500;
 
 /// The ConfigMap the running configuration is mounted from (`cogneva.json`).
 pub const CONFIG_CONFIGMAP: &str = "cogneva-json";

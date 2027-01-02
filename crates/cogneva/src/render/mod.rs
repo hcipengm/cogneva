@@ -180,10 +180,6 @@ const STATEFUL_VOLUME: &str = "10Gi";
 /// The store image is a foreign one: the registry itself, not this platform's
 /// binary. Pinned as a named fixed like the other upstream images.
 const WRITER_REGISTRY_IMAGE: &str = "registry:2";
-/// Every node's `registries.yaml` points at this host port; it is part of the
-/// registry scheme (A40), not a per-site choice.
-// cap: fixed — the writer registry NodePort every node's registries.yaml names (A40).
-const WRITER_REGISTRY_NODE_PORT: u16 = 30500;
 const REGISTRY_ROOT: &str = cog_core::paths::REGISTRY_ROOT;
 // cap: fixed — the registry:2 image's own config path; the GC subcommand reads it.
 const REGISTRY_CONFIG_PATH: &str = "/etc/docker/registry/config.yml";
@@ -881,7 +877,7 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
             "publishNotReadyAddresses": true,
             "selector": pod_labels,
             "ports": [
-                {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT, "protocol": "TCP"},
+                {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": cog_core::topology::REGISTRY_NODE_PORT, "protocol": "TCP"},
                 {"name": "http", "port": 9100, "targetPort": "http", "protocol": "TCP"}
             ]
         }
@@ -1483,11 +1479,14 @@ mod tests {
             .iter()
             .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == REGISTRY)
             .expect("no registry service");
-        assert!(service["spec"]["ports"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["nodePort"].as_u64() == Some(WRITER_REGISTRY_NODE_PORT as u64)));
+        assert!(
+            service["spec"]["ports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["nodePort"].as_u64()
+                    == Some(cog_core::topology::REGISTRY_NODE_PORT as u64))
+        );
     }
 
     #[test]

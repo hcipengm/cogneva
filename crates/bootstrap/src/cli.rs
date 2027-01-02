@@ -96,7 +96,7 @@ Cogneva 元启动引导器
     COGNEVA_BOOTSTRAP_NONINTERACTIVE=1   全程不提问（无人值守）
     COGNEVA_NODES                    节点清单（kubespray 通道）
     COGNEVA_IMAGE_REGISTRY           运行时镜像来源 registry 覆盖
-    COGNEVA_REGISTRY_MIRROR_HOST     节点 registries.yaml 里要改写的镜像 host（如 localhost:30500）
+    COGNEVA_REGISTRY_MIRROR_HOST     节点 containerd 要指向本站缓存的镜像 host（如 localhost:30500）
     COGNEVA_REGISTRY_MIRROR_ENDPOINT 该 host 在本站的 endpoint（如 http://localhost:30510）
     COGNEVA_REPO_ROOT                部署资产所在目录（缺省用二进制内嵌资产解包）
     COGNEVA_INTENT_CONFIG            intent_config.yaml 输出路径

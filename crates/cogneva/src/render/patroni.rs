@@ -35,7 +35,10 @@ const REPLICAS: u64 = 2;
 /// is the renderer's declaration, not a second literal.
 // cap: fixed — an image reference, not a capacity.
 pub(crate) fn image() -> String {
-    format!("localhost:{}/patroni:16", super::WRITER_REGISTRY_NODE_PORT)
+    format!(
+        "localhost:{}/patroni:16",
+        cog_core::topology::REGISTRY_NODE_PORT
+    )
 }
 /// Where the credentials live. The Secret is created by the installer, never by
 /// this renderer.

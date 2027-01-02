@@ -150,6 +150,10 @@ fn run_join(stubs: &Stubs, server: &str, config: &Path, registries: &Path) -> st
         .env("COGNEVA_JOIN_TOKEN", "test-token")
         .env("COGNEVA_K3S_CONFIG_PATH", config)
         .env("COGNEVA_K3S_REGISTRIES_PATH", registries)
+        .env(
+            "COGNEVA_K3S_CERTS_D_DIR",
+            config.parent().expect("config temp dir").join("certs.d"),
+        )
         .env("COGNEVA_REGISTRY_MIRROR_HOST", "writer.test:5000")
         .env(
             "COGNEVA_REGISTRY_MIRROR_ENDPOINT",

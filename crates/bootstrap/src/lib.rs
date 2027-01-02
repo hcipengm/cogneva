@@ -332,65 +332,55 @@ pub fn parse_ipv4_interfaces(out: &str) -> Vec<(String, String)> {
     found
 }
 
-/// Merge one mirror for a registry host into a containerd `registries.yaml`.
-///
-/// The image references every workload carries name the cluster's image host
-/// (`localhost:<writer port>/...`). A site that has its own pull-through cache
-/// keeps those references and gives containerd a different endpoint for that
-/// host; the cache answers from its own disk after the first pull. The file may
-/// already carry the CN docker.io mirrors, so this merges rather than replaces:
-/// the host's entry is set and every other mirror is left as it was.
-///
-/// Returns `None` when the existing text is not valid YAML or is not a mapping:
-/// writing a guessed file over an unparsable one would drop mirrors nobody can
-/// see are gone, and "the pull failed" would read as a registry problem.
-pub fn merge_registry_mirror(existing: &str, host: &str, endpoint: &str) -> Option<String> {
-    use serde_yaml::{Mapping, Value};
-
-    let mut root: Value = if existing.trim().is_empty() {
-        Value::Mapping(Mapping::new())
+/// The containerd v2 endpoint for a registry base URL.
+pub fn containerd_server_url(endpoint: &str) -> String {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.ends_with("/v2") {
+        trimmed.to_string()
     } else {
-        serde_yaml::from_str(existing).ok()?
-    };
-    let root_map = root.as_mapping_mut()?;
-    let mirrors_key = Value::String("mirrors".to_string());
-    let mirrors = root_map
-        .entry(mirrors_key)
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    let mirrors_map = mirrors.as_mapping_mut()?;
-
-    let mut entry = Mapping::new();
-    entry.insert(
-        Value::String("endpoint".to_string()),
-        Value::Sequence(vec![Value::String(endpoint.to_string())]),
-    );
-    // `mirrors` 的键是 registry host，含端口时按原样写成字符串；YAML 的引号
-    // 由序列化器决定，不在这里手拼。
-    mirrors_map.insert(Value::String(host.to_string()), Value::Mapping(entry));
-    serde_yaml::to_string(&root).ok()
+        format!("{trimmed}/v2")
+    }
 }
 
-/// The cache walker names the writer's NodePort as `127.0.0.1:<writer port>`.
+/// One containerd `certs.d/<host>/hosts.toml` with an explicit endpoint.
 ///
-/// containerd gives `localhost` an HTTP exemption but treats a bare
-/// `127.0.0.1:<port>` as an HTTPS registry. That is why the walker's image pull
-/// asks for `https://127.0.0.1:30500/v2/` on a node whose writer NodePort is
-/// plain HTTP. Declaring the same host as an HTTP endpoint on this node keeps
-/// the walker on the writer's NodePort while `localhost:<writer port>` keeps
-/// going to the site cache for every workload image.
+/// The cluster registry is plain HTTP on a NodePort. Writing it as a
+/// `registries.yaml` mirror leaves `server` on HTTPS; containerd then tries
+/// TLS first and, for the same authority, does not fall back to the HTTP host
+/// entry. A direct hosts file makes HTTP the server itself.
+pub fn containerd_hosts_toml(server: &str, push: bool) -> String {
+    let capabilities = if push {
+        "\"pull\", \"resolve\", \"push\""
+    } else {
+        "\"pull\", \"resolve\""
+    };
+    format!("server = \"{server}\"\ncapabilities = [{capabilities}]\n")
+}
+
+/// Remove mirror entries for local registry hosts from a `registries.yaml`.
 ///
-/// Returns `None` for any other mirror host, and for a host already written as
-/// `127.0.0.1:<port>` (the site entry and the walker entry would be the same
-/// key, so the caller must not overwrite one with the other).
-pub fn walker_mirror(host: &str, node_ip: &str) -> Option<(String, String)> {
-    let port = host.strip_prefix("localhost:")?;
-    if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+/// Older installs wrote the site cache into `registries.yaml`; K3s regenerates
+/// its own HTTPS-first `certs.d` file from those entries on every start. The
+/// node now owns that hosts file directly, so the stale mirror keys are removed
+/// while every public registry mirror is left untouched. `None` means there was
+/// nothing to change or the file could not be parsed.
+pub fn strip_registry_mirrors(existing: &str, hosts: &[String]) -> Option<String> {
+    if existing.trim().is_empty() || hosts.is_empty() {
         return None;
     }
-    Some((
-        format!("127.0.0.1:{port}"),
-        format!("http://{node_ip}:{port}"),
-    ))
+    let mut root: serde_yaml::Value = serde_yaml::from_str(existing).ok()?;
+    let mirrors = root.get_mut("mirrors")?.as_mapping_mut()?;
+    let mut changed = false;
+    for host in hosts {
+        changed |= mirrors
+            .remove(serde_yaml::Value::String(host.clone()))
+            .is_some();
+    }
+    if changed {
+        serde_yaml::to_string(&root).ok()
+    } else {
+        None
+    }
 }
 
 /// The placement facts discovery records on a node it admitted.
@@ -680,7 +670,8 @@ pub fn sysctl_conf_disagreements(on_node: &str, derived: &str) -> Vec<String> {
 /// store at about a week of releases instead of at whatever the disk allows.
 pub const IMAGE_GC_MAX_AGE: &str = "168h";
 
-/// The K3s drop-in that bounds the image store by age.
+/// The K3s drop-in that bounds the image store by age and keeps image pulls
+/// serialized while a blank node is coming up.
 ///
 /// Kubelet's only bounded-resource trigger for images is a percentage of its
 /// image filesystem: it collects when that filesystem passes
@@ -709,9 +700,16 @@ pub const IMAGE_GC_MAX_AGE: &str = "168h";
 /// `imageMaximumGCAge: 0s`. Files are merged in lexical order, later files
 /// winning, so this one has to sort after that one and before the file K3s
 /// copies an operator's `--config` into -- it does both.
+///
+/// Kubelet defaults to parallel image pulls. On a blank machine that puts the
+/// small control-plane images (`registry:2`, `pause`, CNI) behind dozens of
+/// large workload layers on the same constrained link, so the registry that
+/// every workload depends on arrives last. Serializing pulls lets each image
+/// finish in order and keeps the critical path moving; it is not a timeout or
+/// a retry bound.
 pub fn k3s_kubelet_image_gc_dropin_yaml() -> String {
     format!(
-        "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nimageMaximumGCAge: {IMAGE_GC_MAX_AGE}\n"
+        "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nimageMaximumGCAge: {IMAGE_GC_MAX_AGE}\nserializeImagePulls: true\n"
     )
 }
 
@@ -1536,9 +1534,13 @@ mod tests {
             Some(IMAGE_GC_MAX_AGE)
         );
         assert_eq!(
+            parsed.get("serializeImagePulls").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
             parsed.as_mapping().map(|m| m.len()),
-            Some(3),
-            "只有这三个键：KubeletConfiguration 的字段名拼错或多余都会让 kubelet 起不来"
+            Some(4),
+            "只写这四个键：KubeletConfiguration 的字段名拼错或多余都会让 kubelet 起不来"
         );
         assert!(
             !k3s_qos_dropin_yaml(&node_qos(64199, 24)).contains("gc-age"),
@@ -1790,84 +1792,37 @@ mod tests {
         );
     }
 
-    /// A site cache is a mirror for the host the image names, not a new image
-    /// host: the docker.io mirrors beside it survive, and re-running replaces
-    /// the host's entry instead of appending a second one.
     #[test]
-    fn a_site_mirror_merges_beside_the_mirrors_already_there() {
-        let existing =
-            "mirrors:\n  docker.io:\n    endpoint:\n    - https://docker.m.daocloud.io\n";
-        let merged = merge_registry_mirror(existing, "localhost:30500", "http://localhost:30510")
-            .expect("valid YAML merges");
-        let value: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
-        let mirrors = value.get("mirrors").unwrap().as_mapping().unwrap();
-        assert!(mirrors.contains_key(serde_yaml::Value::String("docker.io".into())));
-        let site = mirrors
-            .get(serde_yaml::Value::String("localhost:30500".into()))
-            .unwrap();
-        let endpoints = site.get("endpoint").unwrap().as_sequence().unwrap();
-        assert_eq!(endpoints.len(), 1);
-        assert_eq!(endpoints[0].as_str(), Some("http://localhost:30510"));
-
-        let again = merge_registry_mirror(&merged, "localhost:30500", "http://localhost:30511")
-            .expect("a second merge");
-        let value: serde_yaml::Value = serde_yaml::from_str(&again).unwrap();
-        let site = value
-            .get("mirrors")
-            .unwrap()
-            .as_mapping()
-            .unwrap()
-            .get(serde_yaml::Value::String("localhost:30500".into()))
-            .unwrap();
+    fn local_registry_hosts_files_are_plain_http_and_do_not_repeat_v2() {
         assert_eq!(
-            site.get("endpoint").unwrap().as_sequence().unwrap().len(),
-            1,
-            "the host keeps one endpoint, not one per run"
+            containerd_server_url("http://localhost:30510/"),
+            "http://localhost:30510/v2"
         );
-        assert!(merge_registry_mirror("mirrors: []", "h", "e").is_none());
-        assert!(merge_registry_mirror("not: [valid", "h", "e").is_none());
+        assert_eq!(
+            containerd_server_url("http://localhost:30510/v2"),
+            "http://localhost:30510/v2"
+        );
+        assert_eq!(
+            containerd_hosts_toml("http://localhost:30500/v2", true),
+            "server = \"http://localhost:30500/v2\"\ncapabilities = [\"pull\", \"resolve\", \"push\"]\n"
+        );
+        assert_eq!(
+            containerd_hosts_toml("http://127.0.0.1:30510/v2", false),
+            "server = \"http://127.0.0.1:30510/v2\"\ncapabilities = [\"pull\", \"resolve\"]\n"
+        );
     }
 
-    /// The cache walker's `127.0.0.1:<writer port>` is a second host key beside
-    /// the site's `localhost:<writer port>` key. It must point at this node's
-    /// writer NodePort over HTTP, not at the site cache (that would make the
-    /// walker pull its own image through the cache it is starting).
     #[test]
-    fn the_walker_host_gets_an_http_entry_beside_the_site_mirror() {
-        assert_eq!(
-            walker_mirror("localhost:30500", "198.51.100.1"),
-            Some((
-                "127.0.0.1:30500".to_string(),
-                "http://198.51.100.1:30500".to_string()
-            ))
-        );
-        assert_eq!(walker_mirror("127.0.0.1:30500", "198.51.100.1"), None);
-        assert_eq!(walker_mirror("registry.example:5000", "198.51.100.1"), None);
-        assert_eq!(walker_mirror("localhost:not-a-port", "198.51.100.1"), None);
-
-        let existing =
-            "mirrors:\n  docker.io:\n    endpoint:\n    - https://docker.m.daocloud.io\n";
-        let merged = merge_registry_mirror(existing, "localhost:30500", "http://127.0.0.1:30510")
-            .expect("the site mirror merges");
-        let (walker_host, walker_endpoint) = walker_mirror("localhost:30500", "198.51.100.1")
-            .expect("a site host has a walker host");
-        let merged = merge_registry_mirror(&merged, &walker_host, &walker_endpoint)
-            .expect("the walker mirror merges");
-        let value: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+    fn stale_local_mirrors_are_removed_without_touching_public_mirrors() {
+        let existing = "mirrors:\n  docker.io:\n    endpoint:\n    - https://docker.m.daocloud.io\n  localhost:30500:\n    endpoint:\n    - http://127.0.0.1:30510\n  \"127.0.0.1:30500\":\n    endpoint:\n    - http://198.51.100.1:30500\n";
+        let hosts = vec!["localhost:30500".to_string(), "127.0.0.1:30500".to_string()];
+        let updated = strip_registry_mirrors(existing, &hosts).expect("local entries removed");
+        let value: serde_yaml::Value = serde_yaml::from_str(&updated).unwrap();
         let mirrors = value.get("mirrors").unwrap().as_mapping().unwrap();
-        let site = mirrors
-            .get(serde_yaml::Value::String("localhost:30500".into()))
-            .unwrap();
-        assert_eq!(
-            site.get("endpoint").unwrap().as_sequence().unwrap()[0].as_str(),
-            Some("http://127.0.0.1:30510")
-        );
-        let walker = mirrors
-            .get(serde_yaml::Value::String("127.0.0.1:30500".into()))
-            .unwrap();
-        assert_eq!(
-            walker.get("endpoint").unwrap().as_sequence().unwrap()[0].as_str(),
-            Some("http://198.51.100.1:30500")
-        );
+        assert!(mirrors.contains_key(serde_yaml::Value::String("docker.io".into())));
+        assert!(!mirrors.contains_key(serde_yaml::Value::String("localhost:30500".into())));
+        assert!(!mirrors.contains_key(serde_yaml::Value::String("127.0.0.1:30500".into())));
+        assert!(strip_registry_mirrors(&updated, &hosts).is_none());
+        assert!(strip_registry_mirrors("not: [valid", &hosts).is_none());
     }
 }

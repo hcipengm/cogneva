@@ -39,10 +39,9 @@ const GATEWAY_WS_PORT: u16 = 8081;
 const GATEWAY_METRICS_PORT: u16 = 9090;
 // cap: fixed — the security gateway's audited/llm proxy port.
 const SECURITY_LLM_PROXY_PORT: u16 = 8081;
-// cap: fixed — the in-cluster registry Service port and kubelet NodePort.
+// cap: fixed — the in-cluster registry Service port; the NodePort is declared
+// once in cog_core::topology.
 const REGISTRY_SERVICE_PORT: u16 = 5000;
-// cap: fixed — the registry NodePort every node's containerd names.
-pub(crate) const REGISTRY_NODE_PORT: u16 = 30500;
 // cap: fixed — the shared session budget denominator stated by the chart's
 // process-sharing contract; not a per-environment dial.
 const PG_SHARING_PROCESSES: &str = "6";
@@ -302,7 +301,7 @@ fn cogneva_config_data(
     insert(
         &mut data,
         cog_reflection::registry_endpoint::LOCAL_REGISTRY_ENV,
-        format!("localhost:{REGISTRY_NODE_PORT}"),
+        format!("localhost:{}", cog_core::topology::REGISTRY_NODE_PORT),
     );
     for key in [
         cog_core::env::NOTIFICATION_WEBHOOK_URL,

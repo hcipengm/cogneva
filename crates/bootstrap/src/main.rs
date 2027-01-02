@@ -622,6 +622,9 @@ const K3S_CONFIG_PATH: &str = "/etc/rancher/k3s/config.yaml";
 /// exercised without root and without touching the host's real mirrors.
 const K3S_REGISTRIES_PATH: &str = "/etc/rancher/k3s/registries.yaml";
 
+/// Where K3s' containerd reads per-host `hosts.toml` files.
+const K3S_CONTAINERD_CERTS_D_DIR: &str = "/var/lib/rancher/k3s/agent/etc/containerd/certs.d";
+
 /// The kubelet drop-in constants live in `cog-core` so the installer and the
 /// per-node access agent name the same location.
 use cog_core::host::{
@@ -670,7 +673,7 @@ fn write_k3s_kubelet_image_gc_dropin() -> Result<()> {
     let path = dir.join(cogneva_bootstrap::K3S_IMAGE_GC_DROPIN_FILE);
     if path.exists() {
         warn!(
-            "{} 已存在，保留不覆盖：请自行确认其中含 imageMaximumGCAge",
+            "{} 已存在，保留不覆盖：请自行确认其中含 imageMaximumGCAge 与 serializeImagePulls",
             path.display()
         );
         return Ok(());
@@ -678,7 +681,7 @@ fn write_k3s_kubelet_image_gc_dropin() -> Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(&path, cogneva_bootstrap::k3s_kubelet_image_gc_dropin_yaml())?;
     info!(
-        "已预置镜像按年龄回收（{} 未使用的镜像可被回收）→ {}",
+        "已预置镜像按年龄回收（{} 未使用的镜像可被回收）并串行拉取镜像 → {}",
         cogneva_bootstrap::IMAGE_GC_MAX_AGE,
         path.display()
     );
@@ -1289,70 +1292,72 @@ async fn annotate_this_node() {
     }
 }
 
-fn write_registry_mirror(host: &str, endpoint: &str) {
+fn k3s_containerd_certs_d_dir() -> PathBuf {
+    std::env::var("COGNEVA_K3S_CERTS_D_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(K3S_CONTAINERD_CERTS_D_DIR))
+}
+
+fn local_registry_host() -> String {
+    format!("localhost:{}", cog_core::topology::REGISTRY_NODE_PORT)
+}
+
+fn write_containerd_hosts(host: &str, server: &str, push: bool) -> Result<()> {
+    let path = k3s_containerd_certs_d_dir().join(host).join("hosts.toml");
+    let content = cogneva_bootstrap::containerd_hosts_toml(server, push);
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
+        return Ok(());
+    }
+    cog_core::atomic_write::write_bytes(
+        &path,
+        content.as_bytes(),
+        cog_core::atomic_write::Durability::SurvivesPowerLoss,
+    )
+    .map_err(|error| anyhow::anyhow!("写 {} 失败: {error}", path.display()))?;
+    info!(host, server, path = %path.display(), "containerd registry 已指向明文 HTTP 端点");
+    Ok(())
+}
+
+/// Give `localhost:<port>` and `127.0.0.1:<port>` the plain-HTTP endpoint of
+/// the writer registry before K3s starts. Both names reach the node-local
+/// containerd; without this file containerd sends HTTPS to a plain HTTP
+/// NodePort and every in-cluster image stays in ImagePullBackOff.
+fn write_local_registry_certs_d() -> Result<()> {
+    let host = local_registry_host();
+    write_containerd_hosts(&host, &format!("http://{host}/v2"), true)?;
+    let loopback = format!("127.0.0.1:{}", cog_core::topology::REGISTRY_NODE_PORT);
+    write_containerd_hosts(&loopback, &format!("http://{loopback}/v2"), true)?;
+    Ok(())
+}
+
+fn clear_stale_registry_mirrors(hosts: &[String]) {
     let path = k3s_registries_path();
-    // An absent file is the ordinary no-mirrors case (the CN-mirror block above
-    // only writes one when that path is in play); any other read error is a fact
-    // the operator has to see, not a reason to pretend the file was empty and
-    // overwrite whatever it holds.
-    let existing = match std::fs::read_to_string(&path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-        Err(error) => {
-            warn!(
-                path = %path.display(),
-                %error,
-                "registries.yaml 读不出来，未改；镜像仍走原 host"
-            );
-            None
-        }
-    };
-    let Some(existing) = existing else { return };
-    let Some(mut merged) = cogneva_bootstrap::merge_registry_mirror(&existing, host, endpoint)
-    else {
-        warn!(
-            path = %path.display(),
-            "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
-        );
+    let Ok(existing) = std::fs::read_to_string(&path) else {
         return;
     };
-    // The cache walker names the writer NodePort as 127.0.0.1:<port>. containerd
-    // treats that as HTTPS unless it has an explicit HTTP endpoint, unlike
-    // localhost. Point it at this node's writer NodePort; the site mirror above
-    // still points workload images at the local cache.
-    let node_ip = discovery::overlay_identity()
-        .map(|(_, address)| address)
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    if let Some((walker_host, walker_endpoint)) = cogneva_bootstrap::walker_mirror(host, &node_ip) {
-        let Some(with_walker) =
-            cogneva_bootstrap::merge_registry_mirror(&merged, &walker_host, &walker_endpoint)
-        else {
-            warn!(
-                path = %path.display(),
-                "registries.yaml 读不懂走查边车的 host，未改；镜像仍走原 host"
-            );
-            return;
-        };
-        merged = with_walker;
+    let Some(updated) = cogneva_bootstrap::strip_registry_mirrors(&existing, hosts) else {
+        return;
+    };
+    match std::fs::write(&path, updated) {
+        Ok(()) => {
+            info!(path = %path.display(), "已移除 registries.yaml 中旧的本地 registry mirror")
+        }
+        Err(error) => warn!(path = %path.display(), %error, "清理本地 registry mirror 失败"),
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if merged == existing {
-        info!(
-            host,
-            endpoint,
-            path = %path.display(),
-            "registries.yaml 已是本站缓存，未改写"
-        );
+}
+
+fn write_registry_mirror(host: &str, endpoint: &str) {
+    let server = cogneva_bootstrap::containerd_server_url(endpoint);
+    if let Err(error) = write_containerd_hosts(host, &server, false) {
+        warn!(%error, host, server, "本站 registry 的 hosts.toml 写入失败；镜像仍走原 host");
         return;
     }
-    match std::fs::write(&path, merged) {
-        Ok(()) => info!(host, endpoint, path = %path.display(), "registries.yaml 已指向本站缓存"),
-        Err(error) => {
-            warn!(path = %path.display(), %error, "registries.yaml 写入失败；镜像仍走原 host")
-        }
+    let mut stale = vec![host.to_string()];
+    if let Some(port) = host.strip_prefix("localhost:") {
+        stale.push(format!("127.0.0.1:{port}"));
     }
+    clear_stale_registry_mirrors(&stale);
+    info!(host, endpoint, "containerd 已指向本站 registry");
 }
 
 /// Resolve this machine's site cache from the cluster's endpoint table.
@@ -1374,11 +1379,11 @@ async fn refresh_registry_mirror(server: &str, wait: Duration) {
         }
     }
     let Some((role, _, _)) = discovery::local_placement() else {
-        warn!("算不出本机站点，未刷新 registries.yaml 的镜像 mirror");
+        warn!("算不出本机站点，未刷新 containerd 的镜像 endpoint");
         return;
     };
     let Some(physical) = physical_site_for_join(&role).await else {
-        warn!("读不到 EasyTier peer 名，未刷新 registries.yaml 的镜像 mirror");
+        warn!("读不到 EasyTier peer 名，未刷新 containerd 的镜像 endpoint");
         return;
     };
     let deadline = tokio::time::Instant::now() + wait;
@@ -1390,7 +1395,7 @@ async fn refresh_registry_mirror(server: &str, wait: Duration) {
         if tokio::time::Instant::now() >= deadline {
             info!(
                 physical,
-                "本站 cache 端点尚未发布；registries.yaml 保持原状，下次 join 再刷新"
+                "本站 cache 端点尚未发布；containerd 仍走本地 registry，下次 join 再刷新"
             );
             return;
         }
@@ -1578,6 +1583,7 @@ async fn join_discovered_cluster(found: discovery::Candidate) -> Result<()> {
         // 的放置事实，不是安装的一次性副产物。旧节点第一次入群时若没有本站
         // cache，后来补建 cache 后再跑 join 就应该能补上 mirror，而不是因为
         // “已经入群”永远停在 writer 的 NodePort 上。
+        write_local_registry_certs_d()?;
         refresh_registry_mirror(&server, Duration::ZERO).await;
         prepare_site_runtime_image(&server).await?;
         return Ok(());
@@ -1610,6 +1616,7 @@ async fn join_discovered_cluster(found: discovery::Candidate) -> Result<()> {
         std::fs::write(&registries_path, k3s_registries_yaml().await?)?;
         info!(path = %registries_path.display(), "已写 docker.io 镜像站配置");
     }
+    write_local_registry_certs_d()?;
     refresh_registry_mirror(&server, Duration::ZERO).await;
 
     // The agent's version must match the server's. Join has no kubectl to ask
@@ -1694,6 +1701,7 @@ async fn join_discovered_cluster(found: discovery::Candidate) -> Result<()> {
     info!("agent 安装完成，已加入 {server}");
     annotate_this_node().await;
     report_placement(&server).await;
+    write_local_registry_certs_d()?;
     // The label written above is what makes the controller build this site's
     // cache. Wait one controller interval so the first boot can point at it
     // instead of leaving the node on the writer's tunnel forever.
@@ -2036,6 +2044,7 @@ async fn install_k3s(hw: &Hardware) -> Result<()> {
     }
     write_k3s_qos_config(hw.mem_total_mb, hw.cpu_cores)?;
     write_k3s_kubelet_image_gc_dropin()?;
+    write_local_registry_certs_d()?;
     if let Some((rate, reading)) = node_io_reading_input() {
         let disk = cogneva_bootstrap::node_disk_io(rate, hw.mem_total_mb);
         write_node_io_sysctl_dropin(&disk, &reading).await?;
@@ -2803,20 +2812,6 @@ fn git_mirror_word(url: &str) -> &'static str {
 // 后续下载层的重试机制仍会兜底）。探活与候选选用的实现都在 download 模块，
 // 与其它出网动作共用同一份超时纪律。
 
-/// 元启动给出的 registry 镜像端点表每行 "<registry> <endpoint>"；取某 registry
-/// 的第一个端点（去掉 scheme）。
-fn first_registry_endpoint(endpoints: &str, registry: &str) -> Option<String> {
-    endpoints.lines().find_map(|line| {
-        let mut parts = line.split_whitespace();
-        if parts.next() != Some(registry) {
-            return None;
-        }
-        parts
-            .next()
-            .map(|endpoint| endpoint.trim_start_matches("https://").to_string())
-    })
-}
-
 /// K3s containerd registries.yaml：endpoint 全列，containerd 自己按序回退，
 /// 无需探活；全部 endpoint 失败后 containerd 还会回源原 registry 直连。
 ///
@@ -2848,6 +2843,8 @@ async fn k3s_registries_yaml() -> Result<String> {
 static DOCKER_MIRROR: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
 /// 选定 docker.io 镜像站（全进程一次调用元启动的 pick_cn_docker_mirror）。
+/// kubespray 用它配置构建/系统镜像；K3s 工作负载的镜像由 containerd
+/// `registries.yaml` 的多候选回退选择，不经过这一份单站结果。
 async fn docker_mirror_host() -> &'static str {
     DOCKER_MIRROR
         .get_or_init(|| async {
@@ -3950,43 +3947,6 @@ async fn live_claim_storage(name: &str, namespace: &str) -> Option<String> {
     }
 }
 
-/// 公开镜像引用加国内镜像站前缀，规则与 K3s containerd registries / apply 路径
-/// 的镜像站前缀同源：docker hub 官方镜像（无 `/`）补 `library/`，docker hub
-/// 用户镜像（首段无 `.`）直接加前缀，quay.io 走南大 quay 站（daocloud 系未收录）。
-fn cn_mirror_image(image: &str, mirror: &str, quay_mirror: &str) -> String {
-    if let Some(rest) = image.strip_prefix("quay.io/") {
-        return format!("{quay_mirror}/{rest}");
-    }
-    // 写出来的 `docker.io/` 与不写是同一个仓库。带着它加前缀会变成
-    // `<镜像站>/docker.io/<repo>`——镜像站上并不存在这个路径，实测 daocloud 直接回
-    // `denied: invalid repository: "docker.io/unclecode/crawl4ai"`，而 kubelet 只会
-    // 一直报 ImagePullBackOff，看不出是清单里的前缀写错了。
-    let hub = image
-        .strip_prefix("docker.io/")
-        .or_else(|| image.strip_prefix("index.docker.io/"))
-        .unwrap_or(image);
-    if hub.contains('/') {
-        format!("{mirror}/{hub}")
-    } else {
-        format!("{mirror}/library/{hub}")
-    }
-}
-
-/// 镜像引用是否指向集群内 registry：host 段是 localhost，或带显式端口——集群内
-/// registry 以 NodePort 暴露，引用里必然带端口，而公网仓库不带。这类引用的权威在
-/// 集群内（镜像由 bootstrap 自己导入节点），加公网前缀会让 kubelet 去公网找一个
-/// 不存在的仓库。
-///
-/// 没有 `/` 的引用（`postgres:16-alpine`、`registry:2`）是"name[:tag]"形态，没有
-/// host 段，一律算公开镜像——把它们的 `:16-alpine` 读成端口就会把整个后端的镜像
-/// 判成集群内，于是该加的镜像站前缀一条都不加。
-fn is_in_cluster_image(reference: &str) -> bool {
-    match reference.split_once('/') {
-        None => false,
-        Some((host, _)) => host == "localhost" || host.contains(':'),
-    }
-}
-
 /// CN 网络下把 seed 镜像列表整体倒序（Gitee 置首）而不只留一个地址。清单里两个
 /// 镜像都列着，只做「交换」才能保住回退项：逐个字符串替换会把两个都改成 Gitee。
 /// 哨兵占位使交换对出现次数不敏感（两个 URL 出现几次就换几对）。
@@ -4004,29 +3964,15 @@ fn prefer_gitee_seed_mirrors(text: &str) -> String {
         .replace(SENTINEL, GIT_MIRROR_GITEE)
 }
 
-/// 按运行网络环境处理预渲染 profile 产物副本。环境差异（containerd socket、
-/// StorageClass、git-remote hostPath/PVC、ingress class）已在 CI 渲染时固化
-/// 进各 profile，这里只做与网络可达性相关的替换：
-/// - CN 模式 → 公开镜像加国内镜像站前缀（Docker Hub 被墙）；
-/// - CN 模式 → seed 镜像列表倒序成 Gitee 优先（GitHub 拉取受限）。
+/// 按运行网络环境处理预渲染 profile 产物副本。镜像站由 containerd 的
+/// `registries.yaml` 多候选自动回退；清单保留公开镜像原引用，不能在这里写死
+/// 单一镜像主机，否则一次慢站或坏站会让整批镜像全部卡在同一条路上。
+/// 这里只按实测调整 seed 镜像列表顺序（CN 下 Gitee 优先）。
 ///
 /// 返回处理后的目录（kubectl apply 后即弃）。
 async fn render_manifests_for_cluster(dir: &Path) -> Result<PathBuf> {
-    let cn = cn_mirror();
-    // 两家的响应各测一次，整批清单用同一个结果；不放进循环里逐文件重测。
     let gitee_preferred = preferred_git_mirror().await == GIT_MIRROR_GITEE;
     let out = make_workdir("manifests")?;
-    // 替换表读不出来即失败：静默退回空表等于 CN 下公开镜像全走直连（必挂），
-    // 而失败点会落在几十分钟后的镜像拉取超时上，看不见这里才是真因。
-    let image_map = if cn {
-        let refs = rendered_image_refs(dir)?;
-        let endpoints = bootstrap_sh("meta_bootstrap_registry_endpoints").await?;
-        let quay_mirror =
-            first_registry_endpoint(&endpoints, "quay.io").unwrap_or_else(|| "quay.io".to_string());
-        cn_image_map(&refs, docker_mirror_host().await, &quay_mirror)
-    } else {
-        Vec::new()
-    };
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -4034,83 +3980,12 @@ async fn render_manifests_for_cluster(dir: &Path) -> Result<PathBuf> {
             continue;
         }
         let mut text = std::fs::read_to_string(&path)?;
-        for (from, to) in &image_map {
-            text = text.replace(from.as_str(), to.as_str());
-        }
         if gitee_preferred {
             text = prefer_gitee_seed_mirrors(&text);
         }
         std::fs::write(out.join(entry.file_name()), text)?;
     }
     Ok(out)
-}
-
-/// Public image references found in a rendered delivery tree.
-fn rendered_image_refs(dir: &Path) -> Result<std::collections::BTreeSet<String>> {
-    let mut refs = std::collections::BTreeSet::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("yaml") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path)?;
-        let found = image_refs_in_yaml(&text)
-            .with_context(|| format!("解析渲染清单 {} 失败", path.display()))?;
-        refs.extend(found);
-    }
-    Ok(refs)
-}
-
-/// 一份清单文本里的全部容器镜像引用。
-///
-/// 不按行找 `image:`：YAML 里镜像既可能是映射字段，也可能是
-/// `- image: ...` 这样的列表项。漏掉列表项会让该镜像绕过国内镜像站，
-/// 直到数十分钟后卡在公网拉取上才发现。
-fn image_refs_in_yaml(text: &str) -> Result<std::collections::BTreeSet<String>> {
-    let mut refs = std::collections::BTreeSet::new();
-    for doc in serde_yaml::Deserializer::from_str(text) {
-        let value = serde_yaml::Value::deserialize(doc)
-            .with_context(|| "渲染清单里有读不出来的 YAML 文档")?;
-        collect_image_refs(&value, &mut refs);
-    }
-    Ok(refs)
-}
-
-fn collect_image_refs(value: &serde_yaml::Value, refs: &mut std::collections::BTreeSet<String>) {
-    match value {
-        serde_yaml::Value::Mapping(mapping) => {
-            for (key, item) in mapping {
-                if key.as_str() == Some("image") {
-                    if let Some(image) = item.as_str() {
-                        refs.insert(image.to_string());
-                    }
-                }
-                collect_image_refs(item, refs);
-            }
-        }
-        serde_yaml::Value::Sequence(items) => {
-            for item in items {
-                collect_image_refs(item, refs);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// CN 模式公开镜像替换表：按探活选定的 docker 镜像站生成前缀，
-/// 单站故障时下次安装自动换站（清单内嵌完整主机名，不走 containerd 回退）。
-fn cn_image_map(
-    refs: &std::collections::BTreeSet<String>,
-    mirror: &str,
-    quay_mirror: &str,
-) -> Vec<(String, String)> {
-    refs.iter()
-        .filter(|reference| !is_in_cluster_image(reference))
-        .map(|reference| {
-            let mirrored = cn_mirror_image(reference, mirror, quay_mirror);
-            (format!("image: {reference}"), format!("image: {mirrored}"))
-        })
-        .collect()
 }
 
 /// 等一个工作负载就绪时的轮询节拍。
@@ -4754,6 +4629,7 @@ async fn main() -> Result<()> {
         }
     }
     if decision.distro == Distro::K3s {
+        write_local_registry_certs_d()?;
         ensure_default_local_class_expands().await;
     }
     ensure_buildah().await?;
@@ -5063,36 +4939,6 @@ mod profile_tests {
     }
 
     #[test]
-    fn cn_mirror_image_rewrite_rules() {
-        let m = "docker.m.daocloud.io";
-        // docker hub 官方镜像补 library/
-        assert_eq!(
-            super::cn_mirror_image("postgres:16-alpine", m, "quay.nju.edu.cn"),
-            "docker.m.daocloud.io/library/postgres:16-alpine"
-        );
-        // docker hub 用户镜像（首段无点）直接加前缀，tag 原样保留
-        assert_eq!(
-            super::cn_mirror_image("qdrant/qdrant:v1.13.4", m, "quay.nju.edu.cn"),
-            "docker.m.daocloud.io/qdrant/qdrant:v1.13.4"
-        );
-        // 显式写出的 docker.io 前缀不能再带进镜像站路径：2026-11-19 真机实测
-        // `docker.m.daocloud.io/docker.io/unclecode/crawl4ai` 被镜像站拒绝
-        assert_eq!(
-            super::cn_mirror_image("docker.io/unclecode/crawl4ai:0.7.4", m, "quay.nju.edu.cn"),
-            "docker.m.daocloud.io/unclecode/crawl4ai:0.7.4"
-        );
-        assert_eq!(
-            super::cn_mirror_image("index.docker.io/postgres:16-alpine", m, "quay.nju.edu.cn"),
-            "docker.m.daocloud.io/library/postgres:16-alpine"
-        );
-        // quay.io 固定走南大 quay 站（daocloud 系未收录 buildah）
-        assert_eq!(
-            super::cn_mirror_image("quay.io/buildah/stable:latest", m, "quay.nju.edu.cn"),
-            "quay.nju.edu.cn/buildah/stable:latest"
-        );
-    }
-
-    #[test]
     fn cn_seed_mirror_list_is_reordered_not_collapsed() {
         let gh = super::GIT_MIRROR_GITHUB;
         let gt = super::GIT_MIRROR_GITEE;
@@ -5153,87 +4999,6 @@ mod install_claim_tests {
     }
 }
 
-/// CN 网络适配表的门禁。三份输入必须覆盖同一组镜像：chart values.yaml（覆盖表的
-/// 来源）、helm `--set` 表、清单文本替换表、以及**真正会被 apply 的渲染产物**。
-///
-/// 这一条的失效形态是**静默漏项**：漏掉的镜像在 CN 下走 docker.io 直连，失败点落在
-/// 几十分钟后的镜像拉取超时上，与替换表毫无关联，排查时根本不会往这儿看。
-#[cfg(test)]
-mod cn_image_tests {
-    use super::{cn_image_map, image_refs_in_yaml, is_in_cluster_image};
-
-    #[test]
-    fn image_refs_include_sequence_item_containers() {
-        let refs = image_refs_in_yaml(
-            r#"apiVersion: apps/v1
-kind: Deployment
-spec:
-  template:
-    spec:
-      initContainers:
-      - name: init
-        image: quay.io/example/init:1
-      containers:
-      - name: crawl4ai
-        image: docker.io/unclecode/crawl4ai:0.7.4
-"#,
-        )
-        .unwrap();
-        assert!(refs.contains("quay.io/example/init:1"));
-        assert!(refs.contains("docker.io/unclecode/crawl4ai:0.7.4"));
-    }
-
-    /// 端到端：**真正会被 apply 的**渲染产物里，每个公开镜像都要能被替换表认出来。
-    #[test]
-    fn rendered_manifests_reference_no_uncovered_public_image() {
-        use super::rendered_image_refs;
-        let root = crate::checkout::rendered_root();
-        let mut checked = 0;
-        let mut all_refs = std::collections::BTreeSet::new();
-        for dir in std::fs::read_dir(&root).unwrap() {
-            let path = dir.unwrap().path();
-            if !path.is_dir() {
-                continue;
-            }
-            let refs = rendered_image_refs(&path).unwrap();
-            all_refs.extend(refs.iter().cloned());
-            let map = cn_image_map(&refs, "MIRROR", "QUAY");
-            let covered: Vec<String> = map.into_iter().map(|(from, _)| from).collect();
-            for reference in &refs {
-                if is_in_cluster_image(reference) {
-                    continue;
-                }
-                checked += 1;
-                assert!(
-                    covered.contains(&format!("image: {reference}")),
-                    "{} 引用 {reference}，但它不在 CN 替换表里（CN 下这条会走 docker.io 直连）",
-                    path.display()
-                );
-            }
-        }
-        assert!(
-            all_refs.contains("docker.io/unclecode/crawl4ai:0.7.4"),
-            "渲染产物里的 crawl4ai 镜像未被识别；列表项 image 扫描再次漏项"
-        );
-        assert!(
-            checked >= 5,
-            "只扫到 {checked} 条公开镜像引用，扫描路径疑似失效"
-        );
-    }
-
-    /// 集群内 registry 判据本身：`registry:2` 的 `:2` 是 tag 不是端口。
-    #[test]
-    fn in_cluster_predicate_reads_a_port_not_a_tag() {
-        assert!(is_in_cluster_image("localhost:30500/cogneva:local"));
-        assert!(is_in_cluster_image("127.0.0.1:5000/x/y:1"));
-        assert!(!is_in_cluster_image("registry:2"));
-        assert!(!is_in_cluster_image("postgres:16-alpine"));
-        assert!(!is_in_cluster_image("quay.io/buildah/stable:latest"));
-        assert!(!is_in_cluster_image("qdrant/qdrant:v1.13.4"));
-        assert!(!is_in_cluster_image("getmeili/meilisearch:v1.10.3"));
-    }
-}
-
 #[cfg(test)]
 mod node_qos_wiring_tests {
     use cog_core::host::{
@@ -5257,6 +5022,11 @@ mod node_qos_wiring_tests {
             (
                 "async fn install_k3s(",
                 "write_k3s_kubelet_image_gc_dropin",
+                "run_k3s_install_script",
+            ),
+            (
+                "async fn install_k3s(",
+                "write_local_registry_certs_d",
                 "run_k3s_install_script",
             ),
         ] {

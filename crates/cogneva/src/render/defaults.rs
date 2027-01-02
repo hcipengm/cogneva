@@ -23,7 +23,7 @@ pub const SHUTDOWN_GRACE_SECONDS: u64 = (i64::MAX / 1_000_000_000) as u64;
 pub fn local_registry_image(tag: &str) -> String {
     format!(
         "localhost:{}/cogneva:{tag}",
-        super::configmaps::REGISTRY_NODE_PORT
+        cog_core::topology::REGISTRY_NODE_PORT
     )
 }
 
